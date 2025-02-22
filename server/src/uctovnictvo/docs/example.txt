@@ -1,0 +1,58 @@
+POST
+❯ grpcurl -plaintext -d '{
+  "adresar_id": 1,
+  "c_dokladu": "DOC123",
+  "datum": "01:10:2023",
+  "c_faktury": "INV123",
+  "obsah": "Sample content",
+  "stredisko": "Center A",
+  "c_uctu": "ACC123",
+  "md": "MD123",
+  "identif": "ID123",
+  "poznanka": "Sample note",
+  "firma": "AAA"
+}' localhost:50051 multieko2.uctovnictvo.Uctovnictvo/PostUctovnictvo
+{
+  "id": "3",
+  "adresarId": "1",
+  "cDokladu": "DOC123",
+  "datum": "2023-10-01",
+  "cFaktury": "INV123",
+  "obsah": "Sample content",
+  "stredisko": "Center A",
+  "cUctu": "ACC123",
+  "md": "MD123",
+  "identif": "ID123",
+  "poznanka": "Sample note",
+  "firma": "AAA"
+}
+
+PUT
+❯ grpcurl -plaintext -d '{
+  "id": '1',
+  "adresar_id": 1,
+  "c_dokladu": "UPDATED-DOC",
+  "datum": "15.11.2023",
+  "c_faktury": "UPDATED-INV",
+  "obsah": "Updated content",
+  "stredisko": "Updated Center",
+  "c_uctu": "UPD-ACC",
+  "md": "UPD-MD",
+  "identif": "UPD-ID",
+  "poznanka": "Updated note",
+  "firma": "UPD"
+}' localhost:50051 multieko2.uctovnictvo.Uctovnictvo/PutUctovnictvo
+{
+  "id": "1",
+  "adresarId": "1",
+  "cDokladu": "UPDATED-DOC",
+  "datum": "15.11.2023",
+  "cFaktury": "UPDATED-INV",
+  "obsah": "Updated content",
+  "stredisko": "Updated Center",
+  "cUctu": "UPD-ACC",
+  "md": "UPD-MD",
+  "identif": "UPD-ID",
+  "poznanka": "Updated note",
+  "firma": "UPD"
+}

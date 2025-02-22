@@ -1,0 +1,84 @@
+Adresar response:
+❯ grpcurl -plaintext \
+  -proto proto/table_structure.proto \
+  -import-path proto \
+  localhost:50051 \
+  multieko2.table_structure.TableStructureService/GetAdresarTableStructure
+{
+  "columns": [
+    {
+      "name": "firma",
+      "dataType": "TEXT"
+    },
+    {
+      "name": "kz",
+      "dataType": "TEXT",
+      "isNullable": true
+    },
+    {
+      "name": "drc",
+      "dataType": "TEXT",
+      "isNullable": true
+    },
+    {
+      "name": "ulica",
+      "dataType": "TEXT",
+      "isNullable": true
+    },
+    {
+      "name": "psc",
+      "dataType": "TEXT",
+      "isNullable": true
+    },
+    {
+      "name": "mesto",
+      "dataType": "TEXT",
+      "isNullable": true
+    },
+    {
+      "name": "stat",
+      "dataType": "TEXT",
+      "isNullable": true
+    },
+    {
+      "name": "banka",
+      "dataType": "TEXT",
+      "isNullable": true
+    },
+    {
+      "name": "ucet",
+      "dataType": "TEXT",
+      "isNullable": true
+    },
+    {
+      "name": "skladm",
+      "dataType": "TEXT",
+      "isNullable": true
+    },
+    {
+      "name": "ico",
+      "dataType": "TEXT",
+      "isNullable": true
+    },
+    {
+      "name": "kontakt",
+      "dataType": "TEXT",
+      "isNullable": true
+    },
+    {
+      "name": "telefon",
+      "dataType": "TEXT",
+      "isNullable": true
+    },
+    {
+      "name": "skladu",
+      "dataType": "TEXT",
+      "isNullable": true
+    },
+    {
+      "name": "fax",
+      "dataType": "TEXT",
+      "isNullable": true
+    }
+  ]
+}
