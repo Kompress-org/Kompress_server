@@ -4,10 +4,42 @@ use sqlx::PgPool;
 use crate::adresar::models::Adresar;
 use common::proto::multieko2::adresar::{PutAdresarRequest, AdresarResponse};
 
+// Add the same sanitize_input helper as in POST handler
+fn sanitize_input(input: &str) -> Option<String> {
+    let trimmed = input.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
 pub async fn put_adresar(
     db_pool: &PgPool,
-    request: PutAdresarRequest,
+    mut request: PutAdresarRequest,
 ) -> Result<AdresarResponse, Status> {
+    // Add validation for required fields like in POST
+    request.firma = request.firma.trim().to_string();
+    if request.firma.is_empty() {
+        return Err(Status::invalid_argument("Firma je povinne pole"));
+    }
+
+    // Sanitize optional fields like in POST
+    let kz = sanitize_input(&request.kz);
+    let drc = sanitize_input(&request.drc);
+    let ulica = sanitize_input(&request.ulica);
+    let psc = sanitize_input(&request.psc);
+    let mesto = sanitize_input(&request.mesto);
+    let stat = sanitize_input(&request.stat);
+    let banka = sanitize_input(&request.banka);
+    let ucet = sanitize_input(&request.ucet);
+    let skladm = sanitize_input(&request.skladm);
+    let ico = sanitize_input(&request.ico);
+    let kontakt = sanitize_input(&request.kontakt);
+    let telefon = sanitize_input(&request.telefon);
+    let skladu = sanitize_input(&request.skladu);
+    let fax = sanitize_input(&request.fax);
+
     let adresar = sqlx::query_as!(
         Adresar,
         r#"
@@ -50,20 +82,20 @@ pub async fn put_adresar(
         "#,
         request.id,
         request.firma,
-        request.kz,
-        request.drc,
-        request.ulica,
-        request.psc,
-        request.mesto,
-        request.stat,
-        request.banka,
-        request.ucet,
-        request.skladm,
-        request.ico,
-        request.kontakt,
-        request.telefon,
-        request.skladu,
-        request.fax
+        kz,
+        drc,
+        ulica,
+        psc,
+        mesto,
+        stat,
+        banka,
+        ucet,
+        skladm,
+        ico,
+        kontakt,
+        telefon,
+        skladu,
+        fax
     )
     .fetch_one(db_pool)
     .await
@@ -88,4 +120,3 @@ pub async fn put_adresar(
         fax: adresar.fax.unwrap_or_default(),
     })
 }
-
