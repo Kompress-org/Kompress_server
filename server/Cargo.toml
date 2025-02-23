@@ -1,5 +1,5 @@
 [package]
-name = "multieko2-server"
+name = "server"
 version.workspace = true
 edition.workspace = true
 
