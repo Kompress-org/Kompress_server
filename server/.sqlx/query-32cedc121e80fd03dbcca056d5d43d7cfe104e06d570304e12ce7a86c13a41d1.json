@@ -1,0 +1,94 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            id,\n            deleted,\n            adresar_id,\n            c_dokladu,\n            datum as \"datum: chrono::NaiveDate\",\n            c_faktury,\n            obsah,\n            stredisko,\n            c_uctu,\n            md,\n            identif,\n            poznanka,\n            firma\n        FROM uctovnictvo\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "deleted",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "adresar_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "c_dokladu",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "datum: chrono::NaiveDate",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 5,
+        "name": "c_faktury",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "obsah",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "stredisko",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "c_uctu",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "md",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "identif",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "poznanka",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "firma",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "32cedc121e80fd03dbcca056d5d43d7cfe104e06d570304e12ce7a86c13a41d1"
+}

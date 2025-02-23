@@ -1,0 +1,118 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT\n            id,\n            deleted,\n            firma,\n            kz,\n            drc,\n            ulica,\n            psc,\n            mesto,\n            stat,\n            banka,\n            ucet,\n            skladm,\n            ico,\n            kontakt,\n            telefon,\n            skladu,\n            fax\n        FROM adresar\n        WHERE id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "deleted",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "firma",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "kz",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "drc",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "ulica",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "psc",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "mesto",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "stat",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "banka",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "ucet",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "skladm",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "ico",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "kontakt",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
+        "name": "telefon",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 15,
+        "name": "skladu",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 16,
+        "name": "fax",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "49b80679bbe58a7e0a77f2edd4bbb05e4de2dc43b7cfcf5e1cd02e3d60b1cfc2"
+}
