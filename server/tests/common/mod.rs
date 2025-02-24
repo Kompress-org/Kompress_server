@@ -28,10 +28,3 @@ pub async fn setup_test_db() -> PgPool {
 
     pool
 }
-
-pub async fn clear_adresar_table(pool: &PgPool) {
-    sqlx::query("TRUNCATE adresar RESTART IDENTITY CASCADE")
-        .execute(pool)
-        .await
-        .expect("Failed to clear adresar table");
-}
