@@ -2,3 +2,4 @@
 
 pub mod post_adresar_test;
 pub mod put_adresar_test;
+pub mod get_adresar_test;
