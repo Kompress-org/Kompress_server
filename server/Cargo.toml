@@ -25,3 +25,4 @@ path = "src/lib.rs"
 [dev-dependencies]
 tokio = { version = "1.0", features = ["full", "test-util"] }
 dotenv = "0.15"
+rstest = "0.24.0"
