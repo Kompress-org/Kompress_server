@@ -1,31 +1,27 @@
-# TOTAL items in the adresar
-❯ grpcurl -plaintext localhost:50051 multieko2.Adresar/GetAdresarCount
-{
-  "count": "43"
-}
 
-# Item at this count. If there are 43 items, number 1 is the first item 
-❯ grpcurl -plaintext -d '{"position": 1}' localhost:50051 multieko2.Adresar/GetAdresarByPosition
+# TOTAL items in the adresar
+❯ grpcurl -plaintext localhost:50051 multieko2.adresar.Adresar/GetAdresarCount
 {
-  "id": "2",
-  "firma": "asdfasf",
-  "kz": " ",
-  "drc": " ",
-  "ulica": " ",
-  "psc": "sdfasdf",
+  "count": "5"
+}
+# Item at this count. If there are 43 items, number 1 is the first item 
+❯ grpcurl -plaintext -d '{"position": 1}' localhost:50051 multieko2.adresar.Adresar/GetAdresarByPosition
+{
+  "id": "1",
+  "firma": "ks555",
+  "kz": "f",
+  "drc": "asdf",
+  "ulica": "as",
+  "psc": "f",
   "mesto": "asf",
   "stat": "as",
-  "banka": "df",
-  "ucet": "asf",
-  "skladm": "f",
-  "ico": "f",
-  "kontakt": "f",
-  "telefon": "f",
-  "skladu": "f",
-  "fax": " "
+  "banka": "fa",
+  "telefon": "a",
+  "skladu": "fd",
+  "fax": "asf"
 }
 # Item fetched by id. The first item was created and removed, therefore number 1 in ids doenst exists, since first to exist now has number 2
-❯ grpcurl -plaintext -d '{"id": 1}' localhost:50051 multieko2.Adresar/GetAdresar
+❯ grpcurl -plaintext -d '{"id": 1}' localhost:50051 multieko2.adresar.Adresar/GetAdresar
 ERROR:
   Code: NotFound
   Message: no rows returned by a query that expected to return at least one row

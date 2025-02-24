@@ -1,4 +1,4 @@
-❯ grpcurl -plaintext -d '{"id": 1}' localhost:50051 multieko2.Adresar/GetAdresar
+❯ grpcurl -plaintext -d '{"id": 1}' localhost:50051 multieko2.adresar.Adresar/GetAdresar
 {
   "id": "1",
   "firma": "Updated Firma",
@@ -17,7 +17,7 @@
   "skladu": "Updated Skladu",
   "fax": "Updated Fax"
 }
-❯ grpcurl -plaintext -d '{"id": 2}' localhost:50051 multieko2.Adresar/GetAdresar
+❯ grpcurl -plaintext -d '{"id": 2}' localhost:50051 multieko2.adresar.Adresar/GetAdresar
 {
   "id": "2",
   "firma": "asdfasf",
@@ -36,15 +36,15 @@
   "skladu": "f",
   "fax": " "
 }
-❯ grpcurl -plaintext -d '{"id": 1}' localhost:50051 multieko2.Adresar/DeleteAdresar
+❯ grpcurl -plaintext -d '{"id": 1}' localhost:50051 multieko2.adresar.Adresar/DeleteAdresar
 {
   "success": true
 }
-❯ grpcurl -plaintext -d '{"id": 1}' localhost:50051 multieko2.Adresar/GetAdresar
+❯ grpcurl -plaintext -d '{"id": 1}' localhost:50051 multieko2.adresar.Adresar/GetAdresar
 ERROR:
   Code: NotFound
   Message: no rows returned by a query that expected to return at least one row
-❯ grpcurl -plaintext -d '{"id": 2}' localhost:50051 multieko2.Adresar/GetAdresar
+❯ grpcurl -plaintext -d '{"id": 2}' localhost:50051 multieko2.adresar.Adresar/GetAdresar
 {
   "id": "2",
   "firma": "asdfasf",
@@ -80,7 +80,7 @@ ERROR:
   "telefon": "New Telefon",
   "skladu": "New Skladu",
   "fax": "New Fax"
-}' localhost:50051 multieko2.Adresar/PostAdresar
+}' localhost:50051 multieko2.adresar.Adresar/PostAdresar
 {
   "id": "43",
   "firma": "New Firma",
@@ -116,7 +116,7 @@ ERROR:
   "telefon": "Updated Telefon",
   "skladu": "Updated Skladu",
   "fax": "Updated Fax"
-}' localhost:50051 multieko2.Adresar/PutAdresar
+}' localhost:50051 multieko2.adresar.Adresar/PutAdresar
 {
   "id": "43",
   "firma": "Updated Firma",
@@ -135,7 +135,7 @@ ERROR:
   "skladu": "Updated Skladu",
   "fax": "Updated Fax"
 }
-❯ grpcurl -plaintext -d '{"id": 43}' localhost:50051 multieko2.Adresar/GetAdresar
+❯ grpcurl -plaintext -d '{"id": 43}' localhost:50051 multieko2.adresar.Adresar/GetAdresar
 {
   "id": "43",
   "firma": "Updated Firma",

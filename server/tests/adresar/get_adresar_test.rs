@@ -157,11 +157,10 @@ async fn test_get_deleted_record(
 ) {
     let (pool, id) = existing_deleted_record.await;
     let request = GetAdresarRequest { id };
-    let response = get_adresar(&pool, request).await.unwrap();
+    let result = get_adresar(&pool, request).await;
 
-    assert_eq!(response.firma, "Deleted Company");
-    assert_eq!(response.kz, "");
-    assert_eq!(response.drc, "");
+    assert!(result.is_err());
+    assert_eq!(result.unwrap_err().code(), tonic::Code::NotFound);
 }
 
 #[rstest]
