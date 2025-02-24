@@ -1,5 +1,5 @@
 // src/adresar/tests/post_adresar_test.rs
-use super::super::handlers::post_adresar;
+use server::adresar::handlers::post_adresar;
 use common::proto::multieko2::adresar::PostAdresarRequest;
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::env;
