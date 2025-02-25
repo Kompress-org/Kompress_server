@@ -11,7 +11,7 @@ pub async fn delete_adresar(
         r#"
         UPDATE adresar
         SET deleted = true
-        WHERE id = $1
+        WHERE id = $1 AND deleted = false
         "#,
         request.id
     )
