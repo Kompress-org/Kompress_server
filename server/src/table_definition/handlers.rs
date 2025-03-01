@@ -1,4 +1,4 @@
-// src/table_definition/handlers.rs
+// server/src/table_definition/handlers.rs
 pub mod post_table_definition;
 pub mod get_profile_tree;
 
