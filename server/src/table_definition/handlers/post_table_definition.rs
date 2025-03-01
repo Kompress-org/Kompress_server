@@ -4,6 +4,13 @@ use sqlx::{PgPool, Row};
 use serde_json::json;
 use common::proto::multieko2::table_definition::{PostTableDefinitionRequest, TableDefinitionResponse};
 
+const VALID_DATA_TYPES: &[&str] = &["TEXT", "INTEGER", "BIGINT", "BOOLEAN", "TIMESTAMPTZ", "NUMERIC"];
+
+// Add to validation section
+fn is_valid_data_type(dt: &str) -> bool {
+    VALID_DATA_TYPES.contains(&dt.to_uppercase().as_str())
+}
+
 // Validate SQL identifiers
 fn is_valid_identifier(s: &str) -> bool {
     !s.is_empty() &&
@@ -58,14 +65,21 @@ pub async fn post_table_definition(
         None
     };
 
+    fn is_reserved_column(name: &str, linked_table: Option<&str>) -> bool {
+        let reserved = vec!["id", "deleted", "firma", "created_at"];
+        reserved.contains(&name) || linked_table.map(|lt| format!("{}_id", lt)) == Some(name.to_string())
+    }
+
     // Validate columns and indexes (add data type support)
     let mut columns = Vec::new();
     for col_def in request.columns.drain(..) {
         let col_name = sanitize_identifier(&col_def.name);
         if !is_valid_identifier(&col_name) {
-            return Err(Status::invalid_argument(format!("Invalid column name: {}", col_def.name)));
+            return Err(Status::invalid_argument("Invalid column name"));
         }
-        // Add data type validation here
+        if !is_valid_data_type(&col_def.data_type) {
+            return Err(Status::invalid_argument("Invalid data type"));
+        }
         columns.push(format!("\"{}\" {}", col_name, col_def.data_type));
     }
 
@@ -122,23 +136,48 @@ pub async fn post_table_definition(
     })
 }
 
-fn generate_table_sql(table_name: &str, columns: &[String], indexes: &[String]) -> (String, Vec<String>) {
-    let columns_sql = columns.join(",\n    ");
+
+// Add system columns to SQL generation
+fn generate_table_sql(
+    table_name: &str,
+    columns: &[String],
+    indexes: &[String],
+    linked_table: Option<&str>,
+) -> (String, Vec<String>) {
+    let mut system_columns = vec![
+        "id BIGSERIAL PRIMARY KEY",
+        "deleted BOOLEAN NOT NULL DEFAULT FALSE",
+        "firma TEXT NOT NULL",
+    ];
+
+    if let Some(linked) = linked_table {
+        system_columns.push(
+            format!("\"{}_id\" BIGINT NOT NULL REFERENCES \"{}\"(id)", linked, linked)
+        );
+    }
+
+    let all_columns = system_columns
+        .iter()
+        .map(|s| s.to_string())
+        .chain(columns.iter().cloned())
+        .collect::<Vec<_>>();
 
     let create_sql = format!(
-        "CREATE TABLE \"{}\" (
-            id BIGSERIAL PRIMARY KEY,
-            deleted BOOLEAN NOT NULL DEFAULT FALSE,
-            {},
-            created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-        )", table_name, columns_sql);
+        "CREATE TABLE \"{}\" (\n    {},\n    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP\n)",
+        table_name,
+        all_columns.join(",\n    ")
+    );
 
-    let index_sql = indexes.iter()
-        .map(|i| format!(
-            "CREATE INDEX idx_{}_{} ON \"{}\" (\"{}\")",
-            table_name, i, table_name, i
-        ))
-        .collect();
+    let mut system_indexes = vec![
+        format!("CREATE INDEX idx_{}_firma ON \"{}\" (firma)", table_name, table_name),
+    ];
 
-    (create_sql, index_sql)
+    if let Some(linked) = linked_table {
+        system_indexes.push(format!(
+            "CREATE INDEX idx_{}_{}_id ON \"{}\" (\"{}_id\")",
+            table_name, linked, table_name, linked
+        ));
+    }
+
+    (create_sql, [system_indexes, indexes.to_vec()].concat())
 }
