@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        SELECT\n            id,\n            deleted,\n            firma,\n            kz,\n            drc,\n            ulica,\n            psc,\n            mesto,\n            stat,\n            banka,\n            ucet,\n            skladm,\n            ico,\n            kontakt,\n            telefon,\n            skladu,\n            fax\n        FROM adresar\n        WHERE id = $1\n        ",
+  "query": "\n        SELECT\n            id,\n            deleted,\n            firma,\n            kz,\n            drc,\n            ulica,\n            psc,\n            mesto,\n            stat,\n            banka,\n            ucet,\n            skladm,\n            ico,\n            kontakt,\n            telefon,\n            skladu,\n            fax\n        FROM adresar\n        WHERE id = $1 AND deleted = false\n        ",
   "describe": {
     "columns": [
       {
@@ -114,5 +114,5 @@
       true
     ]
   },
-  "hash": "49b80679bbe58a7e0a77f2edd4bbb05e4de2dc43b7cfcf5e1cd02e3d60b1cfc2"
+  "hash": "c0cac8460d90bfedd1a94d30020d10ac0e1c8e769b6b85a7112ec9ed3cabb21d"
 }
