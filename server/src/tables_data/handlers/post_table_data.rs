@@ -9,7 +9,7 @@ use common::proto::multieko2::tables_data::{PostTableDataRequest, PostTableDataR
 pub async fn post_table_data(
     db_pool: &PgPool,
     request: PostTableDataRequest,
-) -> Result<Response<PostTableDataResponse>, Status> {
+) -> Result<PostTableDataResponse, Status> { // Return PostTableDataResponse directly
     let profile_name = request.profile_name;
     let table_name = request.table_name;
     let data = request.data;
@@ -143,9 +143,9 @@ pub async fn post_table_data(
         .await
         .map_err(|e| Status::internal(format!("Insert failed: {}", e)))?;
 
-    Ok(Response::new(PostTableDataResponse {
+    Ok(PostTableDataResponse { // Return PostTableDataResponse directly
         success: true,
         message: "Data inserted successfully".into(),
         inserted_id,
-    }))
+    })
 }

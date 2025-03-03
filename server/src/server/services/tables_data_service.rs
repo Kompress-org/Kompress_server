@@ -17,7 +17,7 @@ impl TablesData for TablesDataService {
         request: Request<PostTableDataRequest>,
     ) -> Result<Response<PostTableDataResponse>, Status> {
         let request = request.into_inner();
-        // Just pass through the response instead of creating a new one
-        post_table_data(&self.db_pool, request).await
+        let response = post_table_data(&self.db_pool, request).await?;
+        Ok(Response::new(response)) // Wrap the response in a Response
     }
 }
