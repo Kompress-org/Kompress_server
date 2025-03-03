@@ -103,15 +103,6 @@ pub async fn post_table_definition(
     // Process indexes without year prefix
     let mut indexes = Vec::new();
     for idx in request.indexes.drain(..) {
-        let idx_name = sanitize_identifier(&idx); // No year prefix
-        if !is_valid_identifier(&idx) {
-            return Err(Status::invalid_argument(format!("Invalid index name: {}", idx)));
-        }
-        indexes.push(idx_name);
-    }
-
-    let mut indexes = Vec::new();
-    for idx in request.indexes.drain(..) {
         let idx_name = sanitize_identifier(&idx);
         if !is_valid_identifier(&idx) {
             return Err(Status::invalid_argument(format!("Invalid index name: {}", idx)));
