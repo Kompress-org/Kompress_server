@@ -1,6 +1,6 @@
 // server/src/table_definition/handlers/delete_table.rs
 use tonic::Status;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::PgPool;
 use common::proto::multieko2::table_definition::{DeleteTableRequest, DeleteTableResponse};
 
 pub async fn delete_table(
