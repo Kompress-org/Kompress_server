@@ -1,0 +1,3 @@
+// tests/tables_data/mod.rs
+pub mod post_table_data_test;
+
