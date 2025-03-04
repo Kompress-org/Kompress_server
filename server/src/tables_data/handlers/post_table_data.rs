@@ -8,7 +8,7 @@ use common::proto::multieko2::tables_data::{PostTableDataRequest, PostTableDataR
 pub async fn post_table_data(
     db_pool: &PgPool,
     request: PostTableDataRequest,
-) -> Result<PostTableDataResponse, Status> { // Return PostTableDataResponse directly
+) -> Result<PostTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
     let data = request.data;
@@ -107,7 +107,7 @@ pub async fn post_table_data(
             "TEXT" | "VARCHAR(15)" | "VARCHAR(255)" => {
                 if let Some(max_len) = sql_type.strip_prefix("VARCHAR(")
                     .and_then(|s| s.strip_suffix(')'))
-                    .and_then(|s| s.parse::<usize>().ok()) 
+                    .and_then(|s| s.parse::<usize>().ok())
                 {
                     if value.len() > max_len {
                         return Err(Status::invalid_argument(format!("Value too long for {}", col)));
@@ -148,7 +148,7 @@ pub async fn post_table_data(
         .await
         .map_err(|e| Status::internal(format!("Insert failed: {}", e)))?;
 
-    Ok(PostTableDataResponse { // Return PostTableDataResponse directly
+    Ok(PostTableDataResponse {
         success: true,
         message: "Data inserted successfully".into(),
         inserted_id,
