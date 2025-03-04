@@ -3,9 +3,10 @@ use tonic::{Request, Response, Status};
 use common::proto::multieko2::tables_data::tables_data_server::TablesData;
 use common::proto::multieko2::tables_data::{
     PostTableDataRequest, PostTableDataResponse,
-    PutTableDataRequest, PutTableDataResponse  // Add this import
+    PutTableDataRequest, PutTableDataResponse,
+    DeleteTableDataRequest, DeleteTableDataResponse,
 };
-use crate::tables_data::handlers::{post_table_data, put_table_data};  // Add put_table_data
+use crate::tables_data::handlers::{post_table_data, put_table_data, delete_table_data,};
 use sqlx::PgPool;
 
 #[derive(Debug)]
@@ -31,6 +32,15 @@ impl TablesData for TablesDataService {
     ) -> Result<Response<PutTableDataResponse>, Status> {
         let request = request.into_inner();
         let response = put_table_data(&self.db_pool, request).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn delete_table_data(
+        &self,
+        request: Request<DeleteTableDataRequest>,
+    ) -> Result<Response<DeleteTableDataResponse>, Status> {
+        let request = request.into_inner();
+        let response = delete_table_data(&self.db_pool, request).await?;
         Ok(Response::new(response))
     }
 }
