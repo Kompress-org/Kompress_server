@@ -3,8 +3,10 @@ pub mod post_table_data;
 pub mod put_table_data;
 pub mod delete_table_data;
 pub mod get_table_data;
+pub mod get_table_data_count;
 
 pub use post_table_data::post_table_data;
 pub use put_table_data::put_table_data;
 pub use delete_table_data::delete_table_data;
 pub use get_table_data::get_table_data;
+pub use get_table_data_count::get_table_data_count;

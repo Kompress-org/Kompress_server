@@ -1,13 +1,15 @@
 // src/server/services/tables_data_service.rs
 use tonic::{Request, Response, Status};
 use common::proto::multieko2::tables_data::tables_data_server::TablesData;
+use common::proto::multieko2::common::CountResponse;
 use common::proto::multieko2::tables_data::{
     PostTableDataRequest, PostTableDataResponse,
     PutTableDataRequest, PutTableDataResponse,
     DeleteTableDataRequest, DeleteTableDataResponse,
     GetTableDataRequest, GetTableDataResponse,
+    GetTableDataCountRequest,
 };
-use crate::tables_data::handlers::{post_table_data, put_table_data, delete_table_data, get_table_data,};
+use crate::tables_data::handlers::{post_table_data, put_table_data, delete_table_data, get_table_data, get_table_data_count};
 use sqlx::PgPool;
 
 #[derive(Debug)]
@@ -51,6 +53,15 @@ impl TablesData for TablesDataService {
     ) -> Result<Response<GetTableDataResponse>, Status> {
         let request = request.into_inner();
         let response = get_table_data(&self.db_pool, request).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn get_table_data_count(
+        &self,
+        request: Request<GetTableDataCountRequest>,
+    ) -> Result<Response<CountResponse>, Status> {
+        let request = request.into_inner();
+        let response = get_table_data_count(&self.db_pool, request).await?;
         Ok(Response::new(response))
     }
 }

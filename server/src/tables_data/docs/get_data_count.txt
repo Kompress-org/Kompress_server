@@ -1,0 +1,5 @@
+grpcurl -plaintext -d '{"profile_name": "default", "table_name": "2025_adresar"}' localhost:50051 multieko2.tables_data.TablesData/GetTableDataCount
+
+{
+  "count": "1"
+}
