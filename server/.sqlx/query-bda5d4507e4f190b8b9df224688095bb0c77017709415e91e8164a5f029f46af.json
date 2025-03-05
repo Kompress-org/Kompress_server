@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, columns, linked_table_id FROM table_definitions\n        WHERE profile_id = $1 AND table_name = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "columns",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "linked_table_id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "bda5d4507e4f190b8b9df224688095bb0c77017709415e91e8164a5f029f46af"
+}
