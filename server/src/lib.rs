@@ -7,6 +7,7 @@ pub mod shared;
 pub mod table_structure;
 pub mod table_definition;
 pub mod tables_data;
+pub mod table_script;
 
 // Re-export run_server from the inner server module:
 pub use server::run_server;
