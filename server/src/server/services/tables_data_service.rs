@@ -1,7 +1,7 @@
 // src/server/services/tables_data_service.rs
 use tonic::{Request, Response, Status};
 use common::proto::multieko2::tables_data::tables_data_server::TablesData;
-use common::proto::multieko2::common::{CountResponse, PositionRequest};
+use common::proto::multieko2::common::CountResponse;
 use common::proto::multieko2::tables_data::{
     PostTableDataRequest, PostTableDataResponse,
     PutTableDataRequest, PutTableDataResponse,
