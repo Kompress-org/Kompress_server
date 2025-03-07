@@ -7,23 +7,23 @@ license.workspace = true
 [dependencies]
 common = { path = "../common" }
 
-chrono = { version = "0.4.39", features = ["serde"] }
+chrono = { version = "0.4.40", features = ["serde"] }
 dotenvy = "0.15.7"
 prost = "0.13.5"
 serde = { version = "1.0.218", features = ["derive"] }
-serde_json = "1.0.139"
+serde_json = "1.0.140"
 sqlx = { version = "0.8.3", features = ["chrono", "postgres", "runtime-tokio", "runtime-tokio-native-tls", "time"] }
 tokio = { version = "1.43.0", features = ["full", "macros"] }
 tonic = "0.12.3"
 tonic-reflection = "0.12.3"
 tracing = "0.1.41"
-time = { version = "0.3.37", features = ["local-offset"] }
+time = { version = "0.3.39", features = ["local-offset"] }
 
 [lib]
 name = "server"
 path = "src/lib.rs"
 
 [dev-dependencies]
-tokio = { version = "1.0", features = ["full", "test-util"] }
+tokio = { version = "1.43", features = ["full", "test-util"] }
 rstest = "0.24.0"
 lazy_static = "1.5.0"
