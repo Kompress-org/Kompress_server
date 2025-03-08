@@ -1,4 +1,4 @@
-// src/steel/handlers/execution.rs
+// src/steel/server/execution.rs
 use std::fmt;
 use std::collections::HashMap;
 use sqlx::{PgPool, Row};
@@ -99,16 +99,21 @@ pub async fn resolve_value(
         let external_table = table.strip_prefix('@')
             .ok_or_else(|| ScriptExecutionError::InvalidReference(format!("Invalid external reference: {}", source)))?;
 
-        // Get linking key (assuming firma is the common key)
-        let firma = current_data.get("firma")
-            .ok_or_else(|| ScriptExecutionError::MissingLinkKey("firma".into()))?;
+        // Get foreign key relationship info
+        let (fk_column, referenced_column) = get_relationship_info(db_pool, current_table, external_table).await?;
 
-        // Query external table
-        let query = format!("SELECT {} FROM \"{}\" WHERE firma = $1 AND profile_id = $2", column, external_table);
+        // Get foreign key value from current data
+        let fk_value = current_data.get(&fk_column)
+            .ok_or_else(|| ScriptExecutionError::MissingLinkKey(fk_column.clone()))?;
+
+        // Build and execute query
+        let query = format!(
+            "SELECT {} FROM \"{}\" WHERE {} = $1",
+            column, external_table, referenced_column
+        );
 
         let result: Option<String> = sqlx::query(&query)
-            .bind(firma)
-            .bind(profile_id)
+            .bind(fk_value)
             .fetch_optional(db_pool)
             .await
             .map_err(|e| ScriptExecutionError::DatabaseError(e.to_string()))?
@@ -118,9 +123,58 @@ pub async fn resolve_value(
             format!("No data found for {} in {}", column, external_table)
         ))
     } else {
-        // Local column reference
+        // Local column reference remains the same
         current_data.get(source)
             .cloned()
             .ok_or_else(|| ScriptExecutionError::MissingSourceColumn(source.into()))
+    }
+}
+
+async fn get_relationship_info(
+    db_pool: &PgPool,
+    current_table: &str,
+    external_table: &str,
+) -> Result<(String, String), ScriptExecutionError> {
+    let query = r#"
+        SELECT
+            kcu.column_name AS fk_column,
+            ccu.column_name AS referenced_column
+        FROM
+            information_schema.table_constraints AS tc
+            JOIN information_schema.key_column_usage AS kcu
+              ON tc.constraint_name = kcu.constraint_name
+              AND tc.table_schema = kcu.table_schema
+            JOIN information_schema.constraint_column_usage AS ccu
+              ON tc.constraint_name = ccu.constraint_name
+              AND tc.table_schema = ccu.table_schema
+        WHERE
+            tc.constraint_type = 'FOREIGN KEY'
+            AND tc.table_name = $1
+            AND ccu.table_name = $2
+    "#;
+
+    let rows = sqlx::query(query)
+        .bind(current_table)
+        .bind(external_table)
+        .fetch_all(db_pool)
+        .await
+        .map_err(|e| ScriptExecutionError::DatabaseError(e.to_string()))?;
+
+    match rows.len() {
+        0 => Err(ScriptExecutionError::InvalidReference(format!(
+            "No foreign key relationship found from {} to {}",
+            current_table, external_table
+        ))),
+        1 => {
+            let row = &rows[0];
+            Ok((
+                row.get::<String, _>("fk_column"),
+                row.get::<String, _>("referenced_column"),
+            ))
+        },
+        _ => Err(ScriptExecutionError::InvalidReference(format!(
+            "Multiple foreign keys between {} and {} - cannot resolve ambiguity",
+            current_table, external_table
+        )))
     }
 }

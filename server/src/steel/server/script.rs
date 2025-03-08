@@ -1,4 +1,4 @@
-// src/steel/validation/script.rs
+// src/steel/server/script.rs
 use std::fmt;
 
 #[derive(Debug)]
