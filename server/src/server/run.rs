@@ -8,13 +8,15 @@ use crate::server::services::{
     UctovnictvoService,
     TableStructureHandler,
     TableDefinitionService,
-    TablesDataService, // Add this
+    TablesDataService,
+    TableScriptService,
 };
 use common::proto::multieko2::adresar::adresar_server::AdresarServer;
 use common::proto::multieko2::uctovnictvo::uctovnictvo_server::UctovnictvoServer;
 use common::proto::multieko2::table_structure::table_structure_service_server::TableStructureServiceServer;
 use common::proto::multieko2::table_definition::table_definition_server::TableDefinitionServer;
-use common::proto::multieko2::tables_data::tables_data_server::TablesDataServer; // Add this
+use common::proto::multieko2::tables_data::tables_data_server::TablesDataServer;
+use common::proto::multieko2::table_script::table_script_server::TableScriptServer;
 
 pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
     let addr = "[::1]:50051".parse()?;
@@ -26,13 +28,15 @@ pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error:
     // Initialize services
     let table_definition_service = TableDefinitionService { db_pool: db_pool.clone() };
     let tables_data_service = TablesDataService { db_pool: db_pool.clone() }; // Add this
+    let table_script_service = TableScriptService { db_pool: db_pool.clone() };
 
     Server::builder()
         .add_service(AdresarServer::new(AdresarService { db_pool: db_pool.clone() }))
         .add_service(UctovnictvoServer::new(UctovnictvoService { db_pool: db_pool.clone() }))
         .add_service(TableStructureServiceServer::new(TableStructureHandler { db_pool: db_pool.clone() }))
         .add_service(TableDefinitionServer::new(table_definition_service))
-        .add_service(TablesDataServer::new(tables_data_service)) // Add this
+        .add_service(TablesDataServer::new(tables_data_service))
+        .add_service(TableScriptServer::new(table_script_service))
         .add_service(reflection_service)
         .serve(addr)
         .await?;
