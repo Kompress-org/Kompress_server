@@ -1,30 +1,37 @@
 // src/steel/validation/script.rs
+use steel_core::steel_vm::engine::Engine;
 use std::fmt;
-use super::handlers::engine::validate_steel_script;
-use tonic::Status;
 
 #[derive(Debug)]
 pub enum ScriptValidationError {
     EmptyScript,
-    SteelValidation(String),
+    InvalidSyntax(String),
+    MissingTransformFunction,
 }
 
 impl fmt::Display for ScriptValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ScriptValidationError::EmptyScript => write!(f, "Script cannot be empty"),
-            ScriptValidationError::SteelValidation(msg) => write!(f, "Steel validation error: {}", msg),
+            Self::EmptyScript => write!(f, "Script cannot be empty"),
+            Self::InvalidSyntax(msg) => write!(f, "Syntax error: {}", msg),
+            Self::MissingTransformFunction => write!(f, "Script must define a 'transform' function"),
         }
     }
 }
 
 pub fn validate_script(script: &str) -> Result<(), ScriptValidationError> {
+    // Check for empty script
     if script.trim().is_empty() {
         return Err(ScriptValidationError::EmptyScript);
     }
 
-    validate_steel_script(script)
-        .map_err(|e| ScriptValidationError::SteelValidation(e.message().to_string()))?;
+    // Create a new Steel engine
+    let mut engine = Engine::new();
+
+    // Check for the presence of a 'transform' function
+    if engine.extract_value("transform").is_err() {
+        return Err(ScriptValidationError::MissingTransformFunction);
+    }
 
     Ok(())
 }
