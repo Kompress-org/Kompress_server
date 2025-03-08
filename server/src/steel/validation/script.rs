@@ -21,7 +21,7 @@ pub fn validate_script(script: &str) -> Result<(), ScriptValidationError> {
     if script.trim().is_empty() {
         return Err(ScriptValidationError::EmptyScript);
     }
-    
+
     // If we get here, the script passed basic validation
     Ok(())
 }
