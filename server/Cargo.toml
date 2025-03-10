@@ -20,6 +20,7 @@ tracing = "0.1.41"
 time = { version = "0.3.39", features = ["local-offset"] }
 steel-derive = { git = "https://github.com/mattwparas/steel.git", branch = "master", package = "steel-derive" }
 steel-core = { git = "https://github.com/mattwparas/steel.git", version = "0.6.0", features = ["anyhow", "dylibs", "sync"] }
+thiserror = "2.0.12"
 
 [lib]
 name = "server"
