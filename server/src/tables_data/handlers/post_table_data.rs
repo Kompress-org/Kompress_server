@@ -105,6 +105,7 @@ pub async fn post_table_data(
         }
     }
 
+    /*
     // Validate Steel scripts
     let scripts = sqlx::query!(
         "SELECT target_column, script FROM table_scripts WHERE table_definitions_id = $1",
@@ -138,6 +139,7 @@ pub async fn post_table_data(
             )));
         }
     }
+    */
 
     // Prepare SQL parameters
     let mut params = PgArguments::default();

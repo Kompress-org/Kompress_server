@@ -23,6 +23,7 @@ steel-core = { git = "https://github.com/mattwparas/steel.git", version = "0.6.0
 thiserror = "2.0.12"
 dashmap = "6.1.0"
 lazy_static = "1.5.0"
+regex = "1.11.1"
 
 [lib]
 name = "server"
