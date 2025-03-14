@@ -127,3 +127,31 @@ Indexes:
     "idx_2025_adresar6_mesto" btree (mesto)
 
 multi_rust_dev=>
+
+
+
+
+
+
+
+
+grpcurl -plaintext -d '{
+  "table_name": "project_management4",
+  "columns": [
+    {"name": "project_name", "field_type": "text"},
+    {"name": "description", "field_type": "text"},
+    {"name": "budget", "field_type": "text"},
+    {"name": "is_active", "field_type": "boolean"},
+    {"name": "deadline", "field_type": "timestamp"}
+  ],
+  "indexes": ["project_name", "is_active", "deadline"],
+  "profile_name": "default",
+  "links": [
+    {"linked_table_name": "2025_customer", "required": true},
+    {"linked_table_name": "2025_product", "required": false},
+    {"linked_table_name": "2025_author", "required": true},
+    {"linked_table_name": "2025_order", "required": false},
+    {"linked_table_name": "2025_shipping_provider", "required": false},
+    {"linked_table_name": "2025_ecom_product", "required": false}
+  ]
+}' localhost:50051 multieko2.table_definition.TableDefinition/PostTableDefinition

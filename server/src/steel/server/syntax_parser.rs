@@ -15,7 +15,7 @@ impl SyntaxParser {
             column_access_re: Regex::new(r"@(\w+)").unwrap(),
             relationship_re: Regex::new(r"@(\w+)\.(\w+)").unwrap(),
             indexed_access_re: Regex::new(r"@(\w+)\[(\d+)\]\.(\w+)").unwrap(),
-            sql_integration_re: Regex::new(r#"@sql\((["'])(.*?)\1\)"#).unwrap(),
+            sql_integration_re: Regex::new(r#"@sql\((['"])(.*?)['"]\)"#).unwrap(),
         }
     }
 
