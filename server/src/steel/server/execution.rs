@@ -31,7 +31,7 @@ pub fn execute_script(
     let mut vm = Engine::new();
 
     let data = current_data.clone();
-    vm.register_fn("get_current_column", move |column: String| {
+    vm.register_fn("steel_get_column", move |column: String| {
         data.get(&column)
             .map(|s| SteelVal::StringV(s.clone().into()))
             .ok_or_else(|| SteelVal::StringV(format!("Column {} not found", column).into()))
@@ -67,14 +67,14 @@ pub fn execute_script_with_sql(
     let handle = Handle::current();
 
     let data = current_data.clone();
-    vm.register_fn("get_current_column", move |column: String| {
+    vm.register_fn("steel_get_column", move |column: String| {
         data.get(&column)
             .map(|s| SteelVal::StringV(s.clone().into()))
             .ok_or_else(|| SteelVal::StringV(format!("Column {} not found", column).into()))
     });
 
     let pool = db_pool.clone();
-    vm.register_fn("query_sql_from_steel", move |query: String| {
+    vm.register_fn("steel_query_sql", move |query: String| {
         let pool = pool.clone();
         let query = query.clone();
         let handle = handle.clone();

@@ -35,12 +35,12 @@ impl SyntaxParser {
 
         // Process basic column access
         transformed = self.column_access_re.replace_all(&transformed, |caps: &regex::Captures| {
-            format!("(get_current_column \"{}\")", &caps[1])
+            format!("(steel_get_column \"{}\")", &caps[1])
         }).to_string();
 
         // Process SQL integration
         transformed = self.sql_integration_re.replace_all(&transformed, |caps: &regex::Captures| {
-            format!("(query_sql_from_steel \"{}\")", &caps[2])
+            format!("(steel_query_sql \"{}\")", &caps[2])
         }).to_string();
 
         transformed
