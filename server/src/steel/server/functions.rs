@@ -1,11 +1,9 @@
 // src/steel/server/functions.rs
 use steel::rvals::SteelVal;
-use sqlx::{PgPool, FromRow};
+use sqlx::PgPool;
 use std::collections::HashMap;
 use std::sync::Arc;
 use thiserror::Error;
-use serde_json::Value;
-use sqlx::postgres::PgRow;
 use sqlx::Row;
 
 #[derive(Debug, Error)]
