@@ -28,8 +28,11 @@ pub fn execute_script(
     script: String,
     target_type: &str,
     _db_pool: Arc<PgPool>, // Passed to the SteelContext
-    context: SteelContext, // Contains row_data, profile_id, etc.
+    mut context: SteelContext, // Make mutable to inject runtime
 ) -> Result<Value, ExecutionError> {
+    // Inject the current runtime handle
+    context.runtime = tokio::runtime::Handle::current();
+
     let mut vm = Engine::new();
     let context = Arc::new(context);
 
