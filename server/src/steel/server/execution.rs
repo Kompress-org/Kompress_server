@@ -52,6 +52,15 @@ pub fn execute_script(
         }
     });
 
+    // SQL query registration
+    vm.register_fn("steel_query_sql", {
+        let ctx = context.clone();
+        move |query: String| {
+            ctx.steel_query_sql(&query)
+                .map_err(|e| e.to_string())
+        }
+    });
+
     // Execute script and process results
     let results = vm.compile_and_run_raw_program(script)
         .map_err(|e| ExecutionError::RuntimeError(e.to_string()))?;
