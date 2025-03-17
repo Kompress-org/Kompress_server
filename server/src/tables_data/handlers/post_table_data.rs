@@ -6,7 +6,6 @@ use chrono::{DateTime, Utc};
 use common::proto::multieko2::tables_data::{PostTableDataRequest, PostTableDataResponse};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::runtime::Handle;
 
 use crate::steel::server::execution::{self, Value};
 use crate::steel::server::functions::SteelContext;
