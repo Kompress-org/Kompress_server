@@ -1,24 +1,17 @@
+// src/auth/models.rs
+
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 use validator::Validate;
 
 #[derive(Debug, Validate, Deserialize)]
 pub struct RegisterRequest {
-    #[validate(length(min = 3, max = 30))]
+    #[validate(length(min = 1, max = 30))]
     pub username: String,
     #[validate(email)]
     pub email: String,
-    #[validate(length(min = 8))]
+    #[validate(length(min = 1))]
     pub password: String,
     pub password_confirmation: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct AuthResponse {
-    pub id: Uuid,
-    pub username: String,
-    pub email: String,
-    pub role: String,
 }
 
 #[derive(Debug, thiserror::Error)]
