@@ -1,8 +1,8 @@
 // src/auth/handlers/login.rs
 use bcrypt::verify;
-use tonic::{Request, Response, Status};
+use tonic::{Response, Status};
 use crate::db::PgPool;
-use crate::auth::{models::AuthError, logic::jwt}; // Fixed import path
+use crate::auth::logic::jwt; // Fixed import path
 use common::proto::multieko2::auth::{LoginRequest, LoginResponse};
 
 pub async fn login(

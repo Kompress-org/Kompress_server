@@ -1,6 +1,6 @@
 // src/auth/middleware.rs
-use tonic::{metadata::MetadataValue, service::Interceptor, Status};
-use crate::auth::{logic::jwt, models::AuthError};
+use tonic::{service::Interceptor, Status};
+use crate::auth::logic::jwt;
 
 pub struct AuthInterceptor;
 
