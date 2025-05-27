@@ -2,7 +2,7 @@
 use common::proto::multieko2::table_structure::{
     GetTableStructureRequest, TableColumn, TableStructureResponse,
 };
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use tonic::Status;
 
 // Helper struct to map query results
