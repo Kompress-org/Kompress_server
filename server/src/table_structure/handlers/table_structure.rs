@@ -19,8 +19,8 @@ pub async fn get_table_structure(
     request: GetTableStructureRequest,
 ) -> Result<TableStructureResponse, Status> {
     let profile_name = request.profile_name;
-    let table_name = request.table_name; // This should be the full table name, e.g., "2025_adresar6"
-    let table_schema = "public"; // Assuming tables are in the 'public' schema
+    let table_name = request.table_name;
+    let table_schema = "gen";
 
     // 1. Validate Profile
     let profile = sqlx::query!(
