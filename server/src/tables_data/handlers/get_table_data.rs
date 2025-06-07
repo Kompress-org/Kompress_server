@@ -56,7 +56,6 @@ pub async fn get_table_data(
     let system_columns = vec![
         ("id".to_string(), "BIGINT".to_string()),
         ("deleted".to_string(), "BOOLEAN".to_string()),
-        ("firma".to_string(), "TEXT".to_string()),
     ];
     let all_columns: Vec<(String, String)> = system_columns
         .into_iter()
