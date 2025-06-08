@@ -8,6 +8,8 @@ license = "AGPL-3.0-or-later"
 common = { path = "../common" }
 search = { path = "../search" }
 
+anyhow = { workspace = true }
+tantivy = { workspace = true }
 chrono = { version = "0.4.40", features = ["serde"] }
 dotenvy = "0.15.7"
 prost = "0.13.5"
