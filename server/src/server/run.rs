@@ -21,10 +21,22 @@ use common::proto::multieko2::{
     table_script::table_script_server::TableScriptServer,
     auth::auth_service_server::AuthServiceServer
 };
+use search::run_search_service;
 
 pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
     // Initialize JWT for authentication
     crate::auth::logic::jwt::init_jwt()?;
+
+    // ====================  SEARCH SERVER SETUP ==================
+    let search_addr = "[::1]:50052".to_string();
+    println!("Spawning Search Service on {}", search_addr);
+
+    tokio::spawn(async move {
+        if let Err(e) = run_search_service(&search_addr).await {
+            eprintln!("[Error] Search service failed to start: {}", e);
+        }
+    });
+    // ============================================================
     
     let addr = "[::1]:50051".parse()?;
 
