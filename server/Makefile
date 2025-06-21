@@ -8,6 +8,6 @@ reset_db:
 
 run_tests:
 	@echo "Running tests..."
-	@cargo test
+	@cargo test --test mod -- --test-threads=1
 
 .PHONY: test 
