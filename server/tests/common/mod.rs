@@ -62,7 +62,7 @@ pub async fn setup_isolated_db() -> PgPool {
 
     sqlx::query!(
         r#"
-        INSERT INTO profiles (name)
+        INSERT INTO schemas (name)
         VALUES ('default')
         ON CONFLICT (name) DO NOTHING
         "#
