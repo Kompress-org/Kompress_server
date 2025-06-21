@@ -21,7 +21,8 @@ pub enum FunctionError {
 #[derive(Clone)]
 pub struct SteelContext {
     pub current_table: String,
-    pub profile_id: i64,
+    pub schema_id: i64,
+    pub schema_name: String,
     pub row_data: HashMap<String, String>,
     pub db_pool: Arc<PgPool>,
 }
@@ -30,8 +31,8 @@ impl SteelContext {
     pub async fn get_related_table_name(&self, base_name: &str) -> Result<String, FunctionError> {
         let table_def = sqlx::query!(
             r#"SELECT table_name FROM table_definitions
-               WHERE profile_id = $1 AND table_name LIKE $2"#,
-            self.profile_id,
+               WHERE schema_id = $1 AND table_name LIKE $2"#,
+            self.schema_id,
             format!("%_{}", base_name)
         )
         .fetch_optional(&*self.db_pool)
@@ -66,7 +67,7 @@ impl SteelContext {
 
                 // Add quotes around the table name
                 sqlx::query_scalar::<_, String>(
-                    &format!("SELECT {} FROM \"{}\" WHERE id = $1", column, actual_table)
+                    &format!("SELECT {} FROM \"{}\".\"{}\" WHERE id = $1", column, self.schema_name, actual_table)
                 )
                 .bind(fk_value.parse::<i64>().map_err(|_|
                     SteelVal::StringV("Invalid foreign key format".into()))?)

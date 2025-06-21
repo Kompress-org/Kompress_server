@@ -18,22 +18,22 @@ pub async fn get_table_data_by_position(
         return Err(Status::invalid_argument("Position must be at least 1"));
     }
 
-    let profile = sqlx::query!(
-        "SELECT id FROM profiles WHERE name = $1",
+    let schema = sqlx::query!(
+        "SELECT id FROM schemas WHERE name = $1",
         profile_name
     )
     .fetch_optional(db_pool)
     .await
     .map_err(|e| Status::internal(format!("Profile lookup error: {}", e)))?;
 
-    let profile_id = profile.ok_or_else(|| Status::not_found("Profile not found"))?.id;
+    let schema_id = schema.ok_or_else(|| Status::not_found("Profile not found"))?.id;
 
     let table_exists = sqlx::query_scalar!(
         r#"SELECT EXISTS(
             SELECT 1 FROM table_definitions
-            WHERE profile_id = $1 AND table_name = $2
+            WHERE schema_id = $1 AND table_name = $2
         ) AS "exists!""#,
-        profile_id,
+        schema_id,
         table_name
     )
     .fetch_one(db_pool)

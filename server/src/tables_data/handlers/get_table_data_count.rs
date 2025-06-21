@@ -12,15 +12,15 @@ pub async fn get_table_data_count(
     // We still need to verify that the table is logically defined for the profile.
     // The schema qualifier handles *how* to access it physically, but this check
     // ensures the request is valid in the context of the application's definitions.
-    let profile = sqlx::query!(
-        "SELECT id FROM profiles WHERE name = $1",
+    let schema = sqlx::query!(
+        "SELECT id FROM schemas WHERE name = $1",
         request.profile_name
     )
     .fetch_optional(db_pool)
     .await
     .map_err(|e| Status::internal(format!("Profile lookup error for '{}': {}", request.profile_name, e)))?;
 
-    let profile_id = match profile {
+    let schema_id = match schema {
         Some(p) => p.id,
         None => return Err(Status::not_found(format!("Profile '{}' not found", request.profile_name))),
     };
@@ -28,9 +28,9 @@ pub async fn get_table_data_count(
     let table_defined_for_profile = sqlx::query_scalar!(
         r#"SELECT EXISTS(
             SELECT 1 FROM table_definitions
-            WHERE profile_id = $1 AND table_name = $2
-        ) AS "exists!" "#, // Added AS "exists!" for clarity with sqlx macro
-        profile_id,
+            WHERE schema_id = $1 AND table_name = $2
+        ) AS "exists!" "#,
+        schema_id,
         request.table_name
     )
     .fetch_one(db_pool)

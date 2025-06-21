@@ -9,24 +9,24 @@ pub async fn delete_table_data(
     request: DeleteTableDataRequest,
 ) -> Result<DeleteTableDataResponse, Status> {
     // Lookup profile
-    let profile = sqlx::query!(
-        "SELECT id FROM profiles WHERE name = $1",
+    let schema = sqlx::query!(
+        "SELECT id FROM schemas WHERE name = $1",
         request.profile_name
     )
     .fetch_optional(db_pool)
     .await
     .map_err(|e| Status::internal(format!("Profile lookup error: {}", e)))?;
 
-    let profile_id = match profile {
-        Some(p) => p.id,
+    let schema_id = match schema {
+        Some(s) => s.id,
         None => return Err(Status::not_found("Profile not found")),
     };
 
     // Verify table exists in profile
     let table_exists = sqlx::query!(
         "SELECT 1 AS exists FROM table_definitions
-        WHERE profile_id = $1 AND table_name = $2",
-        profile_id,
+        WHERE schema_id = $1 AND table_name = $2",
+        schema_id,
         request.table_name
     )
     .fetch_optional(db_pool)
