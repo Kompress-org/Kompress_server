@@ -107,7 +107,7 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
         ..Default::default()
     };
     let resp = post_table_definition(&pool, create_req).await.unwrap();
-    assert!(resp.sql.contains(&format!("gen.\"{}\"", sanitized_name)));
+    assert!(resp.sql.contains(&format!("\"default\".\"{}\"", sanitized_name)));
 
     // 2. Attempt to link to the *original* name, which should fail.
     let link_req_fail = PostTableDefinitionRequest {
@@ -139,7 +139,8 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
     assert!(success_resp.success);
     assert!(success_resp
         .sql
-        .contains(&format!("REFERENCES gen.\"{}\"(id)", sanitized_name)));
+        .contains(&format!("REFERENCES \"default\".\"{}\"(id)", sanitized_name)));
+
 }
 
 // ========= Category 3: Complex Link and Profile Logic =========
