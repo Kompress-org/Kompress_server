@@ -30,21 +30,46 @@ async fn assert_table_definition_does_not_exist(pool: &PgPool, profile_name: &st
 
 #[rstest]
 #[tokio::test]
-async fn test_fail_on_column_name_collision_with_fk(
-    #[future] pool_with_preexisting_table: PgPool,
-) {
-    // Scenario: Create a table that links to 'customers' and also defines its own 'customers_id' column.
-    // Expected: The generated CREATE TABLE will have a duplicate column, causing a database error.
-    let pool = pool_with_preexisting_table.await; // Provides 'customers' table
+async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
+    let pool = pool.await;
+
+    // Use a unique table name to avoid conflicts with other tests
+    let unique_id = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .subsec_nanos();
+    let customers_table = format!("customers_collision_{}", unique_id);
+    let orders_table = format!("orders_collision_{}", unique_id);
+
+    // First, create the prerequisite table using the proper API
+    let customers_request = PostTableDefinitionRequest {
+        profile_name: "default".into(),
+        table_name: customers_table.clone(),
+        columns: vec![ColumnDefinition {
+            name: "name".into(),
+            field_type: "text".into(),
+        }],
+        links: vec![],
+        indexes: vec![],
+    };
+
+    // Create the customers table
+    let customers_result = post_table_definition(&pool, customers_request).await;
+    assert!(customers_result.is_ok(), "Failed to create prerequisite customers table: {:?}", customers_result);
+
+    // Now test the collision scenario
+    // This should fail because we're trying to create a "customers_collision_xxxxx_id" column
+    // while also linking to the table (which auto-generates the same foreign key)
+    let fk_column_name = format!("{}_id", customers_table);
     let request = PostTableDefinitionRequest {
         profile_name: "default".into(),
-        table_name: "orders_collision".into(),
+        table_name: orders_table,
         columns: vec![ColumnDefinition {
-            name: "customers_id".into(), // This will collide with the generated FK
+            name: fk_column_name.clone(), // This will collide with the generated FK
             field_type: "integer".into(),
         }],
         links: vec![TableLink {
-            linked_table_name: "customers".into(),
+            linked_table_name: customers_table,
             required: true,
         }],
         indexes: vec![],
@@ -53,12 +78,18 @@ async fn test_fail_on_column_name_collision_with_fk(
     // Act
     let result = post_table_definition(&pool, request).await;
 
-    // Assert
+    // Assert - this should now fail with InvalidArgument because of the column name validation
     let err = result.unwrap_err();
     assert_eq!(
         err.code(),
-        Code::Internal,
-        "Expected Internal error due to duplicate column in CREATE TABLE"
+        Code::InvalidArgument,
+        "Expected InvalidArgument due to column name ending in _id, got: {:?}",
+        err
+    );
+    assert!(
+        err.message().contains("Column name cannot be 'id', 'deleted', 'created_at' or end with '_id'"),
+        "Error message should mention the invalid column name: {}",
+        err.message()
     );
 }
 
