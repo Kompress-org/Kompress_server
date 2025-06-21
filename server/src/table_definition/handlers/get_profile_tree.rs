@@ -15,13 +15,15 @@ pub async fn get_profile_tree(
 ) -> Result<Response<ProfileTreeResponse>, Status> {
     let mut profiles = Vec::new();
 
-    // Get all profiles
-    let profile_records = sqlx::query!("SELECT id, name FROM profiles")
-        .fetch_all(db_pool)
-        .await
-        .map_err(|e| Status::internal(format!("Failed to fetch profiles: {}", e)))?;
+    // Get all schemas (internally changed from profiles to schemas)
+    let schema_records = sqlx::query!(
+        "SELECT id, name FROM schemas ORDER BY name"
+    )
+    .fetch_all(db_pool)
+    .await
+    .map_err(|e| Status::internal(format!("Failed to fetch schemas: {}", e)))?;
 
-    for profile in profile_records {
+    for schema in schema_records {
         // Get all tables with their dependencies from the links table
         let tables = sqlx::query!(
             r#"
@@ -35,15 +37,16 @@ pub async fn get_profile_tree(
                             'required', tdl.is_required
                         )
                     ) FILTER (WHERE ltd.id IS NOT NULL),
-                    '[]'
+                    '[]'::json
                 ) as dependencies
             FROM table_definitions td
             LEFT JOIN table_definition_links tdl ON td.id = tdl.source_table_id
             LEFT JOIN table_definitions ltd ON tdl.linked_table_id = ltd.id
-            WHERE td.profile_id = $1
+            WHERE td.schema_id = $1
             GROUP BY td.id, td.table_name
+            ORDER BY td.table_name
             "#,
-            profile.id
+            schema.id
         )
         .fetch_all(db_pool)
         .await
@@ -70,8 +73,9 @@ pub async fn get_profile_tree(
             })
             .collect();
 
+        // External API still returns "profiles" for compatibility
         profiles.push(Profile {
-            name: profile.name,
+            name: schema.name,
             tables: proto_tables
         });
     }
