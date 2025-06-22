@@ -43,3 +43,4 @@ tokio = { version = "1.44", features = ["full", "test-util"] }
 rstest = "0.25.0"
 lazy_static = "1.5.0"
 rand = "0.9.1"
+futures = "0.3.31"
