@@ -13,6 +13,9 @@ const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("time", "TIMESTAMPTZ"),
     ("money", "NUMERIC(14, 4)"),
     ("integer", "INTEGER"),
+    ("int", "INTEGER"),
+    ("biginteger", "BIGINT"),
+    ("bigint", "BIGINT"),
     ("date", "DATE"),
 ];
 
