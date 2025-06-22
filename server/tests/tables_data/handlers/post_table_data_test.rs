@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use prost_types::Value;
 use prost_types::value::Kind;
 use common::proto::multieko2::tables_data::{PostTableDataRequest, PostTableDataResponse};
+use common::proto::multieko2::table_definition::TableLink;
 use common::proto::multieko2::table_definition::{
     PostTableDefinitionRequest, ColumnDefinition as TableColumnDefinition
 };
@@ -18,10 +19,11 @@ use server::indexer::IndexCommand;
 use sqlx::Row;
 use rand::distr::Alphanumeric;
 use rand::Rng;
+use rust_decimal::prelude::FromPrimitive;
 
 // Helper function to generate unique identifiers for test isolation
 fn generate_unique_id() -> String {
-    rand::thread_rng()
+    rand::rng()
         .sample_iter(&Alphanumeric)
         .take(8)
         .map(char::from)
@@ -313,21 +315,6 @@ async fn test_create_table_data_empty_optional_fields(
 
 #[rstest]
 #[tokio::test]
-async fn test_create_table_data_invalid_firma(
-    #[future] test_context: TestContext,
-    valid_request: HashMap<String, String>,
-) {
-    let context = test_context.await;
-    let mut request = valid_request;
-    request.insert("firma".into(), "   ".into());
-
-    let result = post_table_data(&context.pool, create_table_request(&context, request), &context.indexer_tx).await;
-    assert!(result.is_err());
-    assert_eq!(result.unwrap_err().code(), tonic::Code::InvalidArgument);
-}
-
-#[rstest]
-#[tokio::test]
 async fn test_create_table_data_minimal_request(
     #[future] test_context: TestContext,
     minimal_request: HashMap<String, String>,
@@ -390,21 +377,6 @@ async fn test_create_table_data_database_error(
     let result = post_table_data(&context.pool, create_table_request(&context, minimal_request), &context.indexer_tx).await;
     assert!(result.is_err());
     assert_eq!(result.unwrap_err().code(), tonic::Code::Internal);
-}
-
-#[rstest]
-#[tokio::test]
-async fn test_create_table_data_empty_firma(
-    #[future] test_context: TestContext,
-    minimal_request: HashMap<String, String>,
-) {
-    let context = test_context.await;
-    let mut request = minimal_request;
-    request.insert("firma".into(), "".into());
-
-    let result = post_table_data(&context.pool, create_table_request(&context, request), &context.indexer_tx).await;
-    assert!(result.is_err());
-    assert_eq!(result.unwrap_err().code(), tonic::Code::InvalidArgument);
 }
 
 #[rstest]
@@ -504,3 +476,7 @@ async fn test_create_table_data_with_null_values(
     assert!(telefon.is_none());
     assert!(ulica.is_none());
 }
+
+include!("post_table_data_test2.rs");
+include!("post_table_data_test3.rs");
+include!("post_table_data_test4.rs");
