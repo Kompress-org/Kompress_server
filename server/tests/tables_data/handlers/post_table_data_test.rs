@@ -14,6 +14,7 @@ use server::table_definition::handlers::post_table_definition;
 use crate::common::setup_test_db;
 use tonic;
 use chrono::Utc;
+use sqlx::types::chrono::DateTime;
 use tokio::sync::mpsc;
 use server::indexer::IndexCommand;
 use sqlx::Row;
@@ -480,3 +481,4 @@ async fn test_create_table_data_with_null_values(
 include!("post_table_data_test2.rs");
 include!("post_table_data_test3.rs");
 include!("post_table_data_test4.rs");
+include!("post_table_data_test5.rs");
