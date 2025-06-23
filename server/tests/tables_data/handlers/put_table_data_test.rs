@@ -5,7 +5,7 @@ use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use prost_types::{value::Kind, Value};
 use common::proto::multieko2::table_definition::{
-    PostTableDefinitionRequest, ColumnDefinition as TableColumnDefinition,
+    PostTableDefinitionRequest, ColumnDefinition as TableColumnDefinition, TableLink,
 };
 use common::proto::multieko2::tables_data::{
     PostTableDataRequest, PutTableDataRequest,
@@ -20,11 +20,12 @@ use tokio::sync::mpsc;
 use server::indexer::IndexCommand;
 use rand::Rng;
 use rand::distr::Alphanumeric;
+use futures;
 
 // ========= Test Helpers =========
 
 fn generate_unique_id() -> String {
-    rand::thread_rng()
+    rand::rng()
         .sample_iter(&Alphanumeric)
         .take(8)
         .map(char::from)
@@ -64,11 +65,6 @@ async fn create_adresar_table(
     };
     post_table_definition(pool, table_def_request).await?;
     Ok(())
-}
-
-async fn create_test_indexer_channel(
-) -> (mpsc::Sender<IndexCommand>, mpsc::Receiver<IndexCommand>) {
-    mpsc::channel(100)
 }
 
 // Helper to create a record and return its ID for tests
@@ -538,3 +534,6 @@ async fn test_update_boolean_system_column_validation(
     .unwrap();
     assert!(deleted);
 }
+
+include!("put_table_data_test2.rs");
+include!("put_table_data_test3.rs");
