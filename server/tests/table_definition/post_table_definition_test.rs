@@ -598,3 +598,4 @@ include!("post_table_definition_test2.rs");
 include!("post_table_definition_test3.rs");
 include!("post_table_definition_test4.rs");
 include!("post_table_definition_test5.rs");
+include!("post_table_definition_test6.rs");
