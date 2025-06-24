@@ -37,7 +37,7 @@ async fn create_data_type_test_table(
         columns: vec![
             TableColumnDefinition { name: "my_text".into(), field_type: "text".into() },
             TableColumnDefinition { name: "my_bool".into(), field_type: "boolean".into() },
-            TableColumnDefinition { name: "my_timestamp".into(), field_type: "timestamptz".into() },
+            TableColumnDefinition { name: "my_timestamp".into(), field_type: "timestamp".into() },
             TableColumnDefinition { name: "my_bigint".into(), field_type: "integer".into() },
             TableColumnDefinition { name: "my_money".into(), field_type: "decimal(19,4)".into() },
             TableColumnDefinition { name: "my_decimal".into(), field_type: "decimal(10,2)".into() },
@@ -830,4 +830,464 @@ async fn test_update_valid_timestamp_formats(
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
         assert!(result.is_ok(), "Failed for timestamp: {}", timestamp);
     }
+}
+
+#[rstest]
+#[tokio::test]
+async fn test_update_indexer_command_generation(#[future] test_context: TestContext) {
+    let context = test_context.await;
+    let (indexer_tx, mut indexer_rx) = mpsc::channel(100);
+
+    // Create initial record
+    let initial_data = HashMap::from([
+        ("firma".to_string(), string_to_proto_value("Initial Company")),
+        ("kz".to_string(), string_to_proto_value("INIT123")),
+    ]);
+
+    let create_request = PostTableDataRequest {
+        profile_name: context.profile_name.clone(),
+        table_name: context.table_name.clone(),
+        data: initial_data,
+    };
+
+    let create_response = post_table_data(&context.pool, create_request, &indexer_tx).await.unwrap();
+    let record_id = create_response.inserted_id;
+
+    // Consume the create indexer message
+    let _create_command = tokio::time::timeout(
+        tokio::time::Duration::from_millis(100),
+        indexer_rx.recv()
+    ).await.unwrap().unwrap();
+
+    // Now perform an update and verify the indexer command
+    let mut update_data = HashMap::new();
+    update_data.insert("firma".to_string(), string_to_proto_value("Updated Indexer Test Company"));
+    update_data.insert("kz".to_string(), string_to_proto_value("UPD123"));
+
+    let update_request = PutTableDataRequest {
+        profile_name: context.profile_name.clone(),
+        table_name: context.table_name.clone(),
+        id: record_id,
+        data: update_data,
+    };
+
+    let update_response = put_table_data(&context.pool, update_request, &indexer_tx).await.unwrap();
+    assert!(update_response.success);
+
+    // Check that indexer command was sent for the UPDATE
+    let indexer_command = tokio::time::timeout(
+        tokio::time::Duration::from_millis(100),
+        indexer_rx.recv()
+    ).await;
+
+    assert!(indexer_command.is_ok(), "Indexer command should be sent for PUT operation");
+    let command = indexer_command.unwrap().unwrap();
+
+    match command {
+        IndexCommand::AddOrUpdate(data) => {
+            assert_eq!(data.table_name, context.table_name);
+            assert_eq!(data.row_id, record_id); // Should be the updated record ID
+            // Verify it's an update, not an insert (same ID as the original record)
+            assert_eq!(data.row_id, update_response.updated_id);
+        },
+        IndexCommand::Delete(_) => panic!("Expected AddOrUpdate command for PUT operation, got Delete"),
+    }
+}
+
+#[rstest]
+#[tokio::test]
+async fn test_update_indexer_failure_resilience(#[future] test_context: TestContext) {
+    let context = test_context.await;
+
+    // Create initial record with working indexer
+    let (working_indexer_tx, mut _working_rx) = mpsc::channel(100);
+    let initial_data = HashMap::from([
+        ("firma".to_string(), string_to_proto_value("Resilience Test Company")),
+        ("kz".to_string(), string_to_proto_value("RES123")),
+    ]);
+
+    let create_request = PostTableDataRequest {
+        profile_name: context.profile_name.clone(),
+        table_name: context.table_name.clone(),
+        data: initial_data,
+    };
+
+    let create_response = post_table_data(&context.pool, create_request, &working_indexer_tx).await.unwrap();
+    let record_id = create_response.inserted_id;
+
+    // Create a closed channel to simulate indexer failure for the update
+    let (failed_indexer_tx, indexer_rx) = mpsc::channel(1);
+    drop(indexer_rx); // Close receiver to simulate failure
+
+    let mut update_data = HashMap::new();
+    update_data.insert("firma".to_string(), string_to_proto_value("Updated Despite Indexer Failure"));
+    update_data.insert("kz".to_string(), string_to_proto_value("FAIL123"));
+
+    let update_request = PutTableDataRequest {
+        profile_name: context.profile_name.clone(),
+        table_name: context.table_name.clone(),
+        id: record_id,
+        data: update_data,
+    };
+
+    // Update should still succeed even if indexer fails
+    let update_response = put_table_data(&context.pool, update_request, &failed_indexer_tx).await.unwrap();
+    assert!(update_response.success);
+    assert_eq!(update_response.updated_id, record_id);
+
+    // Verify data was updated despite indexer failure
+    let query = format!(
+        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE kz = 'FAIL123' AND firma = 'Updated Despite Indexer Failure'"#,
+        context.profile_name, context.table_name
+    );
+
+    let count: i64 = sqlx::query_scalar(&query)
+        .fetch_one(&context.pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}
+
+// ========================================================================
+// EMPTY STRINGS BECOME NULL COMPREHENSIVE TESTING
+// ========================================================================
+
+#[rstest]
+#[tokio::test]
+async fn test_update_empty_strings_become_null(#[future] test_context: TestContext) {
+    let context = test_context.await;
+
+    let test_cases = vec![
+        ("", "empty_string"),
+        ("   ", "whitespace_only"),
+        ("\t\n", "tabs_newlines"),
+        ("\r\n  \t", "mixed_whitespace"),
+        ("  Normal Value  ", "padded_value"),
+        ("Keep This", "normal_value"),
+    ];
+
+    for (input, test_name) in test_cases {
+        // Create initial record with a value
+        let record_id = create_initial_record(
+            &context,
+            HashMap::from([
+                ("firma".to_string(), string_to_proto_value("Test Empty Strings")),
+                ("ulica".to_string(), string_to_proto_value("Original Street")),
+                ("telefon".to_string(), string_to_proto_value("555-1234")),
+            ]),
+        ).await;
+
+        let mut update_data = HashMap::new();
+        update_data.insert("firma".to_string(), string_to_proto_value(&format!("Test {}", test_name)));
+        update_data.insert("ulica".to_string(), string_to_proto_value(input));
+        update_data.insert("telefon".to_string(), string_to_proto_value(input));
+
+        let request = PutTableDataRequest {
+            profile_name: context.profile_name.clone(),
+            table_name: context.table_name.clone(),
+            id: record_id,
+            data: update_data,
+        };
+
+        let response = put_table_data(&context.pool, request, &context.indexer_tx)
+            .await
+            .unwrap();
+        assert!(response.success, "Failed for test case: {}", test_name);
+
+        // Check what was actually stored
+        let query = format!(
+            r#"SELECT ulica, telefon FROM "{}"."{}" WHERE id = $1"#,
+            context.profile_name, context.table_name
+        );
+
+        let row = sqlx::query(&query)
+            .bind(record_id)
+            .fetch_one(&context.pool)
+            .await
+            .unwrap();
+
+        let stored_ulica: Option<String> = row.get("ulica");
+        let stored_telefon: Option<String> = row.get("telefon");
+
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            assert!(stored_ulica.is_none(), "Empty/whitespace string should be NULL for ulica in: {}", test_name);
+            assert!(stored_telefon.is_none(), "Empty/whitespace string should be NULL for telefon in: {}", test_name);
+        } else {
+            assert_eq!(stored_ulica.unwrap(), trimmed, "String should be trimmed for ulica in: {}", test_name);
+            assert_eq!(stored_telefon.unwrap(), trimmed, "String should be trimmed for telefon in: {}", test_name);
+        }
+    }
+}
+
+#[rstest]
+#[tokio::test]
+async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: TestContext) {
+    let context = test_context.await;
+
+    // Create initial record with values
+    let record_id = create_initial_record(
+        &context,
+        HashMap::from([
+            ("firma".to_string(), string_to_proto_value("String Transition Test")),
+            ("ulica".to_string(), string_to_proto_value("Original Street")),
+            ("telefon".to_string(), string_to_proto_value("555-1234")),
+        ]),
+    ).await;
+
+    // First update: set fields to empty strings (should become NULL)
+    let mut update_to_empty = HashMap::new();
+    update_to_empty.insert("ulica".to_string(), string_to_proto_value("   ")); // Whitespace only
+    update_to_empty.insert("telefon".to_string(), string_to_proto_value("")); // Empty string
+
+    let request1 = PutTableDataRequest {
+        profile_name: context.profile_name.clone(),
+        table_name: context.table_name.clone(),
+        id: record_id,
+        data: update_to_empty,
+    };
+
+    let response1 = put_table_data(&context.pool, request1, &context.indexer_tx).await.unwrap();
+    assert!(response1.success);
+
+    // Verify fields are now NULL
+    let query = format!(
+        r#"SELECT ulica, telefon FROM "{}"."{}" WHERE id = $1"#,
+        context.profile_name, context.table_name
+    );
+
+    let row = sqlx::query(&query)
+        .bind(record_id)
+        .fetch_one(&context.pool)
+        .await
+        .unwrap();
+
+    let ulica1: Option<String> = row.get("ulica");
+    let telefon1: Option<String> = row.get("telefon");
+
+    assert!(ulica1.is_none(), "ulica should be NULL after empty string update");
+    assert!(telefon1.is_none(), "telefon should be NULL after empty string update");
+
+    // Second update: set fields back to actual values
+    let mut update_to_values = HashMap::new();
+    update_to_values.insert("ulica".to_string(), string_to_proto_value("New Street"));
+    update_to_values.insert("telefon".to_string(), string_to_proto_value("999-8888"));
+
+    let request2 = PutTableDataRequest {
+        profile_name: context.profile_name.clone(),
+        table_name: context.table_name.clone(),
+        id: record_id,
+        data: update_to_values,
+    };
+
+    let response2 = put_table_data(&context.pool, request2, &context.indexer_tx).await.unwrap();
+    assert!(response2.success);
+
+    // Verify fields now have the new values
+    let row2 = sqlx::query(&query)
+        .bind(record_id)
+        .fetch_one(&context.pool)
+        .await
+        .unwrap();
+
+    let ulica2: Option<String> = row2.get("ulica");
+    let telefon2: Option<String> = row2.get("telefon");
+
+    assert_eq!(ulica2.unwrap(), "New Street", "ulica should have new value");
+    assert_eq!(telefon2.unwrap(), "999-8888", "telefon should have new value");
+}
+
+// ========================================================================
+// COMPREHENSIVE NULL HANDLING EDGE CASES
+// ========================================================================
+
+#[rstest]
+#[tokio::test]
+async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context: TestContext) {
+    let context = test_context.await;
+
+    // Create initial record with mixed values and nulls
+    let record_id = create_initial_record(
+        &context,
+        HashMap::from([
+            ("firma".to_string(), string_to_proto_value("Null Transition Test")),
+            ("ulica".to_string(), string_to_proto_value("Original Street")),
+            ("telefon".to_string(), string_to_proto_value("555-1234")),
+            ("mesto".to_string(), string_to_proto_value("Original City")),
+        ]),
+    ).await;
+
+    // Define a sequence of updates that test various NULL transitions
+    let update_sequences = vec![
+        (
+            "Step 1: Mix of values, nulls, and empty strings",
+            HashMap::from([
+                ("ulica".to_string(), string_to_proto_value("Updated Street")),
+                ("telefon".to_string(), Value { kind: Some(Kind::NullValue(0)) }), // Explicit NULL
+                ("mesto".to_string(), string_to_proto_value("   ")), // Empty string -> NULL
+                ("kz".to_string(), string_to_proto_value("NEW123")), // New value
+            ])
+        ),
+        (
+            "Step 2: Convert NULLs back to values",
+            HashMap::from([
+                ("telefon".to_string(), string_to_proto_value("999-8888")), // NULL -> value
+                ("mesto".to_string(), string_to_proto_value("New City")), // NULL -> value
+                ("ulica".to_string(), Value { kind: Some(Kind::NullValue(0)) }), // value -> NULL
+            ])
+        ),
+        (
+            "Step 3: Mix empty strings and explicit nulls",
+            HashMap::from([
+                ("ulica".to_string(), string_to_proto_value("")), // NULL -> empty string -> NULL
+                ("telefon".to_string(), string_to_proto_value("\t\n ")), // value -> whitespace -> NULL
+                ("mesto".to_string(), string_to_proto_value("Final City")), // value -> value
+                ("kz".to_string(), Value { kind: Some(Kind::NullValue(0)) }), // value -> NULL
+            ])
+        ),
+    ];
+
+    for (step_description, update_data) in update_sequences {
+        let request = PutTableDataRequest {
+            profile_name: context.profile_name.clone(),
+            table_name: context.table_name.clone(),
+            id: record_id,
+            data: update_data.clone(),
+        };
+
+        let response = put_table_data(&context.pool, request, &context.indexer_tx).await.unwrap();
+        assert!(response.success, "Failed at: {}", step_description);
+
+        // Verify the state after this update
+        let query = format!(
+            r#"SELECT ulica, telefon, mesto, kz FROM "{}"."{}" WHERE id = $1"#,
+            context.profile_name, context.table_name
+        );
+
+        let row = sqlx::query(&query)
+            .bind(record_id)
+            .fetch_one(&context.pool)
+            .await
+            .unwrap();
+
+        // Verify each field based on what should have happened
+        for (field_name, expected_value) in update_data.iter() {
+            let db_value: Option<String> = row.get(field_name.as_str());
+
+            match expected_value.kind.as_ref().unwrap() {
+                Kind::StringValue(s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        assert!(db_value.is_none(),
+                            "Field {} should be NULL after empty string in {}", field_name, step_description);
+                    } else {
+                        assert_eq!(db_value.unwrap(), trimmed,
+                            "Field {} should have trimmed value in {}", field_name, step_description);
+                    }
+                },
+                Kind::NullValue(_) => {
+                    assert!(db_value.is_none(),
+                        "Field {} should be NULL after explicit null in {}", field_name, step_description);
+                },
+                _ => {}
+            }
+        }
+    }
+}
+
+// ========================================================================
+// ADVANCED INDEXER INTEGRATION SCENARIOS
+// ========================================================================
+
+#[rstest]
+#[tokio::test]
+async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: TestContext) {
+    let context = test_context.await;
+    let (indexer_tx, mut indexer_rx) = mpsc::channel(1000);
+
+    // FIX: Call post_table_data directly instead of using the helper
+    let create_request = PostTableDataRequest {
+        profile_name: context.profile_name.clone(),
+        table_name: context.table_name.clone(),
+        data: HashMap::from([(
+            "firma".to_string(),
+            string_to_proto_value("Rapid Update Test"),
+        )]),
+    };
+    let response = post_table_data(&context.pool, create_request, &indexer_tx)
+        .await
+        .unwrap();
+    let record_id = response.inserted_id;
+
+    // Consume the initial create command
+    let _create_command = tokio::time::timeout(
+        tokio::time::Duration::from_millis(100),
+        indexer_rx.recv(),
+    )
+    .await
+    .expect("Timeout waiting for create command") // More descriptive panic
+    .expect("Channel closed unexpectedly");
+
+    // ... rest of the test remains the same
+    let num_updates = 10;
+    for i in 0..num_updates {
+        let mut update_data = HashMap::new();
+        update_data.insert(
+            "firma".to_string(),
+            string_to_proto_value(&format!("Rapid Update {}", i)),
+        );
+        update_data.insert(
+            "kz".to_string(),
+            string_to_proto_value(&format!("RAP{}", i)),
+        );
+
+        let request = PutTableDataRequest {
+            profile_name: context.profile_name.clone(),
+            table_name: context.table_name.clone(),
+            id: record_id,
+            data: update_data,
+        };
+
+        let response = put_table_data(&context.pool, request, &indexer_tx)
+            .await
+            .unwrap();
+        assert!(response.success, "Rapid update {} should succeed", i);
+    }
+
+    // Verify all update commands were sent to indexer
+    let mut received_commands = 0;
+    while let Ok(command) = tokio::time::timeout(
+        tokio::time::Duration::from_millis(50),
+        indexer_rx.recv()
+    ).await {
+        if command.is_none() { break; }
+        match command.unwrap() {
+            IndexCommand::AddOrUpdate(data) => {
+                assert_eq!(data.table_name, context.table_name);
+                assert_eq!(data.row_id, record_id);
+                received_commands += 1;
+            },
+            IndexCommand::Delete(_) => panic!("Unexpected Delete command during updates"),
+        }
+    }
+
+    assert_eq!(received_commands, num_updates, "Should receive indexer command for each update");
+
+    // Verify final state
+    let query = format!(
+        r#"SELECT firma, kz FROM "{}"."{}" WHERE id = $1"#,
+        context.profile_name, context.table_name
+    );
+
+    let row = sqlx::query(&query)
+        .bind(record_id)
+        .fetch_one(&context.pool)
+        .await
+        .unwrap();
+
+    let final_firma: String = row.get("firma");
+    let final_kz: String = row.get("kz");
+
+    assert_eq!(final_firma, format!("Rapid Update {}", num_updates - 1));
+    assert_eq!(final_kz, format!("RAP{}", num_updates - 1));
 }

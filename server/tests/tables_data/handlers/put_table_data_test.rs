@@ -15,6 +15,7 @@ use server::table_definition::handlers::post_table_definition;
 use server::tables_data::handlers::post_table_data;
 // The put_table_data handler is the function we are testing.
 use server::tables_data::handlers::put_table_data;
+use rust_decimal_macros::dec;
 use crate::common::setup_test_db;
 use tokio::sync::mpsc;
 use server::indexer::IndexCommand;
@@ -92,6 +93,8 @@ struct TestContext {
     table_name: String,
     indexer_tx: mpsc::Sender<IndexCommand>,
 }
+
+
 
 #[fixture]
 async fn test_context() -> TestContext {
@@ -537,3 +540,5 @@ async fn test_update_boolean_system_column_validation(
 
 include!("put_table_data_test2.rs");
 include!("put_table_data_test3.rs");
+include!("put_table_data_test4.rs");
+include!("put_table_data_test5.rs");

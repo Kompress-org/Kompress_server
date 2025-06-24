@@ -4,8 +4,6 @@
 // ADDITIONAL HELPER FUNCTIONS FOR COMPREHENSIVE PUT TEST 3
 // ========================================================================
 
-use rust_decimal_macros::dec;
-
 // Note: Helper functions like create_string_value, create_number_value, etc. 
 // are already defined in the main test file, so we don't redefine them here.
 
