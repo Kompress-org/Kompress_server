@@ -119,3 +119,141 @@ async fn test_update_required_foreign_key_to_null_fails(
     assert_eq!(err.code(), tonic::Code::Internal);
     assert!(err.message().contains("Update failed"));
 }
+
+// tests/tables_data/handlers/put_table_data_test6.rs
+
+// ========================================================================
+// MISSING DATA TYPE VALIDATION TESTS FOR PUT HANDLER
+// ========================================================================
+
+// Note: These tests are replicated from post_table_data_test3.rs to ensure
+// the PUT handler has the same level of type validation coverage as the POST handler.
+
+#[rstest]
+#[tokio::test]
+async fn test_update_type_mismatch_string_for_integer(
+    #[future] data_type_test_context: DataTypeTestContext,
+) {
+    // Arrange
+    let context = data_type_test_context.await;
+    let record_id = create_initial_data_type_record(&context).await;
+
+    // Act: Attempt to update an integer column with a string value.
+    let mut update_data = HashMap::new();
+    update_data.insert(
+        "my_bigint".to_string(),
+        create_string_value("not-an-integer"),
+    );
+
+    let request = PutTableDataRequest {
+        profile_name: context.profile_name.clone(),
+        table_name: context.table_name.clone(),
+        id: record_id,
+        data: update_data,
+    };
+
+    let result =
+        put_table_data(&context.pool, request, &context.indexer_tx).await;
+
+    // Assert
+    assert!(result.is_err());
+    if let Err(err) = result {
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+        assert!(err
+            .message()
+            .contains("Expected number for column 'my_bigint'"));
+    }
+}
+
+#[rstest]
+#[tokio::test]
+async fn test_update_type_mismatch_number_for_boolean(
+    #[future] data_type_test_context: DataTypeTestContext,
+) {
+    // Arrange
+    let context = data_type_test_context.await;
+    let record_id = create_initial_data_type_record(&context).await;
+
+    // Act: Attempt to update a boolean column with a number value.
+    let mut update_data = HashMap::new();
+    update_data.insert("my_bool".to_string(), create_number_value(1.0));
+
+    let request = PutTableDataRequest {
+        profile_name: context.profile_name.clone(),
+        table_name: context.table_name.clone(),
+        id: record_id,
+        data: update_data,
+    };
+
+    let result =
+        put_table_data(&context.pool, request, &context.indexer_tx).await;
+
+    // Assert
+    assert!(result.is_err());
+    if let Err(err) = result {
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+        assert!(err
+            .message()
+            .contains("Expected boolean for column 'my_bool'"));
+    }
+}
+
+#[rstest]
+#[tokio::test]
+async fn test_update_with_various_valid_timestamp_formats(
+    #[future] data_type_test_context: DataTypeTestContext,
+) {
+    // Arrange
+    let context = data_type_test_context.await;
+    let record_id = create_initial_data_type_record(&context).await;
+
+    let valid_timestamps = vec![
+        "2025-06-24T18:30:00Z",
+        "2023-01-01T00:00:00+00:00",
+        "2024-02-29T12:00:00.123456Z",
+        "1999-12-31T23:59:59.999Z",
+    ];
+
+    for timestamp_str in valid_timestamps {
+        // Act
+        let mut update_data = HashMap::new();
+        update_data.insert(
+            "my_timestamp".to_string(),
+            create_string_value(timestamp_str),
+        );
+
+        let request = PutTableDataRequest {
+            profile_name: context.profile_name.clone(),
+            table_name: context.table_name.clone(),
+            id: record_id,
+            data: update_data,
+        };
+
+        let result =
+            put_table_data(&context.pool, request, &context.indexer_tx).await;
+
+        // Assert
+        assert!(
+            result.is_ok(),
+            "Update should succeed for valid timestamp format: {}",
+            timestamp_str
+        );
+
+        // Verify the value was stored correctly
+        let stored_timestamp: chrono::DateTime<chrono::Utc> =
+            sqlx::query_scalar(&format!(
+                r#"SELECT my_timestamp FROM "{}"."{}" WHERE id = $1"#,
+                context.profile_name, context.table_name
+            ))
+            .bind(record_id)
+            .fetch_one(&context.pool)
+            .await
+            .unwrap();
+
+        let expected_timestamp =
+            chrono::DateTime::parse_from_rfc3339(timestamp_str)
+                .unwrap()
+                .with_timezone(&chrono::Utc);
+        assert_eq!(stored_timestamp, expected_timestamp);
+    }
+}
