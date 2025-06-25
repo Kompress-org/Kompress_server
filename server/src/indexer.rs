@@ -8,8 +8,6 @@ use tracing::{error, info, warn};
 use tantivy::schema::Schema;
 use crate::search_schema;
 
-const INDEX_DIR: &str = "./tantivy_indexes";
-
 /// Defines the commands that can be sent to the indexer task.
 #[derive(Debug)]
 pub enum IndexCommand {
