@@ -4,6 +4,7 @@ use tonic;
 use sqlx::PgPool;
 use common::proto::multieko2::tables_data::GetTableDataCountRequest;
 use common::proto::multieko2::table_definition::{PostTableDefinitionRequest, ColumnDefinition};
+use common::proto::multieko2::table_definition::TableLink;
 use server::tables_data::handlers::get_table_data_count;
 use server::table_definition::handlers::post_table_definition;
 use crate::common::setup_test_db;
@@ -62,6 +63,15 @@ async fn cleanup_test_environment(pool: &PgPool, schema_id: i64, profile_name: &
         .execute(&mut *tx)
         .await
         .unwrap();
+
+    // Delete foreign key relationships first
+    sqlx::query!(
+        "DELETE FROM table_definition_links WHERE source_table_id IN (SELECT id FROM table_definitions WHERE schema_id = $1) OR linked_table_id IN (SELECT id FROM table_definitions WHERE schema_id = $1)",
+        schema_id
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
 
     sqlx::query!("DELETE FROM table_definitions WHERE schema_id = $1", schema_id)
         .execute(&mut *tx)
