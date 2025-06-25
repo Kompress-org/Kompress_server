@@ -4,8 +4,6 @@ pub mod auth;
 pub mod indexer;
 pub mod search_schema;
 pub mod server;
-pub mod adresar;
-pub mod uctovnictvo;
 pub mod shared;
 pub mod table_structure;
 pub mod table_definition;
