@@ -24,7 +24,7 @@ async fn closed_pool(#[future] pool: PgPool) -> PgPool {
 #[fixture]
 async fn profile(#[future] pool: PgPool) -> (PgPool, String, i64) {
     let pool = pool.await;
-    let profile_name = format!("TestProfile_{}", Utc::now().timestamp_nanos_opt().unwrap_or_default());
+    let profile_name = format!("testprofile_{}", Utc::now().timestamp_nanos_opt().unwrap_or_default());
     
     let profile = sqlx::query!(
         "INSERT INTO profiles (name) VALUES ($1) RETURNING id",

@@ -153,7 +153,10 @@ async fn test_delete_fails_if_physical_table_is_missing(
     // Arrange: Create definitions, then manually drop the physical table to create a state mismatch.
     let context = advanced_delete_context.await;
     let qualified_table = format!("\"{}\".\"{}\"", context.profile_name, context.category_table);
-    sqlx::query(&format!("DROP TABLE {}", qualified_table)).execute(&context.pool).await.unwrap();
+    sqlx::query(&format!("DROP TABLE {} CASCADE", qualified_table))
+        .execute(&context.pool)
+        .await
+        .unwrap();
 
     // Act: Attempt to delete a record from the logically-defined but physically-absent table.
     let delete_req = DeleteTableDataRequest {
