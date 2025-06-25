@@ -3,10 +3,11 @@ use rstest::{fixture, rstest};
 use tonic;
 use sqlx::PgPool;
 use common::proto::multieko2::tables_data::GetTableDataCountRequest;
+use common::proto::multieko2::table_definition::{PostTableDefinitionRequest, ColumnDefinition};
 use server::tables_data::handlers::get_table_data_count;
+use server::table_definition::handlers::post_table_definition;
 use crate::common::setup_test_db;
 use chrono::Utc;
-use serde_json::json;
 
 #[fixture]
 async fn pool() -> PgPool {
@@ -21,66 +22,53 @@ async fn closed_pool(#[future] pool: PgPool) -> PgPool {
 }
 
 async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
-    let mut tx = pool.begin().await.unwrap();
-    
     // Create unique profile and table names
-    let profile_name = format!("test_profile_{}", Utc::now().timestamp_nanos());
-    let table_name = format!("test_table_{}", Utc::now().timestamp_nanos());
+    let profile_name = format!("test_profile_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let table_name = format!("test_table_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
 
-    // Create profile
-    let profile_id = sqlx::query_scalar!(
-        "INSERT INTO profiles (name) VALUES ($1) RETURNING id",
+    // Use the table definition handler to create the table properly
+    let request = PostTableDefinitionRequest {
+        profile_name: profile_name.clone(),
+        table_name: table_name.clone(),
+        columns: vec![
+            ColumnDefinition {
+                name: "firma".to_string(),
+                field_type: "text".to_string(),
+            }
+        ],
+        indexes: vec![],
+        links: vec![],
+    };
+
+    post_table_definition(pool, request).await.unwrap();
+
+    // Get the schema_id for cleanup
+    let schema_id = sqlx::query_scalar!(
+        "SELECT id FROM schemas WHERE name = $1",
         profile_name
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(pool)
     .await
     .unwrap();
 
-    // Create table definition
-    sqlx::query!(
-        r#"INSERT INTO table_definitions (profile_id, table_name, columns, indexes)
-        VALUES ($1, $2, $3, $4)"#,
-        profile_id,
-        table_name,
-        json!({}),
-        json!([])
-    )
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-
-    // Create actual table
-    sqlx::query(&format!(
-        r#"CREATE TABLE "{}" (
-            id BIGSERIAL PRIMARY KEY,
-            deleted BOOLEAN NOT NULL DEFAULT false,
-            firma TEXT NOT NULL
-        )"#,
-        table_name
-    ))
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-
-    tx.commit().await.unwrap();
-    (profile_name, table_name, profile_id)
+    (profile_name, table_name, schema_id)
 }
 
-async fn cleanup_test_environment(pool: &PgPool, profile_id: i64, table_name: &str) {
+async fn cleanup_test_environment(pool: &PgPool, schema_id: i64, profile_name: &str) {
     let mut tx = pool.begin().await.unwrap();
-    
+
     // Cleanup order matters!
-    sqlx::query(&format!(r#"DROP TABLE IF EXISTS "{}" CASCADE"#, table_name))
+    sqlx::query(&format!(r#"DROP SCHEMA IF EXISTS "{}" CASCADE"#, profile_name))
         .execute(&mut *tx)
         .await
         .unwrap();
-    
-    sqlx::query!("DELETE FROM table_definitions WHERE profile_id = $1", profile_id)
+
+    sqlx::query!("DELETE FROM table_definitions WHERE schema_id = $1", schema_id)
         .execute(&mut *tx)
         .await
         .unwrap();
-    
-    sqlx::query!("DELETE FROM profiles WHERE id = $1", profile_id)
+
+    sqlx::query!("DELETE FROM schemas WHERE id = $1", schema_id)
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -92,21 +80,21 @@ async fn cleanup_test_environment(pool: &PgPool, profile_id: i64, table_name: &s
 #[tokio::test]
 async fn test_returns_correct_count(#[future] pool: PgPool) {
     let pool = pool.await;
-    let (profile_name, table_name, profile_id) = setup_test_environment(&pool).await;
+    let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(&format!(
-        r#"INSERT INTO "{}" (firma) VALUES ('Test 1')"#,
-        table_name
+        r#"INSERT INTO "{}"."{}" (firma) VALUES ('Test 1')"#,
+        profile_name, table_name
     ))
     .execute(&mut *tx)
     .await
     .unwrap();
-    
+
     sqlx::query(&format!(
-        r#"INSERT INTO "{}" (firma) VALUES ('Test 2')"#,
-        table_name
+        r#"INSERT INTO "{}"."{}" (firma) VALUES ('Test 2')"#,
+        profile_name, table_name
     ))
     .execute(&mut *tx)
     .await
@@ -121,28 +109,28 @@ async fn test_returns_correct_count(#[future] pool: PgPool) {
     let response = get_table_data_count(&pool, request).await.unwrap();
     assert_eq!(response.count, 2);
 
-    cleanup_test_environment(&pool, profile_id, &table_name).await;
+    cleanup_test_environment(&pool, schema_id, &profile_name).await;
 }
 
 #[rstest]
 #[tokio::test]
 async fn test_excludes_deleted_records(#[future] pool: PgPool) {
     let pool = pool.await;
-    let (profile_name, table_name, profile_id) = setup_test_environment(&pool).await;
+    let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(&format!(
-        r#"INSERT INTO "{}" (firma, deleted) VALUES ('Active', false)"#,
-        table_name
+        r#"INSERT INTO "{}"."{}" (firma, deleted) VALUES ('Active', false)"#,
+        profile_name, table_name
     ))
     .execute(&mut *tx)
     .await
     .unwrap();
-    
+
     sqlx::query(&format!(
-        r#"INSERT INTO "{}" (firma, deleted) VALUES ('Deleted', true)"#,
-        table_name
+        r#"INSERT INTO "{}"."{}" (firma, deleted) VALUES ('Deleted', true)"#,
+        profile_name, table_name
     ))
     .execute(&mut *tx)
     .await
@@ -157,25 +145,25 @@ async fn test_excludes_deleted_records(#[future] pool: PgPool) {
     let response = get_table_data_count(&pool, request).await.unwrap();
     assert_eq!(response.count, 1);
 
-    cleanup_test_environment(&pool, profile_id, &table_name).await;
+    cleanup_test_environment(&pool, schema_id, &profile_name).await;
 }
 
 #[rstest]
 #[tokio::test]
 async fn test_table_not_in_profile(#[future] pool: PgPool) {
     let pool = pool.await;
-    let (profile_name, _, profile_id) = setup_test_environment(&pool).await;
+    let (profile_name, _, schema_id) = setup_test_environment(&pool).await;
 
     // Test with non-existent table
     let request = GetTableDataCountRequest {
-        profile_name,
+        profile_name: profile_name.clone(),
         table_name: "non_existent_table".to_string(),
     };
     let result = get_table_data_count(&pool, request).await;
     assert!(result.is_err());
     assert_eq!(result.unwrap_err().code(), tonic::Code::NotFound);
 
-    cleanup_test_environment(&pool, profile_id, "dummy_table").await;
+    cleanup_test_environment(&pool, schema_id, &profile_name).await;
 }
 
 #[rstest]
@@ -211,48 +199,44 @@ async fn test_database_error(#[future] closed_pool: PgPool) {
 #[tokio::test]
 async fn test_empty_table_count(#[future] pool: PgPool) {
     let pool = pool.await;
-    let mut tx = pool.begin().await.unwrap();
+    
+    let profile_name = format!("empty_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    
+    // Use table definition handler to create the table
+    let request = PostTableDefinitionRequest {
+        profile_name: profile_name.clone(),
+        table_name: "adresar".to_string(),
+        columns: vec![
+            ColumnDefinition {
+                name: "name".to_string(),
+                field_type: "text".to_string(),
+            }
+        ],
+        indexes: vec![],
+        links: vec![],
+    };
 
-    // Clean up existing profiles and their table definitions
-    sqlx::query!("DELETE FROM table_definitions WHERE profile_id IN (SELECT id FROM profiles WHERE name LIKE 'empty_test%')")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    sqlx::query!("DELETE FROM profiles WHERE name LIKE 'empty_test%'")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-
-    let profile_name = format!("empty_test_{}", Utc::now().timestamp_nanos()); // Unique profile name
-    let profile_id = sqlx::query_scalar!(
-        "INSERT INTO profiles (name) VALUES ($1) RETURNING id",
-        profile_name
-    )
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-
-    sqlx::query!(
-        r#"
-        INSERT INTO table_definitions (profile_id, table_name, columns, indexes)
-        VALUES ($1, $2, $3, $4)
-        "#,
-        profile_id,
-        "adresar",
-        json!({}),  // columns
-        json!([])   // indexes
-    )
-    .execute(&mut *tx)
-    .await
-    .unwrap();
-
-    tx.commit().await.unwrap();
+    post_table_definition(&pool, request).await.unwrap();
 
     let request = GetTableDataCountRequest {
-        profile_name,
+        profile_name: profile_name.clone(),
         table_name: "adresar".to_string(),
     };
     let response = get_table_data_count(&pool, request).await.unwrap();
 
     assert!(response.count >= 0);
+    
+    // Cleanup
+    let schema_id = sqlx::query_scalar!(
+        "SELECT id FROM schemas WHERE name = $1",
+        profile_name
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    
+    cleanup_test_environment(&pool, schema_id, &profile_name).await;
 }
+
+include!("get_table_data_count_test2.rs");
+include!("get_table_data_count_test3.rs");
