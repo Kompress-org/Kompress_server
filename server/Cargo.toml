@@ -33,7 +33,7 @@ validator = { version = "0.20.0", features = ["derive"] }
 uuid = { version = "1.16.0", features = ["serde", "v4"] }
 jsonwebtoken = "9.3.1"
 rust-stemmers = "1.2.0"
-rust_decimal = "1.37.2"
+rust_decimal = { version = "1.37.2", features = ["maths", "serde"] }
 rust_decimal_macros = "1.37.1"
 
 [lib]
