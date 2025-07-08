@@ -7,7 +7,6 @@ license = "AGPL-3.0-or-later"
 [dependencies]
 common = { path = "../common" }
 search = { path = "../search" }
-steel_decimal = { path = "../steel_decimal" }
 
 anyhow = { workspace = true }
 tantivy = { workspace = true }
@@ -23,8 +22,10 @@ tonic = "0.13.0"
 tonic-reflection = "0.13.0"
 tracing = "0.1.41"
 time = { version = "0.3.41", features = ["local-offset"] }
-steel-derive = { git = "https://github.com/mattwparas/steel.git", branch = "master", package = "steel-derive" }
-steel-core = { git = "https://github.com/mattwparas/steel.git", version = "0.6.0", features = ["anyhow", "dylibs", "sync"] }
+
+steel-derive = "0.6.0"
+steel-core = { version = "0.7.0", features = ["anyhow", "dylibs", "sync"] }
+
 dashmap = "6.1.0"
 lazy_static = "1.5.0"
 bcrypt = "0.17.0"
@@ -37,6 +38,7 @@ rust_decimal = { workspace = true }
 rust_decimal_macros = { workspace = true }
 regex = { workspace = true }
 thiserror = { workspace = true }
+steel-decimal = "1.0.0"
 
 [lib]
 name = "server"
