@@ -1,4 +1,4 @@
-// Updated src/steel/server/execution.rs
+// src/steel/server/execution.rs
 use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
 use steel::rvals::SteelVal;
@@ -39,6 +39,10 @@ pub fn execute_script(
 
     // Register all decimal math functions using the steel_decimal crate
     register_decimal_math_functions(&mut vm);
+
+    // IMPORTANT: Register variables from the context with the Steel VM
+    // This makes the get-var function available with the actual variable values
+    FunctionRegistry::register_variables(&mut vm, context.row_data.clone());
 
     // Execute script and process results
     let results = vm.compile_and_run_raw_program(script)
