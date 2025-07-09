@@ -2,5 +2,5 @@
 
 // pub mod get;
 // pub mod delete;
-pub mod post;
-// pub mod put;
+// pub mod post;
+pub mod put;
