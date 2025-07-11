@@ -1,3 +1,4 @@
-// src/tables_data/mod.rs
-
+// src/table_script/mod.rs
 pub mod handlers;
+
+pub use handlers::*;
