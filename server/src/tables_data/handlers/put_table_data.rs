@@ -1,6 +1,6 @@
 // src/tables_data/handlers/put_table_data.rs
 
-// TODO HEAVY REWORK IS NEEDED, SCRIPT FIXES ARE NEEDED FIRST
+// TODO WORK ON SCRIPTS INPUT OUTPUT HAS TO BE CHECKED
 
 use tonic::Status;
 use sqlx::{PgPool, Arguments, Row};
