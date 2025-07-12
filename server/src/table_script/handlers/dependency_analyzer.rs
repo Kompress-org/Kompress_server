@@ -1,6 +1,6 @@
 // src/table_script/handlers/dependency_analyzer.rs
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use tonic::Status;
 use sqlx::PgPool;
 use serde_json::{json, Value};
