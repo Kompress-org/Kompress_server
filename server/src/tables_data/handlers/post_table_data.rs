@@ -136,8 +136,12 @@ pub async fn post_table_data(
             script_record.script,
             "STRINGS",
             Arc::new(db_pool.clone()),
-            context,
+            schema_id,
+            profile_name.clone(),
+            table_name.clone(),
+            string_data_for_scripts.clone(),
         )
+        .await
         .map_err(|e| Status::invalid_argument(
             format!("Script execution failed for '{}': {}", target_column, e)
         ))?;

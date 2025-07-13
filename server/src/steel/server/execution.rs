@@ -49,7 +49,7 @@ pub async fn create_steel_context_with_boolean_conversion(
 }
 
 /// Execute script with proper boolean handling
-pub async fn execute_script_with_boolean_support(
+pub async fn execute_script(
     script: String,
     target_type: &str,
     db_pool: Arc<PgPool>,
@@ -79,38 +79,6 @@ pub async fn execute_script_with_boolean_support(
 
     // Register variables from the context with the Steel VM
     // The row_data now contains Steel-formatted boolean values
-    FunctionRegistry::register_variables(&mut vm, context.row_data.clone());
-
-    // Execute script and process results
-    let results = vm.compile_and_run_raw_program(script)
-        .map_err(|e| ExecutionError::RuntimeError(e.to_string()))?;
-
-    // Convert results to target type
-    match target_type {
-        "STRINGS" => process_string_results(results),
-        _ => Err(ExecutionError::UnsupportedType(target_type.into()))
-    }
-}
-
-/// Original execute_script function (kept for backward compatibility)
-/// Note: This doesn't include boolean conversion - use execute_script_with_boolean_support for new code
-pub fn execute_script(
-    script: String,
-    target_type: &str,
-    db_pool: Arc<PgPool>,
-    context: SteelContext,
-) -> Result<Value, ExecutionError> {
-    let mut vm = Engine::new();
-    let context = Arc::new(context);
-
-    // Register existing Steel functions
-    register_steel_functions(&mut vm, context.clone());
-
-    // Register all decimal math functions using the steel_decimal crate
-    register_decimal_math_functions(&mut vm);
-
-    // IMPORTANT: Register variables from the context with the Steel VM
-    // This makes the get-var function available with the actual variable values
     FunctionRegistry::register_variables(&mut vm, context.row_data.clone());
 
     // Execute script and process results
