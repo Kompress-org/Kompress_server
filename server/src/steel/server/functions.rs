@@ -96,6 +96,9 @@ impl SteelContext {
                     _ => value.to_string(), // Return as-is if not a recognized boolean
                 }
             }
+            "INTEGER" => {
+                value.to_string()
+            }
             _ => value.to_string(), // Return as-is for non-boolean types
         }
     }
