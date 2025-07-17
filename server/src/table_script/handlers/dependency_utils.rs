@@ -223,6 +223,7 @@ mod tests {
         
         let cycle = detect_cycle_dfs(1, &graph, &mut visited, &mut rec_stack, &table_names);
         assert!(cycle.is_some());
-        assert!(cycle.unwrap().contains("table_a") && cycle.unwrap().contains("table_b"));
+        let cycle_str = cycle.unwrap();
+        assert!(cycle_str.contains("table_a") && cycle_str.contains("table_b"));
     }
 }
