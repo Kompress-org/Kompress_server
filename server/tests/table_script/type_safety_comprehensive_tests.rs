@@ -1,7 +1,7 @@
 // tests/table_script/type_safety_comprehensive_tests.rs
 
 use crate::common::setup_isolated_db;
-use multieko2_server::table_script::handlers::post_table_script::post_table_script;
+use server::table_script::handlers::post_table_script::post_table_script;
 use common::proto::multieko2::table_script::PostTableScriptRequest;
 use rstest::*;
 use serde_json::json;
@@ -148,7 +148,7 @@ async fn test_allowed_types_in_math_operations(
         table_definition_id: table_id,
         target_column: "result".to_string(),
         script,
-        description: Some(description.to_string()),
+        description: description.to_string(),
     };
 
     let result = post_table_script(&pool, request).await;
@@ -197,7 +197,7 @@ async fn test_prohibited_types_in_math_operations(
         table_definition_id: table_id,
         target_column: "result".to_string(),
         script,
-        description: Some(description.to_string()),
+        description: description.to_string(),
     };
 
     let result = post_table_script(&pool, request).await;
@@ -237,7 +237,7 @@ async fn test_prohibited_target_column_types(
         table_definition_id: table_id,
         target_column: target_column.to_string(),
         script: script.to_string(),
-        description: Some(description.to_string()),
+        description: description.to_string(),
     };
 
     let result = post_table_script(&pool, request).await;
@@ -269,7 +269,7 @@ async fn test_system_column_restrictions(#[case] target_column: &str, #[case] de
         table_definition_id: table_id,
         target_column: target_column.to_string(),
         script: script.to_string(),
-        description: Some(description.to_string()),
+        description: description.to_string(),
     };
 
     let result = post_table_script(&pool, request).await;
@@ -334,7 +334,7 @@ async fn test_comprehensive_type_matrix() {
             table_definition_id: table_id,
             target_column: target_col.to_string(),
             script,
-            description: Some(format!("Matrix test: {} {} -> {}", source_col, operation, target_col)),
+            description: format!("Matrix test: {} {} -> {}", source_col, operation, target_col),
         };
 
         let result = post_table_script(&pool, request).await;
@@ -382,7 +382,7 @@ async fn test_complex_mathematical_expressions() {
         table_definition_id: table_id,
         target_column: "compound_result".to_string(),
         script: complex_script.to_string(),
-        description: Some("Complex compound interest calculation".to_string()),
+        description: "Complex compound interest calculation".to_string(),
     };
 
     let result = post_table_script(&pool, request).await;
@@ -407,7 +407,7 @@ async fn test_nonexistent_column_reference() {
         table_definition_id: table_id,
         target_column: "result".to_string(),
         script: script.to_string(),
-        description: Some("Test nonexistent column".to_string()),
+        description: "Test nonexistent column".to_string(),
     };
 
     let result = post_table_script(&pool, request).await;
@@ -439,7 +439,7 @@ async fn test_nonexistent_table_reference() {
         table_definition_id: table_id,
         target_column: "result".to_string(),
         script: script.to_string(),
-        description: Some("Test nonexistent table".to_string()),
+        description: "Test nonexistent table".to_string(),
     };
 
     let result = post_table_script(&pool, request).await;

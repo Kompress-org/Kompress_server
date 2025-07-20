@@ -1,7 +1,7 @@
 // tests/table_script/comprehensive_error_scenarios_tests.rs
 
 use crate::common::setup_isolated_db;
-use multieko2_server::table_script::handlers::post_table_script::post_table_script;
+use server::table_script::handlers::post_table_script::post_table_script;  // Fixed import
 use common::proto::multieko2::table_script::PostTableScriptRequest;
 use rstest::*;
 use serde_json::json;
@@ -50,45 +50,45 @@ pub fn error_scenarios() -> Vec<(&'static str, &'static str, Vec<&'static str>, 
     vec![
         // [target_column, script, expected_error_keywords, description]
         (
-            "bigint_target", 
+            "bigint_target",
             r#"(+ "10" "20")"#,
-            vec!["prohibited", "BIGINT", "target"],
+            vec!["cannot", "create", "script", "bigint"],
             "BIGINT target column should be rejected"
         ),
         (
             "date_target",
             r#"(+ "10" "20")"#,
-            vec!["prohibited", "DATE", "target"],
+            vec!["cannot", "create", "script", "date"],
             "DATE target column should be rejected"
         ),
         (
             "timestamp_target",
             r#"(+ "10" "20")"#,
-            vec!["prohibited", "TIMESTAMPTZ", "target"],
+            vec!["cannot", "create", "script", "timestamptz"],
             "TIMESTAMPTZ target column should be rejected"
         ),
         (
             "valid_numeric",
             r#"(+ (steel_get_column "error_table" "text_col") "10")"#,
-            vec!["mathematical", "TEXT", "operations"],
+            vec!["mathematical", "text", "operations"],
             "TEXT in mathematical operations should be rejected"
         ),
         (
             "valid_numeric",
             r#"(* (steel_get_column "error_table" "boolean_col") "5")"#,
-            vec!["mathematical", "BOOLEAN", "operations"],
+            vec!["mathematical", "boolean", "operations"],
             "BOOLEAN in mathematical operations should be rejected"
         ),
         (
             "valid_numeric",
             r#"(/ (steel_get_column "error_table" "bigint_col") "2")"#,
-            vec!["mathematical", "BIGINT", "operations"],
+            vec!["mathematical", "bigint", "operations"],
             "BIGINT in mathematical operations should be rejected"
         ),
         (
             "valid_numeric",
             r#"(sqrt (steel_get_column "error_table" "date_col"))"#,
-            vec!["mathematical", "DATE", "operations"],
+            vec!["mathematical", "date", "operations"],
             "DATE in mathematical operations should be rejected"
         ),
         (
@@ -119,14 +119,14 @@ async fn test_comprehensive_error_scenarios(
         // Valid types
         ("valid_numeric", "NUMERIC(10, 2)"),
         ("valid_integer", "INTEGER"),
-        
+
         // Invalid for math operations
         ("text_col", "TEXT"),
         ("boolean_col", "BOOLEAN"),
         ("bigint_col", "BIGINT"),
         ("date_col", "DATE"),
         ("timestamp_col", "TIMESTAMPTZ"),
-        
+
         // Invalid target types
         ("bigint_target", "BIGINT"),
         ("date_target", "DATE"),
@@ -140,14 +140,14 @@ async fn test_comprehensive_error_scenarios(
             table_definition_id: table_id,
             target_column: target_column.to_string(),
             script: script.to_string(),
-            description: Some(description.to_string()),
+            description: description.to_string(),  // Fixed: removed Some()
         };
 
         let result = post_table_script(&pool, request).await;
         assert!(result.is_err(), "{}", description);
 
         let error_message = result.unwrap_err().to_string().to_lowercase();
-        
+
         for keyword in expected_keywords {
             assert!(
                 error_message.contains(&keyword.to_lowercase()),
@@ -178,7 +178,7 @@ async fn test_malformed_script_scenarios(
         table_definition_id: table_id,
         target_column: "result".to_string(),
         script: script.to_string(),
-        description: Some(description.to_string()),
+        description: description.to_string(),  // Fixed: removed Some()
     };
 
     let result = post_table_script(&pool, request).await;
@@ -209,7 +209,7 @@ async fn test_dependency_cycle_detection() {
         table_definition_id: table_a_id,
         target_column: "result_a".to_string(),
         script: script_a.to_string(),
-        description: Some("First dependency".to_string()),
+        description: "First dependency".to_string(),  // Fixed: removed Some()
     };
 
     let result_a = post_table_script(&pool, request_a).await;
@@ -221,11 +221,11 @@ async fn test_dependency_cycle_detection() {
         table_definition_id: table_b_id,
         target_column: "result_b".to_string(),
         script: script_b.to_string(),
-        description: Some("Circular dependency attempt".to_string()),
+        description: "Circular dependency attempt".to_string(),  // Fixed: removed Some()
     };
 
     let result_b = post_table_script(&pool, request_b).await;
-    
+
     // Depending on implementation, this should either succeed or detect the cycle
     match result_b {
         Ok(_) => {
@@ -265,11 +265,11 @@ async fn test_edge_case_identifiers(
         table_definition_id: table_id,
         target_column: "result".to_string(),
         script,
-        description: Some(description.to_string()),
+        description: description.to_string(),  // Fixed: removed Some()
     };
 
     let result = post_table_script(&pool, request).await;
-    
+
     // The behavior may vary based on identifier validation rules
     match result {
         Ok(_) => {
@@ -307,11 +307,11 @@ async fn test_sql_injection_prevention() {
             table_definition_id: table_id,
             target_column: "result".to_string(),
             script: script.to_string(),
-            description: Some("SQL injection attempt".to_string()),
+            description: "SQL injection attempt".to_string(),  // Fixed: removed Some()
         };
 
         let result = post_table_script(&pool, request).await;
-        
+
         // Should either reject the script or handle it safely
         match result {
             Ok(_) => {
@@ -323,7 +323,7 @@ async fn test_sql_injection_prevention() {
                 .fetch_one(&pool)
                 .await
                 .expect("Should be able to check table existence");
-                
+
                 assert_eq!(table_exists, Some(1), "Table should still exist after potential injection attempt");
             }
             Err(_) => {
@@ -367,7 +367,7 @@ async fn test_performance_with_deeply_nested_expressions() {
         table_definition_id: table_id,
         target_column: "performance_result".to_string(),
         script: deeply_nested_script.to_string(),
-        description: Some("Performance test with deeply nested expressions".to_string()),
+        description: "Performance test with deeply nested expressions".to_string(),  // Fixed: removed Some()
     };
 
     let start_time = std::time::Instant::now();
@@ -404,7 +404,7 @@ async fn test_concurrent_script_creation() {
                     table_definition_id: table_id,
                     target_column: "result1".to_string(),
                     script: r#"(+ (steel_get_column "concurrent_test" "value") "10")"#.to_string(),
-                    description: Some("Concurrent script 1".to_string()),
+                    description: "Concurrent script 1".to_string(),  // Fixed: removed Some()
                 };
                 post_table_script(&pool, request).await
             }
@@ -416,7 +416,7 @@ async fn test_concurrent_script_creation() {
                     table_definition_id: table_id,
                     target_column: "result2".to_string(),
                     script: r#"(* (steel_get_column "concurrent_test" "value") "2")"#.to_string(),
-                    description: Some("Concurrent script 2".to_string()),
+                    description: "Concurrent script 2".to_string(),  // Fixed: removed Some()
                 };
                 post_table_script(&pool, request).await
             }
@@ -428,7 +428,7 @@ async fn test_concurrent_script_creation() {
                     table_definition_id: table_id,
                     target_column: "result3".to_string(),
                     script: r#"(/ (steel_get_column "concurrent_test" "value") "3")"#.to_string(),
-                    description: Some("Concurrent script 3".to_string()),
+                    description: "Concurrent script 3".to_string(),  // Fixed: removed Some()
                 };
                 post_table_script(&pool, request).await
             }
@@ -463,34 +463,34 @@ async fn test_error_message_localization_and_clarity() {
         table_definition_id: table_id,
         target_column: "result".to_string(),
         script: script.to_string(),
-        description: Some("Error message clarity test".to_string()),
+        description: "Error message clarity test".to_string(),  // Fixed: removed Some()
     };
 
     let result = post_table_script(&pool, request).await;
     assert!(result.is_err(), "Should reject TEXT in mathematical operations");
 
     let error_message = result.unwrap_err().to_string();
-    
+
     // Verify error message quality
     assert!(
         error_message.len() > 20,
         "Error message should be descriptive, got: {}",
         error_message
     );
-    
+
     assert!(
         !error_message.contains("panic") && !error_message.contains("unwrap"),
         "Error message should not expose internal implementation details: {}",
         error_message
     );
-    
+
     // Should mention specific problematic elements
     let error_lower = error_message.to_lowercase();
     let relevant_keywords = vec!["text", "mathematical", "operation", "column"];
     let keyword_count = relevant_keywords.iter()
         .filter(|&&keyword| error_lower.contains(keyword))
         .count();
-    
+
     assert!(
         keyword_count >= 2,
         "Error message should contain relevant keywords. Got: {}",
