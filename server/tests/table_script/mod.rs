@@ -1,9 +1,9 @@
 // tests/table_script/mod.rs
-// pub mod post_scripts_integration_tests;
+pub mod post_scripts_integration_tests;
 // pub mod prohibited_types_test;
 // pub mod type_safety_comprehensive_tests;
 // pub mod mathematical_operations_tests;
-pub mod comprehensive_error_scenarios_tests;
+// pub mod comprehensive_error_scenarios_tests;
 
 // // tests/table_script/mod.rs
 

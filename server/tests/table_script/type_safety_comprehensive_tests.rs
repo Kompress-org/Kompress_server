@@ -245,7 +245,8 @@ async fn test_prohibited_target_column_types(
 
     let error_message = result.unwrap_err().to_string();
     assert!(
-        error_message.contains("prohibited type") || error_message.contains("cannot create script"),
+        error_message.to_lowercase().contains("cannot create script") || 
+        error_message.contains("prohibited type"),
         "Error should mention prohibited type: {}",
         error_message
     );
