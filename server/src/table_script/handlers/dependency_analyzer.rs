@@ -5,6 +5,7 @@ use tonic::Status;
 use sqlx::PgPool;
 use serde_json::{json, Value};
 
+/// Represents the state of a node during dependency graph traversal.
 #[derive(Clone, Copy, PartialEq)]
 enum NodeState {
     Unvisited,
@@ -12,6 +13,7 @@ enum NodeState {
     Visited,   // Completely processed
 }
 
+/// Represents a dependency relationship between tables in Steel scripts.
 #[derive(Debug, Clone)]
 pub struct Dependency {
     pub target_table: String,
@@ -19,14 +21,19 @@ pub struct Dependency {
     pub context: Option<Value>,
 }
 
+/// Types of dependencies that can exist between tables in Steel scripts.
 #[derive(Debug, Clone)]
 pub enum DependencyType {
+    /// Direct column access via steel_get_column
     ColumnAccess { column: String },
+    /// Indexed column access via steel_get_column_with_index
     IndexedAccess { column: String, index: i64 },
+    /// Raw SQL query access via steel_query_sql
     SqlQuery { query_fragment: String },
 }
 
 impl DependencyType {
+    /// Returns the string representation used in the database.
     pub fn as_str(&self) -> &'static str {
         match self {
             DependencyType::ColumnAccess { .. } => "column_access",
@@ -35,6 +42,7 @@ impl DependencyType {
         }
     }
 
+    /// Generates context JSON for database storage.
     pub fn context_json(&self) -> Value {
         match self {
             DependencyType::ColumnAccess { column } => {
@@ -50,6 +58,7 @@ impl DependencyType {
     }
 }
 
+/// Errors that can occur during dependency analysis.
 #[derive(Debug)]
 pub enum DependencyError {
     CircularDependency {
@@ -94,43 +103,53 @@ impl From<DependencyError> for Status {
     }
 }
 
+/// Analyzes Steel scripts to extract table dependencies and validate referential integrity.
+/// 
+/// This analyzer identifies how tables reference each other through Steel function calls
+/// and ensures that dependency graphs remain acyclic while respecting table link constraints.
 pub struct DependencyAnalyzer {
     schema_id: i64,
-    pool: PgPool,
 }
 
 impl DependencyAnalyzer {
+    /// Creates a new dependency analyzer for the specified schema.
     pub fn new(schema_id: i64, pool: PgPool) -> Self {
-        Self { schema_id, pool }
+        Self { schema_id }
     }
 
-    /// Analyzes a Steel script to extract all table dependencies
-    /// Uses regex patterns to find function calls that create dependencies
+    /// Analyzes a Steel script to extract all table dependencies.
     /// 
+    /// Uses regex patterns to identify function calls that create dependencies:
+    /// - `steel_get_column` calls for direct column access
+    /// - `steel_get_column_with_index` calls for indexed access
+    /// - `steel_query_sql` calls for raw SQL access
+    /// - Variable references like `@column_name`
+    /// - `get-var` calls in transformed scripts
+    ///
     /// # Arguments
-    /// * `script` - The Steel script to analyze
+    /// * `script` - The Steel script code to analyze
     /// * `current_table_name` - Name of the table this script belongs to (for self-references)
+    ///
+    /// # Returns
+    /// * `Ok(Vec<Dependency>)` - List of identified dependencies
+    /// * `Err(DependencyError)` - If script parsing fails
     pub fn analyze_script_dependencies(&self, script: &str, current_table_name: &str) -> Result<Vec<Dependency>, DependencyError> {
         let mut dependencies = Vec::new();
 
-        // Extract function calls and SQL dependencies using regex
+        // Extract different types of dependencies using regex patterns
         dependencies.extend(self.extract_function_calls(script)?);
         dependencies.extend(self.extract_sql_dependencies(script)?);
-
-        // Extract get-var calls (for transformed scripts with variables)
         dependencies.extend(self.extract_get_var_calls(script, current_table_name)?);
-
-        // Extract direct variable references like @price, @quantity
         dependencies.extend(self.extract_variable_references(script, current_table_name)?);
 
         Ok(dependencies)
     }
 
-    /// Extract function calls using regex patterns
+    /// Extracts Steel function calls that create table dependencies.
     fn extract_function_calls(&self, script: &str) -> Result<Vec<Dependency>, DependencyError> {
         let mut dependencies = Vec::new();
 
-        // Look for steel_get_column patterns
+        // Pattern: (steel_get_column "table" "column")
         let column_pattern = regex::Regex::new(r#"\(\s*steel_get_column\s+"([^"]+)"\s+"([^"]+)""#)
             .map_err(|e: regex::Error| DependencyError::ScriptParseError { error: e.to_string() })?;
 
@@ -144,7 +163,7 @@ impl DependencyAnalyzer {
             });
         }
 
-        // Look for steel_get_column_with_index patterns
+        // Pattern: (steel_get_column_with_index "table" index "column")
         let indexed_pattern = regex::Regex::new(r#"\(\s*steel_get_column_with_index\s+"([^"]+)"\s+(\d+)\s+"([^"]+)""#)
             .map_err(|e: regex::Error| DependencyError::ScriptParseError { error: e.to_string() })?;
 
@@ -163,19 +182,19 @@ impl DependencyAnalyzer {
         Ok(dependencies)
     }
 
-    /// Extract get-var calls as dependencies (for transformed scripts with variables)
-    /// These are self-references to the current table
+    /// Extracts get-var calls as dependencies for transformed scripts.
+    /// These represent self-references to the current table.
     fn extract_get_var_calls(&self, script: &str, current_table_name: &str) -> Result<Vec<Dependency>, DependencyError> {
         let mut dependencies = Vec::new();
 
-        // Look for get-var patterns in transformed scripts: (get-var "variable")
+        // Pattern: (get-var "variable")
         let get_var_pattern = regex::Regex::new(r#"\(get-var\s+"([^"]+)"\)"#)
             .map_err(|e: regex::Error| DependencyError::ScriptParseError { error: e.to_string() })?;
 
         for caps in get_var_pattern.captures_iter(script) {
             let variable_name = caps[1].to_string();
             dependencies.push(Dependency {
-                target_table: current_table_name.to_string(), // Use actual table name
+                target_table: current_table_name.to_string(),
                 dependency_type: DependencyType::ColumnAccess { column: variable_name },
                 context: None,
             });
@@ -184,19 +203,19 @@ impl DependencyAnalyzer {
         Ok(dependencies)
     }
 
-    /// Extract direct variable references like @price, @quantity
-    /// These are self-references to the current table
+    /// Extracts direct variable references like @price, @quantity.
+    /// These represent self-references to the current table.
     fn extract_variable_references(&self, script: &str, current_table_name: &str) -> Result<Vec<Dependency>, DependencyError> {
         let mut dependencies = Vec::new();
 
-        // Look for @variable patterns: @price, @quantity, etc.
+        // Pattern: @variable_name
         let variable_pattern = regex::Regex::new(r#"@([a-zA-Z_][a-zA-Z0-9_]*)"#)
             .map_err(|e: regex::Error| DependencyError::ScriptParseError { error: e.to_string() })?;
 
         for caps in variable_pattern.captures_iter(script) {
             let variable_name = caps[1].to_string();
             dependencies.push(Dependency {
-                target_table: current_table_name.to_string(), // Use actual table name
+                target_table: current_table_name.to_string(),
                 dependency_type: DependencyType::ColumnAccess { column: variable_name },
                 context: None,
             });
@@ -205,11 +224,11 @@ impl DependencyAnalyzer {
         Ok(dependencies)
     }
 
-    /// Extract table references from SQL queries in steel_query_sql calls
+    /// Extracts table references from SQL queries in steel_query_sql calls.
     fn extract_sql_dependencies(&self, script: &str) -> Result<Vec<Dependency>, DependencyError> {
         let mut dependencies = Vec::new();
 
-        // Look for steel_query_sql calls and extract table names from the SQL
+        // Pattern: (steel_query_sql "SELECT ... FROM table ...")
         let sql_pattern = regex::Regex::new(r#"\(\s*steel_query_sql\s+"([^"]+)""#)
             .map_err(|e: regex::Error| DependencyError::ScriptParseError { error: e.to_string() })?;
 
@@ -231,12 +250,12 @@ impl DependencyAnalyzer {
         Ok(dependencies)
     }
 
-    /// Extract table names from SQL query text
+    /// Extracts table names from SQL query text using regex patterns.
+    /// Looks for FROM and JOIN clauses to identify table references.
     fn extract_table_references_from_sql(&self, sql: &str) -> Result<Vec<String>, DependencyError> {
         let mut tables = Vec::new();
 
-        // Simple extraction - look for FROM and JOIN clauses
-        // This could be made more sophisticated with a proper SQL parser
+        // Pattern: FROM table_name or JOIN table_name
         let table_pattern = regex::Regex::new(r#"(?i)\b(?:FROM|JOIN)\s+(?:"([^"]+)"|(\w+))"#)
             .map_err(|e: regex::Error| DependencyError::ScriptParseError { error: e.to_string() })?;
 
@@ -253,18 +272,30 @@ impl DependencyAnalyzer {
         Ok(tables)
     }
 
-    /// Check for cycles in the dependency graph using proper DFS
-    /// Self-references are allowed and filtered out from cycle detection
+    /// Checks for circular dependencies in the dependency graph.
+    /// 
+    /// This function validates that adding new dependencies won't create cycles
+    /// that could lead to infinite loops during script execution. Self-references
+    /// are explicitly allowed and filtered out from cycle detection.
+    ///
+    /// # Arguments
+    /// * `tx` - Database transaction for querying existing dependencies
+    /// * `table_id` - ID of the table adding new dependencies
+    /// * `new_dependencies` - Dependencies to be added
+    ///
+    /// # Returns
+    /// * `Ok(())` - No cycles detected, safe to add dependencies
+    /// * `Err(DependencyError)` - Cycle detected or validation failed
     pub async fn check_for_cycles(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         table_id: i64,
         new_dependencies: &[Dependency],
     ) -> Result<(), DependencyError> {
-        // FIRST: Validate that structured table access respects link constraints
+        // Validate that structured table access respects link constraints
         self.validate_link_constraints(tx, table_id, new_dependencies).await?;
 
-        // Get current dependency graph for this schema
+        // Build current dependency graph excluding self-references
         let current_deps = sqlx::query!(
             r#"SELECT sd.source_table_id, sd.target_table_id, st.table_name as source_name, tt.table_name as target_name
                FROM script_dependencies sd
@@ -277,12 +308,11 @@ impl DependencyAnalyzer {
         .await
         .map_err(|e| DependencyError::DatabaseError { error: e.to_string() })?;
 
-        // Build adjacency list - EXCLUDE self-references since they're always allowed
         let mut graph: HashMap<i64, Vec<i64>> = HashMap::new();
         let mut table_names: HashMap<i64, String> = HashMap::new();
 
+        // Build adjacency list excluding self-references
         for dep in current_deps {
-            // Skip self-references in cycle detection
             if dep.source_table_id != dep.target_table_id {
                 graph.entry(dep.source_table_id).or_default().push(dep.target_table_id);
             }
@@ -290,9 +320,8 @@ impl DependencyAnalyzer {
             table_names.insert(dep.target_table_id, dep.target_name);
         }
 
-        // Add new dependencies to test - EXCLUDE self-references
+        // Add new dependencies to test (excluding self-references)
         for dep in new_dependencies {
-            // Look up target table ID using the actual table name
             let target_id = sqlx::query_scalar!(
                 "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
                 self.schema_id,
@@ -306,12 +335,12 @@ impl DependencyAnalyzer {
                 script_context: format!("table_id_{}", table_id),
             })?;
 
-            // Only add to cycle detection graph if it's NOT a self-reference
+            // Only add to cycle detection if not a self-reference
             if table_id != target_id {
                 graph.entry(table_id).or_default().push(target_id);
             }
 
-            // Get table name for error reporting
+            // Ensure table names are available for error reporting
             if !table_names.contains_key(&table_id) {
                 let source_name = sqlx::query_scalar!(
                     "SELECT table_name FROM table_definitions WHERE id = $1",
@@ -325,12 +354,13 @@ impl DependencyAnalyzer {
             }
         }
 
-        // Detect cycles using proper DFS algorithm (now without self-references)
+        // Detect cycles using DFS algorithm
         self.detect_cycles_dfs(&graph, &table_names, table_id)?;
 
         Ok(())
     }
 
+    /// Performs depth-first search to detect cycles in the dependency graph.
     fn dfs_visit(
         &self,
         node: i64,
@@ -345,21 +375,18 @@ impl DependencyAnalyzer {
 
         if let Some(neighbors) = graph.get(&node) {
             for &neighbor in neighbors {
-                // Ensure neighbor is in states map
                 if !states.contains_key(&neighbor) {
                     states.insert(neighbor, NodeState::Unvisited);
                 }
 
                 match states.get(&neighbor).copied().unwrap_or(NodeState::Unvisited) {
                     NodeState::Visiting => {
-                        // Check if this is a self-reference (allowed) or a real cycle (not allowed)
+                        // Skip self-references as they're allowed
                         if neighbor == node {
-                            // Self-reference: A table referencing itself is allowed
-                            // Skip this - it's not a harmful cycle
                             continue;
                         }
 
-                        // Found a real cycle! Build the cycle path
+                        // Found a cycle - build the cycle path
                         let cycle_start_idx = path.iter().position(|&x| x == neighbor).unwrap_or(0);
                         let cycle_path: Vec<String> = path[cycle_start_idx..]
                             .iter()
@@ -367,7 +394,7 @@ impl DependencyAnalyzer {
                             .map(|&id| table_names.get(&id).cloned().unwrap_or_else(|| id.to_string()))
                             .collect();
 
-                        // Only report as error if the cycle involves more than one table
+                        // Only report as error if cycle involves multiple tables
                         if cycle_path.len() > 2 || (cycle_path.len() == 2 && cycle_path[0] != cycle_path[1]) {
                             let involving_script = table_names.get(&starting_table)
                                 .cloned()
@@ -380,7 +407,6 @@ impl DependencyAnalyzer {
                         }
                     }
                     NodeState::Unvisited => {
-                        // Recursively visit unvisited neighbor
                         self.dfs_visit(neighbor, states, graph, path, table_names, starting_table)?;
                     }
                     NodeState::Visited => {
@@ -395,23 +421,23 @@ impl DependencyAnalyzer {
         Ok(())
     }
 
-    /// Validates that structured table access (steel_get_column functions) respects link constraints
-    /// Raw SQL access (steel_query_sql) is allowed to reference any table
-    /// SELF-REFERENCES are always allowed (table can access its own columns)
+    /// Validates that structured table access respects table link constraints.
+    /// 
+    /// # Access Rules
+    /// - Self-references are always allowed (table can access its own columns)
+    /// - Structured access (steel_get_column functions) requires explicit table links
+    /// - Raw SQL access (steel_query_sql) is unrestricted
     ///
-    /// Example:
-    /// - Table A can ALWAYS use: (steel_get_column "table_a" "column_name") ✅ (self-reference)
-    /// - Table A is linked to Table B via table_definition_links
-    /// - Script for Table A can use: (steel_get_column "table_b" "column_name") ✅
-    /// - Script for Table A CANNOT use: (steel_get_column "table_c" "column_name") ❌
-    /// - Script for Table A CAN use: (steel_query_sql "SELECT * FROM table_c") ✅
+    /// # Arguments
+    /// * `tx` - Database transaction for querying table links
+    /// * `source_table_id` - ID of the table with the script
+    /// * `dependencies` - Dependencies to validate
     async fn validate_link_constraints(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         source_table_id: i64,
         dependencies: &[Dependency],
     ) -> Result<(), DependencyError> {
-        // Get the current table name for self-reference checking
         let current_table_name = sqlx::query_scalar!(
             "SELECT table_name FROM table_definitions WHERE id = $1",
             source_table_id
@@ -432,25 +458,24 @@ impl DependencyAnalyzer {
         .await
         .map_err(|e| DependencyError::DatabaseError { error: e.to_string() })?;
 
-        // Create a set of allowed table names for quick lookup
         let mut allowed_tables: std::collections::HashSet<String> = linked_tables
             .into_iter()
             .map(|row| row.table_name)
             .collect();
 
-        // ALWAYS allow self-references
+        // Self-references are always allowed
         allowed_tables.insert(current_table_name.clone());
 
         // Validate each dependency
         for dep in dependencies {
             match &dep.dependency_type {
-                // Structured access must respect link constraints (but self-references are always allowed)
                 DependencyType::ColumnAccess { column } | DependencyType::IndexedAccess { column, .. } => {
-                    // Self-references are always allowed (compare table names directly)
+                    // Allow self-references
                     if dep.target_table == current_table_name {
                         continue;
                     }
 
+                    // Check if table is linked
                     if !allowed_tables.contains(&dep.target_table) {
                         return Err(DependencyError::InvalidTableReference {
                             table_name: dep.target_table.clone(),
@@ -464,9 +489,8 @@ impl DependencyAnalyzer {
                         });
                     }
                 }
-                // Raw SQL access is unrestricted
                 DependencyType::SqlQuery { .. } => {
-                    // No validation - raw SQL can access any table
+                    // Raw SQL access is unrestricted
                 }
             }
         }
@@ -474,7 +498,7 @@ impl DependencyAnalyzer {
         Ok(())
     }
 
-    /// Proper DFS-based cycle detection with state tracking
+    /// Runs DFS-based cycle detection on the dependency graph.
     fn detect_cycles_dfs(
         &self,
         graph: &HashMap<i64, Vec<i64>>,
@@ -508,7 +532,16 @@ impl DependencyAnalyzer {
         Ok(())
     }
 
-    /// Save dependencies to database within an existing transaction
+    /// Saves dependencies to the database within an existing transaction.
+    /// 
+    /// This function replaces all existing dependencies for a script with the new set,
+    /// ensuring the database reflects the current script analysis results.
+    ///
+    /// # Arguments
+    /// * `tx` - Database transaction for atomic updates
+    /// * `script_id` - ID of the script these dependencies belong to
+    /// * `table_id` - ID of the table containing the script
+    /// * `dependencies` - Dependencies to save
     pub async fn save_dependencies(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -524,7 +557,6 @@ impl DependencyAnalyzer {
 
         // Insert new dependencies
         for dep in dependencies {
-            // Look up target table ID using actual table name (no magic strings!)
             let target_id = sqlx::query_scalar!(
                 "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
                 self.schema_id,

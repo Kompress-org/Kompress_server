@@ -1,4 +1,5 @@
 // src/steel/server/functions.rs
+
 use steel::rvals::SteelVal;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -20,9 +21,10 @@ pub enum FunctionError {
     ProhibitedTypeAccess(String),
 }
 
-// Define prohibited data types (boolean is explicitly allowed)
+/// Data types that Steel scripts are prohibited from accessing for security reasons
 const PROHIBITED_TYPES: &[&str] = &["BIGINT", "DATE", "TIMESTAMPTZ"];
 
+/// Execution context for Steel scripts with database access capabilities.
 #[derive(Clone)]
 pub struct SteelContext {
     pub current_table: String,
@@ -33,6 +35,8 @@ pub struct SteelContext {
 }
 
 impl SteelContext {
+    /// Resolves a base table name to its full qualified name in the current schema.
+    /// Used for foreign key relationship traversal in Steel scripts.
     pub async fn get_related_table_name(&self, base_name: &str) -> Result<String, FunctionError> {
         let table_def = sqlx::query!(
             r#"SELECT table_name FROM table_definitions
@@ -48,7 +52,8 @@ impl SteelContext {
         Ok(table_def.table_name)
     }
 
-    /// Get column type for a given table and column
+    /// Retrieves the SQL data type for a specific column in a table.
+    /// Parses the JSON column definitions to find type information.
     async fn get_column_type(&self, table_name: &str, column_name: &str) -> Result<String, FunctionError> {
         let table_def = sqlx::query!(
             r#"SELECT columns FROM table_definitions
@@ -61,11 +66,10 @@ impl SteelContext {
         .map_err(|e| FunctionError::DatabaseError(e.to_string()))?
         .ok_or_else(|| FunctionError::TableNotFound(table_name.to_string()))?;
 
-        // Parse columns JSON to find the column type
         let columns: Vec<String> = serde_json::from_value(table_def.columns)
             .map_err(|e| FunctionError::DatabaseError(format!("Invalid column data: {}", e)))?;
 
-        // Find the column and its type
+        // Parse column definitions to find the requested column type
         for column_def in columns {
             let mut parts = column_def.split_whitespace();
             if let (Some(name), Some(data_type)) = (parts.next(), parts.next()) {
@@ -83,31 +87,30 @@ impl SteelContext {
         )))
     }
 
-    /// Convert database value to Steel format based on column type
+    /// Converts database values to Steel script format based on column type.
+    /// Currently handles boolean conversion to Steel's #true/#false syntax.
     fn convert_value_to_steel_format(&self, value: &str, column_type: &str) -> String {
         let normalized_type = normalize_data_type(column_type);
 
         match normalized_type.as_str() {
             "BOOLEAN" | "BOOL" => {
-                // Convert database boolean to Steel boolean syntax
+                // Convert database boolean representations to Steel boolean syntax
                 match value.to_lowercase().as_str() {
                     "true" | "t" | "1" | "yes" | "on" => "#true".to_string(),
                     "false" | "f" | "0" | "no" | "off" => "#false".to_string(),
                     _ => value.to_string(), // Return as-is if not a recognized boolean
                 }
             }
-            "INTEGER" => {
-                value.to_string()
-            }
-            _ => value.to_string(), // Return as-is for non-boolean types
+            "INTEGER" => value.to_string(),
+            _ => value.to_string(), // Return as-is for other types
         }
     }
 
-    /// Validate column type and return the column type if valid
+    /// Validates that a column type is allowed for Steel script access.
+    /// Returns the column type if validation passes, error if prohibited.
     async fn validate_column_type_and_get_type(&self, table_name: &str, column_name: &str) -> Result<String, FunctionError> {
         let column_type = self.get_column_type(table_name, column_name).await?;
 
-        // Check if this type is prohibited
         if is_prohibited_type(&column_type) {
             return Err(FunctionError::ProhibitedTypeAccess(format!(
                 "Cannot access column '{}' in table '{}' because it has prohibited type '{}'. Steel scripts cannot access columns of type: {}",
@@ -121,15 +124,15 @@ impl SteelContext {
         Ok(column_type)
     }
 
-    /// Validate column type before access (legacy method for backward compatibility)
-    async fn validate_column_type(&self, table_name: &str, column_name: &str) -> Result<(), FunctionError> {
-        self.validate_column_type_and_get_type(table_name, column_name).await?;
-        Ok(())
-    }
-
+    /// Retrieves column value from current table or related tables via foreign keys.
+    /// 
+    /// # Behavior
+    /// - Current table: Returns value directly from row_data with type conversion
+    /// - Related table: Follows foreign key relationship and queries database
+    /// - All accesses are subject to prohibited type validation
     pub fn steel_get_column(&self, table: &str, column: &str) -> Result<SteelVal, SteelVal> {
         if table == self.current_table {
-            // Validate column type for current table access and get the type
+            // Access current table data with type validation
             let column_type = tokio::task::block_in_place(|| {
                 let handle = tokio::runtime::Handle::current();
                 handle.block_on(async {
@@ -150,6 +153,7 @@ impl SteelContext {
                 .ok_or_else(|| SteelVal::StringV(format!("Column {} not found", column).into()));
         }
 
+        // Access related table via foreign key relationship
         let base_name = table.split_once('_')
             .map(|(_, rest)| rest)
             .unwrap_or(table);
@@ -158,18 +162,17 @@ impl SteelContext {
         let fk_value = self.row_data.get(&fk_column)
             .ok_or_else(|| SteelVal::StringV(format!("Foreign key {} not found", fk_column).into()))?;
 
-        // Use `tokio::task::block_in_place` to safely block the thread
         let result = tokio::task::block_in_place(|| {
             let handle = tokio::runtime::Handle::current();
             handle.block_on(async {
                 let actual_table = self.get_related_table_name(base_name).await
                     .map_err(|e| SteelVal::StringV(e.to_string().into()))?;
 
-                // Get column type for validation and conversion
+                // Validate column type and get type information
                 let column_type = self.validate_column_type_and_get_type(&actual_table, column).await
                     .map_err(|e| SteelVal::StringV(e.to_string().into()))?;
 
-                // Fetch the raw value from database
+                // Query the related table for the column value
                 let raw_value = sqlx::query_scalar::<_, String>(
                     &format!("SELECT {} FROM \"{}\".\"{}\" WHERE id = $1", column, self.schema_name, actual_table)
                 )
@@ -179,7 +182,7 @@ impl SteelContext {
                 .await
                 .map_err(|e| SteelVal::StringV(e.to_string().into()))?;
 
-                // Convert to Steel format
+                // Convert to appropriate Steel format
                 let converted_value = self.convert_value_to_steel_format(&raw_value, &column_type);
                 Ok(converted_value)
             })
@@ -188,13 +191,15 @@ impl SteelContext {
         result.map(|v| SteelVal::StringV(v.into()))
     }
 
+    /// Retrieves a specific indexed element from a comma-separated column value.
+    /// Useful for accessing elements from array-like string representations.
     pub fn steel_get_column_with_index(
         &self,
         table: &str,
         index: i64,
         column: &str
     ) -> Result<SteelVal, SteelVal> {
-        // Get the full value first (this already handles type conversion)
+        // Get the full value with proper type conversion
         let value = self.steel_get_column(table, column)?;
 
         if let SteelVal::StringV(s) = value {
@@ -203,8 +208,7 @@ impl SteelContext {
             if let Some(part) = parts.get(index as usize) {
                 let trimmed_part = part.trim();
 
-                // If the original column was boolean type, each part should also be treated as boolean
-                // We need to get the column type to determine if conversion is needed
+                // Apply type conversion to the indexed part based on original column type
                 let column_type = tokio::task::block_in_place(|| {
                     let handle = tokio::runtime::Handle::current();
                     handle.block_on(async {
@@ -218,7 +222,7 @@ impl SteelContext {
                         Ok(SteelVal::StringV(converted_part.into()))
                     }
                     Err(_) => {
-                        // If we can't get the type, return as-is
+                        // If type cannot be determined, return value as-is
                         Ok(SteelVal::StringV(trimmed_part.into()))
                     }
                 }
@@ -230,15 +234,19 @@ impl SteelContext {
         }
     }
 
+    /// Executes read-only SQL queries from Steel scripts with safety restrictions.
+    /// 
+    /// # Security Features
+    /// - Only SELECT, SHOW, and EXPLAIN queries allowed
+    /// - Prohibited column type access validation
+    /// - Returns first column of all rows as comma-separated string
     pub fn steel_query_sql(&self, query: &str) -> Result<SteelVal, SteelVal> {
-        // Validate query is read-only
         if !is_read_only_query(query) {
             return Err(SteelVal::StringV(
                 "Only SELECT queries are allowed".into()
             ));
         }
 
-        // Check if query might access prohibited columns
         if contains_prohibited_column_access(query) {
             return Err(SteelVal::StringV(format!(
                 "SQL query may access prohibited column types. Steel scripts cannot access columns of type: {}",
@@ -248,11 +256,9 @@ impl SteelContext {
 
         let pool = self.db_pool.clone();
 
-        // Use `tokio::task::block_in_place` to safely block the thread
         let result = tokio::task::block_in_place(|| {
             let handle = tokio::runtime::Handle::current();
             handle.block_on(async {
-                // Execute and get first column of all rows as strings
                 let rows = sqlx::query(query)
                     .fetch_all(&*pool)
                     .await
@@ -273,13 +279,14 @@ impl SteelContext {
     }
 }
 
-/// Check if a data type is prohibited for Steel scripts
+/// Checks if a data type is prohibited for Steel script access.
 fn is_prohibited_type(data_type: &str) -> bool {
     let normalized_type = normalize_data_type(data_type);
     PROHIBITED_TYPES.iter().any(|&prohibited| normalized_type.starts_with(prohibited))
 }
 
-/// Normalize data type for comparison (handle NUMERIC variations, etc.)
+/// Normalizes data type strings for consistent comparison.
+/// Handles variations like NUMERIC(10,2) by extracting base type.
 fn normalize_data_type(data_type: &str) -> String {
     data_type.to_uppercase()
         .split('(')  // Remove precision/scale from NUMERIC(x,y)
@@ -289,13 +296,11 @@ fn normalize_data_type(data_type: &str) -> String {
         .to_string()
 }
 
-/// Basic check for prohibited column access in SQL queries
-/// This is a simple heuristic - more sophisticated parsing could be added
+/// Performs basic heuristic check for prohibited column type access in SQL queries.
+/// Looks for common patterns that might indicate access to restricted types.
 fn contains_prohibited_column_access(query: &str) -> bool {
     let query_upper = query.to_uppercase();
 
-    // Look for common patterns that might indicate prohibited type access
-    // This is a basic implementation - you might want to enhance this
     let patterns = [
         "EXTRACT(", // Common with DATE/TIMESTAMPTZ
         "DATE_PART(", // Common with DATE/TIMESTAMPTZ
@@ -307,6 +312,7 @@ fn contains_prohibited_column_access(query: &str) -> bool {
     patterns.iter().any(|pattern| query_upper.contains(pattern))
 }
 
+/// Validates that a query is read-only and safe for Steel script execution.
 fn is_read_only_query(query: &str) -> bool {
     let query = query.trim_start().to_uppercase();
     query.starts_with("SELECT") ||
@@ -314,14 +320,13 @@ fn is_read_only_query(query: &str) -> bool {
     query.starts_with("EXPLAIN")
 }
 
-/// Helper function to convert initial row data for boolean columns
+/// Converts row data boolean values to Steel script format during context initialization.
 pub async fn convert_row_data_for_steel(
     db_pool: &PgPool,
     schema_id: i64,
     table_name: &str,
     row_data: &mut HashMap<String, String>,
 ) -> Result<(), sqlx::Error> {
-    // Get table definition to check column types
     let table_def = sqlx::query!(
         r#"SELECT columns FROM table_definitions
            WHERE schema_id = $1 AND table_name = $2"#,
@@ -332,7 +337,7 @@ pub async fn convert_row_data_for_steel(
     .await?
     .ok_or_else(|| sqlx::Error::RowNotFound)?;
 
-    // Parse columns to find boolean types
+    // Parse column definitions to identify boolean columns for conversion
     if let Ok(columns) = serde_json::from_value::<Vec<String>>(table_def.columns) {
         for column_def in columns {
             let mut parts = column_def.split_whitespace();
@@ -340,7 +345,6 @@ pub async fn convert_row_data_for_steel(
                 let column_name = name.trim_matches('"');
                 let normalized_type = normalize_data_type(data_type);
 
-                // Fixed: Use traditional if let instead of let chains
                 if normalized_type == "BOOLEAN" || normalized_type == "BOOL" {
                     if let Some(value) = row_data.get_mut(column_name) {
                         // Convert boolean value to Steel format

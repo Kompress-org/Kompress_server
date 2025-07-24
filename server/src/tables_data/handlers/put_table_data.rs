@@ -216,9 +216,8 @@ pub async fn put_table_data(
             Status::invalid_argument(format!("Script execution failed for '{}': {}", target_column, e))
         })?;
 
-        let Value::Strings(mut script_output_vec) = script_result else {
-            return Err(Status::internal("Script must return string values"));
-        };
+        let Value::Strings(mut script_output_vec) = script_result;
+
         let script_output = script_output_vec.pop().ok_or_else(|| Status::internal("Script returned no values"))?;
 
         if update_data.contains_key(&target_column) {
