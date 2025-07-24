@@ -69,6 +69,12 @@ pub async fn execute_script(
     current_table: String,
     row_data: HashMap<String, String>,
 ) -> Result<Value, ExecutionError> {
+    eprintln!("🚨🚨🚨 EXECUTE_SCRIPT CALLED 🚨🚨🚨");
+    eprintln!("Script: '{}'", script);
+    eprintln!("Table: {}, Target type: {}", current_table, target_type);
+    eprintln!("Input row_data: {:?}", row_data);
+    eprintln!("🚨🚨🚨 END EXECUTE_SCRIPT ENTRY 🚨🚨🚨");
+    
     println!("=== STEEL SCRIPT EXECUTION START ===");
     println!("Script: '{}'", script);
     println!("Table: {}, Target type: {}", current_table, target_type);
