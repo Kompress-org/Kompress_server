@@ -18,6 +18,13 @@ use crate::indexer::{IndexCommand, IndexCommandData};
 use tokio::sync::mpsc;
 use tracing::error;
 
+/// Inserts new record into a table with validation through associated scripts.
+/// 
+/// This function handles creating new records in dynamically defined tables while:
+/// - Validating permissions and column existence
+/// - Executing validation scripts for computed columns
+/// - Performing type-safe database insertions
+/// - Maintaining search index consistency
 pub async fn post_table_data(
     db_pool: &PgPool,
     request: PostTableDataRequest,
@@ -26,6 +33,7 @@ pub async fn post_table_data(
     let profile_name = request.profile_name;
     let table_name = request.table_name;
 
+    // Fetch schema and table metadata
     let schema = sqlx::query!(
         "SELECT id FROM schemas WHERE name = $1",
         profile_name
@@ -48,6 +56,7 @@ pub async fn post_table_data(
 
     let table_def = table_def.ok_or_else(|| Status::not_found("Table not found"))?;
 
+    // Parse column definitions from JSON format
     let columns_json: Vec<String> = serde_json::from_value(table_def.columns.clone())
         .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
 
@@ -62,6 +71,7 @@ pub async fn post_table_data(
         columns.push((name, sql_type));
     }
 
+    // Build list of valid system columns (foreign keys and special columns)
     let fk_columns = sqlx::query!(
         r#"SELECT ltd.table_name
         FROM table_definition_links tdl
@@ -80,6 +90,7 @@ pub async fn post_table_data(
 
     let system_columns_set: std::collections::HashSet<_> = system_columns.iter().map(|s| s.as_str()).collect();
 
+    // Validate all requested columns exist and are insertable
     let user_columns: Vec<&String> = columns.iter().map(|(name, _)| name).collect();
     for key in request.data.keys() {
         if !system_columns_set.contains(key.as_str()) &&
@@ -88,6 +99,7 @@ pub async fn post_table_data(
         }
     }
 
+    // Convert proto values to strings for script execution context
     let mut string_data_for_scripts = HashMap::new();
     for (key, proto_value) in &request.data {
         let str_val = match &proto_value.kind {
@@ -108,6 +120,7 @@ pub async fn post_table_data(
         string_data_for_scripts.insert(key.clone(), str_val);
     }
 
+    // Execute validation scripts for computed columns
     let scripts = sqlx::query!(
         "SELECT target_column, script FROM table_scripts WHERE table_definitions_id = $1",
         table_def.id
@@ -119,6 +132,7 @@ pub async fn post_table_data(
     for script_record in scripts {
         let target_column = script_record.target_column;
 
+        // All script target columns are required for INSERT operations
         let user_value = string_data_for_scripts.get(&target_column)
             .ok_or_else(|| Status::invalid_argument(
                 format!("Script target column '{}' is required", target_column)
@@ -132,6 +146,7 @@ pub async fn post_table_data(
             db_pool: Arc::new(db_pool.clone()),
         };
 
+        // Execute script to calculate expected value
         let script_result = execution::execute_script(
             script_record.script,
             "STRINGS",
@@ -153,8 +168,8 @@ pub async fn post_table_data(
         let expected_value = script_output.pop()
             .ok_or_else(|| Status::internal("Script returned no values"))?;
 
-        // FIX: Compare as Decimal numbers, not strings!
-        // Parse the user's value into a Decimal
+        // Perform numeric comparison for decimal values to handle equivalent representations
+        // (e.g., "76.5" should equal "76.50")
         let user_decimal = Decimal::from_str(user_value).map_err(|_| {
             Status::invalid_argument(format!(
                 "Invalid decimal format provided for column '{}': {}",
@@ -162,7 +177,6 @@ pub async fn post_table_data(
             ))
         })?;
 
-        // Parse the script's calculated value into a Decimal  
         let expected_decimal = Decimal::from_str(&expected_value).map_err(|_| {
             Status::internal(format!(
                 "Script for column '{}' produced an invalid decimal format: {}",
@@ -170,7 +184,6 @@ pub async fn post_table_data(
             ))
         })?;
 
-        // Now compare the actual numbers - this correctly sees that 76.5 == 76.50
         if user_decimal != expected_decimal {
             return Err(Status::invalid_argument(format!(
                 "Validation failed for column '{}': Script calculated '{}', but user provided '{}'",
@@ -179,12 +192,14 @@ pub async fn post_table_data(
         }
     }
 
+    // Build parameterized INSERT query with type-safe parameter binding
     let mut params = PgArguments::default();
     let mut columns_list = Vec::new();
     let mut placeholders = Vec::new();
     let mut param_idx = 1;
 
     for (col, proto_value) in request.data {
+        // Determine SQL type for proper parameter binding
         let sql_type = if system_columns_set.contains(col.as_str()) {
             match col.as_str() {
                 "deleted" => "BOOLEAN",
@@ -198,6 +213,7 @@ pub async fn post_table_data(
                 .ok_or_else(|| Status::invalid_argument(format!("Column not found: {}", col)))?
         };
 
+        // Handle NULL values first
         let kind = match &proto_value.kind {
             None | Some(Kind::NullValue(_)) => {
                 match sql_type {
@@ -218,102 +234,107 @@ pub async fn post_table_data(
             Some(k) => k,
         };
 
-        if sql_type == "TEXT" {
-            if let Kind::StringValue(value) = kind {
-                let trimmed_value = value.trim();
+        // Handle typed values with validation
+        match sql_type {
+            "TEXT" => {
+                if let Kind::StringValue(value) = kind {
+                    let trimmed_value = value.trim();
 
-                if trimmed_value.is_empty() {
-                    params.add(None::<String>).map_err(|e| Status::internal(format!("Failed to add null parameter for {}: {}", col, e)))?;
-                } else {
-                    if col == "telefon" && trimmed_value.len() > 15 {
-                        return Err(Status::internal(format!("Value too long for {}", col)));
-                    }
-                    params.add(trimmed_value).map_err(|e| Status::invalid_argument(format!("Failed to add text parameter for {}: {}", col, e)))?;
-                }
-            } else {
-                return Err(Status::invalid_argument(format!("Expected string for column '{}'", col)));
-            }
-        } else if sql_type == "BOOLEAN" {
-            if let Kind::BoolValue(val) = kind {
-                params.add(val).map_err(|e| Status::invalid_argument(format!("Failed to add boolean parameter for {}: {}", col, e)))?;
-            } else {
-                return Err(Status::invalid_argument(format!("Expected boolean for column '{}'", col)));
-            }
-        } else if sql_type == "TIMESTAMPTZ" {
-            if let Kind::StringValue(value) = kind {
-                let dt = DateTime::parse_from_rfc3339(value).map_err(|_| Status::invalid_argument(format!("Invalid timestamp for {}", col)))?;
-                params.add(dt.with_timezone(&Utc)).map_err(|e| Status::invalid_argument(format!("Failed to add timestamp parameter for {}: {}", col, e)))?;
-            } else {
-                return Err(Status::invalid_argument(format!("Expected ISO 8601 string for column '{}'", col)));
-            }
-        } else if sql_type == "BIGINT" {
-            if let Kind::NumberValue(val) = kind {
-                if val.fract() != 0.0 {
-                    return Err(Status::invalid_argument(format!("Expected integer for column '{}', but got a float", col)));
-                }
-                
-                // Simple universal check: try the conversion and verify it's reversible
-                // This handles ALL edge cases: infinity, NaN, overflow, underflow, precision loss
-                let as_i64 = *val as i64;
-                if (as_i64 as f64) != *val {
-                    return Err(Status::invalid_argument(format!("Integer value out of range for BIGINT column '{}'", col)));
-                }
-                
-                params.add(as_i64).map_err(|e| Status::invalid_argument(format!("Failed to add bigint parameter for {}: {}", col, e)))?;
-            } else {
-                return Err(Status::invalid_argument(format!("Expected number for column '{}'", col)));
-            }
-        } else if sql_type == "INTEGER" {
-            if let Kind::NumberValue(val) = kind {
-                if val.fract() != 0.0 {
-                    return Err(Status::invalid_argument(format!("Expected integer for column '{}', but got a float", col)));
-                }
-                
-                // Simple universal check: try the conversion and verify it's reversible
-                // This handles ALL edge cases: infinity, NaN, overflow, underflow, precision loss  
-                let as_i32 = *val as i32;
-                if (as_i32 as f64) != *val {
-                    return Err(Status::invalid_argument(format!("Integer value out of range for INTEGER column '{}'", col)));
-                }
-                
-                params.add(as_i32).map_err(|e| Status::invalid_argument(format!("Failed to add integer parameter for {}: {}", col, e)))?;
-            } else {
-                return Err(Status::invalid_argument(format!("Expected number for column '{}'", col)));
-            }
-        } else if sql_type.starts_with("NUMERIC") {
-            // MODIFIED: This block is now stricter.
-            let decimal_val = match kind {
-                Kind::StringValue(s) => {
-                    let trimmed = s.trim();
-                    if trimmed.is_empty() {
-                        None // Treat empty string as NULL
+                    if trimmed_value.is_empty() {
+                        params.add(None::<String>).map_err(|e| Status::internal(format!("Failed to add null parameter for {}: {}", col, e)))?;
                     } else {
-                        // This is the only valid path: parse from a string.
-                        Some(Decimal::from_str(trimmed).map_err(|_| {
-                            Status::invalid_argument(format!(
-                                "Invalid decimal string format for column '{}': {}",
-                                col, s
-                            ))
-                        })?)
+                        // Apply business rule validation (e.g., phone number length)
+                        if col == "telefon" && trimmed_value.len() > 15 {
+                            return Err(Status::internal(format!("Value too long for {}", col)));
+                        }
+                        params.add(trimmed_value).map_err(|e| Status::invalid_argument(format!("Failed to add text parameter for {}: {}", col, e)))?;
                     }
+                } else {
+                    return Err(Status::invalid_argument(format!("Expected string for column '{}'", col)));
                 }
-                // CATCH-ALL: Reject NumberValue, BoolValue, etc. for NUMERIC fields.
-                _ => {
-                    return Err(Status::invalid_argument(format!(
-                        "Expected a string representation for decimal column '{}', but received a different type.",
-                        col
-                    )));
+            },
+            "BOOLEAN" => {
+                if let Kind::BoolValue(val) = kind {
+                    params.add(val).map_err(|e| Status::invalid_argument(format!("Failed to add boolean parameter for {}: {}", col, e)))?;
+                } else {
+                    return Err(Status::invalid_argument(format!("Expected boolean for column '{}'", col)));
                 }
-            };
+            },
+            "TIMESTAMPTZ" => {
+                if let Kind::StringValue(value) = kind {
+                    let dt = DateTime::parse_from_rfc3339(value).map_err(|_| Status::invalid_argument(format!("Invalid timestamp for {}", col)))?;
+                    params.add(dt.with_timezone(&Utc)).map_err(|e| Status::invalid_argument(format!("Failed to add timestamp parameter for {}: {}", col, e)))?;
+                } else {
+                    return Err(Status::invalid_argument(format!("Expected ISO 8601 string for column '{}'", col)));
+                }
+            },
+            "BIGINT" => {
+                if let Kind::NumberValue(val) = kind {
+                    if val.fract() != 0.0 {
+                        return Err(Status::invalid_argument(format!("Expected integer for column '{}', but got a float", col)));
+                    }
 
-            params.add(decimal_val).map_err(|e| {
-                Status::invalid_argument(format!(
-                    "Failed to add decimal parameter for {}: {}",
-                    col, e
-                ))
-            })?;
-        } else {
-            return Err(Status::invalid_argument(format!("Unsupported type {}", sql_type)));
+                    // Validate conversion is reversible to catch overflow, underflow, and precision loss
+                    let as_i64 = *val as i64;
+                    if (as_i64 as f64) != *val {
+                        return Err(Status::invalid_argument(format!("Integer value out of range for BIGINT column '{}'", col)));
+                    }
+
+                    params.add(as_i64).map_err(|e| Status::invalid_argument(format!("Failed to add bigint parameter for {}: {}", col, e)))?;
+                } else {
+                    return Err(Status::invalid_argument(format!("Expected number for column '{}'", col)));
+                }
+            },
+            "INTEGER" => {
+                if let Kind::NumberValue(val) = kind {
+                    if val.fract() != 0.0 {
+                        return Err(Status::invalid_argument(format!("Expected integer for column '{}', but got a float", col)));
+                    }
+
+                    // Validate conversion is reversible to catch overflow, underflow, and precision loss
+                    let as_i32 = *val as i32;
+                    if (as_i32 as f64) != *val {
+                        return Err(Status::invalid_argument(format!("Integer value out of range for INTEGER column '{}'", col)));
+                    }
+
+                    params.add(as_i32).map_err(|e| Status::invalid_argument(format!("Failed to add integer parameter for {}: {}", col, e)))?;
+                } else {
+                    return Err(Status::invalid_argument(format!("Expected number for column '{}'", col)));
+                }
+            },
+            s if s.starts_with("NUMERIC") => {
+                // Decimal values must be provided as strings for precise parsing
+                let decimal_val = match kind {
+                    Kind::StringValue(s) => {
+                        let trimmed = s.trim();
+                        if trimmed.is_empty() {
+                            None // Treat empty string as NULL
+                        } else {
+                            Some(Decimal::from_str(trimmed).map_err(|_| {
+                                Status::invalid_argument(format!(
+                                    "Invalid decimal string format for column '{}': {}",
+                                    col, s
+                                ))
+                            })?)
+                        }
+                    }
+                    // Reject other types to ensure precise decimal handling
+                    _ => {
+                        return Err(Status::invalid_argument(format!(
+                            "Expected a string representation for decimal column '{}', but received a different type.",
+                            col
+                        )));
+                    }
+                };
+
+                params.add(decimal_val).map_err(|e| {
+                    Status::invalid_argument(format!(
+                        "Failed to add decimal parameter for {}: {}",
+                        col, e
+                    ))
+                })?;
+            },
+            _ => return Err(Status::invalid_argument(format!("Unsupported type {}", sql_type))),
         }
 
         columns_list.push(format!("\"{}\"", col));
@@ -325,6 +346,7 @@ pub async fn post_table_data(
         return Err(Status::invalid_argument("No valid columns to insert"));
     }
 
+    // Execute the INSERT query
     let qualified_table = crate::shared::schema_qualifier::qualify_table_name_for_data(
         db_pool,
         &profile_name,
@@ -346,6 +368,7 @@ pub async fn post_table_data(
     let inserted_id = match result {
         Ok(id) => id,
         Err(e) => {
+            // Handle specific database errors with user-friendly messages
             if let Some(db_err) = e.as_database_error() {
                 if db_err.code() == Some(std::borrow::Cow::Borrowed("22P02")) ||
                    db_err.code() == Some(std::borrow::Cow::Borrowed("22003")) {
@@ -364,6 +387,7 @@ pub async fn post_table_data(
         }
     };
 
+    // Queue record for search index update
     let command = IndexCommand::AddOrUpdate(IndexCommandData {
         table_name: table_name.clone(),
         row_id: inserted_id,
