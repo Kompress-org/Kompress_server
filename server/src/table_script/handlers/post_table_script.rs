@@ -627,7 +627,7 @@ pub async fn post_table_script(
         .map_err(|e| Status::invalid_argument(e))?;
 
     // Create dependency analyzer for this schema
-    let analyzer = DependencyAnalyzer::new(table_def.schema_id, db_pool.clone());
+    let analyzer = DependencyAnalyzer::new(table_def.schema_id);
 
     // Analyze script dependencies
     let dependencies = analyzer

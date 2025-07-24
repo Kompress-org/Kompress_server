@@ -2,5 +2,5 @@
 
 pub mod tables_data;
 pub mod common;
-// pub mod table_script;
-// pub mod table_definition;
+pub mod table_script;
+pub mod table_definition;

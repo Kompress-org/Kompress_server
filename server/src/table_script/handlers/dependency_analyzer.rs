@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use tonic::Status;
-use sqlx::PgPool;
 use serde_json::{json, Value};
 
 /// Represents the state of a node during dependency graph traversal.
@@ -113,7 +112,7 @@ pub struct DependencyAnalyzer {
 
 impl DependencyAnalyzer {
     /// Creates a new dependency analyzer for the specified schema.
-    pub fn new(schema_id: i64, pool: PgPool) -> Self {
+    pub fn new(schema_id: i64) -> Self {
         Self { schema_id }
     }
 
