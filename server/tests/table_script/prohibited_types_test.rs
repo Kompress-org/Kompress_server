@@ -2,7 +2,7 @@
 
 use crate::common::setup_isolated_db;
 use server::table_script::handlers::post_table_script::post_table_script;
-use common::proto::multieko2::table_script::PostTableScriptRequest;
+use common::proto::KompAC::table_script::PostTableScriptRequest;
 use serde_json::json;
 use sqlx::PgPool;
 

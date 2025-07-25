@@ -1,7 +1,7 @@
 // tests/tables_data/handlers/get_table_data_test.rs
 use rstest::{fixture, rstest};
 use server::tables_data::handlers::get_table_data;
-use common::proto::multieko2::tables_data::GetTableDataRequest;
+use common::proto::KompAC::tables_data::GetTableDataRequest;
 use crate::common::setup_test_db;
 use sqlx::{PgPool, Row};
 use tonic;
@@ -15,10 +15,10 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::table_definition::handlers::post_table_definition;
 use server::tables_data::handlers::post_table_data;
-use common::proto::multieko2::table_definition::{
+use common::proto::KompAC::table_definition::{
     PostTableDefinitionRequest, ColumnDefinition as TableColumnDefinition, TableLink
 };
-use common::proto::multieko2::tables_data::PostTableDataRequest;
+use common::proto::KompAC::tables_data::PostTableDataRequest;
 use prost_types::Value;
 use prost_types::value::Kind;
 use tokio::sync::mpsc;

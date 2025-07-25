@@ -1,5 +1,5 @@
 // src/table_structure/handlers/table_structure.rs
-use common::proto::multieko2::table_structure::{
+use common::proto::KompAC::table_structure::{
     GetTableStructureRequest, TableColumn, TableStructureResponse,
 };
 use sqlx::PgPool;

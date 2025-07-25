@@ -2,7 +2,7 @@ grpcurl -plaintext -d '{
   "profile_name": "default",
   "table_name": "2025_adresar",
   "position": 1
-}' localhost:50051 multieko2.tables_data.TablesData/GetTableDataByPosition
+}' localhost:50051 KompAC.tables_data.TablesData/GetTableDataByPosition
 {
   "data": {
     "banka": "New Banka",

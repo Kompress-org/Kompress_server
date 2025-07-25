@@ -4,9 +4,9 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use prost_types::Value;
 use prost_types::value::Kind;
-use common::proto::multieko2::tables_data::{PostTableDataRequest, PostTableDataResponse};
-use common::proto::multieko2::table_definition::TableLink;
-use common::proto::multieko2::table_definition::{
+use common::proto::KompAC::tables_data::{PostTableDataRequest, PostTableDataResponse};
+use common::proto::KompAC::table_definition::TableLink;
+use common::proto::KompAC::table_definition::{
     PostTableDefinitionRequest, ColumnDefinition as TableColumnDefinition
 };
 use server::tables_data::handlers::post_table_data;

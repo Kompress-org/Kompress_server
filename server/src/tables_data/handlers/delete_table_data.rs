@@ -1,7 +1,7 @@
 // src/tables_data/handlers/delete_table_data.rs
 use tonic::Status;
 use sqlx::PgPool;
-use common::proto::multieko2::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
+use common::proto::KompAC::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
 use crate::shared::schema_qualifier::qualify_table_name_for_data; // Import schema qualifier
 
 pub async fn delete_table_data(

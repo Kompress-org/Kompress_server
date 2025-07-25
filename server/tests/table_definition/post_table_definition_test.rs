@@ -1,7 +1,7 @@
 // tests/table_definition/post_table_definition_test.rs
 
 // Keep all your normal use statements
-use common::proto::multieko2::table_definition::{
+use common::proto::KompAC::table_definition::{
     ColumnDefinition, PostTableDefinitionRequest, TableLink,
 };
 use rstest::{fixture, rstest};

@@ -3,7 +3,7 @@
 
 use tonic::Status;
 use sqlx::{PgPool, Error as SqlxError};
-use common::proto::multieko2::table_script::{PostTableScriptRequest, TableScriptResponse};
+use common::proto::KompAC::table_script::{PostTableScriptRequest, TableScriptResponse};
 use serde_json::Value;
 use steel_decimal::SteelDecimal;
 use regex::Regex;

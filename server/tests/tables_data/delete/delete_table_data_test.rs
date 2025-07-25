@@ -13,10 +13,10 @@ use rand::Rng;
 use rand::distr::Alphanumeric; // Corrected import
 
 // Common imports from other modules
-use common::proto::multieko2::table_definition::{
+use common::proto::KompAC::table_definition::{
     PostTableDefinitionRequest, ColumnDefinition as TableColumnDefinition, TableLink,
 };
-use common::proto::multieko2::tables_data::{
+use common::proto::KompAC::tables_data::{
     DeleteTableDataRequest, DeleteTableDataResponse, PostTableDataRequest, PutTableDataRequest,
 };
 use server::indexer::IndexCommand;

@@ -88,7 +88,6 @@ pub async fn execute_script(
 
     for (key, value) in &context.row_data {
         // Register both @ prefixed and bare variable names
-        define_script.push_str(&format!("(define {} \"{}\")\n", key, value));
         define_script.push_str(&format!("(define @{} \"{}\")\n", key, value));
     }
 

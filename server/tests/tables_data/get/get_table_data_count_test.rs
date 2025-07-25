@@ -2,9 +2,9 @@
 use rstest::{fixture, rstest};
 use tonic;
 use sqlx::PgPool;
-use common::proto::multieko2::tables_data::GetTableDataCountRequest;
-use common::proto::multieko2::table_definition::{PostTableDefinitionRequest, ColumnDefinition};
-use common::proto::multieko2::table_definition::TableLink;
+use common::proto::KompAC::tables_data::GetTableDataCountRequest;
+use common::proto::KompAC::table_definition::{PostTableDefinitionRequest, ColumnDefinition};
+use common::proto::KompAC::table_definition::TableLink;
 use server::tables_data::handlers::get_table_data_count;
 use server::table_definition::handlers::post_table_definition;
 use crate::common::setup_test_db;

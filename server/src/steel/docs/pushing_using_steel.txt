@@ -3,7 +3,7 @@
   "target_column": "idea_name",
   "script": "(begin (define idea_name \"aaa\") idea_name)",
   "description": "Set idea_name to Awesome Idea"
-}' localhost:50051 multieko2.table_script.TableScript/PostTableScript
+}' localhost:50051 KompAC.table_script.TableScript/PostTableScript
 {
   "id": "7"
 }
@@ -17,7 +17,7 @@
     "is_feasible": "true",
     "last_updated": "2025-03-11T12:34:56Z"
   }
-}' localhost:50051 multieko2.tables_data.TablesData/PostTableData
+}' localhost:50051 KompAC.tables_data.TablesData/PostTableData
 ERROR:
   Code: InvalidArgument
   Message: Validation failed for 'idea_name'. Expected: 'aaa', Received: 'sdfsfs'
@@ -31,7 +31,7 @@ ERROR:
     "is_feasible": "true",
     "last_updated": "2025-03-11T12:34:56Z"
   }
-}' localhost:50051 multieko2.tables_data.TablesData/PostTableData
+}' localhost:50051 KompAC.tables_data.TablesData/PostTableData
 {
   "success": true,
   "message": "Data inserted successfully",

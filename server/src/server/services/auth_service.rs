@@ -1,6 +1,6 @@
 // src/server/services/auth_service.rs
 use tonic::{Request, Response, Status};
-use common::proto::multieko2::auth::{
+use common::proto::KompAC::auth::{
     auth_service_server::AuthService,
     RegisterRequest, AuthResponse,
     LoginRequest, LoginResponse

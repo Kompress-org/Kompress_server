@@ -1,4 +1,4 @@
-❯ grpcurl -plaintext -d '{}' localhost:50051 multieko2.table_definition.TableDefinition/GetProfileTree
+❯ grpcurl -plaintext -d '{}' localhost:50051 KompAC.table_definition.TableDefinition/GetProfileTree
 {
   "profiles": [
     {
@@ -26,7 +26,7 @@
     "support_email": "support@acmecorp.com",
     "is_active": "true"
   }
-}' localhost:50051 multieko2.tables_data.TablesData/PostTableData
+}' localhost:50051 KompAC.tables_data.TablesData/PostTableData
 {
   "success": true,
   "message": "Data inserted successfully",

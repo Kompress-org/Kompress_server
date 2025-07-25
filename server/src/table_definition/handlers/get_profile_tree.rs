@@ -1,7 +1,7 @@
 // src/table_definition/handlers/get_profile_tree.rs
 use tonic::{Request, Response, Status};
 use sqlx::PgPool;
-use common::proto::multieko2::{
+use common::proto::KompAC::{
     common::Empty,
     table_definition::{
         ProfileTreeResponse,

@@ -1,7 +1,7 @@
 // src/auth/handlers/register.rs
 use bcrypt::{hash, DEFAULT_COST};
 use tonic::{Response, Status};
-use common::proto::multieko2::auth::{RegisterRequest, AuthResponse};
+use common::proto::KompAC::auth::{RegisterRequest, AuthResponse};
 use crate::db::PgPool;
 use crate::auth::models::AuthError;
 
