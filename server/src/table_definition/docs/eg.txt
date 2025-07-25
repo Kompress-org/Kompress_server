@@ -1,4 +1,4 @@
-❯ grpcurl -plaintext -d '{}' localhost:50051 KompAC.table_definition.TableDefinition/GetProfileTree
+❯ grpcurl -plaintext -d '{}' localhost:50051 komp_ac.table_definition.TableDefinition/GetProfileTree
 {
   "profiles": [
     {
@@ -80,12 +80,12 @@
   "indexes": ["column1", "columnd"],
   "profile_name": "new_profile",
   "linked_table_name": "2025_multi_dependent_table3"
-}' localhost:50051 KompAC.table_definition.TableDefinition/PostTableDefinition
+}' localhost:50051 komp_ac.table_definition.TableDefinition/PostTableDefinition
 {
   "success": true,
   "sql": "CREATE TABLE \"2025_multi_dependent_table5\" (\n    id BIGSERIAL PRIMARY KEY,\n    deleted BOOLEAN NOT NULL DEFAULT FALSE,\n    firma TEXT NOT NULL,\n    \"multi_dependent_table3_id\" BIGINT NOT NULL REFERENCES \"2025_multi_dependent_table3\"(id),\n    \"2025_column1\" TEXT,\n    \"2025_columnx\" TEXT,\n    \"2025_columny\" TEXT,\n    \"2025_columnz\" TEXT,\n    \"2025_columna\" TEXT,\n    \"2025_columnb\" TEXT,\n    \"2025_columnc\" TEXT,\n    \"2025_columnd\" TEXT,\n    \"2025_column2\" INTEGER,\n    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP\n)\nCREATE INDEX idx_2025_multi_dependent_table5_firma ON \"2025_multi_dependent_table5\" (firma)\nCREATE INDEX idx_2025_multi_dependent_table5_multi_dependent_table3_id ON \"2025_multi_dependent_table5\" (\"multi_dependent_table3_id\")\nCREATE INDEX idx_2025_multi_dependent_table5_2025_column1 ON \"2025_multi_dependent_table5\" (\"2025_column1\")\nCREATE INDEX idx_2025_multi_dependent_table5_2025_columnd ON \"2025_multi_dependent_table5\" (\"2025_columnd\")"
 }
-❯ grpcurl -plaintext -d '{}' localhost:50051 KompAC.table_definition.TableDefinition/GetProfileTree
+❯ grpcurl -plaintext -d '{}' localhost:50051 komp_ac.table_definition.TableDefinition/GetProfileTree
 {
   "profiles": [
     {

@@ -4,7 +4,7 @@ grpcurl -plaintext \
     "table_name": "2025_customer"
   }' \
   localhost:50051 \
-  KompAC.table_structure.TableStructureService/GetTableStructure
+  komp_ac.table_structure.TableStructureService/GetTableStructure
 {
   "columns": [
     {

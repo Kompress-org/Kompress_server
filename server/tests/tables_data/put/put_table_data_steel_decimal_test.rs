@@ -1,7 +1,7 @@
 // tests/tables_data/put/put_table_data_steel_decimal_test.rs
 
 use sqlx::PgPool;
-use common::proto::KompAC::{
+use common::proto::komp_ac::{
     table_definition::{PostTableDefinitionRequest, ColumnDefinition},
     table_script::PostTableScriptRequest,
     tables_data::{PostTableDataRequest, PutTableDataRequest},

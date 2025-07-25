@@ -1,7 +1,7 @@
 ❯ grpcurl -plaintext -d '{
   "username": "testuser2",
   "email": "test2@example.com"
-}' localhost:50051 KompAC.auth.AuthService/Register
+}' localhost:50051 komp_ac.auth.AuthService/Register
 {
   "id": "5fa9bbce-85e0-4b06-8364-b561770c2fdd",
   "username": "testuser2",

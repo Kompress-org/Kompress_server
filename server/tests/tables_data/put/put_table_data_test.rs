@@ -4,10 +4,10 @@ use rstest::{fixture, rstest};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use prost_types::{value::Kind, Value};
-use common::proto::KompAC::table_definition::{
+use common::proto::komp_ac::table_definition::{
     PostTableDefinitionRequest, ColumnDefinition as TableColumnDefinition, TableLink,
 };
-use common::proto::KompAC::tables_data::{
+use common::proto::komp_ac::tables_data::{
     PostTableDataRequest, PutTableDataRequest,
 };
 use server::table_definition::handlers::post_table_definition;

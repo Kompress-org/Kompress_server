@@ -15,7 +15,7 @@
   "indexes": ["company_name", "is_active"],
   "profile_name": "default",
   "linked_table_name": ""
-}' localhost:50051 KompAC.table_definition.TableDefinition/PostTableDefinition
+}' localhost:50051 komp_ac.table_definition.TableDefinition/PostTableDefinition
 ERROR:
   Code: NotFound
   Message: Linked table not found in profile
@@ -35,12 +35,12 @@ ERROR:
   ],
   "indexes": ["company_name", "is_active"],
   "profile_name": "default"
-}' localhost:50051 KompAC.table_definition.TableDefinition/PostTableDefinition
+}' localhost:50051 komp_ac.table_definition.TableDefinition/PostTableDefinition
 {
   "success": true,
   "sql": "CREATE TABLE \"2025_company_data1\" (\n    id BIGSERIAL PRIMARY KEY,\n    deleted BOOLEAN NOT NULL DEFAULT FALSE,\n    firma TEXT NOT NULL,\n    \"company_name\" TEXT,\n    \"textfield\" TEXT,\n    \"textfield2\" TEXT,\n    \"textfield3\" TEXT,\n    \"headquarters_psc\" TEXT,\n    \"contact_phone\" VARCHAR(15),\n    \"office_address\" TEXT,\n    \"support_email\" VARCHAR(255),\n    \"is_active\" BOOLEAN,\n    \"last_updated\" TIMESTAMPTZ,\n    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP\n)\nCREATE INDEX idx_2025_company_data1_firma ON \"2025_company_data1\" (firma)\nCREATE INDEX idx_2025_company_data1_company_name ON \"2025_company_data1\" (\"company_name\")\nCREATE INDEX idx_2025_company_data1_is_active ON \"2025_company_data1\" (\"is_active\")"
 }
-❯ grpcurl -plaintext -d '{}' localhost:50051 KompAC.table_definition.TableDefinition/GetProfileTree
+❯ grpcurl -plaintext -d '{}' localhost:50051 komp_ac.table_definition.TableDefinition/GetProfileTree
 {
   "profiles": [
     {
@@ -56,12 +56,12 @@ ERROR:
 ❯ grpcurl -plaintext -d '{
   "profile_name": "default",
   "table_name": "2025_company_data1"
-}' localhost:50051 KompAC.table_definition.TableDefinition/DeleteTable
+}' localhost:50051 komp_ac.table_definition.TableDefinition/DeleteTable
 {
   "success": true,
   "message": "Table '2025_company_data1' and its definition were successfully removed"
 }
-❯ grpcurl -plaintext -d '{}' localhost:50051 KompAC.table_definition.TableDefinition/GetProfileTree
+❯ grpcurl -plaintext -d '{}' localhost:50051 komp_ac.table_definition.TableDefinition/GetProfileTree
 {}
-╭─     ~/Doc/pr/KompAC/server     main ⇡1 ········· ✔
+╭─     ~/Doc/pr/komp_ac/server     main ⇡1 ········· ✔
 ╰─

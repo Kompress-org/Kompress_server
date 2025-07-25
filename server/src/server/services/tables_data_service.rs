@@ -5,9 +5,9 @@ use tonic::{Request, Response, Status};
 use tokio::sync::mpsc;
 use crate::indexer::IndexCommand;
 
-use common::proto::KompAC::tables_data::tables_data_server::TablesData;
-use common::proto::KompAC::common::CountResponse;
-use common::proto::KompAC::tables_data::{
+use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
+use common::proto::komp_ac::common::CountResponse;
+use common::proto::komp_ac::tables_data::{
     PostTableDataRequest, PostTableDataResponse,
     PutTableDataRequest, PutTableDataResponse,
     DeleteTableDataRequest, DeleteTableDataResponse,

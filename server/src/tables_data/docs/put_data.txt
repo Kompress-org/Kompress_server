@@ -14,7 +14,7 @@
     "support_email": "updated-support@acmecorp.com",
     "is_active": "false"
   }
-}' localhost:50051 KompAC.tables_data.TablesData/PutTableData
+}' localhost:50051 komp_ac.tables_data.TablesData/PutTableData
 {
   "success": true,
   "message": "Data updated successfully",
@@ -28,7 +28,7 @@
     "firma": "1",
     "is_active": "true"
   }
-}' localhost:50051 KompAC.tables_data.TablesData/PutTableData
+}' localhost:50051 komp_ac.tables_data.TablesData/PutTableData
 {
   "success": true,
   "message": "Data updated successfully",

@@ -1,7 +1,7 @@
 // src/tables_data/handlers/get_table_data_by_position.rs
 use tonic::Status;
 use sqlx::PgPool;
-use common::proto::KompAC::tables_data::{
+use common::proto::komp_ac::tables_data::{
     GetTableDataByPositionRequest, GetTableDataRequest, GetTableDataResponse
 };
 use super::get_table_data;

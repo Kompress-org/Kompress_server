@@ -4,7 +4,7 @@ use tonic::Status;
 use sqlx::{PgPool, Arguments};
 use sqlx::postgres::PgArguments;
 use chrono::{DateTime, Utc};
-use common::proto::KompAC::tables_data::{PostTableDataRequest, PostTableDataResponse};
+use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
 use std::collections::HashMap;
 use std::sync::Arc;
 use prost_types::value::Kind;

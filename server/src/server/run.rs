@@ -4,7 +4,7 @@ use tonic_reflection::server::Builder as ReflectionBuilder;
 use tokio::sync::mpsc;
 use crate::indexer::{indexer_task, IndexCommand};
 
-use common::proto::KompAC::FILE_DESCRIPTOR_SET;
+use common::proto::komp_ac::FILE_DESCRIPTOR_SET;
 use crate::server::services::{
     TableStructureHandler,
     TableDefinitionService,
@@ -12,7 +12,7 @@ use crate::server::services::{
     TableScriptService,
     AuthServiceImpl
 };
-use common::proto::KompAC::{
+use common::proto::komp_ac::{
     table_structure::table_structure_service_server::TableStructureServiceServer,
     table_definition::table_definition_server::TableDefinitionServer,
     tables_data::tables_data_server::TablesDataServer,

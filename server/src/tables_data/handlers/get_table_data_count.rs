@@ -1,8 +1,8 @@
 // src/tables_data/handlers/get_table_data_count.rs
 use tonic::Status;
 use sqlx::PgPool;
-use common::proto::KompAC::common::CountResponse;
-use common::proto::KompAC::tables_data::GetTableDataCountRequest;
+use common::proto::komp_ac::common::CountResponse;
+use common::proto::komp_ac::tables_data::GetTableDataCountRequest;
 use crate::shared::schema_qualifier::qualify_table_name_for_data; // 1. IMPORT THE FUNCTION
 
 pub async fn get_table_data_count(

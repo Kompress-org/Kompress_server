@@ -1,4 +1,4 @@
-❯ grpcurl -plaintext -d '{}' localhost:50051 KompAC.table_definition.TableDefinition/GetProfileTree
+❯ grpcurl -plaintext -d '{}' localhost:50051 komp_ac.table_definition.TableDefinition/GetProfileTree
 {
   "profiles": [
     {
@@ -44,12 +44,12 @@
   ],
   "indexes": ["firma", "mesto"],
   "profile_name": "default"
-}' localhost:50051 KompAC.table_definition.TableDefinition/PostTableDefinition
+}' localhost:50051 komp_ac.table_definition.TableDefinition/PostTableDefinition
 {
   "success": true,
   "sql": "CREATE TABLE \"2025_adresar6\" (\n    id BIGSERIAL PRIMARY KEY,\n    deleted BOOLEAN NOT NULL DEFAULT FALSE,\n    \"firma\" TEXT,\n    \"kz\" TEXT,\n    \"drc\" TEXT,\n    \"ulica\" TEXT,\n    \"psc\" TEXT,\n    \"mesto\" TEXT,\n    \"stat\" TEXT,\n    \"banka\" TEXT,\n    \"ucet\" TEXT,\n    \"skladm\" TEXT,\n    \"ico\" TEXT,\n    \"kontakt\" TEXT,\n    \"telefon\" VARCHAR(15),\n    \"skladu\" TEXT,\n    \"fax\" TEXT,\n    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP\n)\nCREATE INDEX idx_2025_adresar6_firma ON \"2025_adresar6\" (\"firma\")\nCREATE INDEX idx_2025_adresar6_mesto ON \"2025_adresar6\" (\"mesto\")"
 }
-❯ grpcurl -plaintext -d '{}' localhost:50051 KompAC.table_definition.TableDefinition/GetProfileTree
+❯ grpcurl -plaintext -d '{}' localhost:50051 komp_ac.table_definition.TableDefinition/GetProfileTree
 {
   "profiles": [
     {
@@ -154,4 +154,4 @@ grpcurl -plaintext -d '{
     {"linked_table_name": "2025_shipping_provider", "required": false},
     {"linked_table_name": "2025_ecom_product", "required": false}
   ]
-}' localhost:50051 KompAC.table_definition.TableDefinition/PostTableDefinition
+}' localhost:50051 komp_ac.table_definition.TableDefinition/PostTableDefinition

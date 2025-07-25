@@ -1,6 +1,6 @@
 // src/server/services/table_definition_service.rs
 use tonic::{Request, Response, Status};
-use common::proto::KompAC::{
+use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
         table_definition_server::TableDefinition,

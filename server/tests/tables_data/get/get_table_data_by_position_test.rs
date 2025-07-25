@@ -2,8 +2,8 @@
 use rstest::{fixture, rstest};
 use tonic;
 use sqlx::PgPool;
-use common::proto::KompAC::tables_data::GetTableDataByPositionRequest;
-use common::proto::KompAC::table_definition::{PostTableDefinitionRequest, ColumnDefinition};
+use common::proto::komp_ac::tables_data::GetTableDataByPositionRequest;
+use common::proto::komp_ac::table_definition::{PostTableDefinitionRequest, ColumnDefinition};
 use server::table_definition::handlers::post_table_definition;
 use server::tables_data::handlers::get_table_data_by_position;
 use crate::common::setup_test_db;

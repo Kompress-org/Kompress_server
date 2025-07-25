@@ -3,7 +3,7 @@ use bcrypt::verify;
 use tonic::{Response, Status};
 use crate::db::PgPool;
 use crate::auth::logic::jwt; // Fixed import path
-use common::proto::KompAC::auth::{LoginRequest, LoginResponse};
+use common::proto::komp_ac::auth::{LoginRequest, LoginResponse};
 
 pub async fn login(
     pool: &PgPool,

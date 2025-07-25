@@ -3,7 +3,7 @@
 use tonic::Status;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
-use common::proto::KompAC::tables_data::{GetTableDataRequest, GetTableDataResponse};
+use common::proto::komp_ac::tables_data::{GetTableDataRequest, GetTableDataResponse};
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
 
 pub async fn get_table_data(

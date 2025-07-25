@@ -1,5 +1,5 @@
 // src/table_structure/handlers/table_structure.rs
-use common::proto::KompAC::table_structure::{
+use common::proto::komp_ac::table_structure::{
     GetTableStructureRequest, TableColumn, TableStructureResponse,
 };
 use sqlx::PgPool;
