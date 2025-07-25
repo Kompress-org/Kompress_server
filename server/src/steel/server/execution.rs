@@ -82,13 +82,12 @@ pub async fn execute_script(
     // Register decimal math operations
     register_decimal_math_functions(&mut vm);
 
-    // Register row data as variables in the Steel VM
-    // Both bare names and @-prefixed names are supported for flexibility
+    // Register row data as variables in the Steel VM for get-var access
     let mut define_script = String::new();
 
     for (key, value) in &context.row_data {
-        // Register both @ prefixed and bare variable names
-        define_script.push_str(&format!("(define @{} \"{}\")\n", key, value));
+        // Register only bare variable names for get-var access
+        define_script.push_str(&format!("(define {} \"{}\")\n", key, value));
     }
 
     // Execute variable definitions if any exist
@@ -169,7 +168,7 @@ fn register_decimal_math_functions(vm: &mut Engine) {
 /// Processes Steel script results into string format for consistent output.
 fn process_string_results(results: Vec<SteelVal>) -> Result<Value, ExecutionError> {
     let mut strings = Vec::new();
-    
+
     for result in results {
         let result_str = match result {
             SteelVal::StringV(s) => s.to_string(),
