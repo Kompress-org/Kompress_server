@@ -1,4 +1,4 @@
-// src/table_validation/service.rs
+// src/table_validation/get/service.rs
 
 use tonic::{Request, Response, Status};
 use sqlx::PgPool;
@@ -8,7 +8,7 @@ use common::proto::komp_ac::table_validation::{
     GetTableValidationRequest, TableValidationResponse,
     FieldValidation, CharacterLimits, CountMode as PbCountMode,
 };
-use crate::table_validation::repo;
+use crate::table_validation::post::repo; // repo still lives in post
 
 #[derive(Deserialize)]
 struct FieldConfig {
@@ -58,6 +58,14 @@ impl TableValidationService for TableValidationSvc {
             };
 
             if let Some(cl) = cfg.character_limits {
+                let min = cl.min.unwrap_or(0);
+                let max = cl.max.unwrap_or(0);
+
+                // Skip "empty" validations (min=0,max=0,warn_at=None)
+                if min == 0 && max == 0 && cl.warn_at.is_none() {
+                    continue;
+                }
+
                 let pb_mode = match cl.count_mode.as_deref() {
                     Some("BYTES") => PbCountMode::Bytes as i32,
                     Some("DISPLAY_WIDTH") => PbCountMode::DisplayWidth as i32,
@@ -65,8 +73,8 @@ impl TableValidationService for TableValidationSvc {
                 };
 
                 let limits = CharacterLimits {
-                    min: cl.min.unwrap_or(0),
-                    max: cl.max.unwrap_or(0),
+                    min,
+                    max,
                     warn_at: cl.warn_at,
                     count_mode: pb_mode,
                 };
