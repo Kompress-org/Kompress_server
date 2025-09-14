@@ -23,7 +23,7 @@ use common::proto::komp_ac::{
     search2::search2_server::Search2Server,
 };
 use search::{SearcherService, SearcherServer};
-use crate::table_validation::post::service::TableValidationSvc;
+use crate::table_validation::get::service::TableValidationSvc;
 
 pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
     // Initialize JWT for authentication

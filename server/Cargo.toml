@@ -10,10 +10,10 @@ search = { path = "../search" }
 
 anyhow = { workspace = true }
 tantivy = { workspace = true }
+prost = "0.13.5"
 prost-types = { workspace = true }
 chrono = { version = "0.4.40", features = ["serde"] }
 dotenvy = "0.15.7"
-prost = "0.13.5"
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.140"
 sqlx = { version = "0.8.5", features = ["chrono", "postgres", "runtime-tokio", "runtime-tokio-native-tls", "rust_decimal", "time", "uuid"] }
@@ -39,6 +39,9 @@ rust_decimal_macros = { workspace = true }
 regex = { workspace = true }
 thiserror = { workspace = true }
 steel-decimal = "1.0.0"
+
+[build-dependencies]
+prost-build = "0.14.1"
 
 [lib]
 name = "server"
