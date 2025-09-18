@@ -1,5 +1,6 @@
 // src/steel/server/functions.rs
 
+use common::proto::komp_ac::table_definition::ColumnDefinition;
 use steel::rvals::SteelVal;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -66,17 +67,12 @@ impl SteelContext {
         .map_err(|e| FunctionError::DatabaseError(e.to_string()))?
         .ok_or_else(|| FunctionError::TableNotFound(table_name.to_string()))?;
 
-        let columns: Vec<String> = serde_json::from_value(table_def.columns)
+        let columns: Vec<ColumnDefinition> = serde_json::from_value(table_def.columns)
             .map_err(|e| FunctionError::DatabaseError(format!("Invalid column data: {}", e)))?;
 
-        // Parse column definitions to find the requested column type
-        for column_def in columns {
-            let mut parts = column_def.split_whitespace();
-            if let (Some(name), Some(data_type)) = (parts.next(), parts.next()) {
-                let column_name_clean = name.trim_matches('"');
-                if column_name_clean == column_name {
-                    return Ok(data_type.to_string());
-                }
+        for col_def in columns {
+            if col_def.name == column_name {
+                return Ok(col_def.field_type.to_uppercase());
             }
         }
 
@@ -338,22 +334,17 @@ pub async fn convert_row_data_for_steel(
     .ok_or_else(|| sqlx::Error::RowNotFound)?;
 
     // Parse column definitions to identify boolean columns for conversion
-    if let Ok(columns) = serde_json::from_value::<Vec<String>>(table_def.columns) {
-        for column_def in columns {
-            let mut parts = column_def.split_whitespace();
-            if let (Some(name), Some(data_type)) = (parts.next(), parts.next()) {
-                let column_name = name.trim_matches('"');
-                let normalized_type = normalize_data_type(data_type);
+    if let Ok(columns) = serde_json::from_value::<Vec<ColumnDefinition>>(table_def.columns) {
+        for col_def in columns {
+            let normalized_type = normalize_data_type(&col_def.field_type);
 
-                if normalized_type == "BOOLEAN" || normalized_type == "BOOL" {
-                    if let Some(value) = row_data.get_mut(column_name) {
-                        // Convert boolean value to Steel format
-                        *value = match value.to_lowercase().as_str() {
-                            "true" | "t" | "1" | "yes" | "on" => "#true".to_string(),
-                            "false" | "f" | "0" | "no" | "off" => "#false".to_string(),
-                            _ => value.clone(), // Keep original if not recognized
-                        };
-                    }
+            if normalized_type == "BOOLEAN" || normalized_type == "BOOL" {
+                if let Some(value) = row_data.get_mut(&col_def.name) {
+                    *value = match value.to_lowercase().as_str() {
+                        "true" | "t" | "1" | "yes" | "on" => "#true".to_string(),
+                        "false" | "f" | "0" | "no" | "off" => "#false".to_string(),
+                        _ => value.clone(),
+                    };
                 }
             }
         }
