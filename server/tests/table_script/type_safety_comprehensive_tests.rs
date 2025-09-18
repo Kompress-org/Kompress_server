@@ -3,6 +3,7 @@
 use crate::common::setup_isolated_db;
 use server::table_script::handlers::post_table_script::post_table_script;
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
+use common::proto::komp_ac::table_definition::ColumnDefinition;
 use rstest::*;
 use serde_json::json;
 use sqlx::PgPool;
@@ -76,15 +77,10 @@ async fn create_test_table(
     pool: &PgPool,
     schema_id: i64,
     table_name: &str,
-    columns: Vec<(&str, &str)>,
+    columns: Vec<ColumnDefinition>,
 ) -> i64 {
-    let column_definitions: Vec<String> = columns
-        .iter()
-        .map(|(name, type_def)| format!("\"{}\" {}", name, type_def))
-        .collect();
-
-    let columns_json = json!(column_definitions);
-    let indexes_json = json!([]);
+    let columns_json = serde_json::to_value(columns).unwrap();
+    let indexes_json = serde_json::json!([]);
 
     sqlx::query_scalar!(
         r#"INSERT INTO table_definitions (schema_id, table_name, columns, indexes)
@@ -123,8 +119,17 @@ async fn test_allowed_types_in_math_operations(
     let schema_id = get_default_schema_id(&pool).await;
 
     // Create table with all allowed mathematical types plus a result column
-    let mut columns = allowed_math_types.clone();
-    columns.push(("result", "NUMERIC(30, 15)"));
+    let mut columns: Vec<ColumnDefinition> = allowed_math_types
+        .iter()
+        .map(|(name, field_type)| ColumnDefinition {
+            name: name.to_string(),
+            field_type: field_type.to_string(),
+        })
+        .collect();
+    columns.push(ColumnDefinition {
+        name: "result".to_string(),
+        field_type: "NUMERIC(30, 15)".to_string(),
+    });
 
     let table_id = create_test_table(&pool, schema_id, "math_test_table", columns).await;
 
@@ -172,8 +177,17 @@ async fn test_prohibited_types_in_math_operations(
     let schema_id = get_default_schema_id(&pool).await;
 
     // Create table with prohibited types plus a valid result column
-    let mut columns = prohibited_math_types.clone();
-    columns.push(("result", "NUMERIC(15, 6)"));
+    let mut columns: Vec<ColumnDefinition> = prohibited_math_types
+        .iter()
+        .map(|(name, field_type)| ColumnDefinition {
+            name: name.to_string(),
+            field_type: field_type.to_string(),
+        })
+        .collect();
+    columns.push(ColumnDefinition {
+        name: "result".to_string(),
+        field_type: "NUMERIC(15, 6)".to_string(),
+    });
 
     let table_id = create_test_table(&pool, schema_id, "prohibited_math_table", columns).await;
 
@@ -225,8 +239,17 @@ async fn test_prohibited_target_column_types(
     let schema_id = get_default_schema_id(&pool).await;
 
     // Create table with prohibited target types plus some valid source columns
-    let mut columns = prohibited_target_types.clone();
-    columns.push(("amount", "NUMERIC(10, 2)"));
+    let mut columns: Vec<ColumnDefinition> = prohibited_target_types
+        .iter()
+        .map(|(name, field_type)| ColumnDefinition {
+            name: name.to_string(),
+            field_type: field_type.to_string(),
+        })
+        .collect();
+    columns.push(ColumnDefinition {
+        name: "amount".to_string(),
+        field_type: "NUMERIC(10, 2)".to_string(),
+    });
 
     let table_id = create_test_table(&pool, schema_id, "prohibited_target_table", columns).await;
 
@@ -245,7 +268,7 @@ async fn test_prohibited_target_column_types(
 
     let error_message = result.unwrap_err().to_string();
     assert!(
-        error_message.to_lowercase().contains("cannot create script") || 
+        error_message.to_lowercase().contains("cannot create script") ||
         error_message.contains("prohibited type"),
         "Error should mention prohibited type: {}",
         error_message
@@ -261,7 +284,12 @@ async fn test_system_column_restrictions(#[case] target_column: &str, #[case] de
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns = vec![("amount", "NUMERIC(10, 2)")];
+    let columns: Vec<ColumnDefinition> = vec![
+        ColumnDefinition {
+            name: "amount".to_string(),
+            field_type: "NUMERIC(10, 2)".to_string(),
+        }
+    ];
     let table_id = create_test_table(&pool, schema_id, "system_test_table", columns).await;
 
     let script = r#"(+ "10" "20")"#;
@@ -290,22 +318,22 @@ async fn test_comprehensive_type_matrix() {
     let schema_id = get_default_schema_id(&pool).await;
 
     // Create comprehensive table with all type categories
-    let all_columns = vec![
+    let all_columns: Vec<ColumnDefinition> = vec![
         // Allowed math types
-        ("integer_col", "INTEGER"),
-        ("numeric_col", "NUMERIC(10, 2)"),
-        ("high_precision", "NUMERIC(28, 15)"),
-        
+        ColumnDefinition { name: "integer_col".to_string(), field_type: "INTEGER".to_string() },
+        ColumnDefinition { name: "numeric_col".to_string(), field_type: "NUMERIC(10, 2)".to_string() },
+        ColumnDefinition { name: "high_precision".to_string(), field_type: "NUMERIC(28, 15)".to_string() },
+
         // Prohibited math types
-        ("text_col", "TEXT"),
-        ("boolean_col", "BOOLEAN"),
-        ("bigint_col", "BIGINT"),
-        ("date_col", "DATE"),
-        ("timestamp_col", "TIMESTAMPTZ"),
-        
+        ColumnDefinition { name: "text_col".to_string(), field_type: "TEXT".to_string() },
+        ColumnDefinition { name: "boolean_col".to_string(), field_type: "BOOLEAN".to_string() },
+        ColumnDefinition { name: "bigint_col".to_string(), field_type: "BIGINT".to_string() },
+        ColumnDefinition { name: "date_col".to_string(), field_type: "DATE".to_string() },
+        ColumnDefinition { name: "timestamp_col".to_string(), field_type: "TIMESTAMPTZ".to_string() },
+
         // Result columns
-        ("result_numeric", "NUMERIC(20, 8)"),
-        ("result_text", "TEXT"),
+        ColumnDefinition { name: "result_numeric".to_string(), field_type: "NUMERIC(20, 8)".to_string() },
+        ColumnDefinition { name: "result_text".to_string(), field_type: "TEXT".to_string() },
     ];
 
     let table_id = create_test_table(&pool, schema_id, "comprehensive_table", all_columns).await;
@@ -316,7 +344,7 @@ async fn test_comprehensive_type_matrix() {
         ("integer_col", "+", "result_numeric", true),
         ("numeric_col", "*", "result_numeric", true),
         ("high_precision", "/", "result_numeric", true),
-        
+
         // Invalid source types in math
         ("text_col", "+", "result_numeric", false),
         ("boolean_col", "*", "result_numeric", false),
@@ -361,20 +389,20 @@ async fn test_complex_mathematical_expressions() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns = vec![
-        ("principal", "NUMERIC(16, 2)"),
-        ("rate", "NUMERIC(6, 5)"),
-        ("years", "INTEGER"),
-        ("compound_result", "NUMERIC(20, 8)"),
+    let columns: Vec<ColumnDefinition> = vec![
+        ColumnDefinition { name: "principal".to_string(), field_type: "NUMERIC(16, 2)".to_string() },
+        ColumnDefinition { name: "rate".to_string(), field_type: "NUMERIC(6, 5)".to_string() },
+        ColumnDefinition { name: "years".to_string(), field_type: "INTEGER".to_string() },
+        ColumnDefinition { name: "compound_result".to_string(), field_type: "NUMERIC(20, 8)".to_string() },
     ];
 
     let table_id = create_test_table(&pool, schema_id, "financial_table", columns).await;
 
     // Complex compound interest calculation - all using allowed types
     let complex_script = r#"
-        (* 
+        (*
             (steel_get_column "financial_table" "principal")
-            (pow 
+            (pow
                 (+ "1" (steel_get_column "financial_table" "rate"))
                 (steel_get_column "financial_table" "years")))
     "#;
@@ -395,9 +423,9 @@ async fn test_nonexistent_column_reference() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns = vec![
-        ("amount", "NUMERIC(10, 2)"),
-        ("result", "NUMERIC(10, 2)"),
+    let columns: Vec<ColumnDefinition> = vec![
+        ColumnDefinition { name: "amount".to_string(), field_type: "NUMERIC(10, 2)".to_string() },
+        ColumnDefinition { name: "result".to_string(), field_type: "NUMERIC(10, 2)".to_string() },
     ];
 
     let table_id = create_test_table(&pool, schema_id, "simple_table", columns).await;
@@ -427,9 +455,9 @@ async fn test_nonexistent_table_reference() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns = vec![
-        ("amount", "NUMERIC(10, 2)"),
-        ("result", "NUMERIC(10, 2)"),
+    let columns: Vec<ColumnDefinition> = vec![
+        ColumnDefinition { name: "amount".to_string(), field_type: "NUMERIC(10, 2)".to_string() },
+        ColumnDefinition { name: "result".to_string(), field_type: "NUMERIC(10, 2)".to_string() },
     ];
 
     let table_id = create_test_table(&pool, schema_id, "existing_table", columns).await;

@@ -3,6 +3,7 @@
 use crate::common::setup_isolated_db;
 use server::table_script::handlers::post_table_script::post_table_script;  // Fixed import
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
+use common::proto::komp_ac::table_definition::ColumnDefinition;
 use rstest::*;
 use serde_json::json;
 use sqlx::PgPool;
@@ -12,15 +13,10 @@ async fn create_test_table(
     pool: &PgPool,
     schema_id: i64,
     table_name: &str,
-    columns: Vec<(&str, &str)>,
+    columns: Vec<ColumnDefinition>,
 ) -> i64 {
-    let column_definitions: Vec<String> = columns
-        .iter()
-        .map(|(name, type_def)| format!("\"{}\" {}", name, type_def))
-        .collect();
-
-    let columns_json = json!(column_definitions);
-    let indexes_json = json!([]);
+    let columns_json = serde_json::to_value(columns).unwrap();
+    let indexes_json = serde_json::json!([]);
 
     sqlx::query_scalar!(
         r#"INSERT INTO table_definitions (schema_id, table_name, columns, indexes)
@@ -115,22 +111,17 @@ async fn test_comprehensive_error_scenarios(
     let schema_id = get_default_schema_id(&pool).await;
 
     // Create comprehensive error test table
-    let columns = vec![
-        // Valid types
-        ("valid_numeric", "NUMERIC(10, 2)"),
-        ("valid_integer", "INTEGER"),
-
-        // Invalid for math operations
-        ("text_col", "TEXT"),
-        ("boolean_col", "BOOLEAN"),
-        ("bigint_col", "BIGINT"),
-        ("date_col", "DATE"),
-        ("timestamp_col", "TIMESTAMPTZ"),
-
-        // Invalid target types
-        ("bigint_target", "BIGINT"),
-        ("date_target", "DATE"),
-        ("timestamp_target", "TIMESTAMPTZ"),
+    let columns: Vec<ColumnDefinition> = vec![
+        ColumnDefinition { name: "valid_numeric".into(), field_type: "NUMERIC(10, 2)".into() },
+        ColumnDefinition { name: "valid_integer".into(), field_type: "INTEGER".into() },
+        ColumnDefinition { name: "text_col".into(), field_type: "TEXT".into() },
+        ColumnDefinition { name: "boolean_col".into(), field_type: "BOOLEAN".into() },
+        ColumnDefinition { name: "bigint_col".into(), field_type: "BIGINT".into() },
+        ColumnDefinition { name: "date_col".into(), field_type: "DATE".into() },
+        ColumnDefinition { name: "timestamp_col".into(), field_type: "TIMESTAMPTZ".into() },
+        ColumnDefinition { name: "bigint_target".into(), field_type: "BIGINT".into() },
+        ColumnDefinition { name: "date_target".into(), field_type: "DATE".into() },
+        ColumnDefinition { name: "timestamp_target".into(), field_type: "TIMESTAMPTZ".into() },
     ];
 
     let table_id = create_test_table(&pool, schema_id, "error_table", columns).await;
@@ -169,7 +160,9 @@ async fn test_malformed_script_scenarios(
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns = vec![("result", "NUMERIC(10, 2)")];
+    let columns: Vec<ColumnDefinition> = vec![
+        ColumnDefinition { name: "result".into(), field_type: "NUMERIC(10, 2)".into() }
+    ];
     let table_id = create_test_table(&pool, schema_id, "malformed_test", columns).await;
 
     let request = PostTableScriptRequest {
@@ -194,7 +187,9 @@ async fn test_advanced_validation_scenarios(
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns = vec![("result", "NUMERIC(10, 2)")];
+    let columns: Vec<ColumnDefinition> = vec![
+        ColumnDefinition { name: "result".into(), field_type: "NUMERIC(10, 2)".into() }
+    ];
     let table_id = create_test_table(&pool, schema_id, "advanced_test", columns).await;
 
     let request = PostTableScriptRequest {
@@ -236,16 +231,16 @@ async fn test_dependency_cycle_detection() {
     let schema_id = get_default_schema_id(&pool).await;
 
     // Create table_b first
-    let table_b_columns = vec![
-        ("value_b", "NUMERIC(10, 2)"),
-        ("result_b", "NUMERIC(10, 2)"),
+    let table_b_columns: Vec<ColumnDefinition> = vec![
+        ColumnDefinition { name: "value_b".into(), field_type: "NUMERIC(10, 2)".into() },
+        ColumnDefinition { name: "result_b".into(), field_type: "NUMERIC(10, 2)".into() },
     ];
     let table_b_id = create_test_table(&pool, schema_id, "table_b", table_b_columns).await;
 
     // Create table_a
-    let table_a_columns = vec![
-        ("value_a", "NUMERIC(10, 2)"),
-        ("result_a", "NUMERIC(10, 2)"),
+    let table_a_columns: Vec<ColumnDefinition> = vec![
+        ColumnDefinition { name: "value_a".into(), field_type: "NUMERIC(10, 2)".into() },
+        ColumnDefinition { name: "result_a".into(), field_type: "NUMERIC(10, 2)".into() },
     ];
     let table_a_id = create_test_table(&pool, schema_id, "table_a", table_a_columns).await;
 
@@ -305,7 +300,9 @@ async fn test_edge_case_identifiers(
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns = vec![("result", "NUMERIC(10, 2)")];
+    let columns: Vec<ColumnDefinition> = vec![
+        ColumnDefinition { name: "result".into(), field_type: "NUMERIC(10, 2)".into() }
+    ];
     let table_id = create_test_table(&pool, schema_id, "identifier_test", columns).await;
 
     // Test with edge case identifier in script
@@ -342,7 +339,9 @@ async fn test_sql_injection_prevention() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns = vec![("result", "NUMERIC(10, 2)")];
+    let columns: Vec<ColumnDefinition> = vec![
+        ColumnDefinition { name: "result".into(), field_type: "NUMERIC(10, 2)".into() }
+    ];
     let table_id = create_test_table(&pool, schema_id, "injection_test", columns).await;
 
     // Attempt SQL injection through script content
@@ -388,9 +387,9 @@ async fn test_performance_with_deeply_nested_expressions() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns = vec![
-        ("x", "NUMERIC(15, 8)"),
-        ("performance_result", "NUMERIC(25, 12)"),
+    let columns: Vec<ColumnDefinition> = vec![
+        ColumnDefinition { name: "x".into(), field_type: "NUMERIC(15, 8)".into() },
+        ColumnDefinition { name: "performance_result".into(), field_type: "NUMERIC(25, 12)".into() },
     ];
     let table_id = create_test_table(&pool, schema_id, "performance_test", columns).await;
 
@@ -437,11 +436,11 @@ async fn test_concurrent_script_creation() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns = vec![
-        ("value", "NUMERIC(10, 2)"),
-        ("result1", "NUMERIC(10, 2)"),
-        ("result2", "NUMERIC(10, 2)"),
-        ("result3", "NUMERIC(10, 2)"),
+    let columns: Vec<ColumnDefinition> = vec![
+        ColumnDefinition { name: "value".into(), field_type: "NUMERIC(10, 2)".into() },
+        ColumnDefinition { name: "result1".into(), field_type: "NUMERIC(10, 2)".into() },
+        ColumnDefinition { name: "result2".into(), field_type: "NUMERIC(10, 2)".into() },
+        ColumnDefinition { name: "result3".into(), field_type: "NUMERIC(10, 2)".into() },
     ];
     let table_id = create_test_table(&pool, schema_id, "concurrent_test", columns).await;
 
@@ -500,9 +499,10 @@ async fn test_error_message_localization_and_clarity() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns = vec![
-        ("text_col", "TEXT"),
-        ("result", "NUMERIC(10, 2)"),
+
+    let columns: Vec<ColumnDefinition> = vec![
+        ColumnDefinition { name: "text_col".into(), field_type: "TEXT".into() },
+        ColumnDefinition { name: "result".into(), field_type: "NUMERIC(10, 2)".into() },
     ];
     let table_id = create_test_table(&pool, schema_id, "error_clarity_test", columns).await;
 
