@@ -8,7 +8,7 @@
 // This is needed for the database error test.
 #[fixture]
 async fn closed_test_context() -> TestContext {
-    let mut context = test_context().await;
+    let context = test_context().await;
     context.pool.close().await;
     context
 }

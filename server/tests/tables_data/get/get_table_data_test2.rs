@@ -795,7 +795,7 @@ async fn test_retrieve_from_nonexistent_schema() {
 #[rstest]
 #[tokio::test]
 async fn test_retrieve_with_database_connection_error() {
-    let mut closed_pool = setup_test_db().await;
+    let closed_pool = setup_test_db().await;
     closed_pool.close().await;
 
     let request = GetTableDataRequest {

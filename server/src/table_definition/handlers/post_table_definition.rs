@@ -2,7 +2,6 @@
 
 use tonic::Status;
 use sqlx::{PgPool, Transaction, Postgres};
-use serde_json::json;
 use common::proto::komp_ac::table_definition::{PostTableDefinitionRequest, TableDefinitionResponse};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use crate::table_definition::models::map_field_type;

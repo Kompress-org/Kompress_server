@@ -5,7 +5,7 @@
 // ========================================================================
 
 // Additional imports needed for these tests
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use rust_decimal::Decimal;
 use std::str::FromStr;
 
