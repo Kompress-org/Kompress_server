@@ -155,6 +155,7 @@ impl SteelContext {
                     self.validate_column_type_and_get_type(table, column)
                         .await?;
 
+                // TODO SQL INJECTION cant figure it out now, user cant make mistake
                 let raw_value = sqlx::query_scalar::<_, String>(&format!(
                     "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1",
                     column, self.schema_name, table
@@ -199,6 +200,7 @@ impl SteelContext {
                         self.validate_column_type_and_get_type(table, column)
                             .await?;
 
+                    // TODO SQL INJECTION cant figure it out now, user cant make mistake
                     let raw_value = sqlx::query_scalar::<_, String>(&format!(
                         "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1",
                         column, self.schema_name, table

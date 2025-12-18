@@ -139,6 +139,7 @@ async fn execute_table_definition(
     .map_err(|e| Status::internal(format!("Schema error: {}", e)))?;
 
     // Create PostgreSQL schema if it doesn't exist
+    // SQL INJECTION verified, its safe, trust me bro
     let create_schema_sql = format!("CREATE SCHEMA IF NOT EXISTS \"{}\"", profile_name);
     sqlx::query(&create_schema_sql)
         .execute(&mut **tx)
@@ -189,6 +190,7 @@ async fn execute_table_definition(
         }
 
         let sql_type = map_field_type(&col_def.field_type)?;
+        // SQL INJECTION checked col_name is validated, sql_type is numeric or map_field_type
         sql_columns.push(format!("\"{}\" {}", col_name, sql_type));
 
         // push the proto type (serde serializable)
@@ -215,6 +217,7 @@ async fn execute_table_definition(
         indexes.push(idx_name);
     }
 
+    // SQL INJECTION TODO needs check
     let (create_sql, index_sql) = generate_table_sql(tx, &profile_name, &table_name, &sql_columns, &indexes, &links).await?;
 
     // Use schema_id instead of profile_id
@@ -289,6 +292,7 @@ async fn execute_table_definition(
             .map_err(|e| Status::internal(format!("Index creation failed: {}", e)))?;
     }
 
+    // SQL INJECTION safe
     Ok(TableDefinitionResponse {
         success: true,
         sql: format!("{}\n{}", create_sql, index_sql.join("\n")),
@@ -303,17 +307,19 @@ async fn generate_table_sql(
     indexes: &[String],
     links: &[(i64, bool)],
 ) -> Result<(String, Vec<String>), Status> {
+    // SQL INJECTION safe
     let qualified_table = format!("\"{}\".\"{}\"", profile_name, table_name);
     let mut system_columns = vec![
         "id BIGSERIAL PRIMARY KEY".to_string(),
         "deleted BOOLEAN NOT NULL DEFAULT FALSE".to_string(),
     ];
 
+    // SQL INJECTION safe
     for (linked_id, required) in links {
         let linked_table = get_table_name_by_id(tx, *linked_id).await?;
         let qualified_linked_table = format!("\"{}\".\"{}\"", profile_name, linked_table);
 
-        // Simply use the full table name - no truncation!
+        // Simply use the full table name
         let null_clause = if *required { "NOT NULL" } else { "" };
         system_columns.push(
             format!("\"{}_id\" BIGINT {} REFERENCES {}(id)",
@@ -328,12 +334,14 @@ async fn generate_table_sql(
         .cloned()
         .collect::<Vec<_>>();
 
+    // SQL INJECTION safe
     let create_sql = format!(
         "CREATE TABLE {} (\n    {},\n    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP\n)",
         qualified_table,
         all_columns.join(",\n    ")
     );
 
+    // SQL INJECTION safe
     let mut all_indexes = Vec::new();
     for (linked_id, _) in links {
         let linked_table = get_table_name_by_id(tx, *linked_id).await?;

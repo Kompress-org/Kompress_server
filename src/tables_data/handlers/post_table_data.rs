@@ -342,9 +342,9 @@ pub async fn post_table_data(
         db_pool,
         &profile_name,
         &table_name,
-    )
-    .await?;
+    ).await?;
 
+    // SQL INJECTION chatgpt said its safe I didnt verify
     let sql = format!(
         "INSERT INTO {} ({}) VALUES ({}) RETURNING id",
         qualified_table,

@@ -32,6 +32,7 @@ pub async fn qualify_table_name(
     .exists
     .unwrap_or(false);
 
+    // SQL INJECTION prevention. profile_name was sanitized at the table_defition
     if definition_exists {
         Ok(format!("\"{}\".\"{}\"", profile_name, table_name))
     } else {
