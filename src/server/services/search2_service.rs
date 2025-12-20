@@ -8,6 +8,7 @@ use common::proto::komp_ac::search2::{
     search2_response::Hit,
 };
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
+use crate::table_definition::handlers::post_table_definition::validate_identifier_format;
 
 pub struct Search2Service {
     pub db_pool: PgPool,

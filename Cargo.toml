@@ -39,6 +39,7 @@ rust_decimal_macros = { workspace = true }
 regex = { workspace = true }
 thiserror = { workspace = true }
 steel-decimal = "1.0.0"
+once_cell = "1.21.3"
 
 [build-dependencies]
 prost-build = "0.14.1"

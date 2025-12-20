@@ -7,7 +7,7 @@ use common::proto::komp_ac::table_definition::ColumnDefinition;
 use crate::table_definition::models::map_field_type;
 
 // NEW: Helper function to provide detailed error messages
-fn validate_identifier_format(s: &str, identifier_type: &str) -> Result<(), Status> {
+pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Result<(), Status> {
     if s.is_empty() {
         return Err(Status::invalid_argument(format!("{} cannot be empty", identifier_type)));
     }
