@@ -1,4 +1,7 @@
 // src/main.rs
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::todo, clippy::panic)]
+
 use std::env;
 use dotenvy::dotenv;
 use tracing_subscriber::EnvFilter;

@@ -1,4 +1,7 @@
 // src/lib.rs
+#![forbid(unsafe_code)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::todo, clippy::panic)]
+
 pub mod db;
 pub mod auth;
 pub mod indexer;
