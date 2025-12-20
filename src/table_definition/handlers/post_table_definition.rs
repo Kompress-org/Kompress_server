@@ -16,7 +16,7 @@ pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Resu
         return Err(Status::invalid_argument(format!("{} cannot start with underscore", identifier_type)));
     }
 
-    if s.chars().next().unwrap().is_ascii_digit() {
+    if s.chars().next().map_or(false, |c| c.is_ascii_digit()) {
         return Err(Status::invalid_argument(format!("{} cannot start with a number", identifier_type)));
     }
 
@@ -220,7 +220,12 @@ async fn execute_table_definition(
     // SQL INJECTION TODO needs check
     let (create_sql, index_sql) = generate_table_sql(tx, &profile_name, &table_name, &sql_columns, &indexes, &links).await?;
 
-    // Use schema_id instead of profile_id
+    let stored_columns_json = serde_json::to_value(&stored_columns)
+        .map_err(|e| Status::internal(format!("Failed to serialize columns: {}", e)))?;
+
+    let stored_indexes_json = serde_json::to_value(&stored_indexes)
+        .map_err(|e| Status::internal(format!("Failed to serialize indexes: {}", e)))?;
+
     let table_def = sqlx::query!(
         r#"INSERT INTO table_definitions
            (schema_id, table_name, columns, indexes)
@@ -228,8 +233,8 @@ async fn execute_table_definition(
            RETURNING id"#,
         schema.id,
         &table_name,
-        serde_json::to_value(&stored_columns).unwrap(),
-        serde_json::to_value(&stored_indexes).unwrap()
+        stored_columns_json,
+        stored_indexes_json
     )
     .fetch_one(&mut **tx)
     .await

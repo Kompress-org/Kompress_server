@@ -567,6 +567,11 @@ impl DependencyAnalyzer {
                 script_context: format!("script_id_{}", script_id),
             })?;
 
+
+            let value = serde_json::to_value(dep.dependency_type.to_context())
+                .map_err(|e| DependencyError::DatabaseError {
+                    error: format!("Failed to serialize dependency type: {}", e)
+                })?;
             sqlx::query!(
                 r#"INSERT INTO script_dependencies
                    (script_id, source_table_id, target_table_id, dependency_type, context_info)
@@ -575,7 +580,7 @@ impl DependencyAnalyzer {
                 table_id,
                 target_id,
                 dep.dependency_type.as_str(),
-                serde_json::to_value(dep.dependency_type.to_context()).unwrap()
+                value,
             )
             .execute(&mut **tx)
             .await

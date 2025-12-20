@@ -1,4 +1,4 @@
-// server/src/indexer.rs
+// src/indexer.rs
 
 use sqlx::{PgPool, Row};
 use tantivy::schema::Term;
@@ -61,10 +61,14 @@ async fn handle_add_or_update(
     let slovak_text = extract_text_content(&json_data);
 
     let (mut writer, schema) = get_index_writer(&data.table_name)?;
-    let pg_id_field = schema.get_field("pg_id").unwrap();
-    let prefix_edge_field = schema.get_field("prefix_edge").unwrap();
-    let prefix_full_field = schema.get_field("prefix_full").unwrap();
-    let text_ngram_field = schema.get_field("text_ngram").unwrap();
+    let pg_id_field = schema.get_field("pg_id")
+        .map_err(|e| anyhow::anyhow!("Schema missing required field 'pg_id': {}", e))?;
+    let prefix_edge_field = schema.get_field("prefix_edge")
+        .map_err(|e| anyhow::anyhow!("Schema missing required field 'prefix_edge': {}", e))?;
+    let prefix_full_field = schema.get_field("prefix_full")
+        .map_err(|e| anyhow::anyhow!("Schema missing required field 'prefix_full': {}", e))?;
+    let text_ngram_field = schema.get_field("text_ngram")
+        .map_err(|e| anyhow::anyhow!("Schema missing required field 'text_ngram': {}", e))?;
 
     let id_term = Term::from_field_u64(pg_id_field, data.row_id as u64);
     writer.delete_term(id_term);
@@ -90,7 +94,8 @@ async fn handle_delete(
     data: IndexCommandData,
 ) -> anyhow::Result<()> {
     let (mut writer, schema) = get_index_writer(&data.table_name)?;
-    let pg_id_field = schema.get_field("pg_id").unwrap();
+    let pg_id_field = schema.get_field("pg_id")
+        .map_err(|e| anyhow::anyhow!("Schema missing required field 'pg_id': {}", e))?;
 
     let id_term = Term::from_field_u64(pg_id_field, data.row_id as u64);
     writer.delete_term(id_term);

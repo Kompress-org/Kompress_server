@@ -21,6 +21,7 @@ tokio = { version = "1.44.2", features = ["full", "macros"] }
 tonic = "0.13.0"
 tonic-reflection = "0.13.0"
 tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.22", features = ["ansi", "env-filter", "fmt"] }
 time = { version = "0.3.41", features = ["local-offset"] }
 
 steel-derive = "0.6.0"

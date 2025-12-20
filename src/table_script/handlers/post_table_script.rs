@@ -382,7 +382,7 @@ fn validate_target_column(
     // Add helpful info for boolean columns
     let normalized_type = normalize_data_type(&column_type);
     if normalized_type == "BOOLEAN" || normalized_type == "BOOL" {
-        println!("Info: Target column '{}' is boolean type. Values will be converted to Steel format (#true/#false)", target);
+        tracing::info!("Target column '{}' is boolean type. Values will be converted to Steel format (#true/#false)", target);
     }
 
     Ok(column_type)
@@ -510,7 +510,7 @@ let columns: Vec<ColumnDefinition> = serde_json::from_value(table_columns.clone(
 
         let normalized_type = normalize_data_type(&col_def.field_type);
         if normalized_type == "BOOLEAN" || normalized_type == "BOOL" {
-            println!("Info: Script references boolean column '{}' in table '{}'. Values will be converted to Steel format (#true/#false)", column_name, table_name);
+            tracing::info!("Script references boolean column '{}' in table '{}'. Values will be converted to Steel format (#true/#false)", column_name, table_name);
         }
     } else {
         return Err(format!(
@@ -709,7 +709,7 @@ fn generate_warnings(dependencies: &[crate::table_script::handlers::dependency_a
 
     if structured_deps_count > 0 {
         warnings.push(format!(
-            "Info: Script uses {} linked table{} via steel_get_column functions.",
+            "Script uses {} linked table{} via steel_get_column functions.",
             structured_deps_count,
             if structured_deps_count == 1 { "" } else { "s" }
         ));

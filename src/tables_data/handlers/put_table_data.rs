@@ -226,7 +226,8 @@ pub async fn put_table_data(
 
         if update_data.contains_key(&target_column) {
             // Case A: Column is being updated - validate user input against script output
-            let user_value = update_data.get(&target_column).unwrap();
+            let user_value = update_data.get(&target_column)
+                .ok_or_else(|| Status::internal(format!("Internal error: Column '{}' missing from update data", target_column)))?;
 
             // Perform type-aware comparison based on SQL column type
             let values_match = match target_sql_type {

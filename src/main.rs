@@ -1,8 +1,9 @@
-// server/src/main.rs
+// src/main.rs
 use std::env;
 use dotenvy::dotenv;
+use tracing_subscriber::EnvFilter;
+use tracing::info;
 
-// Import from the external library crate (named `server`)
 use server::run_server;
 use server::db;
 
@@ -10,13 +11,18 @@ use server::db;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     dotenv().ok();
 
-    // Initialize database using library module `db`
+    tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::from_default_env())
+        .with_target(false)
+        .compact()
+        .init();
+
     let db_config = db::DatabaseConfig::from_env();
     let db_pool = db::create_pool(&db_config).await?;
 
     match env::args().nth(1).as_deref() {
         Some("server") => run_server(db_pool).await?,
-        _ => println!("Usage: cargo run -- [server|client]"),
+        _ => info!("Usage: cargo run -- [server|client]"),
     }
 
     Ok(())

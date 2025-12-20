@@ -54,8 +54,9 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
     let lower_field_type = field_type.to_lowercase();
 
     if lower_field_type.starts_with("decimal(") && lower_field_type.ends_with(')') {
-        let args = lower_field_type.strip_prefix("decimal(").unwrap()
-            .strip_suffix(')').unwrap();
+        let args = lower_field_type.strip_prefix("decimal(")
+            .and_then(|s| s.strip_suffix(')'))
+            .ok_or_else(|| Status::invalid_argument("Invalid decimal format"))?;
 
         if let Some((p_str, s_str)) = args.split_once(',') {
             let precision_str = p_str.trim();
@@ -82,7 +83,6 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
             ));
         }
     }
-
     PREDEFINED_FIELD_TYPES
         .iter()
         .find(|(key, _)| *key == lower_field_type.as_str())

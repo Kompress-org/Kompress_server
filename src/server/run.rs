@@ -30,7 +30,7 @@ pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error:
     crate::auth::logic::jwt::init_jwt()?;
 
     let addr = "[::1]:50051".parse()?;
-    println!("Unified Server listening on {}", addr);
+    tracing::info!("Unified Server listening on {}", addr);
 
     // 1. Create the MPSC channel for indexer commands
     let (indexer_tx, indexer_rx) = mpsc::channel::<IndexCommand>(100); // Buffer of 100 messages
