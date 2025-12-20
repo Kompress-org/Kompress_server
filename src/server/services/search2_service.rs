@@ -21,15 +21,12 @@ impl Search2 for Search2Service {
     ) -> Result<Response<Search2Response>, Status> {
         let req = request.into_inner();
 
-        // Build SQL query - NOW PASS DB_POOL AND AWAIT
         let (sql, bind_values, count_sql) = build_search_query(&self.db_pool, &req).await
             .map_err(|e| Status::invalid_argument(format!("Query build error: {}", e)))?;
 
-        // Execute main query
         let rows = execute_query(&self.db_pool, &sql, &bind_values).await
             .map_err(|e| Status::internal(format!("Database error: {}", e)))?;
 
-        // Execute count query for pagination
         let total_count = execute_count_query(&self.db_pool, &count_sql, &bind_values).await
             .map_err(|e| Status::internal(format!("Count query error: {}", e)))?;
 
@@ -55,7 +52,6 @@ struct QueryRow {
     content_json: String,
 }
 
-// MAKE THIS FUNCTION ASYNC AND ADD DB_POOL PARAMETER
 async fn build_search_query(
     db_pool: &PgPool, 
     request: &Search2Request
@@ -94,6 +90,8 @@ async fn build_search_query(
 
     // Build ORDER BY clause
     let order_clause = if let Some(order_by) = &request.order_by {
+        validate_identifier_format(order_by, "Order by column")
+            .map_err(|e| e.to_string())?;
         let direction = if request.order_desc.unwrap_or(false) { "DESC" } else { "ASC" };
         format!("ORDER BY \"{}\" {}", order_by, direction)
     } else {
@@ -118,6 +116,10 @@ async fn build_search_query(
 }
 
 fn build_filter_condition(filter: &ColumnFilter, bind_values: &mut Vec<String>) -> Result<String, String> {
+    // Validate column identifier
+    validate_identifier_format(&filter.column_name, "Column name")
+        .map_err(|e| e.to_string())?;
+
     // FIX DEPRECATED WARNING - USE TryFrom INSTEAD
     let filter_type = FilterType::try_from(filter.filter_type)
         .map_err(|_| "Invalid filter type".to_string())?;
