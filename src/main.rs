@@ -20,7 +20,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .compact()
         .init();
 
-    let db_config = db::DatabaseConfig::from_env();
+    #[allow(clippy::expect_used)]
+    let db_config = db::DatabaseConfig::from_env()
+        .expect("Failed to load database configuration from environment");
     let db_pool = db::create_pool(&db_config).await?;
 
     match env::args().nth(1).as_deref() {

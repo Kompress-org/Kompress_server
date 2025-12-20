@@ -16,18 +16,28 @@ pub struct DatabaseConfig {
 }
 
 impl DatabaseConfig {
-    pub fn from_env() -> Self {
-        Self {
-            username: std::env::var("RUST_DB_USER").expect("RUST_DB_USER must be set"),
-            password: std::env::var("RUST_DB_PASSWORD").expect("RUST_DB_PASSWORD must be set"),
-            host: std::env::var("RUST_DB_HOST").expect("RUST_DB_HOST must be set"),
-            port: std::env::var("RUST_DB_PORT")
-                .expect("RUST_DB_PORT must be set")
-                .parse()
-                .expect("RUST_DB_PORT must be a valid port number"),
-            database_name: std::env::var("RUST_DB_NAME").expect("RUST_DB_NAME must be set"),
+    pub fn from_env() -> Result<Self, String> {
+        let username =
+            std::env::var("RUST_DB_USER").map_err(|_| "RUST_DB_USER must be set".to_string())?;
+        let password =
+            std::env::var("RUST_DB_PASSWORD").map_err(|_| "RUST_DB_PASSWORD must be set".to_string())?;
+        let host =
+            std::env::var("RUST_DB_HOST").map_err(|_| "RUST_DB_HOST must be set".to_string())?;
+        let port = std::env::var("RUST_DB_PORT")
+            .map_err(|_| "RUST_DB_PORT must be set".to_string())?
+            .parse()
+            .map_err(|_| "RUST_DB_PORT must be a valid port number".to_string())?;
+        let database_name =
+            std::env::var("RUST_DB_NAME").map_err(|_| "RUST_DB_NAME must be set".to_string())?;
+
+        Ok(Self {
+            username,
+            password,
+            host,
+            port,
+            database_name,
             max_connections: 5,
-        }
+        })
     }
 
     pub fn connection_string(&self) -> String {

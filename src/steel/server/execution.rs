@@ -14,7 +14,7 @@ use thiserror::Error;
 use tracing::{debug, error, warn};
 
 // Compile regex once at startup - this is safe because the pattern is a constant
-// Using .expect() here is idiomatic: if the pattern is invalid, it's a programmer error
+#[allow(clippy::expect_used)]
 static COLUMN_PATTERN: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"\(\s*steel_get_column\s+"([^"]+)"\s+"([^"]+)"\s*\)"#)
         .expect("COLUMN_PATTERN regex is invalid - this is a programmer error")
@@ -50,7 +50,7 @@ fn auto_promote_with_index(
                 Some(m) => m.as_str(),
                 None => {
                     warn!("Regex matched but group 1 missing - this shouldn't happen");
-                    return caps[0].to_string(); // FIXED: preserve exact original match
+                    return caps[0].to_string();
                 }
             };
 
@@ -58,7 +58,7 @@ fn auto_promote_with_index(
                 Some(m) => m.as_str(),
                 None => {
                     warn!("Regex matched but group 2 missing - this shouldn't happen");
-                    return caps[0].to_string(); // FIXED: preserve exact original match
+                    return caps[0].to_string();
                 }
             };
 
@@ -80,8 +80,7 @@ fn auto_promote_with_index(
                 }
             }
 
-            // Default: keep original call
-            caps[0].to_string() // FIXED: preserve exact original match
+            caps[0].to_string()
         })
         .into_owned()
 }

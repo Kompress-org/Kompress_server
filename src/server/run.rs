@@ -4,6 +4,7 @@ use tonic_reflection::server::Builder as ReflectionBuilder;
 use crate::indexer::{indexer_task, IndexCommand};
 use tokio::sync::mpsc;
 
+#[rustfmt::skip]
 use crate::server::services::{
     TableStructureHandler,
     TableDefinitionService,
