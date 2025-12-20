@@ -2,13 +2,13 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::todo, clippy::panic)]
 
-use std::env;
 use dotenvy::dotenv;
-use tracing_subscriber::EnvFilter;
+use std::env;
 use tracing::info;
+use tracing_subscriber::EnvFilter;
 
-use server::run_server;
 use server::db;
+use server::run_server;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -30,4 +30,3 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     Ok(())
 }
-

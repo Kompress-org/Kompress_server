@@ -1,25 +1,25 @@
 // tests/tables_data/handlers/post_table_data_test.rs
-use rstest::{fixture, rstest};
-use sqlx::PgPool;
-use std::collections::HashMap;
-use prost_types::Value;
-use prost_types::value::Kind;
-use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
+use crate::common::setup_test_db;
+use chrono::Utc;
 use common::proto::komp_ac::table_definition::TableLink;
 use common::proto::komp_ac::table_definition::{
-    PostTableDefinitionRequest, ColumnDefinition as TableColumnDefinition
+    ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
 };
-use server::tables_data::handlers::post_table_data;
-use server::table_definition::handlers::post_table_definition;
-use crate::common::setup_test_db;
-use tonic;
-use chrono::Utc;
-use sqlx::types::chrono::DateTime;
-use tokio::sync::mpsc;
-use server::indexer::IndexCommand;
-use sqlx::Row;
+use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
+use prost_types::value::Kind;
+use prost_types::Value;
 use rand::distr::Alphanumeric;
 use rand::Rng;
+use rstest::{fixture, rstest};
+use server::indexer::IndexCommand;
+use server::table_definition::handlers::post_table_definition;
+use server::tables_data::handlers::post_table_data;
+use sqlx::types::chrono::DateTime;
+use sqlx::PgPool;
+use sqlx::Row;
+use std::collections::HashMap;
+use tokio::sync::mpsc;
+use tonic;
 
 // Helper function to generate unique identifiers for test isolation
 fn generate_unique_id() -> String {
@@ -46,7 +46,11 @@ fn convert_to_proto_values(data: HashMap<String, String>) -> HashMap<String, Val
 }
 
 // Create the table definition for adresar test with unique name
-async fn create_adresar_table(pool: &PgPool, table_name: &str, profile_name: &str) -> Result<(), tonic::Status> {
+async fn create_adresar_table(
+    pool: &PgPool,
+    table_name: &str,
+    profile_name: &str,
+) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
         profile_name: profile_name.into(),
         table_name: table_name.into(),
@@ -136,13 +140,14 @@ async fn test_context() -> TestContext {
     let unique_id = generate_unique_id();
     let profile_name = format!("test_profile_{}", unique_id);
     let table_name = format!("adresar_test_{}", unique_id);
-    
+
     // Create the table for this specific test
-    create_adresar_table(&pool, &table_name, &profile_name).await
+    create_adresar_table(&pool, &table_name, &profile_name)
+        .await
         .expect("Failed to create test table");
-    
+
     let (tx, _rx) = mpsc::channel(100);
-    
+
     TestContext {
         pool,
         profile_name,
@@ -186,7 +191,10 @@ fn minimal_request() -> HashMap<String, String> {
     map
 }
 
-fn create_table_request(context: &TestContext, data: HashMap<String, String>) -> PostTableDataRequest {
+fn create_table_request(
+    context: &TestContext,
+    data: HashMap<String, String>,
+) -> PostTableDataRequest {
     PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
@@ -194,13 +202,17 @@ fn create_table_request(context: &TestContext, data: HashMap<String, String>) ->
     }
 }
 
-async fn assert_table_response(context: &TestContext, response: &PostTableDataResponse, expected: &HashMap<String, String>) {
+async fn assert_table_response(
+    context: &TestContext,
+    response: &PostTableDataResponse,
+    expected: &HashMap<String, String>,
+) {
     // Use dynamic query since table is created at runtime with unique names
     let query = format!(
         r#"SELECT * FROM "{}"."{}" WHERE id = $1"#,
         context.profile_name, context.table_name
     );
-    
+
     let row = sqlx::query(&query)
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
@@ -248,7 +260,9 @@ async fn test_create_table_data_success(
 ) {
     let context = test_context.await;
     let request = create_table_request(&context, valid_request.clone());
-    let response = post_table_data(&context.pool, request, &context.indexer_tx).await.unwrap();
+    let response = post_table_data(&context.pool, request, &context.indexer_tx)
+        .await
+        .unwrap();
 
     assert!(response.inserted_id > 0);
     assert!(response.success);
@@ -267,13 +281,19 @@ async fn test_create_table_data_whitespace_trimming(
     request.insert("firma".into(), "  Test Company  ".into());
     request.insert("telefon".into(), "  +421123456789  ".into());
 
-    let response = post_table_data(&context.pool, create_table_request(&context, request), &context.indexer_tx).await.unwrap();
+    let response = post_table_data(
+        &context.pool,
+        create_table_request(&context, request),
+        &context.indexer_tx,
+    )
+    .await
+    .unwrap();
 
     let query = format!(
         r#"SELECT firma, telefon FROM "{}"."{}" WHERE id = $1"#,
         context.profile_name, context.table_name
     );
-    
+
     let row = sqlx::query(&query)
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
@@ -297,13 +317,19 @@ async fn test_create_table_data_empty_optional_fields(
     let mut request = valid_request;
     request.insert("telefon".into(), "   ".into());
 
-    let response = post_table_data(&context.pool, create_table_request(&context, request), &context.indexer_tx).await.unwrap();
+    let response = post_table_data(
+        &context.pool,
+        create_table_request(&context, request),
+        &context.indexer_tx,
+    )
+    .await
+    .unwrap();
 
     let query = format!(
         r#"SELECT telefon FROM "{}"."{}" WHERE id = $1"#,
         context.profile_name, context.table_name
     );
-    
+
     let telefon: Option<String> = sqlx::query_scalar(&query)
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
@@ -320,7 +346,13 @@ async fn test_create_table_data_minimal_request(
     minimal_request: HashMap<String, String>,
 ) {
     let context = test_context.await;
-    let response = post_table_data(&context.pool, create_table_request(&context, minimal_request.clone()), &context.indexer_tx).await.unwrap();
+    let response = post_table_data(
+        &context.pool,
+        create_table_request(&context, minimal_request.clone()),
+        &context.indexer_tx,
+    )
+    .await
+    .unwrap();
     assert!(response.inserted_id > 0);
     assert_table_response(&context, &response, &minimal_request).await;
 }
@@ -335,7 +367,12 @@ async fn test_create_table_data_telefon_length_limit(
     let mut request = valid_request;
     request.insert("telefon".into(), "1".repeat(16));
 
-    let result = post_table_data(&context.pool, create_table_request(&context, request), &context.indexer_tx).await;
+    let result = post_table_data(
+        &context.pool,
+        create_table_request(&context, request),
+        &context.indexer_tx,
+    )
+    .await;
     assert!(result.is_err());
     assert_eq!(result.unwrap_err().code(), tonic::Code::Internal);
 }
@@ -350,13 +387,19 @@ async fn test_create_table_data_special_characters(
     let mut request = valid_request;
     request.insert("ulica".into(), "Náměstí 28. října 123/456".into());
 
-    let response = post_table_data(&context.pool, create_table_request(&context, request), &context.indexer_tx).await.unwrap();
+    let response = post_table_data(
+        &context.pool,
+        create_table_request(&context, request),
+        &context.indexer_tx,
+    )
+    .await
+    .unwrap();
 
     let query = format!(
         r#"SELECT ulica FROM "{}"."{}" WHERE id = $1"#,
         context.profile_name, context.table_name
     );
-    
+
     let row = sqlx::query(&query)
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
@@ -374,7 +417,12 @@ async fn test_create_table_data_database_error(
     minimal_request: HashMap<String, String>,
 ) {
     let context = closed_test_context.await;
-    let result = post_table_data(&context.pool, create_table_request(&context, minimal_request), &context.indexer_tx).await;
+    let result = post_table_data(
+        &context.pool,
+        create_table_request(&context, minimal_request),
+        &context.indexer_tx,
+    )
+    .await;
     assert!(result.is_err());
     assert_eq!(result.unwrap_err().code(), tonic::Code::Internal);
 }
@@ -389,13 +437,19 @@ async fn test_create_table_data_optional_fields_null_vs_empty(
     let mut request = valid_request;
     request.insert("telefon".into(), "".into());
 
-    let response = post_table_data(&context.pool, create_table_request(&context, request), &context.indexer_tx).await.unwrap();
+    let response = post_table_data(
+        &context.pool,
+        create_table_request(&context, request),
+        &context.indexer_tx,
+    )
+    .await
+    .unwrap();
 
     let query = format!(
         r#"SELECT telefon FROM "{}"."{}" WHERE id = $1"#,
         context.profile_name, context.table_name
     );
-    
+
     let telefon: Option<String> = sqlx::query_scalar(&query)
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
@@ -416,13 +470,19 @@ async fn test_create_table_data_field_length_limits(
     request.insert("firma".into(), "a".repeat(255));
     request.insert("telefon".into(), "1".repeat(15)); // Within limits
 
-    let response = post_table_data(&context.pool, create_table_request(&context, request), &context.indexer_tx).await.unwrap();
+    let response = post_table_data(
+        &context.pool,
+        create_table_request(&context, request),
+        &context.indexer_tx,
+    )
+    .await
+    .unwrap();
 
     let query = format!(
         r#"SELECT firma, telefon FROM "{}"."{}" WHERE id = $1"#,
         context.profile_name, context.table_name
     );
-    
+
     let row = sqlx::query(&query)
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
@@ -438,15 +498,18 @@ async fn test_create_table_data_field_length_limits(
 
 #[rstest]
 #[tokio::test]
-async fn test_create_table_data_with_null_values(
-    #[future] test_context: TestContext,
-) {
+async fn test_create_table_data_with_null_values(#[future] test_context: TestContext) {
     let context = test_context.await;
 
     // Create a request with some null values
     let mut data = HashMap::new();
     data.insert("firma".into(), string_to_proto_value("Test Company".into()));
-    data.insert("telefon".into(), Value { kind: Some(Kind::NullValue(0)) }); // Explicit null
+    data.insert(
+        "telefon".into(),
+        Value {
+            kind: Some(Kind::NullValue(0)),
+        },
+    ); // Explicit null
     data.insert("ulica".into(), Value { kind: None }); // Another way to represent null
 
     let request = PostTableDataRequest {
@@ -455,13 +518,15 @@ async fn test_create_table_data_with_null_values(
         data,
     };
 
-    let response = post_table_data(&context.pool, request, &context.indexer_tx).await.unwrap();
+    let response = post_table_data(&context.pool, request, &context.indexer_tx)
+        .await
+        .unwrap();
 
     let query = format!(
         r#"SELECT firma, telefon, ulica FROM "{}"."{}" WHERE id = $1"#,
         context.profile_name, context.table_name
     );
-    
+
     let row = sqlx::query(&query)
         .bind(response.inserted_id)
         .fetch_one(&context.pool)

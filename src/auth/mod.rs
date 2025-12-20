@@ -1,6 +1,5 @@
 // src/auth/mod.rs
 
-pub mod models;
-pub mod logic;
 pub mod handlers;
-
+pub mod logic;
+pub mod models;

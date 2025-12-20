@@ -9,10 +9,10 @@ use server::table_definition::handlers::post_table_definition;
 use sqlx::{postgres::PgPoolOptions, Connection, Executor, PgConnection, PgPool, Row}; // Add PgConnection etc.
 use tonic::Code;
 // Add these two new use statements for the isolation logic
+use dotenvy;
 use rand::distr::Alphanumeric;
 use rand::Rng;
 use std::env;
-use dotenvy;
 use std::path::Path;
 
 async fn setup_isolated_gen_schema_db() -> PgPool {
@@ -62,8 +62,14 @@ async fn setup_isolated_gen_schema_db() -> PgPool {
             let schema = unique_schema_name.clone();
             Box::pin(async move {
                 // Set search path to include test schema, default, A, B, and public
-                conn.execute(format!("SET search_path = '{}', 'default', 'A', 'B', 'public'", schema).as_str())
-                    .await?;
+                conn.execute(
+                    format!(
+                        "SET search_path = '{}', 'default', 'A', 'B', 'public'",
+                        schema
+                    )
+                    .as_str(),
+                )
+                .await?;
                 Ok(())
             })
         })
@@ -123,13 +129,12 @@ async fn pool_with_preexisting_table(#[future] pool: PgPool) -> PgPool {
     pool
 }
 
-
 // ========= Helper Functions =========
 
 /// Checks the PostgreSQL information_schema to verify a table and its columns exist.
 async fn assert_table_structure_is_correct(
     pool: &PgPool,
-    schema_name: &str,  // ADD: schema parameter
+    schema_name: &str, // ADD: schema parameter
     table_name: &str,
     expected_cols: &[(&str, &str)],
 ) {
@@ -139,27 +144,38 @@ async fn assert_table_structure_is_correct(
             WHERE table_schema = $1 AND table_name = $2
         )",
     )
-    .bind(schema_name)  // CHANGE: use dynamic schema instead of 'gen'
+    .bind(schema_name) // CHANGE: use dynamic schema instead of 'gen'
     .bind(table_name)
     .fetch_one(pool)
     .await
     .unwrap();
 
-    assert!(table_exists, "Table '{}.{}' was not created", schema_name, table_name);  // CHANGE: dynamic schema in error message
+    assert!(
+        table_exists,
+        "Table '{}.{}' was not created",
+        schema_name, table_name
+    ); // CHANGE: dynamic schema in error message
 
     for (col_name, col_type) in expected_cols {
         let record = sqlx::query(
             "SELECT data_type FROM information_schema.columns
              WHERE table_schema = $1 AND table_name = $2 AND column_name = $3",
         )
-        .bind(schema_name)  // CHANGE: use dynamic schema instead of 'gen'
+        .bind(schema_name) // CHANGE: use dynamic schema instead of 'gen'
         .bind(table_name)
         .bind(col_name)
         .fetch_optional(pool)
         .await
         .unwrap();
 
-        let found_type = record.unwrap_or_else(|| panic!("Column '{}' not found in table '{}.{}'", col_name, schema_name, table_name)).get::<String, _>("data_type");  // CHANGE: dynamic schema in error message
+        let found_type = record
+            .unwrap_or_else(|| {
+                panic!(
+                    "Column '{}' not found in table '{}.{}'",
+                    col_name, schema_name, table_name
+                )
+            })
+            .get::<String, _>("data_type"); // CHANGE: dynamic schema in error message
 
         // Handle type mappings, e.g., TEXT -> character varying, NUMERIC -> numeric
         let normalized_found_type = found_type.to_lowercase();
@@ -204,7 +220,9 @@ async fn test_create_table_success(#[future] pool: PgPool) {
 
     // Assert
     assert!(response.success);
-    assert!(response.sql.contains("CREATE TABLE \"default\".\"invoices\""));
+    assert!(response
+        .sql
+        .contains("CREATE TABLE \"default\".\"invoices\""));
     assert!(response.sql.contains("\"invoice_number\" TEXT"));
     assert!(response.sql.contains("\"amount\" NUMERIC(10, 2)"));
     assert!(response
@@ -214,7 +232,7 @@ async fn test_create_table_success(#[future] pool: PgPool) {
     // Verify actual DB state - FIXED: Added schema parameter
     assert_table_structure_is_correct(
         &pool,
-        "default",  // Schema name parameter
+        "default", // Schema name parameter
         "invoices",
         &[
             ("id", "bigint"),
@@ -232,10 +250,10 @@ async fn test_create_table_success(#[future] pool: PgPool) {
 async fn test_fail_on_invalid_decimal_format(#[future] pool: PgPool) {
     let pool = pool.await;
     let invalid_types = vec![
-        "decimal(0,0)",     // precision too small
-        "decimal(5,10)",    // scale > precision
-        "decimal(10)",      // missing scale
-        "decimal(a,b)",     // non-numeric
+        "decimal(0,0)",  // precision too small
+        "decimal(5,10)", // scale > precision
+        "decimal(10)",   // missing scale
+        "decimal(a,b)",  // non-numeric
     ];
 
     for invalid_type in invalid_types {
@@ -256,9 +274,7 @@ async fn test_fail_on_invalid_decimal_format(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
-async fn test_create_table_with_link(
-    #[future] pool_with_preexisting_table: PgPool,
-) {
+async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPool) {
     // Arrange
     let pool = pool_with_preexisting_table.await;
     let request = PostTableDefinitionRequest {
@@ -266,7 +282,8 @@ async fn test_create_table_with_link(
         table_name: "orders".into(),
         columns: vec![],
         indexes: vec![],
-        links: vec![TableLink { // CORRECTED
+        links: vec![TableLink {
+            // CORRECTED
             linked_table_name: "customers".into(),
             required: true,
         }],
@@ -277,9 +294,9 @@ async fn test_create_table_with_link(
 
     // Assert
     assert!(response.success);
-    assert!(response.sql.contains(
-        "\"customers_id\" BIGINT NOT NULL REFERENCES \"default\".\"customers\"(id)"
-    ));
+    assert!(response
+        .sql
+        .contains("\"customers_id\" BIGINT NOT NULL REFERENCES \"default\".\"customers\"(id)"));
     assert!(response
         .sql
         .contains("CREATE INDEX \"idx_orders_customers_fk\""));
@@ -287,7 +304,7 @@ async fn test_create_table_with_link(
     // Verify actual DB state - FIXED: Added schema parameter
     assert_table_structure_is_correct(
         &pool,
-        "default",  // Schema name parameter
+        "default", // Schema name parameter
         "orders",
         &[("customers_id", "bigint")],
     )
@@ -377,7 +394,9 @@ async fn test_fail_on_index_for_nonexistent_column(#[future] pool: PgPool) {
     let result = post_table_definition(&pool, request).await;
     assert!(result.is_err());
     if let Err(err) = result {
-        assert!(err.message().contains("Index column 'fake_column' not found"));
+        assert!(err
+            .message()
+            .contains("Index column 'fake_column' not found"));
     }
 }
 
@@ -389,7 +408,8 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: PgPool) {
     let request = PostTableDefinitionRequest {
         profile_name: "default".into(),
         table_name: "bad_link".into(),
-        links: vec![TableLink { // CORRECTED
+        links: vec![TableLink {
+            // CORRECTED
             linked_table_name: "i_do_not_exist".into(),
             required: false,
         }],
@@ -402,14 +422,14 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: PgPool) {
     // Assert
     let err = result.unwrap_err();
     assert_eq!(err.code(), Code::NotFound);
-    assert!(err.message().contains("Linked table i_do_not_exist not found"));
+    assert!(err
+        .message()
+        .contains("Linked table i_do_not_exist not found"));
 }
 
 #[rstest]
 #[tokio::test]
-async fn test_database_error_on_closed_pool(
-    #[future] closed_pool: PgPool,
-) {
+async fn test_database_error_on_closed_pool(#[future] closed_pool: PgPool) {
     // Arrange
     let pool = closed_pool.await;
     let request = PostTableDefinitionRequest {
@@ -464,7 +484,13 @@ async fn test_valid_decimal_variants(#[future] pool: PgPool) {
 #[tokio::test]
 async fn test_fail_on_malformed_decimal_inputs(#[future] pool: PgPool) {
     let pool = pool.await;
-    let bad = vec!["decimal", "decimal()", "decimal(5,)", "decimal(,2)", "decimal(, )"];
+    let bad = vec![
+        "decimal",
+        "decimal()",
+        "decimal(5,)",
+        "decimal(,2)",
+        "decimal(, )",
+    ];
     for (i, typ) in bad.into_iter().enumerate() {
         let request = PostTableDefinitionRequest {
             profile_name: "default".into(),
@@ -521,8 +547,9 @@ async fn test_fail_on_column_name_suffix_id(#[future] pool: PgPool) {
     assert!(result.is_err());
     if let Err(status) = result {
         // UPDATED: Should mention column, not table
-        assert!(status.message().contains("Column name") &&
-                status.message().contains("end with '_id'"));
+        assert!(
+            status.message().contains("Column name") && status.message().contains("end with '_id'")
+        );
     }
 }
 
@@ -545,7 +572,9 @@ async fn test_invalid_characters_are_rejected(#[future] pool: PgPool) {
     assert!(result.is_err());
     if let Err(status) = result {
         assert_eq!(status.code(), tonic::Code::InvalidArgument);
-        assert!(status.message().contains("Table name contains invalid characters"));
+        assert!(status
+            .message()
+            .contains("Table name contains invalid characters"));
     }
 }
 
@@ -568,7 +597,9 @@ async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
     assert!(result.is_err());
     if let Err(status) = result {
         assert_eq!(status.code(), tonic::Code::InvalidArgument);
-        assert!(status.message().contains("Table name contains invalid characters"));
+        assert!(status
+            .message()
+            .contains("Table name contains invalid characters"));
     }
 }
 
@@ -590,7 +621,9 @@ async fn test_sql_injection_attempts_are_rejected(#[future] pool: PgPool) {
     assert!(result.is_err());
     if let Err(status) = result {
         assert_eq!(status.code(), tonic::Code::InvalidArgument);
-        assert!(status.message().contains("Table name contains invalid characters"));
+        assert!(status
+            .message()
+            .contains("Table name contains invalid characters"));
     }
 }
 

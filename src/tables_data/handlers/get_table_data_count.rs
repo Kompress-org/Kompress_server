@@ -1,9 +1,9 @@
 // src/tables_data/handlers/get_table_data_count.rs
-use tonic::Status;
-use sqlx::PgPool;
+use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::GetTableDataCountRequest;
-use crate::shared::schema_qualifier::qualify_table_name_for_data; // 1. IMPORT THE FUNCTION
+use sqlx::PgPool;
+use tonic::Status; // 1. IMPORT THE FUNCTION
 
 pub async fn get_table_data_count(
     db_pool: &PgPool,
@@ -18,11 +18,21 @@ pub async fn get_table_data_count(
     )
     .fetch_optional(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Profile lookup error for '{}': {}", request.profile_name, e)))?;
+    .map_err(|e| {
+        Status::internal(format!(
+            "Profile lookup error for '{}': {}",
+            request.profile_name, e
+        ))
+    })?;
 
     let schema_id = match schema {
         Some(p) => p.id,
-        None => return Err(Status::not_found(format!("Profile '{}' not found", request.profile_name))),
+        None => {
+            return Err(Status::not_found(format!(
+                "Profile '{}' not found",
+                request.profile_name
+            )))
+        }
     };
 
     let table_defined_for_profile = sqlx::query_scalar!(
@@ -35,7 +45,12 @@ pub async fn get_table_data_count(
     )
     .fetch_one(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Table definition verification error for '{}.{}': {}", request.profile_name, request.table_name, e)))?;
+    .map_err(|e| {
+        Status::internal(format!(
+            "Table definition verification error for '{}.{}': {}",
+            request.profile_name, request.table_name, e
+        ))
+    })?;
 
     if !table_defined_for_profile {
         // If the table isn't even defined for this profile in table_definitions,
@@ -47,12 +62,8 @@ pub async fn get_table_data_count(
     }
 
     // 2. QUALIFY THE TABLE NAME using the imported function
-    let qualified_table = qualify_table_name_for_data(
-        db_pool,
-        &request.profile_name,
-        &request.table_name,
-    )
-    .await?;
+    let qualified_table =
+        qualify_table_name_for_data(db_pool, &request.profile_name, &request.table_name).await?;
 
     // 3. USE THE QUALIFIED NAME in the SQL query
     let query_sql = format!(

@@ -1,16 +1,16 @@
 // src/table_script/handlers/dependency_analyzer.rs
 
-use std::collections::HashMap;
-use tonic::Status;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
+use tonic::Status;
 
 /// Represents the state of a node during dependency graph traversal.
 #[derive(Clone, Copy, PartialEq)]
 enum NodeState {
     Unvisited,
-    Visiting,  // Currently in recursion stack
-    Visited,   // Completely processed
+    Visiting, // Currently in recursion stack
+    Visited,  // Completely processed
 }
 
 /// Represents a dependency relationship between tables in Steel scripts.
@@ -58,22 +58,18 @@ impl DependencyType {
     /// Convert this dependency into its JSON context struct.
     pub fn to_context(&self) -> ScriptDependencyContext {
         match self {
-            DependencyType::ColumnAccess { column } => {
-                ScriptDependencyContext::ColumnAccess {
-                    column: column.clone(),
-                }
-            }
+            DependencyType::ColumnAccess { column } => ScriptDependencyContext::ColumnAccess {
+                column: column.clone(),
+            },
             DependencyType::IndexedAccess { column, index } => {
                 ScriptDependencyContext::IndexedAccess {
                     column: column.clone(),
                     index: *index,
                 }
             }
-            DependencyType::SqlQuery { query_fragment } => {
-                ScriptDependencyContext::SqlQuery {
-                    query_fragment: query_fragment.clone(),
-                }
-            }
+            DependencyType::SqlQuery { query_fragment } => ScriptDependencyContext::SqlQuery {
+                query_fragment: query_fragment.clone(),
+            },
         }
     }
 }
@@ -83,36 +79,38 @@ impl DependencyType {
 pub enum DependencyError {
     CircularDependency {
         cycle_path: Vec<String>,
-        involving_script: String
+        involving_script: String,
     },
     InvalidTableReference {
         table_name: String,
-        script_context: String
+        script_context: String,
     },
     ScriptParseError {
-        error: String
+        error: String,
     },
     DatabaseError {
-        error: String
+        error: String,
     },
 }
 
 impl From<DependencyError> for Status {
     fn from(error: DependencyError) -> Self {
         match error {
-            DependencyError::CircularDependency { cycle_path, involving_script } => {
-                Status::failed_precondition(format!(
-                    "Circular dependency detected in script for '{}': {}",
-                    involving_script,
-                    cycle_path.join(" -> ")
-                ))
-            }
-            DependencyError::InvalidTableReference { table_name, script_context } => {
-                Status::not_found(format!(
-                    "Table '{}' referenced in script '{}' does not exist",
-                    table_name, script_context
-                ))
-            }
+            DependencyError::CircularDependency {
+                cycle_path,
+                involving_script,
+            } => Status::failed_precondition(format!(
+                "Circular dependency detected in script for '{}': {}",
+                involving_script,
+                cycle_path.join(" -> ")
+            )),
+            DependencyError::InvalidTableReference {
+                table_name,
+                script_context,
+            } => Status::not_found(format!(
+                "Table '{}' referenced in script '{}' does not exist",
+                table_name, script_context
+            )),
             DependencyError::ScriptParseError { error } => {
                 Status::invalid_argument(format!("Script parsing failed: {}", error))
             }
@@ -152,7 +150,11 @@ impl DependencyAnalyzer {
     /// # Returns
     /// * `Ok(Vec<Dependency>)` - List of identified dependencies
     /// * `Err(DependencyError)` - If script parsing fails
-    pub fn analyze_script_dependencies(&self, script: &str, current_table_name: &str) -> Result<Vec<Dependency>, DependencyError> {
+    pub fn analyze_script_dependencies(
+        &self,
+        script: &str,
+        current_table_name: &str,
+    ) -> Result<Vec<Dependency>, DependencyError> {
         let mut dependencies = Vec::new();
 
         // Extract different types of dependencies using regex patterns
@@ -169,7 +171,9 @@ impl DependencyAnalyzer {
 
         // Pattern: (steel_get_column "table" "column")
         let column_pattern = regex::Regex::new(r#"\(\s*steel_get_column\s+"([^"]+)"\s+"([^"]+)""#)
-            .map_err(|e: regex::Error| DependencyError::ScriptParseError { error: e.to_string() })?;
+            .map_err(|e: regex::Error| DependencyError::ScriptParseError {
+                error: e.to_string(),
+            })?;
 
         for caps in column_pattern.captures_iter(script) {
             let table = caps[1].to_string();
@@ -182,13 +186,20 @@ impl DependencyAnalyzer {
         }
 
         // Pattern: (steel_get_column_with_index "table" index "column")
-        let indexed_pattern = regex::Regex::new(r#"\(\s*steel_get_column_with_index\s+"([^"]+)"\s+(\d+)\s+"([^"]+)""#)
-            .map_err(|e: regex::Error| DependencyError::ScriptParseError { error: e.to_string() })?;
+        let indexed_pattern = regex::Regex::new(
+            r#"\(\s*steel_get_column_with_index\s+"([^"]+)"\s+(\d+)\s+"([^"]+)""#,
+        )
+        .map_err(|e: regex::Error| DependencyError::ScriptParseError {
+            error: e.to_string(),
+        })?;
 
         for caps in indexed_pattern.captures_iter(script) {
             let table = caps[1].to_string();
-            let index: i64 = caps[2].parse()
-                .map_err(|e: std::num::ParseIntError| DependencyError::ScriptParseError { error: e.to_string() })?;
+            let index: i64 = caps[2].parse().map_err(|e: std::num::ParseIntError| {
+                DependencyError::ScriptParseError {
+                    error: e.to_string(),
+                }
+            })?;
             let column = caps[3].to_string();
             dependencies.push(Dependency {
                 target_table: table,
@@ -202,18 +213,28 @@ impl DependencyAnalyzer {
 
     /// Extracts get-var calls as dependencies for transformed scripts.
     /// These represent self-references to the current table.
-    fn extract_get_var_calls(&self, script: &str, current_table_name: &str) -> Result<Vec<Dependency>, DependencyError> {
+    fn extract_get_var_calls(
+        &self,
+        script: &str,
+        current_table_name: &str,
+    ) -> Result<Vec<Dependency>, DependencyError> {
         let mut dependencies = Vec::new();
 
         // Pattern: (get-var "variable")
-        let get_var_pattern = regex::Regex::new(r#"\(get-var\s+"([^"]+)"\)"#)
-            .map_err(|e: regex::Error| DependencyError::ScriptParseError { error: e.to_string() })?;
+        let get_var_pattern =
+            regex::Regex::new(r#"\(get-var\s+"([^"]+)"\)"#).map_err(|e: regex::Error| {
+                DependencyError::ScriptParseError {
+                    error: e.to_string(),
+                }
+            })?;
 
         for caps in get_var_pattern.captures_iter(script) {
             let variable_name = caps[1].to_string();
             dependencies.push(Dependency {
                 target_table: current_table_name.to_string(),
-                dependency_type: DependencyType::ColumnAccess { column: variable_name },
+                dependency_type: DependencyType::ColumnAccess {
+                    column: variable_name,
+                },
                 context: None,
             });
         }
@@ -226,8 +247,11 @@ impl DependencyAnalyzer {
         let mut dependencies = Vec::new();
 
         // Pattern: (steel_query_sql "SELECT ... FROM table ...")
-        let sql_pattern = regex::Regex::new(r#"\(\s*steel_query_sql\s+"([^"]+)""#)
-            .map_err(|e: regex::Error| DependencyError::ScriptParseError { error: e.to_string() })?;
+        let sql_pattern = regex::Regex::new(r#"\(\s*steel_query_sql\s+"([^"]+)""#).map_err(
+            |e: regex::Error| DependencyError::ScriptParseError {
+                error: e.to_string(),
+            },
+        )?;
 
         for caps in sql_pattern.captures_iter(script) {
             let query = caps[1].to_string();
@@ -237,7 +261,7 @@ impl DependencyAnalyzer {
                 dependencies.push(Dependency {
                     target_table: table.clone(),
                     dependency_type: DependencyType::SqlQuery {
-                        query_fragment: query.clone()
+                        query_fragment: query.clone(),
                     },
                     context: None,
                 });
@@ -254,10 +278,13 @@ impl DependencyAnalyzer {
 
         // Pattern: FROM table_name or JOIN table_name
         let table_pattern = regex::Regex::new(r#"(?i)\b(?:FROM|JOIN)\s+(?:"([^"]+)"|(\w+))"#)
-            .map_err(|e: regex::Error| DependencyError::ScriptParseError { error: e.to_string() })?;
+            .map_err(|e: regex::Error| DependencyError::ScriptParseError {
+                error: e.to_string(),
+            })?;
 
         for caps in table_pattern.captures_iter(sql) {
-            let table = caps.get(1)
+            let table = caps
+                .get(1)
                 .or_else(|| caps.get(2))
                 .map(|m| m.as_str().to_string());
 
@@ -290,7 +317,8 @@ impl DependencyAnalyzer {
         new_dependencies: &[Dependency],
     ) -> Result<(), DependencyError> {
         // Validate that structured table access respects link constraints
-        self.validate_link_constraints(tx, table_id, new_dependencies).await?;
+        self.validate_link_constraints(tx, table_id, new_dependencies)
+            .await?;
 
         // Build current dependency graph excluding self-references
         let current_deps = sqlx::query!(
@@ -311,7 +339,10 @@ impl DependencyAnalyzer {
         // Build adjacency list excluding self-references
         for dep in current_deps {
             if dep.source_table_id != dep.target_table_id {
-                graph.entry(dep.source_table_id).or_default().push(dep.target_table_id);
+                graph
+                    .entry(dep.source_table_id)
+                    .or_default()
+                    .push(dep.target_table_id);
             }
             table_names.insert(dep.source_table_id, dep.source_name);
             table_names.insert(dep.target_table_id, dep.target_name);
@@ -326,7 +357,9 @@ impl DependencyAnalyzer {
             )
             .fetch_optional(&mut **tx)
             .await
-            .map_err(|e| DependencyError::DatabaseError { error: e.to_string() })?
+            .map_err(|e| DependencyError::DatabaseError {
+                error: e.to_string(),
+            })?
             .ok_or_else(|| DependencyError::InvalidTableReference {
                 table_name: dep.target_table.clone(),
                 script_context: format!("table_id_{}", table_id),
@@ -345,7 +378,9 @@ impl DependencyAnalyzer {
                 )
                 .fetch_one(&mut **tx)
                 .await
-                .map_err(|e| DependencyError::DatabaseError { error: e.to_string() })?;
+                .map_err(|e| DependencyError::DatabaseError {
+                    error: e.to_string(),
+                })?;
 
                 e.insert(source_name);
             }
@@ -374,7 +409,11 @@ impl DependencyAnalyzer {
             for &neighbor in neighbors {
                 states.entry(neighbor).or_insert(NodeState::Unvisited);
 
-                match states.get(&neighbor).copied().unwrap_or(NodeState::Unvisited) {
+                match states
+                    .get(&neighbor)
+                    .copied()
+                    .unwrap_or(NodeState::Unvisited)
+                {
                     NodeState::Visiting => {
                         // Skip self-references as they're allowed
                         if neighbor == node {
@@ -386,12 +425,20 @@ impl DependencyAnalyzer {
                         let cycle_path: Vec<String> = path[cycle_start_idx..]
                             .iter()
                             .chain(std::iter::once(&neighbor))
-                            .map(|&id| table_names.get(&id).cloned().unwrap_or_else(|| id.to_string()))
+                            .map(|&id| {
+                                table_names
+                                    .get(&id)
+                                    .cloned()
+                                    .unwrap_or_else(|| id.to_string())
+                            })
                             .collect();
 
                         // Only report as error if cycle involves multiple tables
-                        if cycle_path.len() > 2 || (cycle_path.len() == 2 && cycle_path[0] != cycle_path[1]) {
-                            let involving_script = table_names.get(&starting_table)
+                        if cycle_path.len() > 2
+                            || (cycle_path.len() == 2 && cycle_path[0] != cycle_path[1])
+                        {
+                            let involving_script = table_names
+                                .get(&starting_table)
                                 .cloned()
                                 .unwrap_or_else(|| starting_table.to_string());
 
@@ -439,7 +486,9 @@ impl DependencyAnalyzer {
         )
         .fetch_one(&mut **tx)
         .await
-        .map_err(|e| DependencyError::DatabaseError { error: e.to_string() })?;
+        .map_err(|e| DependencyError::DatabaseError {
+            error: e.to_string(),
+        })?;
 
         // Get all valid linked tables for the source table
         let linked_tables = sqlx::query!(
@@ -451,7 +500,9 @@ impl DependencyAnalyzer {
         )
         .fetch_all(&mut **tx)
         .await
-        .map_err(|e| DependencyError::DatabaseError { error: e.to_string() })?;
+        .map_err(|e| DependencyError::DatabaseError {
+            error: e.to_string(),
+        })?;
 
         let mut allowed_tables: std::collections::HashSet<String> = linked_tables
             .into_iter()
@@ -464,7 +515,8 @@ impl DependencyAnalyzer {
         // Validate each dependency
         for dep in dependencies {
             match &dep.dependency_type {
-                DependencyType::ColumnAccess { column } | DependencyType::IndexedAccess { column, .. } => {
+                DependencyType::ColumnAccess { column }
+                | DependencyType::IndexedAccess { column, .. } => {
                     // Allow self-references
                     if dep.target_table == current_table_name {
                         continue;
@@ -517,7 +569,7 @@ impl DependencyAnalyzer {
                     graph,
                     &mut path,
                     table_names,
-                    starting_table
+                    starting_table,
                 )?
             }
         }
@@ -543,10 +595,15 @@ impl DependencyAnalyzer {
         dependencies: &[Dependency],
     ) -> Result<(), DependencyError> {
         // Clear existing dependencies for this script
-        sqlx::query!("DELETE FROM script_dependencies WHERE script_id = $1", script_id)
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| DependencyError::DatabaseError { error: e.to_string() })?;
+        sqlx::query!(
+            "DELETE FROM script_dependencies WHERE script_id = $1",
+            script_id
+        )
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| DependencyError::DatabaseError {
+            error: e.to_string(),
+        })?;
 
         // Insert new dependencies
         for dep in dependencies {
@@ -557,17 +614,19 @@ impl DependencyAnalyzer {
             )
             .fetch_optional(&mut **tx)
             .await
-            .map_err(|e| DependencyError::DatabaseError { error: e.to_string() })?
+            .map_err(|e| DependencyError::DatabaseError {
+                error: e.to_string(),
+            })?
             .ok_or_else(|| DependencyError::InvalidTableReference {
                 table_name: dep.target_table.clone(),
                 script_context: format!("script_id_{}", script_id),
             })?;
 
-
-            let value = serde_json::to_value(dep.dependency_type.to_context())
-                .map_err(|e| DependencyError::DatabaseError {
-                    error: format!("Failed to serialize dependency type: {}", e)
-                })?;
+            let value = serde_json::to_value(dep.dependency_type.to_context()).map_err(|e| {
+                DependencyError::DatabaseError {
+                    error: format!("Failed to serialize dependency type: {}", e),
+                }
+            })?;
             sqlx::query!(
                 r#"INSERT INTO script_dependencies
                    (script_id, source_table_id, target_table_id, dependency_type, context_info)
@@ -580,7 +639,9 @@ impl DependencyAnalyzer {
             )
             .execute(&mut **tx)
             .await
-            .map_err(|e| DependencyError::DatabaseError { error: e.to_string() })?;
+            .map_err(|e| DependencyError::DatabaseError {
+                error: e.to_string(),
+            })?;
         }
 
         Ok(())

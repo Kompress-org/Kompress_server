@@ -1,12 +1,11 @@
 // src/tables_data/handlers/get_table_data.rs
 
-
-use tonic::Status;
+use crate::shared::schema_qualifier::qualify_table_name_for_data;
+use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::komp_ac::tables_data::{GetTableDataRequest, GetTableDataResponse};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
-use common::proto::komp_ac::tables_data::{GetTableDataRequest, GetTableDataResponse};
-use common::proto::komp_ac::table_definition::ColumnDefinition;
-use crate::shared::schema_qualifier::qualify_table_name_for_data;
+use tonic::Status;
 
 pub async fn get_table_data(
     db_pool: &PgPool,
@@ -17,15 +16,14 @@ pub async fn get_table_data(
     let record_id = request.id;
 
     // Lookup profile
-    let schema = sqlx::query!(
-        "SELECT id FROM schemas WHERE name = $1",
-        profile_name
-    )
-    .fetch_optional(db_pool)
-    .await
-    .map_err(|e| Status::internal(format!("Profile lookup error: {}", e)))?;
+    let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
+        .fetch_optional(db_pool)
+        .await
+        .map_err(|e| Status::internal(format!("Profile lookup error: {}", e)))?;
 
-    let schema_id = schema.ok_or_else(|| Status::not_found("Profile not found"))?.id;
+    let schema_id = schema
+        .ok_or_else(|| Status::not_found("Profile not found"))?
+        .id;
 
     // Lookup table_definition
     let table_def = sqlx::query!(
@@ -41,8 +39,9 @@ pub async fn get_table_data(
     let table_def = table_def.ok_or_else(|| Status::not_found("Table not found"))?;
 
     // Parse user-defined columns from JSON
-    let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(table_def.columns.clone())
-        .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
+    let stored_columns: Vec<ColumnDefinition> =
+        serde_json::from_value(table_def.columns.clone())
+            .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
 
     // Directly extract names, no split(" ") parsing anymore
     let mut user_columns = Vec::new();
@@ -86,12 +85,7 @@ pub async fn get_table_data(
     // --- END OF FIX ---
 
     // Qualify table name with schema
-    let qualified_table = qualify_table_name_for_data(
-        db_pool,
-        &profile_name,
-        &table_name,
-    )
-    .await?;
+    let qualified_table = qualify_table_name_for_data(db_pool, &profile_name, &table_name).await?;
 
     let sql = format!(
         "SELECT {} FROM {} WHERE id = $1 AND deleted = false",
@@ -99,10 +93,7 @@ pub async fn get_table_data(
     );
 
     // Execute query with enhanced error handling
-    let row_result = sqlx::query(&sql)
-        .bind(record_id)
-        .fetch_one(db_pool)
-        .await;
+    let row_result = sqlx::query(&sql).bind(record_id).fetch_one(db_pool).await;
 
     let row = match row_result {
         Ok(row) => row,
@@ -123,9 +114,9 @@ pub async fn get_table_data(
     // Build response data from the complete list of columns
     let mut data = HashMap::new();
     for column_name in &all_column_names {
-        let value: String = row
-            .try_get(column_name.as_str())
-            .map_err(|e| Status::internal(format!("Failed to get column {}: {}", column_name, e)))?;
+        let value: String = row.try_get(column_name.as_str()).map_err(|e| {
+            Status::internal(format!("Failed to get column {}: {}", column_name, e))
+        })?;
         data.insert(column_name.clone(), value);
     }
 

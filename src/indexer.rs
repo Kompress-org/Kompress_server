@@ -1,12 +1,12 @@
 // src/indexer.rs
 
+use crate::search_schema;
 use sqlx::{PgPool, Row};
+use tantivy::schema::Schema;
 use tantivy::schema::Term;
 use tantivy::{doc, IndexWriter};
 use tokio::sync::mpsc::Receiver;
 use tracing::{error, info, warn};
-use tantivy::schema::Schema;
-use crate::search_schema;
 
 /// Defines the commands that can be sent to the indexer task.
 #[derive(Debug)]
@@ -29,9 +29,7 @@ pub async fn indexer_task(pool: PgPool, mut receiver: Receiver<IndexCommand>) {
     while let Some(command) = receiver.recv().await {
         info!("Indexer received command: {:?}", command);
         let result = match command {
-            IndexCommand::AddOrUpdate(data) => {
-                handle_add_or_update(&pool, data).await
-            }
+            IndexCommand::AddOrUpdate(data) => handle_add_or_update(&pool, data).await,
             IndexCommand::Delete(data) => handle_delete(&pool, data).await,
         };
 
@@ -43,10 +41,7 @@ pub async fn indexer_task(pool: PgPool, mut receiver: Receiver<IndexCommand>) {
 }
 
 /// Handles adding or updating a document in a Tantivy index.
-async fn handle_add_or_update(
-    pool: &PgPool,
-    data: IndexCommandData,
-) -> anyhow::Result<()> {
+async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::Result<()> {
     // SQL injection prevented by table_name being validated already at post table definition
     let qualified_table = format!("gen.\"{}\"", data.table_name);
     let query_str = format!(
@@ -61,13 +56,17 @@ async fn handle_add_or_update(
     let slovak_text = extract_text_content(&json_data);
 
     let (mut writer, schema) = get_index_writer(&data.table_name)?;
-    let pg_id_field = schema.get_field("pg_id")
+    let pg_id_field = schema
+        .get_field("pg_id")
         .map_err(|e| anyhow::anyhow!("Schema missing required field 'pg_id': {}", e))?;
-    let prefix_edge_field = schema.get_field("prefix_edge")
+    let prefix_edge_field = schema
+        .get_field("prefix_edge")
         .map_err(|e| anyhow::anyhow!("Schema missing required field 'prefix_edge': {}", e))?;
-    let prefix_full_field = schema.get_field("prefix_full")
+    let prefix_full_field = schema
+        .get_field("prefix_full")
         .map_err(|e| anyhow::anyhow!("Schema missing required field 'prefix_full': {}", e))?;
-    let text_ngram_field = schema.get_field("text_ngram")
+    let text_ngram_field = schema
+        .get_field("text_ngram")
         .map_err(|e| anyhow::anyhow!("Schema missing required field 'text_ngram': {}", e))?;
 
     let id_term = Term::from_field_u64(pg_id_field, data.row_id as u64);
@@ -89,12 +88,10 @@ async fn handle_add_or_update(
 }
 
 /// Handles deleting a document from a Tantivy index.
-async fn handle_delete(
-    _pool: &PgPool,
-    data: IndexCommandData,
-) -> anyhow::Result<()> {
+async fn handle_delete(_pool: &PgPool, data: IndexCommandData) -> anyhow::Result<()> {
     let (mut writer, schema) = get_index_writer(&data.table_name)?;
-    let pg_id_field = schema.get_field("pg_id")
+    let pg_id_field = schema
+        .get_field("pg_id")
         .map_err(|e| anyhow::anyhow!("Schema missing required field 'pg_id': {}", e))?;
 
     let id_term = Term::from_field_u64(pg_id_field, data.row_id as u64);
@@ -110,9 +107,7 @@ async fn handle_delete(
 }
 
 /// Helper to get or create an index and return its writer and schema.
-fn get_index_writer(
-    table_name: &str,
-) -> anyhow::Result<(IndexWriter, Schema)> {
+fn get_index_writer(table_name: &str) -> anyhow::Result<(IndexWriter, Schema)> {
     let index = search_schema::get_or_create_index(table_name)?;
     let schema = index.schema();
     let writer = index.writer(100_000_000)?; // 100MB heap

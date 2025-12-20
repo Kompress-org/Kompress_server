@@ -1,13 +1,13 @@
 // src/table_definition/handlers/get_profile_tree.rs
-use tonic::{Request, Response, Status};
-use sqlx::PgPool;
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
+        profile_tree_response::{Profile, Table},
         ProfileTreeResponse,
-        profile_tree_response::{Table, Profile}
-    }
+    },
 };
+use sqlx::PgPool;
+use tonic::{Request, Response, Status};
 
 pub async fn get_profile_tree(
     db_pool: &PgPool,
@@ -16,12 +16,10 @@ pub async fn get_profile_tree(
     let mut profiles = Vec::new();
 
     // Get all schemas (internally changed from profiles to schemas)
-    let schema_records = sqlx::query!(
-        "SELECT id, name FROM schemas ORDER BY name"
-    )
-    .fetch_all(db_pool)
-    .await
-    .map_err(|e| Status::internal(format!("Failed to fetch schemas: {}", e)))?;
+    let schema_records = sqlx::query!("SELECT id, name FROM schemas ORDER BY name")
+        .fetch_all(db_pool)
+        .await
+        .map_err(|e| Status::internal(format!("Failed to fetch schemas: {}", e)))?;
 
     for schema in schema_records {
         // Get all tables with their dependencies from the links table
@@ -53,10 +51,12 @@ pub async fn get_profile_tree(
         .map_err(|e| Status::internal(format!("Failed to fetch tables: {}", e)))?;
 
         // Convert to protobuf format
-        let proto_tables = tables.into_iter()
+        let proto_tables = tables
+            .into_iter()
             .map(|record| {
                 // Handle the Option<Value> properly
-                let dependencies = record.dependencies
+                let dependencies = record
+                    .dependencies
                     .map(serde_json::from_value::<Vec<serde_json::Value>>)
                     .transpose()
                     .unwrap_or_else(|_| Some(Vec::new()))
@@ -68,7 +68,7 @@ pub async fn get_profile_tree(
                     depends_on: dependencies
                         .into_iter()
                         .filter_map(|d| d["linked_name"].as_str().map(|s| s.to_string()))
-                        .collect()
+                        .collect(),
                 }
             })
             .collect();
@@ -76,7 +76,7 @@ pub async fn get_profile_tree(
         // External API still returns "profiles" for compatibility
         profiles.push(Profile {
             name: schema.name,
-            tables: proto_tables
+            tables: proto_tables,
         });
     }
 

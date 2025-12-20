@@ -1,15 +1,14 @@
 // src/server/services/table_definition_service.rs
-use tonic::{Request, Response, Status};
+use crate::table_definition::handlers::{delete_table, get_profile_tree, post_table_definition};
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
-        table_definition_server::TableDefinition,
-        PostTableDefinitionRequest, TableDefinitionResponse,
-        ProfileTreeResponse, DeleteTableRequest, DeleteTableResponse,
+        table_definition_server::TableDefinition, DeleteTableRequest, DeleteTableResponse,
+        PostTableDefinitionRequest, ProfileTreeResponse, TableDefinitionResponse,
     },
 };
 use sqlx::PgPool;
-use crate::table_definition::handlers::{post_table_definition, get_profile_tree, delete_table};
+use tonic::{Request, Response, Status};
 
 #[derive(Debug)]
 pub struct TableDefinitionService {

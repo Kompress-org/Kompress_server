@@ -1,19 +1,20 @@
 // tests/tables_data/handlers/delete_table_data_test.rs
 
+use chrono::Utc;
+use futures::future::join_all;
+use prost_types::{value::Kind, Value};
+use rand::distr::Alphanumeric;
+use rand::Rng;
 use rstest::{fixture, rstest};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex};
-use chrono::Utc;
-use futures::future::join_all;
-use prost_types::{value::Kind, Value};
-use rand::Rng;
-use rand::distr::Alphanumeric; // Corrected import
+use tokio::sync::{mpsc, Mutex}; // Corrected import
 
 // Common imports from other modules
+use crate::common::setup_test_db;
 use common::proto::komp_ac::table_definition::{
-    PostTableDefinitionRequest, ColumnDefinition as TableColumnDefinition, TableLink,
+    ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest, TableLink,
 };
 use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, PostTableDataRequest, PutTableDataRequest,
@@ -21,7 +22,6 @@ use common::proto::komp_ac::tables_data::{
 use server::indexer::IndexCommand;
 use server::table_definition::handlers::post_table_definition;
 use server::tables_data::handlers::{delete_table_data, post_table_data, put_table_data};
-use crate::common::setup_test_db;
 
 lazy_static::lazy_static! {
     static ref TEST_MUTEX: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
@@ -61,8 +61,11 @@ async fn closed_pool(#[future] pool: PgPool) -> PgPool {
 #[fixture]
 async fn existing_profile(#[future] pool: PgPool) -> (PgPool, String, i64) {
     let pool = pool.await;
-    let profile_name = format!("testprofile_{}", Utc::now().timestamp_nanos_opt().unwrap_or_default());
-    
+    let profile_name = format!(
+        "testprofile_{}",
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    );
+
     // FIX: The table is `schemas`, not `profiles`.
     let profile = sqlx::query!(
         "INSERT INTO schemas (name) VALUES ($1) RETURNING id",
@@ -79,23 +82,26 @@ async fn existing_table(
     #[future] existing_profile: (PgPool, String, i64),
 ) -> (PgPool, String, i64, String) {
     let (pool, profile_name, schema_id) = existing_profile.await;
-    let table_name = format!("test_table_{}", Utc::now().timestamp_nanos_opt().unwrap_or_default());
+    let table_name = format!(
+        "test_table_{}",
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    );
 
     // Use post_table_definition instead of manual table creation
     let table_def_request = PostTableDefinitionRequest {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
-        columns: vec![
-            TableColumnDefinition {
-                name: "test_data".into(),
-                field_type: "text".into(),
-            }
-        ],
+        columns: vec![TableColumnDefinition {
+            name: "test_data".into(),
+            field_type: "text".into(),
+        }],
         indexes: vec![],
         links: vec![],
     };
 
-    post_table_definition(&pool, table_def_request).await.unwrap();
+    post_table_definition(&pool, table_def_request)
+        .await
+        .unwrap();
     (pool, profile_name, schema_id, table_name)
 }
 
@@ -104,19 +110,22 @@ async fn existing_record(
     #[future] existing_table: (PgPool, String, i64, String),
 ) -> (PgPool, String, String, i64) {
     let (pool, profile_name, _schema_id, table_name) = existing_table.await;
-    
+
     let mut data = HashMap::new();
-    data.insert("test_data".to_string(), string_to_proto_value("Test Record"));
-    
+    data.insert(
+        "test_data".to_string(),
+        string_to_proto_value("Test Record"),
+    );
+
     let post_req = PostTableDataRequest {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         data,
     };
-    
+
     let (indexer_tx, _indexer_rx) = mpsc::channel(1);
     let response = post_table_data(&pool, post_req, &indexer_tx).await.unwrap();
-    
+
     (pool, profile_name, table_name, response.inserted_id)
 }
 
@@ -125,21 +134,24 @@ async fn existing_deleted_record(
     #[future] existing_table: (PgPool, String, i64, String),
 ) -> (PgPool, String, String, i64) {
     let (pool, profile_name, _schema_id, table_name) = existing_table.await;
-    
+
     // First create a record
     let mut data = HashMap::new();
-    data.insert("test_data".to_string(), string_to_proto_value("Test Deleted Record"));
-    
+    data.insert(
+        "test_data".to_string(),
+        string_to_proto_value("Test Deleted Record"),
+    );
+
     let post_req = PostTableDataRequest {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         data,
     };
-    
+
     let (indexer_tx, _indexer_rx) = mpsc::channel(1);
     let response = post_table_data(&pool, post_req, &indexer_tx).await.unwrap();
     let record_id = response.inserted_id;
-    
+
     // Then delete it
     let delete_req = DeleteTableDataRequest {
         profile_name: profile_name.clone(),
@@ -147,7 +159,7 @@ async fn existing_deleted_record(
         record_id,
     };
     delete_table_data(&pool, delete_req).await.unwrap();
-    
+
     (pool, profile_name, table_name, record_id)
 }
 
@@ -173,23 +185,36 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
     let category_def = PostTableDefinitionRequest {
         profile_name: profile_name.clone(),
         table_name: category_table.clone(),
-        columns: vec![TableColumnDefinition { name: "name".into(), field_type: "text".into() }],
-        links: vec![], indexes: vec![],
+        columns: vec![TableColumnDefinition {
+            name: "name".into(),
+            field_type: "text".into(),
+        }],
+        links: vec![],
+        indexes: vec![],
     };
     post_table_definition(&pool, category_def).await.unwrap();
 
     let product_def = PostTableDefinitionRequest {
         profile_name: profile_name.clone(),
         table_name: product_table.clone(),
-        columns: vec![TableColumnDefinition { name: "name".into(), field_type: "text".into() }],
-        links: vec![TableLink { linked_table_name: category_table.clone(), required: true }],
+        columns: vec![TableColumnDefinition {
+            name: "name".into(),
+            field_type: "text".into(),
+        }],
+        links: vec![TableLink {
+            linked_table_name: category_table.clone(),
+            required: true,
+        }],
         indexes: vec![],
     };
     post_table_definition(&pool, product_def).await.unwrap();
 
     let (tx, rx) = mpsc::channel(100);
     AdvancedDeleteContext {
-        pool, profile_name, category_table, product_table,
+        pool,
+        profile_name,
+        category_table,
+        product_table,
         indexer_tx: tx,
         indexer_rx: Arc::new(tokio::sync::Mutex::new(rx)),
     }
@@ -199,9 +224,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
 
 #[rstest]
 #[tokio::test]
-async fn test_delete_table_data_success(
-    #[future] existing_record: (PgPool, String, String, i64),
-) {
+async fn test_delete_table_data_success(#[future] existing_record: (PgPool, String, String, i64)) {
     let (pool, profile_name, table_name, record_id) = existing_record.await;
     let request = DeleteTableDataRequest {
         profile_name: profile_name.clone(),
@@ -211,8 +234,15 @@ async fn test_delete_table_data_success(
     let response = delete_table_data(&pool, request).await.unwrap();
     assert!(response.success);
 
-    let query = format!("SELECT deleted FROM \"{}\".\"{}\" WHERE id = $1", profile_name, table_name);
-    let row = sqlx::query(&query).bind(record_id).fetch_one(&pool).await.unwrap();
+    let query = format!(
+        "SELECT deleted FROM \"{}\".\"{}\" WHERE id = $1",
+        profile_name, table_name
+    );
+    let row = sqlx::query(&query)
+        .bind(record_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     assert!(row.get::<bool, _>("deleted"));
 }
 
@@ -232,9 +262,7 @@ async fn test_delete_table_data_profile_not_found(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
-async fn test_delete_table_data_table_not_found(
-    #[future] existing_profile: (PgPool, String, i64),
-) {
+async fn test_delete_table_data_table_not_found(#[future] existing_profile: (PgPool, String, i64)) {
     let (pool, profile_name, _) = existing_profile.await;
     let request = DeleteTableDataRequest {
         profile_name,

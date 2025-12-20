@@ -1,15 +1,15 @@
 // src/table_script/handlers/post_table_script.rs
 // TODO MAKE THE SCRIPTS PUSH ONLY TO THE EMPTY FILES
 
-use tonic::Status;
-use sqlx::{PgPool, Error as SqlxError};
-use common::proto::komp_ac::table_script::{PostTableScriptRequest, TableScriptResponse};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use serde_json::Value;
-use steel_decimal::SteelDecimal;
+use common::proto::komp_ac::table_script::{PostTableScriptRequest, TableScriptResponse};
 use regex::Regex;
-use std::collections::HashSet;
+use serde_json::Value;
+use sqlx::{Error as SqlxError, PgPool};
 use std::collections::HashMap;
+use std::collections::HashSet;
+use steel_decimal::SteelDecimal;
+use tonic::Status;
 
 use crate::table_script::handlers::dependency_analyzer::DependencyAnalyzer;
 
@@ -21,9 +21,8 @@ const MATH_PROHIBITED_TYPES: &[&str] = &["BIGINT", "TEXT", "BOOLEAN", "DATE", "T
 
 // Math operations that Steel Decimal will transform
 const MATH_OPERATIONS: &[&str] = &[
-    "+", "-", "*", "/", "^", "**", "pow", "sqrt",
-    ">", "<", "=", ">=", "<=", "min", "max", "abs",
-    "round", "ln", "log", "log10", "exp", "sin", "cos", "tan"
+    "+", "-", "*", "/", "^", "**", "pow", "sqrt", ">", "<", "=", ">=", "<=", "min", "max", "abs",
+    "round", "ln", "log", "log10", "exp", "sin", "cos", "tan",
 ];
 
 #[derive(Debug, Clone)]
@@ -41,7 +40,10 @@ struct Parser {
 impl Parser {
     fn new(script: &str) -> Self {
         let tokens = Self::tokenize(script);
-        Self { tokens, position: 0 }
+        Self {
+            tokens,
+            position: 0,
+        }
     }
 
     fn tokenize(script: &str) -> Vec<String> {
@@ -179,7 +181,8 @@ impl MathValidator {
                 }
 
                 // Recursively check all elements, marking math context appropriately
-                for element in &elements[1..] { // Skip the operator/function name
+                for element in &elements[1..] {
+                    // Skip the operator/function name
                     self.check_expression(element, in_math_context || is_math)?;
                 }
 
@@ -188,7 +191,10 @@ impl MathValidator {
         }
     }
 
-    fn extract_column_reference_from_steel_get_column(&mut self, elements: &[SExpr]) -> Result<(), String> {
+    fn extract_column_reference_from_steel_get_column(
+        &mut self,
+        elements: &[SExpr],
+    ) -> Result<(), String> {
         // (steel_get_column "table" "column")
         if elements.len() >= 3 {
             if let (SExpr::Atom(table), SExpr::Atom(column)) = (&elements[1], &elements[2]) {
@@ -200,7 +206,10 @@ impl MathValidator {
         Ok(())
     }
 
-    fn extract_column_reference_from_steel_get_column_with_index(&mut self, elements: &[SExpr]) -> Result<(), String> {
+    fn extract_column_reference_from_steel_get_column_with_index(
+        &mut self,
+        elements: &[SExpr],
+    ) -> Result<(), String> {
         // (steel_get_column_with_index "table" index "column")
         if elements.len() >= 4 {
             if let (SExpr::Atom(table), SExpr::Atom(column)) = (&elements[1], &elements[3]) {
@@ -214,7 +223,7 @@ impl MathValidator {
 
     fn unquote_string(&self, s: &str) -> Result<String, String> {
         if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
-            Ok(s[1..s.len()-1].to_string())
+            Ok(s[1..s.len() - 1].to_string())
         } else {
             Err(format!("Expected quoted string, got: {}", s))
         }
@@ -238,20 +247,26 @@ fn validate_script_basic_syntax(script: &str) -> Result<(), Status> {
             ')' => {
                 paren_count -= 1;
                 if paren_count < 0 {
-                    return Err(Status::invalid_argument("Unbalanced parentheses: closing ')' without matching opening '('"));
+                    return Err(Status::invalid_argument(
+                        "Unbalanced parentheses: closing ')' without matching opening '('",
+                    ));
                 }
-            },
+            }
             _ => {}
         }
     }
 
     if paren_count != 0 {
-        return Err(Status::invalid_argument("Unbalanced parentheses: missing closing parentheses"));
+        return Err(Status::invalid_argument(
+            "Unbalanced parentheses: missing closing parentheses",
+        ));
     }
 
     // Check for basic S-expression structure
     if !trimmed.starts_with('(') {
-        return Err(Status::invalid_argument("Script must start with an opening parenthesis '('"));
+        return Err(Status::invalid_argument(
+            "Script must start with an opening parenthesis '('",
+        ));
     }
 
     Ok(())
@@ -260,11 +275,11 @@ fn validate_script_basic_syntax(script: &str) -> Result<(), Status> {
 /// Parse Steel script and extract column references used in mathematical contexts
 fn extract_math_column_references(script: &str) -> Result<Vec<(String, String)>, String> {
     let mut parser = Parser::new(script);
-    let expressions = parser.parse()
-        .map_err(|e| format!("Parse error: {}", e))?;
+    let expressions = parser.parse().map_err(|e| format!("Parse error: {}", e))?;
 
     let mut validator = MathValidator::new();
-    validator.validate_expressions(&expressions)
+    validator
+        .validate_expressions(&expressions)
         .map_err(|e| format!("Validation error: {}", e))?;
 
     Ok(validator.column_references)
@@ -285,9 +300,7 @@ async fn validate_math_operations_column_types(
     }
 
     // Get all unique table names referenced in math operations
-    let table_names: HashSet<String> = column_refs.iter()
-        .map(|(table, _)| table.clone())
-        .collect();
+    let table_names: HashSet<String> = column_refs.iter().map(|(table, _)| table.clone()).collect();
 
     // Fetch table definitions for all referenced tables
     let table_definitions = sqlx::query!(
@@ -304,8 +317,13 @@ async fn validate_math_operations_column_types(
     let mut table_column_types: HashMap<String, HashMap<String, String>> = HashMap::new();
 
     for table_def in table_definitions {
-        let columns: Vec<ColumnDefinition> = serde_json::from_value(table_def.columns)
-            .map_err(|e| Status::internal(format!("Invalid column data for table '{}': {}", table_def.table_name, e)))?;
+        let columns: Vec<ColumnDefinition> =
+            serde_json::from_value(table_def.columns).map_err(|e| {
+                Status::internal(format!(
+                    "Invalid column data for table '{}': {}",
+                    table_def.table_name, e
+                ))
+            })?;
 
         let mut column_types = HashMap::new();
         for col_def in columns {
@@ -321,7 +339,10 @@ async fn validate_math_operations_column_types(
                 let normalized_type = normalize_data_type(column_type);
 
                 // Check if this type is prohibited in math operations
-                if MATH_PROHIBITED_TYPES.iter().any(|&prohibited| normalized_type.starts_with(prohibited)) {
+                if MATH_PROHIBITED_TYPES
+                    .iter()
+                    .any(|&prohibited| normalized_type.starts_with(prohibited))
+                {
                     return Err(Status::invalid_argument(format!(
                         "Cannot use column '{}' of type '{}' from table '{}' in mathematical operations. Mathematical operations cannot use columns of type: {}",
                         column_name,
@@ -333,8 +354,7 @@ async fn validate_math_operations_column_types(
             } else {
                 return Err(Status::invalid_argument(format!(
                     "Script references column '{}' in table '{}' but this column does not exist",
-                    column_name,
-                    table_name
+                    column_name, table_name
                 )));
             }
         } else {
@@ -367,7 +387,12 @@ fn validate_target_column(
         .iter()
         .find(|c| c.name == target)
         .map(|c| c.field_type.clone())
-        .ok_or_else(|| format!("Target column '{}' not defined in table '{}'", target, table_name))?;
+        .ok_or_else(|| {
+            format!(
+                "Target column '{}' not defined in table '{}'",
+                target, table_name
+            )
+        })?;
 
     // Check if the target column type is prohibited
     if is_prohibited_type(&column_type) {
@@ -392,13 +417,16 @@ fn validate_target_column(
 /// Note: BOOLEAN/BOOL is explicitly allowed and handled with special conversion
 fn is_prohibited_type(data_type: &str) -> bool {
     let normalized_type = normalize_data_type(data_type);
-    PROHIBITED_TYPES.iter().any(|&prohibited| normalized_type.starts_with(prohibited))
+    PROHIBITED_TYPES
+        .iter()
+        .any(|&prohibited| normalized_type.starts_with(prohibited))
 }
 
 /// Normalize data type for comparison (handle NUMERIC variations, etc.)
 fn normalize_data_type(data_type: &str) -> String {
-    data_type.to_uppercase()
-        .split('(')  // Remove precision/scale from NUMERIC(x,y)
+    data_type
+        .to_uppercase()
+        .split('(') // Remove precision/scale from NUMERIC(x,y)
         .next()
         .unwrap_or(data_type)
         .trim()
@@ -453,9 +481,7 @@ async fn validate_script_column_references(
     }
 
     // Get all unique table names referenced in the script
-    let table_names: HashSet<String> = references.iter()
-        .map(|(table, _)| table.clone())
-        .collect();
+    let table_names: HashSet<String> = references.iter().map(|(table, _)| table.clone()).collect();
 
     // Fetch table definitions for all referenced tables
     for table_name in table_names {
@@ -468,14 +494,21 @@ async fn validate_script_column_references(
         )
         .fetch_optional(db_pool)
         .await
-        .map_err(|e| Status::internal(format!("Failed to fetch table definition for '{}': {}", table_name, e)))?;
+        .map_err(|e| {
+            Status::internal(format!(
+                "Failed to fetch table definition for '{}': {}",
+                table_name, e
+            ))
+        })?;
 
         if let Some(table_def) = table_def {
             // Check each column reference for this table
             for (ref_table, ref_column) in &references {
                 if ref_table == &table_name {
                     // Validate this specific column reference
-                    if let Err(error_msg) = validate_referenced_column_type(&table_name, ref_column, &table_def.columns) {
+                    if let Err(error_msg) =
+                        validate_referenced_column_type(&table_name, ref_column, &table_def.columns)
+                    {
                         return Err(Status::invalid_argument(error_msg));
                     }
                 }
@@ -492,10 +525,14 @@ async fn validate_script_column_references(
 }
 
 /// Validate that a referenced column doesn't have a prohibited type
-fn validate_referenced_column_type(table_name: &str, column_name: &str, table_columns: &Value) -> Result<(), String> {
+fn validate_referenced_column_type(
+    table_name: &str,
+    column_name: &str,
+    table_columns: &Value,
+) -> Result<(), String> {
     // Parse the columns JSON into a vector of strings
-let columns: Vec<ColumnDefinition> = serde_json::from_value(table_columns.clone())
-    .map_err(|e| format!("Invalid column data for table '{}': {}", table_name, e))?;
+    let columns: Vec<ColumnDefinition> = serde_json::from_value(table_columns.clone())
+        .map_err(|e| format!("Invalid column data for table '{}': {}", table_name, e))?;
 
     if let Some(col_def) = columns.iter().find(|c| c.name == column_name) {
         if is_prohibited_type(&col_def.field_type) {
@@ -514,9 +551,8 @@ let columns: Vec<ColumnDefinition> = serde_json::from_value(table_columns.clone(
         }
     } else {
         return Err(format!(
-                "Script references column '{}' in table '{}' but this column does not exist",
-                column_name,
-                table_name
+            "Script references column '{}' in table '{}' but this column does not exist",
+            column_name, table_name
         ));
     }
 
@@ -566,7 +602,9 @@ pub async fn post_table_script(
     validate_script_basic_syntax(&request.script)?;
 
     // Start a transaction for ALL operations - critical for atomicity
-    let mut tx = db_pool.begin().await
+    let mut tx = db_pool
+        .begin()
+        .await
         .map_err(|e| Status::internal(format!("Failed to start transaction: {}", e)))?;
 
     // Fetch the table definition
@@ -595,8 +633,7 @@ pub async fn post_table_script(
     validate_script_column_references(db_pool, table_def.schema_id, &request.script).await?;
 
     // Validate SQL queries in script for prohibited type operations
-    validate_sql_queries_in_script(&request.script)
-        .map_err(Status::invalid_argument)?;
+    validate_sql_queries_in_script(&request.script).map_err(Status::invalid_argument)?;
 
     // Create dependency analyzer for this schema
     let analyzer = DependencyAnalyzer::new(table_def.schema_id);
@@ -639,14 +676,14 @@ pub async fn post_table_script(
     )
     .fetch_one(&mut *tx)
     .await
-    .map_err(|e| {
-        match e {
-            SqlxError::Database(db_err)
-                if db_err.constraint() == Some("table_scripts_table_definitions_id_target_column_key") => {
-                Status::already_exists("Script already exists for this column")
-            }
-            _ => Status::internal(format!("Failed to insert script: {}", e)),
+    .map_err(|e| match e {
+        SqlxError::Database(db_err)
+            if db_err.constraint()
+                == Some("table_scripts_table_definitions_id_target_column_key") =>
+        {
+            Status::already_exists("Script already exists for this column")
         }
+        _ => Status::internal(format!("Failed to insert script: {}", e)),
     })?;
 
     // Save the dependencies within the same transaction
@@ -656,7 +693,8 @@ pub async fn post_table_script(
         .map_err(Status::from)?;
 
     // Only now commit the entire transaction - script + dependencies together
-    tx.commit().await
+    tx.commit()
+        .await
         .map_err(|e| Status::internal(format!("Failed to commit transaction: {}", e)))?;
 
     // Generate warnings for potential issues
@@ -669,7 +707,10 @@ pub async fn post_table_script(
 }
 
 /// Generate helpful warnings for script dependencies
-fn generate_warnings(dependencies: &[crate::table_script::handlers::dependency_analyzer::Dependency], table_name: &str) -> String {
+fn generate_warnings(
+    dependencies: &[crate::table_script::handlers::dependency_analyzer::Dependency],
+    table_name: &str,
+) -> String {
     let mut warnings = Vec::new();
 
     // Check for self-references
@@ -678,8 +719,14 @@ fn generate_warnings(dependencies: &[crate::table_script::handlers::dependency_a
     }
 
     // Check for complex SQL queries
-    let sql_deps_count = dependencies.iter()
-        .filter(|d| matches!(d.dependency_type, crate::table_script::handlers::dependency_analyzer::DependencyType::SqlQuery { .. }))
+    let sql_deps_count = dependencies
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.dependency_type,
+                crate::table_script::handlers::dependency_analyzer::DependencyType::SqlQuery { .. }
+            )
+        })
         .count();
 
     if sql_deps_count > 0 {

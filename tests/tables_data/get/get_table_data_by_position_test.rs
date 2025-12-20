@@ -1,13 +1,13 @@
 // tests/tables_data/handlers/get_table_data_by_position_test.rs
-use rstest::{fixture, rstest};
-use tonic;
-use sqlx::PgPool;
-use common::proto::komp_ac::tables_data::GetTableDataByPositionRequest;
-use common::proto::komp_ac::table_definition::{PostTableDefinitionRequest, ColumnDefinition};
-use server::table_definition::handlers::post_table_definition;
-use server::tables_data::handlers::get_table_data_by_position;
 use crate::common::setup_test_db;
 use chrono::Utc;
+use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::komp_ac::tables_data::GetTableDataByPositionRequest;
+use rstest::{fixture, rstest};
+use server::table_definition::handlers::post_table_definition;
+use server::tables_data::handlers::get_table_data_by_position;
+use sqlx::PgPool;
+use tonic;
 
 #[fixture]
 async fn pool() -> PgPool {
@@ -23,19 +23,23 @@ async fn closed_pool(#[future] pool: PgPool) -> PgPool {
 
 async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
     // Create unique profile and table names
-    let profile_name = format!("test_profile_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
-    let table_name = format!("test_table_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let profile_name = format!(
+        "test_profile_{}",
+        Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    );
+    let table_name = format!(
+        "test_table_{}",
+        Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    );
 
     // Use the table definition handler to create the table properly
     let request = PostTableDefinitionRequest {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
-        columns: vec![
-            ColumnDefinition {
-                name: "firma".to_string(),
-                field_type: "text".to_string(),
-            }
-        ],
+        columns: vec![ColumnDefinition {
+            name: "firma".to_string(),
+            field_type: "text".to_string(),
+        }],
         indexes: vec![],
         links: vec![],
     };
@@ -43,13 +47,10 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
     post_table_definition(pool, request).await.unwrap();
 
     // Get the schema_id for cleanup
-    let schema_id = sqlx::query_scalar!(
-        "SELECT id FROM schemas WHERE name = $1",
-        profile_name
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
+    let schema_id = sqlx::query_scalar!("SELECT id FROM schemas WHERE name = $1", profile_name)
+        .fetch_one(pool)
+        .await
+        .unwrap();
 
     (profile_name, table_name, schema_id)
 }
@@ -58,15 +59,21 @@ async fn cleanup_test_environment(pool: &PgPool, schema_id: i64, profile_name: &
     let mut tx = pool.begin().await.unwrap();
 
     // Cleanup order matters!
-    sqlx::query(&format!(r#"DROP SCHEMA IF EXISTS "{}" CASCADE"#, profile_name))
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+    sqlx::query(&format!(
+        r#"DROP SCHEMA IF EXISTS "{}" CASCADE"#,
+        profile_name
+    ))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
 
-    sqlx::query!("DELETE FROM table_definitions WHERE schema_id = $1", schema_id)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+    sqlx::query!(
+        "DELETE FROM table_definitions WHERE schema_id = $1",
+        schema_id
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
 
     sqlx::query!("DELETE FROM schemas WHERE id = $1", schema_id)
         .execute(&mut *tx)
@@ -78,9 +85,7 @@ async fn cleanup_test_environment(pool: &PgPool, schema_id: i64, profile_name: &
 
 #[rstest]
 #[tokio::test]
-async fn test_retrieves_correct_record_by_position(
-    #[future] pool: PgPool,
-) {
+async fn test_retrieves_correct_record_by_position(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
 
@@ -88,8 +93,7 @@ async fn test_retrieves_correct_record_by_position(
     let mut tx = pool.begin().await.unwrap();
     let id1: i64 = sqlx::query_scalar(&format!(
         r#"INSERT INTO "{}"."{}" (firma) VALUES ('Test 1') RETURNING id"#,
-        profile_name,
-        table_name
+        profile_name, table_name
     ))
     .fetch_one(&mut *tx)
     .await
@@ -97,8 +101,7 @@ async fn test_retrieves_correct_record_by_position(
 
     let id2: i64 = sqlx::query_scalar(&format!(
         r#"INSERT INTO "{}"."{}" (firma) VALUES ('Test 2') RETURNING id"#,
-        profile_name,
-        table_name
+        profile_name, table_name
     ))
     .fetch_one(&mut *tx)
     .await
@@ -128,9 +131,7 @@ async fn test_retrieves_correct_record_by_position(
 
 #[rstest]
 #[tokio::test]
-async fn test_excludes_deleted_records(
-    #[future] pool: PgPool,
-) {
+async fn test_excludes_deleted_records(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
 
@@ -138,8 +139,7 @@ async fn test_excludes_deleted_records(
     let mut tx = pool.begin().await.unwrap();
     let id1: i64 = sqlx::query_scalar(&format!(
         r#"INSERT INTO "{}"."{}" (firma) VALUES ('Test 1') RETURNING id"#,
-        profile_name,
-        table_name
+        profile_name, table_name
     ))
     .fetch_one(&mut *tx)
     .await
@@ -148,8 +148,7 @@ async fn test_excludes_deleted_records(
     // Insert and delete a record
     let deleted_id: i64 = sqlx::query_scalar(&format!(
         r#"INSERT INTO "{}"."{}" (firma) VALUES ('Deleted') RETURNING id"#,
-        profile_name,
-        table_name
+        profile_name, table_name
     ))
     .fetch_one(&mut *tx)
     .await
@@ -157,17 +156,15 @@ async fn test_excludes_deleted_records(
 
     let id2: i64 = sqlx::query_scalar(&format!(
         r#"INSERT INTO "{}"."{}" (firma) VALUES ('Test 2') RETURNING id"#,
-        profile_name,
-        table_name
+        profile_name, table_name
     ))
     .fetch_one(&mut *tx)
     .await
     .unwrap();
-    
+
     sqlx::query(&format!(
         r#"UPDATE "{}"."{}" SET deleted = true WHERE id = $1"#,
-        profile_name,
-        table_name
+        profile_name, table_name
     ))
     .bind(deleted_id)
     .execute(&mut *tx)
@@ -198,9 +195,7 @@ async fn test_excludes_deleted_records(
 
 #[rstest]
 #[tokio::test]
-async fn test_invalid_position(
-    #[future] pool: PgPool,
-) {
+async fn test_invalid_position(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
 
@@ -229,9 +224,7 @@ async fn test_invalid_position(
 
 #[rstest]
 #[tokio::test]
-async fn test_position_out_of_bounds(
-    #[future] pool: PgPool,
-) {
+async fn test_position_out_of_bounds(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
 
@@ -239,8 +232,7 @@ async fn test_position_out_of_bounds(
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(&format!(
         r#"INSERT INTO "{}"."{}" (firma) VALUES ('Test 1')"#,
-        profile_name,
-        table_name
+        profile_name, table_name
     ))
     .execute(&mut *tx)
     .await
@@ -262,9 +254,7 @@ async fn test_position_out_of_bounds(
 
 #[rstest]
 #[tokio::test]
-async fn test_table_not_in_profile(
-    #[future] pool: PgPool,
-) {
+async fn test_table_not_in_profile(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, _, schema_id) = setup_test_environment(&pool).await;
 
@@ -283,9 +273,7 @@ async fn test_table_not_in_profile(
 
 #[rstest]
 #[tokio::test]
-async fn test_profile_not_found(
-    #[future] pool: PgPool,
-) {
+async fn test_profile_not_found(#[future] pool: PgPool) {
     let pool = pool.await;
 
     let request = GetTableDataByPositionRequest {
@@ -301,9 +289,7 @@ async fn test_profile_not_found(
 
 #[rstest]
 #[tokio::test]
-async fn test_database_error(
-    #[future] closed_pool: PgPool,
-) {
+async fn test_database_error(#[future] closed_pool: PgPool) {
     let closed_pool = closed_pool.await;
     let request = GetTableDataByPositionRequest {
         profile_name: "test".to_string(),

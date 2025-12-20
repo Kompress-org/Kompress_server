@@ -1,11 +1,11 @@
 // src/tables_data/handlers/get_table_data_by_position.rs
-use tonic::Status;
-use sqlx::PgPool;
-use common::proto::komp_ac::tables_data::{
-    GetTableDataByPositionRequest, GetTableDataRequest, GetTableDataResponse
-};
 use super::get_table_data;
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
+use common::proto::komp_ac::tables_data::{
+    GetTableDataByPositionRequest, GetTableDataRequest, GetTableDataResponse,
+};
+use sqlx::PgPool;
+use tonic::Status;
 
 pub async fn get_table_data_by_position(
     db_pool: &PgPool,
@@ -18,15 +18,14 @@ pub async fn get_table_data_by_position(
         return Err(Status::invalid_argument("Position must be at least 1"));
     }
 
-    let schema = sqlx::query!(
-        "SELECT id FROM schemas WHERE name = $1",
-        profile_name
-    )
-    .fetch_optional(db_pool)
-    .await
-    .map_err(|e| Status::internal(format!("Profile lookup error: {}", e)))?;
+    let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
+        .fetch_optional(db_pool)
+        .await
+        .map_err(|e| Status::internal(format!("Profile lookup error: {}", e)))?;
 
-    let schema_id = schema.ok_or_else(|| Status::not_found("Profile not found"))?.id;
+    let schema_id = schema
+        .ok_or_else(|| Status::not_found("Profile not found"))?
+        .id;
 
     let table_exists = sqlx::query_scalar!(
         r#"SELECT EXISTS(
@@ -45,23 +44,16 @@ pub async fn get_table_data_by_position(
     }
 
     // Qualify table name with schema
-    let qualified_table = qualify_table_name_for_data(
-        db_pool,
-        &profile_name,
-        &table_name,
-    )
-    .await?;
+    let qualified_table = qualify_table_name_for_data(db_pool, &profile_name, &table_name).await?;
 
-    let id_result = sqlx::query_scalar(
-        &format!(
-            r#"SELECT id FROM {}
+    let id_result = sqlx::query_scalar(&format!(
+        r#"SELECT id FROM {}
             WHERE deleted = FALSE
             ORDER BY id ASC
             OFFSET $1
             LIMIT 1"#,
-            qualified_table
-        )
-    )
+        qualified_table
+    ))
     .bind(request.position - 1)
     .fetch_optional(db_pool)
     .await;
@@ -89,6 +81,7 @@ pub async fn get_table_data_by_position(
             profile_name,
             table_name,
             id,
-        }
-    ).await
+        },
+    )
+    .await
 }

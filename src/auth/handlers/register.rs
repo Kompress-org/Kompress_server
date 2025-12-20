@@ -1,9 +1,9 @@
 // src/auth/handlers/register.rs
-use bcrypt::{hash, DEFAULT_COST};
-use tonic::{Response, Status};
-use common::proto::komp_ac::auth::{RegisterRequest, AuthResponse};
-use crate::db::PgPool;
 use crate::auth::models::AuthError;
+use crate::db::PgPool;
+use bcrypt::{hash, DEFAULT_COST};
+use common::proto::komp_ac::auth::{AuthResponse, RegisterRequest};
+use tonic::{Response, Status};
 
 const DEFAULT_ROLE: &str = "accountant";
 
@@ -15,17 +15,23 @@ pub async fn register(
     if payload.email.trim().is_empty() {
         return Err(Status::invalid_argument("Email is required"));
     }
-    
+
     // Validate passwords match
     if payload.password != payload.password_confirmation {
-        return Err(Status::invalid_argument(AuthError::PasswordMismatch.to_string()));
+        return Err(Status::invalid_argument(
+            AuthError::PasswordMismatch.to_string(),
+        ));
     }
 
     // Hash password
     let password_hash = hash(payload.password, DEFAULT_COST)
         .map_err(|e| Status::internal(AuthError::HashingError(e.to_string()).to_string()))?;
 
-    let role_to_insert = if payload.role.is_empty() { DEFAULT_ROLE } else { &payload.role };
+    let role_to_insert = if payload.role.is_empty() {
+        DEFAULT_ROLE
+    } else {
+        &payload.role
+    };
 
     // Insert user
     let user = sqlx::query!(
@@ -44,7 +50,10 @@ pub async fn register(
     .map_err(|e| {
         if let Some(db_err) = e.as_database_error() {
             if db_err.constraint() == Some("valid_roles") {
-                return Status::invalid_argument(format!("Invalid role specified: '{}'", role_to_insert));
+                return Status::invalid_argument(format!(
+                    "Invalid role specified: '{}'",
+                    role_to_insert
+                ));
             }
             // Check for specific constraint violations
             if let Some(constraint) = db_err.constraint() {

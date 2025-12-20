@@ -1,7 +1,7 @@
 // src/auth/handlers.rs
 
-pub mod register;
 pub mod login;
+pub mod register;
 
-pub use register::*;
 pub use login::*;
+pub use register::*;

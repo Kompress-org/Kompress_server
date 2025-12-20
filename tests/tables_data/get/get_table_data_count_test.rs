@@ -1,14 +1,14 @@
 // tests/tables_data/handlers/get_table_data_count_test.rs
-use rstest::{fixture, rstest};
-use tonic;
-use sqlx::PgPool;
-use common::proto::komp_ac::tables_data::GetTableDataCountRequest;
-use common::proto::komp_ac::table_definition::{PostTableDefinitionRequest, ColumnDefinition};
-use common::proto::komp_ac::table_definition::TableLink;
-use server::tables_data::handlers::get_table_data_count;
-use server::table_definition::handlers::post_table_definition;
 use crate::common::setup_test_db;
 use chrono::Utc;
+use common::proto::komp_ac::table_definition::TableLink;
+use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::komp_ac::tables_data::GetTableDataCountRequest;
+use rstest::{fixture, rstest};
+use server::table_definition::handlers::post_table_definition;
+use server::tables_data::handlers::get_table_data_count;
+use sqlx::PgPool;
+use tonic;
 
 #[fixture]
 async fn pool() -> PgPool {
@@ -24,19 +24,23 @@ async fn closed_pool(#[future] pool: PgPool) -> PgPool {
 
 async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
     // Create unique profile and table names
-    let profile_name = format!("test_profile_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
-    let table_name = format!("test_table_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let profile_name = format!(
+        "test_profile_{}",
+        Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    );
+    let table_name = format!(
+        "test_table_{}",
+        Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    );
 
     // Use the table definition handler to create the table properly
     let request = PostTableDefinitionRequest {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
-        columns: vec![
-            ColumnDefinition {
-                name: "firma".to_string(),
-                field_type: "text".to_string(),
-            }
-        ],
+        columns: vec![ColumnDefinition {
+            name: "firma".to_string(),
+            field_type: "text".to_string(),
+        }],
         indexes: vec![],
         links: vec![],
     };
@@ -44,13 +48,10 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
     post_table_definition(pool, request).await.unwrap();
 
     // Get the schema_id for cleanup
-    let schema_id = sqlx::query_scalar!(
-        "SELECT id FROM schemas WHERE name = $1",
-        profile_name
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
+    let schema_id = sqlx::query_scalar!("SELECT id FROM schemas WHERE name = $1", profile_name)
+        .fetch_one(pool)
+        .await
+        .unwrap();
 
     (profile_name, table_name, schema_id)
 }
@@ -59,10 +60,13 @@ async fn cleanup_test_environment(pool: &PgPool, schema_id: i64, profile_name: &
     let mut tx = pool.begin().await.unwrap();
 
     // Cleanup order matters!
-    sqlx::query(&format!(r#"DROP SCHEMA IF EXISTS "{}" CASCADE"#, profile_name))
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+    sqlx::query(&format!(
+        r#"DROP SCHEMA IF EXISTS "{}" CASCADE"#,
+        profile_name
+    ))
+    .execute(&mut *tx)
+    .await
+    .unwrap();
 
     // Delete foreign key relationships first
     sqlx::query!(
@@ -73,10 +77,13 @@ async fn cleanup_test_environment(pool: &PgPool, schema_id: i64, profile_name: &
     .await
     .unwrap();
 
-    sqlx::query!("DELETE FROM table_definitions WHERE schema_id = $1", schema_id)
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+    sqlx::query!(
+        "DELETE FROM table_definitions WHERE schema_id = $1",
+        schema_id
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
 
     sqlx::query!("DELETE FROM schemas WHERE id = $1", schema_id)
         .execute(&mut *tx)
@@ -209,19 +216,20 @@ async fn test_database_error(#[future] closed_pool: PgPool) {
 #[tokio::test]
 async fn test_empty_table_count(#[future] pool: PgPool) {
     let pool = pool.await;
-    
-    let profile_name = format!("empty_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
-    
+
+    let profile_name = format!(
+        "empty_test_{}",
+        Utc::now().timestamp_nanos_opt().unwrap_or(0)
+    );
+
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {
         profile_name: profile_name.clone(),
         table_name: "adresar".to_string(),
-        columns: vec![
-            ColumnDefinition {
-                name: "name".to_string(),
-                field_type: "text".to_string(),
-            }
-        ],
+        columns: vec![ColumnDefinition {
+            name: "name".to_string(),
+            field_type: "text".to_string(),
+        }],
         indexes: vec![],
         links: vec![],
     };
@@ -235,16 +243,13 @@ async fn test_empty_table_count(#[future] pool: PgPool) {
     let response = get_table_data_count(&pool, request).await.unwrap();
 
     assert!(response.count >= 0);
-    
+
     // Cleanup
-    let schema_id = sqlx::query_scalar!(
-        "SELECT id FROM schemas WHERE name = $1",
-        profile_name
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    
+    let schema_id = sqlx::query_scalar!("SELECT id FROM schemas WHERE name = $1", profile_name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
     cleanup_test_environment(&pool, schema_id, &profile_name).await;
 }
 

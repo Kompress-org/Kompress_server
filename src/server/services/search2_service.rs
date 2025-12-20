@@ -1,14 +1,13 @@
 // src/server/services/search2_service.rs
-use tonic::{Request, Response, Status};
-use sqlx::PgPool;
-use sqlx::Row;
-use common::proto::komp_ac::search2::{
-    search2_server::Search2,
-    Search2Request, Search2Response, ColumnFilter, FilterType,
-    search2_response::Hit,
-};
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::table_definition::handlers::post_table_definition::validate_identifier_format;
+use common::proto::komp_ac::search2::{
+    search2_response::Hit, search2_server::Search2, ColumnFilter, FilterType, Search2Request,
+    Search2Response,
+};
+use sqlx::PgPool;
+use sqlx::Row;
+use tonic::{Request, Response, Status};
 
 pub struct Search2Service {
     pub db_pool: PgPool,
@@ -22,28 +21,29 @@ impl Search2 for Search2Service {
     ) -> Result<Response<Search2Response>, Status> {
         let req = request.into_inner();
 
-        let (sql, bind_values, count_sql) = build_search_query(&self.db_pool, &req).await
+        let (sql, bind_values, count_sql) = build_search_query(&self.db_pool, &req)
+            .await
             .map_err(|e| Status::invalid_argument(format!("Query build error: {}", e)))?;
 
-        let rows = execute_query(&self.db_pool, &sql, &bind_values).await
+        let rows = execute_query(&self.db_pool, &sql, &bind_values)
+            .await
             .map_err(|e| Status::internal(format!("Database error: {}", e)))?;
 
-        let total_count = execute_count_query(&self.db_pool, &count_sql, &bind_values).await
+        let total_count = execute_count_query(&self.db_pool, &count_sql, &bind_values)
+            .await
             .map_err(|e| Status::internal(format!("Count query error: {}", e)))?;
 
         // Convert to response format
-        let hits = rows.into_iter().map(|row| {
-            Hit {
+        let hits = rows
+            .into_iter()
+            .map(|row| Hit {
                 id: row.id,
                 content_json: row.content_json,
                 match_info: Some(format!("SQL search on table: {}", req.table_name)),
-            }
-        }).collect();
+            })
+            .collect();
 
-        Ok(Response::new(Search2Response {
-            hits,
-            total_count,
-        }))
+        Ok(Response::new(Search2Response { hits, total_count }))
     }
 }
 
@@ -54,14 +54,13 @@ struct QueryRow {
 }
 
 async fn build_search_query(
-    db_pool: &PgPool, 
-    request: &Search2Request
+    db_pool: &PgPool,
+    request: &Search2Request,
 ) -> Result<(String, Vec<String>, String), String> {
-    
     // Since Search2Request doesn't have profile_name, use "default"
     // You can add profile_name to the proto later if needed
     let profile_name = "default";
-    
+
     // NOW AWAIT THE ASYNC FUNCTION CALL
     let qualified_table = qualify_table_name_for_data(db_pool, profile_name, &request.table_name)
         .await
@@ -91,9 +90,12 @@ async fn build_search_query(
 
     // Build ORDER BY clause
     let order_clause = if let Some(order_by) = &request.order_by {
-        validate_identifier_format(order_by, "Order by column")
-            .map_err(|e| e.to_string())?;
-        let direction = if request.order_desc.unwrap_or(false) { "DESC" } else { "ASC" };
+        validate_identifier_format(order_by, "Order by column").map_err(|e| e.to_string())?;
+        let direction = if request.order_desc.unwrap_or(false) {
+            "DESC"
+        } else {
+            "ASC"
+        };
         format!("ORDER BY \"{}\" {}", order_by, direction)
     } else {
         "ORDER BY id DESC".to_string()
@@ -116,14 +118,16 @@ async fn build_search_query(
     Ok((sql, bind_values, count_sql))
 }
 
-fn build_filter_condition(filter: &ColumnFilter, bind_values: &mut Vec<String>) -> Result<String, String> {
+fn build_filter_condition(
+    filter: &ColumnFilter,
+    bind_values: &mut Vec<String>,
+) -> Result<String, String> {
     // Validate column identifier
-    validate_identifier_format(&filter.column_name, "Column name")
-        .map_err(|e| e.to_string())?;
+    validate_identifier_format(&filter.column_name, "Column name").map_err(|e| e.to_string())?;
 
     // FIX DEPRECATED WARNING - USE TryFrom INSTEAD
-    let filter_type = FilterType::try_from(filter.filter_type)
-        .map_err(|_| "Invalid filter type".to_string())?;
+    let filter_type =
+        FilterType::try_from(filter.filter_type).map_err(|_| "Invalid filter type".to_string())?;
 
     let param_idx = bind_values.len() + 1;
 
@@ -131,44 +135,53 @@ fn build_filter_condition(filter: &ColumnFilter, bind_values: &mut Vec<String>) 
         FilterType::Equals => {
             bind_values.push(filter.value.clone());
             format!("\"{}\" = ${}", filter.column_name, param_idx)
-        },
+        }
         FilterType::Contains => {
             bind_values.push(format!("%{}%", filter.value));
             format!("\"{}\" ILIKE ${}", filter.column_name, param_idx)
-        },
+        }
         FilterType::StartsWith => {
             bind_values.push(format!("{}%", filter.value));
             format!("\"{}\" ILIKE ${}", filter.column_name, param_idx)
-        },
+        }
         FilterType::EndsWith => {
             bind_values.push(format!("%{}", filter.value));
             format!("\"{}\" ILIKE ${}", filter.column_name, param_idx)
-        },
+        }
         FilterType::Range => {
             bind_values.push(filter.value.clone());
             bind_values.push(filter.value2.as_ref().unwrap_or(&"".to_string()).clone());
-            format!("\"{}\" BETWEEN ${} AND ${}", filter.column_name, param_idx, param_idx + 1)
-        },
+            format!(
+                "\"{}\" BETWEEN ${} AND ${}",
+                filter.column_name,
+                param_idx,
+                param_idx + 1
+            )
+        }
         FilterType::GreaterThan => {
             bind_values.push(filter.value.clone());
             format!("\"{}\" > ${}", filter.column_name, param_idx)
-        },
+        }
         FilterType::LessThan => {
             bind_values.push(filter.value.clone());
             format!("\"{}\" < ${}", filter.column_name, param_idx)
-        },
+        }
         FilterType::IsNull => {
             format!("\"{}\" IS NULL", filter.column_name)
-        },
+        }
         FilterType::IsNotNull => {
             format!("\"{}\" IS NOT NULL", filter.column_name)
-        },
+        }
     };
 
     Ok(condition)
 }
 
-async fn execute_query(pool: &PgPool, sql: &str, bind_values: &[String]) -> Result<Vec<QueryRow>, sqlx::Error> {
+async fn execute_query(
+    pool: &PgPool,
+    sql: &str,
+    bind_values: &[String],
+) -> Result<Vec<QueryRow>, sqlx::Error> {
     let mut query = sqlx::query(sql);
 
     // Bind all parameters
@@ -178,19 +191,25 @@ async fn execute_query(pool: &PgPool, sql: &str, bind_values: &[String]) -> Resu
 
     let rows = query.fetch_all(pool).await?;
 
-    let results = rows.into_iter().map(|row| {
-        QueryRow {
+    let results = rows
+        .into_iter()
+        .map(|row| QueryRow {
             id: row.try_get("id").unwrap_or(0),
-            content_json: row.try_get::<serde_json::Value, _>("data")
+            content_json: row
+                .try_get::<serde_json::Value, _>("data")
                 .unwrap_or(serde_json::Value::Null)
                 .to_string(),
-        }
-    }).collect();
+        })
+        .collect();
 
     Ok(results)
 }
 
-async fn execute_count_query(pool: &PgPool, sql: &str, bind_values: &[String]) -> Result<i32, sqlx::Error> {
+async fn execute_count_query(
+    pool: &PgPool,
+    sql: &str,
+    bind_values: &[String],
+) -> Result<i32, sqlx::Error> {
     let mut query = sqlx::query(sql);
 
     // Bind all parameters

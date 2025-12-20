@@ -9,10 +9,7 @@ pub struct TableDefRow {
     pub indexes: Vec<String>,
 }
 
-pub async fn get_table_definition(
-    db: &PgPool,
-    id: i64,
-) -> Result<TableDefRow, anyhow::Error> {
+pub async fn get_table_definition(db: &PgPool, id: i64) -> Result<TableDefRow, anyhow::Error> {
     let rec = sqlx::query!(
         r#"
         SELECT id, table_name, columns, indexes

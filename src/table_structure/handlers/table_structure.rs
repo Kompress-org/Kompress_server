@@ -23,18 +23,12 @@ pub async fn get_table_structure(
     let table_schema = &profile_name;
 
     // 1. Validate Profile
-    let schema = sqlx::query!(
-        "SELECT id FROM schemas WHERE name = $1",
-        profile_name
-    )
-    .fetch_optional(db_pool)
-    .await
-    .map_err(|e| {
-        Status::internal(format!(
-            "Failed to query profile '{}': {}",
-            profile_name, e
-        ))
-    })?;
+    let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
+        .fetch_optional(db_pool)
+        .await
+        .map_err(|e| {
+            Status::internal(format!("Failed to query profile '{}': {}", profile_name, e))
+        })?;
 
     let schema_id = match schema {
         Some(s) => s.id,
@@ -55,11 +49,12 @@ pub async fn get_table_structure(
     .fetch_optional(db_pool)
     .await
     .map_err(|e| Status::internal(format!("Failed to query table_definitions: {}", e)))?
-    .ok_or_else(|| Status::not_found(format!(
-        "Table '{}' not found in profile '{}'",
-        table_name,
-        profile_name
-    )))?;
+    .ok_or_else(|| {
+        Status::not_found(format!(
+            "Table '{}' not found in profile '{}'",
+            table_name, profile_name
+        ))
+    })?;
 
     // 3. Query information_schema for column details
     let query_str = r#"

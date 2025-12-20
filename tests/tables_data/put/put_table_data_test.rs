@@ -1,27 +1,25 @@
 // tests/tables_data/handlers/put_table_data_test.rs
 
+use common::proto::komp_ac::table_definition::{
+    ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest, TableLink,
+};
+use common::proto::komp_ac::tables_data::{PostTableDataRequest, PutTableDataRequest};
+use prost_types::{value::Kind, Value};
 use rstest::{fixture, rstest};
+use server::table_definition::handlers::post_table_definition;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
-use prost_types::{value::Kind, Value};
-use common::proto::komp_ac::table_definition::{
-    PostTableDefinitionRequest, ColumnDefinition as TableColumnDefinition, TableLink,
-};
-use common::proto::komp_ac::tables_data::{
-    PostTableDataRequest, PutTableDataRequest,
-};
-use server::table_definition::handlers::post_table_definition;
 // The post_table_data handler is used in the "Arrange" step of each test to create initial data.
 use server::tables_data::handlers::post_table_data;
 // The put_table_data handler is the function we are testing.
-use server::tables_data::handlers::put_table_data;
-use rust_decimal_macros::dec;
 use crate::common::setup_test_db;
-use tokio::sync::mpsc;
-use server::indexer::IndexCommand;
-use rand::Rng;
-use rand::distr::Alphanumeric;
 use futures;
+use rand::distr::Alphanumeric;
+use rand::Rng;
+use rust_decimal_macros::dec;
+use server::indexer::IndexCommand;
+use server::tables_data::handlers::put_table_data;
+use tokio::sync::mpsc;
 
 // ========= Test Helpers =========
 
@@ -55,11 +53,26 @@ async fn create_adresar_table(
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { name: "firma".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "kz".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "ulica".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "mesto".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "telefon".into(), field_type: "text".into() },
+            TableColumnDefinition {
+                name: "firma".into(),
+                field_type: "text".into(),
+            },
+            TableColumnDefinition {
+                name: "kz".into(),
+                field_type: "text".into(),
+            },
+            TableColumnDefinition {
+                name: "ulica".into(),
+                field_type: "text".into(),
+            },
+            TableColumnDefinition {
+                name: "mesto".into(),
+                field_type: "text".into(),
+            },
+            TableColumnDefinition {
+                name: "telefon".into(),
+                field_type: "text".into(),
+            },
         ],
         indexes: vec![],
         links: vec![],
@@ -69,10 +82,7 @@ async fn create_adresar_table(
 }
 
 // Helper to create a record and return its ID for tests
-async fn create_initial_record(
-    context: &TestContext,
-    initial_data: HashMap<String, Value>,
-) -> i64 {
+async fn create_initial_record(context: &TestContext, initial_data: HashMap<String, Value>) -> i64 {
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
@@ -94,8 +104,6 @@ struct TestContext {
     indexer_tx: mpsc::Sender<IndexCommand>,
 }
 
-
-
 #[fixture]
 async fn test_context() -> TestContext {
     let pool = setup_test_db().await;
@@ -108,7 +116,12 @@ async fn test_context() -> TestContext {
     let (tx, mut rx) = mpsc::channel(100);
     // Drain receiver to prevent blocking
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
-    TestContext { pool, profile_name, table_name, indexer_tx: tx }
+    TestContext {
+        pool,
+        profile_name,
+        table_name,
+        indexer_tx: tx,
+    }
 }
 
 // ========= Update Tests (Converted from Post Tests) =========
@@ -119,13 +132,22 @@ async fn test_update_table_data_success(#[future] test_context: TestContext) {
     // Arrange
     let context = test_context.await;
     let mut initial_data = HashMap::new();
-    initial_data.insert("firma".to_string(), string_to_proto_value("Original Company"));
-    initial_data.insert("ulica".to_string(), string_to_proto_value("Original Street"));
+    initial_data.insert(
+        "firma".to_string(),
+        string_to_proto_value("Original Company"),
+    );
+    initial_data.insert(
+        "ulica".to_string(),
+        string_to_proto_value("Original Street"),
+    );
     let record_id = create_initial_record(&context, initial_data).await;
 
     // Act
     let mut update_data = HashMap::new();
-    update_data.insert("firma".to_string(), string_to_proto_value("Updated Company"));
+    update_data.insert(
+        "firma".to_string(),
+        string_to_proto_value("Updated Company"),
+    );
     let request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
@@ -157,23 +179,21 @@ async fn test_update_table_data_success(#[future] test_context: TestContext) {
 
 #[rstest]
 #[tokio::test]
-async fn test_update_table_data_whitespace_trimming(
-    #[future] test_context: TestContext,
-) {
+async fn test_update_table_data_whitespace_trimming(#[future] test_context: TestContext) {
     // Arrange
     let context = test_context.await;
     let record_id = create_initial_record(
         &context,
-        HashMap::from([(
-            "firma".to_string(),
-            string_to_proto_value("Original"),
-        )]),
+        HashMap::from([("firma".to_string(), string_to_proto_value("Original"))]),
     )
     .await;
 
     // Act
     let mut update_data = HashMap::new();
-    update_data.insert("firma".to_string(), string_to_proto_value("  Trimmed Co.  "));
+    update_data.insert(
+        "firma".to_string(),
+        string_to_proto_value("  Trimmed Co.  "),
+    );
     update_data.insert("telefon".to_string(), string_to_proto_value("  12345  "));
     let request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -202,17 +222,12 @@ async fn test_update_table_data_whitespace_trimming(
 
 #[rstest]
 #[tokio::test]
-async fn test_update_field_to_null_with_empty_string(
-    #[future] test_context: TestContext,
-) {
+async fn test_update_field_to_null_with_empty_string(#[future] test_context: TestContext) {
     // Arrange
     let context = test_context.await;
     let record_id = create_initial_record(
         &context,
-        HashMap::from([(
-            "telefon".to_string(),
-            string_to_proto_value("555-1234"),
-        )]),
+        HashMap::from([("telefon".to_string(), string_to_proto_value("555-1234"))]),
     )
     .await;
 
@@ -230,37 +245,34 @@ async fn test_update_field_to_null_with_empty_string(
         .unwrap();
 
     // Assert
-    let telefon: Option<String> =
-        sqlx::query_scalar(&format!(
-            r#"SELECT telefon FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.table_name
-        ))
-        .bind(record_id)
-        .fetch_one(&context.pool)
-        .await
-        .unwrap();
+    let telefon: Option<String> = sqlx::query_scalar(&format!(
+        r#"SELECT telefon FROM "{}"."{}" WHERE id = $1"#,
+        context.profile_name, context.table_name
+    ))
+    .bind(record_id)
+    .fetch_one(&context.pool)
+    .await
+    .unwrap();
     assert!(telefon.is_none());
 }
 
 #[rstest]
 #[tokio::test]
-async fn test_update_telefon_length_limit_error(
-    #[future] test_context: TestContext,
-) {
+async fn test_update_telefon_length_limit_error(#[future] test_context: TestContext) {
     // Arrange
     let context = test_context.await;
     let record_id = create_initial_record(
         &context,
-        HashMap::from([(
-            "telefon".to_string(),
-            string_to_proto_value("valid-number"),
-        )]),
+        HashMap::from([("telefon".to_string(), string_to_proto_value("valid-number"))]),
     )
     .await;
 
     // Act
     let mut update_data = HashMap::new();
-    update_data.insert("telefon".to_string(), string_to_proto_value("1".repeat(16).as_str()));
+    update_data.insert(
+        "telefon".to_string(),
+        string_to_proto_value("1".repeat(16).as_str()),
+    );
     let request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
@@ -292,16 +304,16 @@ async fn test_update_with_invalid_column_name(#[future] test_context: TestContex
     let context = test_context.await;
     let record_id = create_initial_record(
         &context,
-        HashMap::from([(
-            "firma".to_string(),
-            string_to_proto_value("Original"),
-        )]),
+        HashMap::from([("firma".to_string(), string_to_proto_value("Original"))]),
     )
     .await;
 
     // Act
     let mut update_data = HashMap::new();
-    update_data.insert("nonexistent_col".to_string(), string_to_proto_value("invalid"));
+    update_data.insert(
+        "nonexistent_col".to_string(),
+        string_to_proto_value("invalid"),
+    );
     let request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
@@ -324,10 +336,7 @@ async fn test_update_with_empty_data_request(#[future] test_context: TestContext
     let context = test_context.await;
     let record_id = create_initial_record(
         &context,
-        HashMap::from([(
-            "firma".to_string(),
-            string_to_proto_value("Original"),
-        )]),
+        HashMap::from([("firma".to_string(), string_to_proto_value("Original"))]),
     )
     .await;
 
@@ -366,16 +375,16 @@ async fn test_update_sql_injection_protection(#[future] test_context: TestContex
     let injection_attempt = "admin'; UPDATE adresar SET firma='hacked' WHERE '1'='1";
     let record_id = create_initial_record(
         &context,
-        HashMap::from([(
-            "firma".to_string(),
-            string_to_proto_value("Safe Company"),
-        )]),
+        HashMap::from([("firma".to_string(), string_to_proto_value("Safe Company"))]),
     )
     .await;
 
     // Act
     let mut update_data = HashMap::new();
-    update_data.insert("firma".to_string(), string_to_proto_value(injection_attempt));
+    update_data.insert(
+        "firma".to_string(),
+        string_to_proto_value(injection_attempt),
+    );
     let request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
@@ -407,7 +416,10 @@ async fn test_update_nonexistent_record_error(#[future] test_context: TestContex
 
     // Act
     let mut update_data = HashMap::new();
-    update_data.insert("firma".to_string(), string_to_proto_value("No one to update"));
+    update_data.insert(
+        "firma".to_string(),
+        string_to_proto_value("No one to update"),
+    );
     let request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
@@ -425,9 +437,7 @@ async fn test_update_nonexistent_record_error(#[future] test_context: TestContex
 
 #[rstest]
 #[tokio::test]
-async fn test_concurrent_updates_different_records(
-    #[future] test_context: TestContext,
-) {
+async fn test_concurrent_updates_different_records(#[future] test_context: TestContext) {
     // Arrange
     let context = test_context.await;
     let mut record_ids = Vec::new();
@@ -483,17 +493,12 @@ async fn test_concurrent_updates_different_records(
 
 #[rstest]
 #[tokio::test]
-async fn test_update_boolean_system_column_validation(
-    #[future] test_context: TestContext,
-) {
+async fn test_update_boolean_system_column_validation(#[future] test_context: TestContext) {
     // Arrange
     let context = test_context.await;
     let record_id = create_initial_record(
         &context,
-        HashMap::from([(
-            "firma".to_string(),
-            string_to_proto_value("To be deleted"),
-        )]),
+        HashMap::from([("firma".to_string(), string_to_proto_value("To be deleted"))]),
     )
     .await;
 
@@ -512,7 +517,9 @@ async fn test_update_boolean_system_column_validation(
     assert!(result.is_err());
     let err = result.unwrap_err();
     assert_eq!(err.code(), tonic::Code::InvalidArgument);
-    assert!(err.message().contains("Expected boolean for column 'deleted'"));
+    assert!(err
+        .message()
+        .contains("Expected boolean for column 'deleted'"));
 
     // Act: Try to update 'deleted' with a proper boolean
     let mut valid_data = HashMap::new();

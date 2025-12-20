@@ -53,8 +53,14 @@ pub async fn setup_isolated_db() -> PgPool {
         .after_connect(move |conn, _meta| {
             let schema_name = schema_name.clone();
             Box::pin(async move {
-                conn.execute(format!("SET search_path TO \"{}\", \"default\", \"public\"", schema_name).as_str())
-                    .await?;
+                conn.execute(
+                    format!(
+                        "SET search_path TO \"{}\", \"default\", \"public\"",
+                        schema_name
+                    )
+                    .as_str(),
+                )
+                .await?;
                 Ok(())
             })
         })

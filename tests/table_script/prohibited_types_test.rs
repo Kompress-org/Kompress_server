@@ -1,9 +1,9 @@
 // tests/table_script/prohibited_types_test.rs
 
 use crate::common::setup_isolated_db;
-use server::table_script::handlers::post_table_script::post_table_script;
-use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::komp_ac::table_script::PostTableScriptRequest;
+use server::table_script::handlers::post_table_script::post_table_script;
 use sqlx::PgPool;
 
 /// Helper function to create a test table with specified columns
@@ -30,7 +30,12 @@ async fn create_test_table(
 }
 
 /// Helper function to create a table link (for cross-table references)
-async fn create_table_link(pool: &PgPool, source_table_id: i64, linked_table_id: i64, is_required: bool) {
+async fn create_table_link(
+    pool: &PgPool,
+    source_table_id: i64,
+    linked_table_id: i64,
+    is_required: bool,
+) {
     sqlx::query!(
         r#"INSERT INTO table_definition_links (source_table_id, linked_table_id, is_required)
            VALUES ($1, $2, $3)
@@ -63,10 +68,17 @@ async fn test_reject_bigint_target_column() {
         schema_id,
         "bigint_table",
         vec![
-            ColumnDefinition { name: "name".to_string(), field_type: "TEXT".to_string() },
-            ColumnDefinition { name: "big_number".to_string(), field_type: "BIGINT".to_string() }
-        ]
-    ).await;
+            ColumnDefinition {
+                name: "name".to_string(),
+                field_type: "TEXT".to_string(),
+            },
+            ColumnDefinition {
+                name: "big_number".to_string(),
+                field_type: "BIGINT".to_string(),
+            },
+        ],
+    )
+    .await;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -98,10 +110,17 @@ async fn test_reject_date_target_column() {
         schema_id,
         "date_table",
         vec![
-            ColumnDefinition { name: "name".to_string(), field_type: "TEXT".to_string() },
-            ColumnDefinition { name: "event_date".to_string(), field_type: "DATE".to_string() }
-        ]
-    ).await;
+            ColumnDefinition {
+                name: "name".to_string(),
+                field_type: "TEXT".to_string(),
+            },
+            ColumnDefinition {
+                name: "event_date".to_string(),
+                field_type: "DATE".to_string(),
+            },
+        ],
+    )
+    .await;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -133,10 +152,17 @@ async fn test_reject_timestamptz_target_column() {
         schema_id,
         "timestamp_table",
         vec![
-            ColumnDefinition { name: "name".to_string(), field_type: "TEXT".to_string() },
-            ColumnDefinition { name: "created_time".to_string(), field_type: "TIMESTAMPTZ".to_string() }
-        ]
-    ).await;
+            ColumnDefinition {
+                name: "name".to_string(),
+                field_type: "TEXT".to_string(),
+            },
+            ColumnDefinition {
+                name: "created_time".to_string(),
+                field_type: "TIMESTAMPTZ".to_string(),
+            },
+        ],
+    )
+    .await;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -168,11 +194,21 @@ async fn test_reject_text_in_mathematical_operations() {
         schema_id,
         "text_math_table",
         vec![
-            ColumnDefinition { name: "description".to_string(), field_type: "TEXT".to_string() },
-            ColumnDefinition { name: "amount".to_string(), field_type: "NUMERIC(10, 2)".to_string() },
-            ColumnDefinition { name: "result".to_string(), field_type: "NUMERIC(10, 2)".to_string() }
-        ]
-    ).await;
+            ColumnDefinition {
+                name: "description".to_string(),
+                field_type: "TEXT".to_string(),
+            },
+            ColumnDefinition {
+                name: "amount".to_string(),
+                field_type: "NUMERIC(10, 2)".to_string(),
+            },
+            ColumnDefinition {
+                name: "result".to_string(),
+                field_type: "NUMERIC(10, 2)".to_string(),
+            },
+        ],
+    )
+    .await;
 
     // No self-link needed - self-references are automatically allowed
 
@@ -206,11 +242,21 @@ async fn test_reject_boolean_in_mathematical_operations() {
         schema_id,
         "boolean_math_table",
         vec![
-            ColumnDefinition { name: "is_active".to_string(), field_type: "BOOLEAN".to_string() },
-            ColumnDefinition { name: "amount".to_string(), field_type: "NUMERIC(10, 2)".to_string() },
-            ColumnDefinition { name: "result".to_string(), field_type: "NUMERIC(10, 2)".to_string() }
-        ]
-    ).await;
+            ColumnDefinition {
+                name: "is_active".to_string(),
+                field_type: "BOOLEAN".to_string(),
+            },
+            ColumnDefinition {
+                name: "amount".to_string(),
+                field_type: "NUMERIC(10, 2)".to_string(),
+            },
+            ColumnDefinition {
+                name: "result".to_string(),
+                field_type: "NUMERIC(10, 2)".to_string(),
+            },
+        ],
+    )
+    .await;
 
     // No self-link needed - self-references are automatically allowed
 
@@ -244,10 +290,17 @@ async fn test_reject_bigint_in_mathematical_operations() {
         schema_id,
         "bigint_math_table",
         vec![
-            ColumnDefinition { name: "big_value".to_string(), field_type: "BIGINT".to_string() },
-            ColumnDefinition { name: "result".to_string(), field_type: "NUMERIC(10, 2)".to_string() }
-        ]
-    ).await;
+            ColumnDefinition {
+                name: "big_value".to_string(),
+                field_type: "BIGINT".to_string(),
+            },
+            ColumnDefinition {
+                name: "result".to_string(),
+                field_type: "NUMERIC(10, 2)".to_string(),
+            },
+        ],
+    )
+    .await;
 
     // No self-link needed - self-references are automatically allowed
 
@@ -281,12 +334,25 @@ async fn test_allow_valid_script_with_allowed_types() {
         schema_id,
         "allowed_types_table",
         vec![
-            ColumnDefinition { name: "name".to_string(), field_type: "TEXT".to_string() },
-            ColumnDefinition { name: "count".to_string(), field_type: "INTEGER".to_string() },
-            ColumnDefinition { name: "amount".to_string(), field_type: "NUMERIC(10, 2)".to_string() },
-            ColumnDefinition { name: "computed_value".to_string(), field_type: "TEXT".to_string() }
-        ]
-    ).await;
+            ColumnDefinition {
+                name: "name".to_string(),
+                field_type: "TEXT".to_string(),
+            },
+            ColumnDefinition {
+                name: "count".to_string(),
+                field_type: "INTEGER".to_string(),
+            },
+            ColumnDefinition {
+                name: "amount".to_string(),
+                field_type: "NUMERIC(10, 2)".to_string(),
+            },
+            ColumnDefinition {
+                name: "computed_value".to_string(),
+                field_type: "TEXT".to_string(),
+            },
+        ],
+    )
+    .await;
 
     // No self-link needed - self-references are automatically allowed
 
@@ -300,7 +366,10 @@ async fn test_allow_valid_script_with_allowed_types() {
     let result = post_table_script(&pool, request).await;
 
     // Should succeed
-    assert!(result.is_ok(), "Valid script with allowed types should succeed");
+    assert!(
+        result.is_ok(),
+        "Valid script with allowed types should succeed"
+    );
     let response = result.unwrap();
     assert!(response.id > 0);
 }
@@ -316,11 +385,21 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
         schema_id,
         "math_allowed_table",
         vec![
-            ColumnDefinition { name: "quantity".to_string(), field_type: "INTEGER".to_string() },
-            ColumnDefinition { name: "price".to_string(), field_type: "NUMERIC(10, 2)".to_string() },
-            ColumnDefinition { name: "total".to_string(), field_type: "NUMERIC(12, 2)".to_string() }
-        ]
-    ).await;
+            ColumnDefinition {
+                name: "quantity".to_string(),
+                field_type: "INTEGER".to_string(),
+            },
+            ColumnDefinition {
+                name: "price".to_string(),
+                field_type: "NUMERIC(10, 2)".to_string(),
+            },
+            ColumnDefinition {
+                name: "total".to_string(),
+                field_type: "NUMERIC(12, 2)".to_string(),
+            },
+        ],
+    )
+    .await;
 
     println!("Created table with ID: {}", table_id);
     println!("Schema ID: {}", schema_id);
@@ -339,7 +418,8 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
         table_definition_id: table_id,
         target_column: "total".to_string(),
         script: r#"(* (steel_get_column "math_allowed_table" "quantity")
-                      (steel_get_column "math_allowed_table" "price"))"#.to_string(),
+                      (steel_get_column "math_allowed_table" "price"))"#
+            .to_string(),
         description: "Valid mathematical operation with INTEGER and NUMERIC".to_string(),
     };
 
@@ -352,7 +432,10 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
         println!("ERROR DEBUG: {:?}", e);
     }
 
-    assert!(result.is_ok(), "Mathematical operations with INTEGER and NUMERIC should succeed");
+    assert!(
+        result.is_ok(),
+        "Mathematical operations with INTEGER and NUMERIC should succeed"
+    );
     let response = result.unwrap();
     assert!(response.id > 0);
 }
@@ -368,19 +451,28 @@ async fn test_script_without_table_links_should_fail() {
         schema_id,
         "table_a",
         vec![
-            ColumnDefinition { name: "value_a".to_string(), field_type: "INTEGER".to_string() },
-            ColumnDefinition { name: "result".to_string(), field_type: "INTEGER".to_string() }
-        ]
-    ).await;
+            ColumnDefinition {
+                name: "value_a".to_string(),
+                field_type: "INTEGER".to_string(),
+            },
+            ColumnDefinition {
+                name: "result".to_string(),
+                field_type: "INTEGER".to_string(),
+            },
+        ],
+    )
+    .await;
 
     let _table_b_id = create_test_table(
         &pool,
         schema_id,
         "table_b",
-        vec![
-            ColumnDefinition { name: "value_b".to_string(), field_type: "INTEGER".to_string() }
-        ]
-    ).await;
+        vec![ColumnDefinition {
+            name: "value_b".to_string(),
+            field_type: "INTEGER".to_string(),
+        }],
+    )
+    .await;
 
     // DON'T create a link between the tables
 
@@ -414,19 +506,28 @@ async fn test_script_with_table_links_should_succeed() {
         schema_id,
         "linked_table_a",
         vec![
-            ColumnDefinition { name: "value_a".to_string(), field_type: "INTEGER".to_string() },
-            ColumnDefinition { name: "result".to_string(), field_type: "INTEGER".to_string() }
-        ]
-    ).await;
+            ColumnDefinition {
+                name: "value_a".to_string(),
+                field_type: "INTEGER".to_string(),
+            },
+            ColumnDefinition {
+                name: "result".to_string(),
+                field_type: "INTEGER".to_string(),
+            },
+        ],
+    )
+    .await;
 
     let table_b_id = create_test_table(
         &pool,
         schema_id,
         "linked_table_b",
-        vec![
-            ColumnDefinition { name: "value_b".to_string(), field_type: "INTEGER".to_string() }
-        ]
-    ).await;
+        vec![ColumnDefinition {
+            name: "value_b".to_string(),
+            field_type: "INTEGER".to_string(),
+        }],
+    )
+    .await;
 
     // Create a link between the tables (table_a can access table_b)
     create_table_link(&pool, table_a_id, table_b_id, false).await;
@@ -441,7 +542,10 @@ async fn test_script_with_table_links_should_succeed() {
     let result = post_table_script(&pool, request).await;
 
     // Should succeed because tables are properly linked
-    assert!(result.is_ok(), "Should succeed when tables are properly linked");
+    assert!(
+        result.is_ok(),
+        "Should succeed when tables are properly linked"
+    );
     let response = result.unwrap();
     assert!(response.id > 0);
 }

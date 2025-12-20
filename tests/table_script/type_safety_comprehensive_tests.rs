@@ -1,10 +1,10 @@
 // tests/table_script/type_safety_comprehensive_tests.rs
 
 use crate::common::setup_isolated_db;
-use server::table_script::handlers::post_table_script::post_table_script;
-use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use rstest::*;
+use server::table_script::handlers::post_table_script::post_table_script;
 use sqlx::PgPool;
 
 /// Test fixture for allowed mathematical types
@@ -267,8 +267,10 @@ async fn test_prohibited_target_column_types(
 
     let error_message = result.unwrap_err().to_string();
     assert!(
-        error_message.to_lowercase().contains("cannot create script") ||
-        error_message.contains("prohibited type"),
+        error_message
+            .to_lowercase()
+            .contains("cannot create script")
+            || error_message.contains("prohibited type"),
         "Error should mention prohibited type: {}",
         error_message
     );
@@ -283,12 +285,10 @@ async fn test_system_column_restrictions(#[case] target_column: &str, #[case] de
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition {
-            name: "amount".to_string(),
-            field_type: "NUMERIC(10, 2)".to_string(),
-        }
-    ];
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
+        name: "amount".to_string(),
+        field_type: "NUMERIC(10, 2)".to_string(),
+    }];
     let table_id = create_test_table(&pool, schema_id, "system_test_table", columns).await;
 
     let script = r#"(+ "10" "20")"#;
@@ -319,20 +319,48 @@ async fn test_comprehensive_type_matrix() {
     // Create comprehensive table with all type categories
     let all_columns: Vec<ColumnDefinition> = vec![
         // Allowed math types
-        ColumnDefinition { name: "integer_col".to_string(), field_type: "INTEGER".to_string() },
-        ColumnDefinition { name: "numeric_col".to_string(), field_type: "NUMERIC(10, 2)".to_string() },
-        ColumnDefinition { name: "high_precision".to_string(), field_type: "NUMERIC(28, 15)".to_string() },
-
+        ColumnDefinition {
+            name: "integer_col".to_string(),
+            field_type: "INTEGER".to_string(),
+        },
+        ColumnDefinition {
+            name: "numeric_col".to_string(),
+            field_type: "NUMERIC(10, 2)".to_string(),
+        },
+        ColumnDefinition {
+            name: "high_precision".to_string(),
+            field_type: "NUMERIC(28, 15)".to_string(),
+        },
         // Prohibited math types
-        ColumnDefinition { name: "text_col".to_string(), field_type: "TEXT".to_string() },
-        ColumnDefinition { name: "boolean_col".to_string(), field_type: "BOOLEAN".to_string() },
-        ColumnDefinition { name: "bigint_col".to_string(), field_type: "BIGINT".to_string() },
-        ColumnDefinition { name: "date_col".to_string(), field_type: "DATE".to_string() },
-        ColumnDefinition { name: "timestamp_col".to_string(), field_type: "TIMESTAMPTZ".to_string() },
-
+        ColumnDefinition {
+            name: "text_col".to_string(),
+            field_type: "TEXT".to_string(),
+        },
+        ColumnDefinition {
+            name: "boolean_col".to_string(),
+            field_type: "BOOLEAN".to_string(),
+        },
+        ColumnDefinition {
+            name: "bigint_col".to_string(),
+            field_type: "BIGINT".to_string(),
+        },
+        ColumnDefinition {
+            name: "date_col".to_string(),
+            field_type: "DATE".to_string(),
+        },
+        ColumnDefinition {
+            name: "timestamp_col".to_string(),
+            field_type: "TIMESTAMPTZ".to_string(),
+        },
         // Result columns
-        ColumnDefinition { name: "result_numeric".to_string(), field_type: "NUMERIC(20, 8)".to_string() },
-        ColumnDefinition { name: "result_text".to_string(), field_type: "TEXT".to_string() },
+        ColumnDefinition {
+            name: "result_numeric".to_string(),
+            field_type: "NUMERIC(20, 8)".to_string(),
+        },
+        ColumnDefinition {
+            name: "result_text".to_string(),
+            field_type: "TEXT".to_string(),
+        },
     ];
 
     let table_id = create_test_table(&pool, schema_id, "comprehensive_table", all_columns).await;
@@ -343,7 +371,6 @@ async fn test_comprehensive_type_matrix() {
         ("integer_col", "+", "result_numeric", true),
         ("numeric_col", "*", "result_numeric", true),
         ("high_precision", "/", "result_numeric", true),
-
         // Invalid source types in math
         ("text_col", "+", "result_numeric", false),
         ("boolean_col", "*", "result_numeric", false),
@@ -362,7 +389,10 @@ async fn test_comprehensive_type_matrix() {
             table_definition_id: table_id,
             target_column: target_col.to_string(),
             script,
-            description: format!("Matrix test: {} {} -> {}", source_col, operation, target_col),
+            description: format!(
+                "Matrix test: {} {} -> {}",
+                source_col, operation, target_col
+            ),
         };
 
         let result = post_table_script(&pool, request).await;
@@ -371,13 +401,17 @@ async fn test_comprehensive_type_matrix() {
             assert!(
                 result.is_ok(),
                 "Should succeed: {} {} -> {}",
-                source_col, operation, target_col
+                source_col,
+                operation,
+                target_col
             );
         } else {
             assert!(
                 result.is_err(),
                 "Should fail: {} {} -> {}",
-                source_col, operation, target_col
+                source_col,
+                operation,
+                target_col
             );
         }
     }
@@ -389,10 +423,22 @@ async fn test_complex_mathematical_expressions() {
     let schema_id = get_default_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "principal".to_string(), field_type: "NUMERIC(16, 2)".to_string() },
-        ColumnDefinition { name: "rate".to_string(), field_type: "NUMERIC(6, 5)".to_string() },
-        ColumnDefinition { name: "years".to_string(), field_type: "INTEGER".to_string() },
-        ColumnDefinition { name: "compound_result".to_string(), field_type: "NUMERIC(20, 8)".to_string() },
+        ColumnDefinition {
+            name: "principal".to_string(),
+            field_type: "NUMERIC(16, 2)".to_string(),
+        },
+        ColumnDefinition {
+            name: "rate".to_string(),
+            field_type: "NUMERIC(6, 5)".to_string(),
+        },
+        ColumnDefinition {
+            name: "years".to_string(),
+            field_type: "INTEGER".to_string(),
+        },
+        ColumnDefinition {
+            name: "compound_result".to_string(),
+            field_type: "NUMERIC(20, 8)".to_string(),
+        },
     ];
 
     let table_id = create_test_table(&pool, schema_id, "financial_table", columns).await;
@@ -414,7 +460,10 @@ async fn test_complex_mathematical_expressions() {
     };
 
     let result = post_table_script(&pool, request).await;
-    assert!(result.is_ok(), "Complex mathematical expression with allowed types should succeed");
+    assert!(
+        result.is_ok(),
+        "Complex mathematical expression with allowed types should succeed"
+    );
 }
 
 #[tokio::test]
@@ -423,8 +472,14 @@ async fn test_nonexistent_column_reference() {
     let schema_id = get_default_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "amount".to_string(), field_type: "NUMERIC(10, 2)".to_string() },
-        ColumnDefinition { name: "result".to_string(), field_type: "NUMERIC(10, 2)".to_string() },
+        ColumnDefinition {
+            name: "amount".to_string(),
+            field_type: "NUMERIC(10, 2)".to_string(),
+        },
+        ColumnDefinition {
+            name: "result".to_string(),
+            field_type: "NUMERIC(10, 2)".to_string(),
+        },
     ];
 
     let table_id = create_test_table(&pool, schema_id, "simple_table", columns).await;
@@ -439,7 +494,10 @@ async fn test_nonexistent_column_reference() {
     };
 
     let result = post_table_script(&pool, request).await;
-    assert!(result.is_err(), "Should reject script referencing nonexistent column");
+    assert!(
+        result.is_err(),
+        "Should reject script referencing nonexistent column"
+    );
 
     let error_message = result.unwrap_err().to_string();
     assert!(
@@ -455,8 +513,14 @@ async fn test_nonexistent_table_reference() {
     let schema_id = get_default_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "amount".to_string(), field_type: "NUMERIC(10, 2)".to_string() },
-        ColumnDefinition { name: "result".to_string(), field_type: "NUMERIC(10, 2)".to_string() },
+        ColumnDefinition {
+            name: "amount".to_string(),
+            field_type: "NUMERIC(10, 2)".to_string(),
+        },
+        ColumnDefinition {
+            name: "result".to_string(),
+            field_type: "NUMERIC(10, 2)".to_string(),
+        },
     ];
 
     let table_id = create_test_table(&pool, schema_id, "existing_table", columns).await;
@@ -471,7 +535,10 @@ async fn test_nonexistent_table_reference() {
     };
 
     let result = post_table_script(&pool, request).await;
-    assert!(result.is_err(), "Should reject script referencing nonexistent table");
+    assert!(
+        result.is_err(),
+        "Should reject script referencing nonexistent table"
+    );
 
     let error_message = result.unwrap_err().to_string();
     assert!(

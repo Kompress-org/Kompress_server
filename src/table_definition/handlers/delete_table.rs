@@ -1,13 +1,15 @@
 // src/table_definition/handlers/delete_table.rs
-use tonic::Status;
-use sqlx::PgPool;
 use common::proto::komp_ac::table_definition::{DeleteTableRequest, DeleteTableResponse};
+use sqlx::PgPool;
+use tonic::Status;
 
 pub async fn delete_table(
     db_pool: &PgPool,
     request: DeleteTableRequest,
 ) -> Result<DeleteTableResponse, Status> {
-    let mut transaction = db_pool.begin().await
+    let mut transaction = db_pool
+        .begin()
+        .await
         .map_err(|e| Status::internal(format!("Failed to start transaction: {}", e)))?;
 
     // Get schema and validate existence
@@ -42,20 +44,20 @@ pub async fn delete_table(
 
     // Drop the actual PostgreSQL table with CASCADE (schema-qualified)
     // SQL INJECTION safe, this has sanitized both schema name and table name, no need for further checking
-    let drop_table_sql = format!(r#"DROP TABLE IF EXISTS "{}"."{}" CASCADE"#, schema_name, request.table_name);
+    let drop_table_sql = format!(
+        r#"DROP TABLE IF EXISTS "{}"."{}" CASCADE"#,
+        schema_name, request.table_name
+    );
     sqlx::query(&drop_table_sql)
         .execute(&mut *transaction)
         .await
         .map_err(|e| Status::internal(format!("Table drop failed: {}", e)))?;
 
     // Delete from table_definitions
-    sqlx::query!(
-        "DELETE FROM table_definitions WHERE id = $1",
-        table_def_id
-    )
-    .execute(&mut *transaction)
-    .await
-    .map_err(|e| Status::internal(format!("Definition deletion failed: {}", e)))?;
+    sqlx::query!("DELETE FROM table_definitions WHERE id = $1", table_def_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|e| Status::internal(format!("Definition deletion failed: {}", e)))?;
 
     // Check and clean up schema if empty
     let remaining = sqlx::query!(
@@ -75,20 +77,22 @@ pub async fn delete_table(
             .map_err(|e| Status::internal(format!("Schema drop failed: {}", e)))?;
 
         // Delete the schema record
-        sqlx::query!(
-            "DELETE FROM schemas WHERE id = $1",
-            schema_id
-        )
-        .execute(&mut *transaction)
-        .await
-        .map_err(|e| Status::internal(format!("Schema cleanup failed: {}", e)))?;
+        sqlx::query!("DELETE FROM schemas WHERE id = $1", schema_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|e| Status::internal(format!("Schema cleanup failed: {}", e)))?;
     }
 
-    transaction.commit().await
+    transaction
+        .commit()
+        .await
         .map_err(|e| Status::internal(format!("Transaction commit failed: {}", e)))?;
 
     Ok(DeleteTableResponse {
         success: true,
-        message: format!("Table '{}' and its definition were successfully removed", request.table_name),
+        message: format!(
+            "Table '{}' and its definition were successfully removed",
+            request.table_name
+        ),
     })
 }

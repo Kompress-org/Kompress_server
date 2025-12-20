@@ -1,9 +1,9 @@
 // src/auth/handlers/login.rs
-use bcrypt::verify;
-use tonic::{Response, Status};
-use crate::db::PgPool;
 use crate::auth::logic::jwt; // Fixed import path
+use crate::db::PgPool;
+use bcrypt::verify;
 use common::proto::komp_ac::auth::{LoginRequest, LoginResponse};
+use tonic::{Response, Status};
 
 pub async fn login(
     pool: &PgPool,
@@ -23,13 +23,12 @@ pub async fn login(
     .ok_or_else(|| Status::unauthenticated("Invalid credentials"))?;
 
     // Handle the optional password_hash
-    let password_hash = user.password_hash
+    let password_hash = user
+        .password_hash
         .ok_or_else(|| Status::internal("User account has no password set"))?;
 
     // Verify the password
-    if !verify(&request.password, &password_hash)
-        .map_err(|e| Status::internal(e.to_string()))?
-    {
+    if !verify(&request.password, &password_hash).map_err(|e| Status::internal(e.to_string()))? {
         return Err(Status::unauthenticated("Invalid credentials"));
     }
 

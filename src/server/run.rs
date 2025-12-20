@@ -1,10 +1,9 @@
 use tonic::transport::Server;
 use tonic_reflection::server::Builder as ReflectionBuilder;
 
-use tokio::sync::mpsc;
 use crate::indexer::{indexer_task, IndexCommand};
+use tokio::sync::mpsc;
 
-use common::proto::komp_ac::FILE_DESCRIPTOR_SET;
 use crate::server::services::{
     TableStructureHandler,
     TableDefinitionService,
@@ -13,17 +12,17 @@ use crate::server::services::{
     AuthServiceImpl,
     Search2Service,
 };
+use crate::table_validation::get::service::TableValidationSvc;
+use common::proto::komp_ac::FILE_DESCRIPTOR_SET;
 use common::proto::komp_ac::{
-    table_structure::table_structure_service_server::TableStructureServiceServer,
+    auth::auth_service_server::AuthServiceServer, search2::search2_server::Search2Server,
     table_definition::table_definition_server::TableDefinitionServer,
+    table_script::table_script_server::TableScriptServer,
+    table_structure::table_structure_service_server::TableStructureServiceServer,
     table_validation::table_validation_service_server::TableValidationServiceServer,
     tables_data::tables_data_server::TablesDataServer,
-    table_script::table_script_server::TableScriptServer,
-    auth::auth_service_server::AuthServiceServer,
-    search2::search2_server::Search2Server,
 };
-use search::{SearcherService, SearcherServer};
-use crate::table_validation::get::service::TableValidationSvc;
+use search::{SearcherServer, SearcherService};
 
 pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
     // Initialize JWT for authentication
@@ -44,19 +43,33 @@ pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error:
         .build_v1()?;
 
     // Initialize services, passing the indexer sender to the relevant ones
-    let table_definition_service = TableDefinitionService { db_pool: db_pool.clone() };
-    let table_validation_service = TableValidationSvc { db: db_pool.clone() };
+    let table_definition_service = TableDefinitionService {
+        db_pool: db_pool.clone(),
+    };
+    let table_validation_service = TableValidationSvc {
+        db: db_pool.clone(),
+    };
     let tables_data_service = TablesDataService {
         db_pool: db_pool.clone(),
         indexer_tx: indexer_tx.clone(),
     };
-    let table_script_service = TableScriptService { db_pool: db_pool.clone() };
-    let auth_service = AuthServiceImpl { db_pool: db_pool.clone() };
-    let search_service = SearcherService { pool: db_pool.clone() };
-    let search2_service = Search2Service { db_pool: db_pool.clone() };
+    let table_script_service = TableScriptService {
+        db_pool: db_pool.clone(),
+    };
+    let auth_service = AuthServiceImpl {
+        db_pool: db_pool.clone(),
+    };
+    let search_service = SearcherService {
+        pool: db_pool.clone(),
+    };
+    let search2_service = Search2Service {
+        db_pool: db_pool.clone(),
+    };
 
     Server::builder()
-        .add_service(TableStructureServiceServer::new(TableStructureHandler { db_pool: db_pool.clone() }))
+        .add_service(TableStructureServiceServer::new(TableStructureHandler {
+            db_pool: db_pool.clone(),
+        }))
         .add_service(TableDefinitionServer::new(table_definition_service))
         .add_service(TableValidationServiceServer::new(table_validation_service))
         .add_service(TablesDataServer::new(tables_data_service))

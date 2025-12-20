@@ -1,11 +1,10 @@
 // src/server/services/table_script_service.rs
-use tonic::{Request, Response, Status};
-use common::proto::komp_ac::table_script::{
-    table_script_server::TableScript,
-    PostTableScriptRequest, TableScriptResponse
-};
 use crate::table_script::handlers::post_table_script;
+use common::proto::komp_ac::table_script::{
+    table_script_server::TableScript, PostTableScriptRequest, TableScriptResponse,
+};
 use sqlx::PgPool;
+use tonic::{Request, Response, Status};
 
 #[derive(Debug)]
 pub struct TableScriptService {

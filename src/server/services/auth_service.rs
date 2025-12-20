@@ -1,15 +1,10 @@
 // src/server/services/auth_service.rs
-use tonic::{Request, Response, Status};
+use crate::auth::handlers::{login::login, register::register};
 use common::proto::komp_ac::auth::{
-    auth_service_server::AuthService,
-    RegisterRequest, AuthResponse,
-    LoginRequest, LoginResponse
-};
-use crate::auth::handlers::{
-    login::login,
-    register::register
+    auth_service_server::AuthService, AuthResponse, LoginRequest, LoginResponse, RegisterRequest,
 };
 use sqlx::PgPool;
+use tonic::{Request, Response, Status};
 
 #[derive(Debug)]
 pub struct AuthServiceImpl {

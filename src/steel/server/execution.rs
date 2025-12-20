@@ -1,17 +1,17 @@
 // src/steel/server/execution.rs
 
+use super::functions::SteelContext;
+use once_cell::sync::Lazy;
+use regex::Regex;
+use sqlx::PgPool;
+use std::collections::HashMap;
+use std::sync::Arc;
+use steel::rvals::SteelVal;
 use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
-use steel::rvals::SteelVal;
-use super::functions::SteelContext;
 use steel_decimal::registry::FunctionRegistry;
-use sqlx::PgPool;
-use std::sync::Arc;
-use std::collections::HashMap;
 use thiserror::Error;
 use tracing::{debug, error, warn};
-use regex::Regex;
-use once_cell::sync::Lazy;
 
 // Compile regex once at startup - this is safe because the pattern is a constant
 // Using .expect() here is idiomatic: if the pattern is invalid, it's a programmer error
@@ -42,47 +42,48 @@ fn auto_promote_with_index(
     current_table: &str,
     row_data: &HashMap<String, String>,
 ) -> String {
-    COLUMN_PATTERN.replace_all(script, |caps: &regex::Captures| {
-        // Extract table and column from capture groups
-        // These should always exist if the regex matched, but we handle the case safely
-        let table = match caps.get(1) {
-            Some(m) => m.as_str(),
-            None => {
-                warn!("Regex matched but group 1 missing - this shouldn't happen");
-                return caps[0].to_string(); // FIXED: preserve exact original match
-            }
-        };
-        
-        let column = match caps.get(2) {
-            Some(m) => m.as_str(),
-            None => {
-                warn!("Regex matched but group 2 missing - this shouldn't happen");
-                return caps[0].to_string(); // FIXED: preserve exact original match
-            }
-        };
+    COLUMN_PATTERN
+        .replace_all(script, |caps: &regex::Captures| {
+            // Extract table and column from capture groups
+            // These should always exist if the regex matched, but we handle the case safely
+            let table = match caps.get(1) {
+                Some(m) => m.as_str(),
+                None => {
+                    warn!("Regex matched but group 1 missing - this shouldn't happen");
+                    return caps[0].to_string(); // FIXED: preserve exact original match
+                }
+            };
 
-        // Only upgrade cross-table calls if FK is present in the request data
-        if table != current_table {
-            let fk_key = format!("{}_id", table);
-            if let Some(id_str) = row_data.get(&fk_key) {
-                match id_str.parse::<i64>() {
-                    Ok(id) => {
-                        return format!(
-                            r#"(steel_get_column_with_index "{}" {} "{}")"#,
-                            table, id, column
-                        );
-                    }
-                    Err(e) => {
-                        debug!("FK value '{}' is not a valid i64: {}", id_str, e);
+            let column = match caps.get(2) {
+                Some(m) => m.as_str(),
+                None => {
+                    warn!("Regex matched but group 2 missing - this shouldn't happen");
+                    return caps[0].to_string(); // FIXED: preserve exact original match
+                }
+            };
+
+            // Only upgrade cross-table calls if FK is present in the request data
+            if table != current_table {
+                let fk_key = format!("{}_id", table);
+                if let Some(id_str) = row_data.get(&fk_key) {
+                    match id_str.parse::<i64>() {
+                        Ok(id) => {
+                            return format!(
+                                r#"(steel_get_column_with_index "{}" {} "{}")"#,
+                                table, id, column
+                            );
+                        }
+                        Err(e) => {
+                            debug!("FK value '{}' is not a valid i64: {}", id_str, e);
+                        }
                     }
                 }
             }
-        }
 
-        // Default: keep original call
-        caps[0].to_string() // FIXED: preserve exact original match
-    })
-    .into_owned()
+            // Default: keep original call
+            caps[0].to_string() // FIXED: preserve exact original match
+        })
+        .into_owned()
 }
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
@@ -201,11 +202,9 @@ pub async fn execute_script(
     }
 
     if !define_script.is_empty() {
-        vm.compile_and_run_raw_program(define_script)
-            .map_err(|e| ExecutionError::RuntimeError(format!(
-                "Failed to register variables: {}",
-                e
-            )))?;
+        vm.compile_and_run_raw_program(define_script).map_err(|e| {
+            ExecutionError::RuntimeError(format!("Failed to register variables: {}", e))
+        })?;
     }
 
     FunctionRegistry::register_variables(&mut vm, context.row_data.clone());
@@ -235,11 +234,10 @@ fn register_steel_functions(vm: &mut Engine, context: Arc<SteelContext>) {
                 "steel_get_column called with table: '{}', column: '{}'",
                 table, column
             );
-            ctx.steel_get_column(&table, &column)
-                .map_err(|e| {
-                    error!("steel_get_column failed: {:?}", e);
-                    e.to_string()
-                })
+            ctx.steel_get_column(&table, &column).map_err(|e| {
+                error!("steel_get_column failed: {:?}", e);
+                e.to_string()
+            })
         }
     });
 
@@ -286,9 +284,10 @@ fn process_string_results(results: Vec<SteelVal>) -> Result<Value, ExecutionErro
             SteelVal::BoolV(b) => b.to_string(),
             _ => {
                 error!("Unexpected result type: {:?}", result);
-                return Err(ExecutionError::TypeConversionError(
-                    format!("Expected string-convertible type, got {:?}", result),
-                ));
+                return Err(ExecutionError::TypeConversionError(format!(
+                    "Expected string-convertible type, got {:?}",
+                    result
+                )));
             }
         };
         strings.push(result_str);

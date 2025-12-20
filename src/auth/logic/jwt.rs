@@ -1,10 +1,10 @@
 // src/auth/jwt.rs
-use jsonwebtoken::{encode, decode, Header, EncodingKey, DecodingKey, Validation};
+use crate::auth::models::AuthError;
+use jsonwebtoken::{decode, encode, DecodingKey, EncodingKey, Header, Validation};
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
-use std::sync::OnceLock;
-use crate::auth::models::AuthError;
 
 static KEYS: OnceLock<Keys> = OnceLock::new();
 
@@ -28,14 +28,17 @@ pub fn init_jwt() -> Result<(), AuthError> {
     KEYS.set(Keys {
         encoding: EncodingKey::from_secret(secret.as_bytes()),
         decoding: DecodingKey::from_secret(secret.as_bytes()),
-    }).map_err(|_| AuthError::ConfigError("Failed to initialize JWT keys".to_string()))?;
+    })
+    .map_err(|_| AuthError::ConfigError("Failed to initialize JWT keys".to_string()))?;
 
     Ok(())
 }
 
 pub fn generate_token(user_id: Uuid, role: &str, username: &str) -> Result<String, AuthError> {
-    let keys = KEYS.get().ok_or(AuthError::ConfigError("JWT not initialized".to_string()))?;
-    
+    let keys = KEYS
+        .get()
+        .ok_or(AuthError::ConfigError("JWT not initialized".to_string()))?;
+
     let exp = OffsetDateTime::now_utc() + Duration::days(365000);
     let claims = Claims {
         sub: user_id,
@@ -49,8 +52,10 @@ pub fn generate_token(user_id: Uuid, role: &str, username: &str) -> Result<Strin
 }
 
 pub fn validate_token(token: &str) -> Result<Claims, AuthError> {
-    let keys = KEYS.get().ok_or(AuthError::ConfigError("JWT not initialized".to_string()))?;
-    
+    let keys = KEYS
+        .get()
+        .ok_or(AuthError::ConfigError("JWT not initialized".to_string()))?;
+
     decode::<Claims>(token, &keys.decoding, &Validation::default())
         .map(|data| data.claims)
         .map_err(|e| AuthError::JwtError(e.to_string()))

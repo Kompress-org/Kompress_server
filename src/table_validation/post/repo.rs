@@ -1,19 +1,15 @@
 // src/table_validation/repo.rs
 
-use sqlx::PgPool;
 use anyhow::Result;
 use serde_json::Value;
+use sqlx::PgPool;
 
 pub struct ValidationRuleRow {
     pub data_key: String,
     pub config: Value,
 }
 
-pub async fn get_table_def_id(
-    db: &PgPool,
-    profile_name: &str,
-    table_name: &str,
-) -> Result<i64> {
+pub async fn get_table_def_id(db: &PgPool, profile_name: &str, table_name: &str) -> Result<i64> {
     let rec = sqlx::query!(
         r#"
         SELECT td.id
@@ -30,10 +26,7 @@ pub async fn get_table_def_id(
     Ok(rec.id)
 }
 
-pub async fn get_validations(
-    db: &PgPool,
-    table_def_id: i64,
-) -> Result<Vec<ValidationRuleRow>> {
+pub async fn get_validations(db: &PgPool, table_def_id: i64) -> Result<Vec<ValidationRuleRow>> {
     let rows = sqlx::query!(
         r#"
         SELECT data_key, config
@@ -45,8 +38,11 @@ pub async fn get_validations(
     .fetch_all(db)
     .await?;
 
-    Ok(rows.into_iter().map(|r| ValidationRuleRow {
-        data_key: r.data_key,
-        config: r.config,
-    }).collect())
+    Ok(rows
+        .into_iter()
+        .map(|r| ValidationRuleRow {
+            data_key: r.data_key,
+            config: r.config,
+        })
+        .collect())
 }

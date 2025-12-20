@@ -1,7 +1,7 @@
 // server/src/search_schema.rs
 
-use std::path::Path;
 use std::fs::create_dir_all;
+use std::path::Path;
 use tantivy::Index;
 
 // Re-export the functions from the common crate.

@@ -1,10 +1,10 @@
- // src/shared/schema_qualifier.rs
+// src/shared/schema_qualifier.rs
 use sqlx::PgPool;
 use tonic::Status;
 
 // TODO in the future, remove database query on every request and implement caching for scalable
 // solution with many data and requests
- 
+
 /// Qualifies a table name by checking for its existence in the table_definitions table.
 /// This is the robust, "source of truth" approach.
 ///
@@ -26,7 +26,7 @@ pub async fn qualify_table_name(
         profile_name,
         table_name
     )
-        .fetch_one(db_pool)
+    .fetch_one(db_pool)
     .await
     .map_err(|e| Status::internal(format!("Schema lookup failed: {}", e)))?
     .exists

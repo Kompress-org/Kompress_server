@@ -1,14 +1,13 @@
 // src/table_validation/get/service.rs
 
-use tonic::{Request, Response, Status};
-use sqlx::PgPool;
+use crate::table_validation::post::repo;
 use common::proto::komp_ac::table_validation::{
-    table_validation_service_server::TableValidationService,
-    GetTableValidationRequest, TableValidationResponse,
-    UpdateFieldValidationRequest, UpdateFieldValidationResponse,
-    FieldValidation,
+    table_validation_service_server::TableValidationService, FieldValidation,
+    GetTableValidationRequest, TableValidationResponse, UpdateFieldValidationRequest,
+    UpdateFieldValidationResponse,
 };
-use crate::table_validation::post::repo; // repo still lives in post
+use sqlx::PgPool;
+use tonic::{Request, Response, Status}; // repo still lives in post
 
 pub struct TableValidationSvc {
     pub db: PgPool,
@@ -39,7 +38,7 @@ impl TableValidationService for TableValidationSvc {
                 Ok(mut fv) => {
                     // Set the data_key from the database row
                     fv.data_key = r.data_key;
-                    
+
                     // Keep entries that have either meaningful limits or a mask
                     let has_meaningful_limits = fv
                         .limits
@@ -48,7 +47,7 @@ impl TableValidationService for TableValidationSvc {
                     let has_mask = fv.mask.is_some();
                     if !has_meaningful_limits && !has_mask {
                         continue;
-                    }                    
+                    }
 
                     fields_out.push(fv);
                 }
@@ -59,7 +58,9 @@ impl TableValidationService for TableValidationSvc {
             }
         }
 
-        Ok(Response::new(TableValidationResponse { fields: fields_out }))
+        Ok(Response::new(TableValidationResponse {
+            fields: fields_out,
+        }))
     }
 
     async fn update_field_validation(
@@ -68,11 +69,9 @@ impl TableValidationService for TableValidationSvc {
     ) -> Result<Response<UpdateFieldValidationResponse>, Status> {
         let req = req.into_inner();
 
-        let table_def_id = repo::get_table_def_id(
-            &self.db, &req.profile_name, &req.table_name,
-        )
-        .await
-        .map_err(|_| Status::not_found("Table definition not found"))?;
+        let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
+            .await
+            .map_err(|_| Status::not_found("Table definition not found"))?;
 
         // Check if validation is provided
         if let Some(validation) = req.validation {

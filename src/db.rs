@@ -1,7 +1,7 @@
 // src/db.rs
 
-use sqlx::postgres::PgPoolOptions;
 pub use sqlx::postgres::PgPool;
+use sqlx::postgres::PgPoolOptions;
 use std::time::Duration;
 use tracing::info;
 

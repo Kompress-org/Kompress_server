@@ -1,27 +1,39 @@
 // src/table_definition/handlers/post_table_definition.rs
 
-use tonic::Status;
-use sqlx::{PgPool, Transaction, Postgres};
-use common::proto::komp_ac::table_definition::{PostTableDefinitionRequest, TableDefinitionResponse};
-use common::proto::komp_ac::table_definition::ColumnDefinition;
 use crate::table_definition::models::map_field_type;
+use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::komp_ac::table_definition::{
+    PostTableDefinitionRequest, TableDefinitionResponse,
+};
+use sqlx::{PgPool, Postgres, Transaction};
+use tonic::Status;
 
 // NEW: Helper function to provide detailed error messages
 pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Result<(), Status> {
     if s.is_empty() {
-        return Err(Status::invalid_argument(format!("{} cannot be empty", identifier_type)));
+        return Err(Status::invalid_argument(format!(
+            "{} cannot be empty",
+            identifier_type
+        )));
     }
 
     if s.starts_with('_') {
-        return Err(Status::invalid_argument(format!("{} cannot start with underscore", identifier_type)));
+        return Err(Status::invalid_argument(format!(
+            "{} cannot start with underscore",
+            identifier_type
+        )));
     }
 
     if s.chars().next().is_some_and(|c| c.is_ascii_digit()) {
-        return Err(Status::invalid_argument(format!("{} cannot start with a number", identifier_type)));
+        return Err(Status::invalid_argument(format!(
+            "{} cannot start with a number",
+            identifier_type
+        )));
     }
 
     // Check for invalid characters
-    let invalid_chars: Vec<char> = s.chars()
+    let invalid_chars: Vec<char> = s
+        .chars()
         .filter(|c| !c.is_ascii_lowercase() && !c.is_ascii_digit() && *c != '_')
         .collect();
 
@@ -44,17 +56,15 @@ pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Resu
 }
 
 fn is_invalid_table_name(table_name: &str) -> bool {
-    table_name.ends_with("_id") ||
-    table_name == "id" ||
-    table_name == "deleted" ||
-    table_name == "created_at"
+    table_name.ends_with("_id")
+        || table_name == "id"
+        || table_name == "deleted"
+        || table_name == "created_at"
 }
 
 fn is_reserved_schema(schema_name: &str) -> bool {
     let lower = schema_name.to_lowercase();
-    lower == "public" ||
-    lower == "information_schema" ||
-    lower.starts_with("pg_")
+    lower == "public" || lower == "information_schema" || lower.starts_with("pg_")
 }
 
 pub async fn post_table_definition(
@@ -70,7 +80,9 @@ pub async fn post_table_definition(
 
     // Add validation to prevent reserved schemas
     if is_reserved_schema(&profile_name) {
-        return Err(Status::invalid_argument("Profile name is reserved and cannot be used"));
+        return Err(Status::invalid_argument(
+            "Profile name is reserved and cannot be used",
+        ));
     }
 
     const MAX_IDENTIFIER_LENGTH: usize = 63;
@@ -78,8 +90,7 @@ pub async fn post_table_definition(
     if profile_name.len() > MAX_IDENTIFIER_LENGTH {
         return Err(Status::invalid_argument(format!(
             "Profile name '{}' exceeds the {} character limit.",
-            profile_name,
-            MAX_IDENTIFIER_LENGTH
+            profile_name, MAX_IDENTIFIER_LENGTH
         )));
     }
 
@@ -90,30 +101,32 @@ pub async fn post_table_definition(
         if trimmed.len() > MAX_IDENTIFIER_LENGTH {
             return Err(Status::invalid_argument(format!(
                 "Table name '{}' exceeds the {} character limit.",
-                trimmed,
-                MAX_IDENTIFIER_LENGTH
+                trimmed, MAX_IDENTIFIER_LENGTH
             )));
         }
 
         // Check invalid table names on the original input
         if is_invalid_table_name(trimmed) {
             return Err(Status::invalid_argument(
-                "Table name cannot be 'id', 'deleted', 'created_at' or end with '_id'"
+                "Table name cannot be 'id', 'deleted', 'created_at' or end with '_id'",
             ));
         }
 
         trimmed.to_string()
     };
 
-    let mut tx = db_pool.begin().await
+    let mut tx = db_pool
+        .begin()
+        .await
         .map_err(|e| Status::internal(format!("Failed to start transaction: {}", e)))?;
 
     match execute_table_definition(&mut tx, request, table_name, profile_name).await {
         Ok(response) => {
-            tx.commit().await
+            tx.commit()
+                .await
                 .map_err(|e| Status::internal(format!("Failed to commit transaction: {}", e)))?;
             Ok(response)
-        },
+        }
         Err(e) => {
             let _ = tx.rollback().await;
             Err(e)
@@ -132,7 +145,7 @@ async fn execute_table_definition(
         "INSERT INTO schemas (name) VALUES ($1)
          ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
          RETURNING id",
-        profile_name  // Use the validated profile name
+        profile_name // Use the validated profile name
     )
     .fetch_one(&mut **tx)
     .await
@@ -168,9 +181,11 @@ async fn execute_table_definition(
         .await
         .map_err(|e| Status::internal(format!("Linked table lookup failed: {}", e)))?;
 
-        let linked_id = linked_table.ok_or_else(||
-            Status::not_found(format!("Linked table {} not found", link.linked_table_name))
-        )?.id;
+        let linked_id = linked_table
+            .ok_or_else(|| {
+                Status::not_found(format!("Linked table {} not found", link.linked_table_name))
+            })?
+            .id;
 
         links.push((linked_id, link.required));
     }
@@ -182,10 +197,14 @@ async fn execute_table_definition(
         let col_name = col_def.name.trim().to_string();
         validate_identifier_format(&col_name, "Column name")?;
 
-        if col_name.ends_with("_id") || col_name == "id" || col_name == "deleted" || col_name == "created_at" {
+        if col_name.ends_with("_id")
+            || col_name == "id"
+            || col_name == "deleted"
+            || col_name == "created_at"
+        {
             return Err(Status::invalid_argument(format!(
-                        "Column name '{}' cannot be 'id', 'deleted', 'created_at' or end with '_id'",
-                        col_name
+                "Column name '{}' cannot be 'id', 'deleted', 'created_at' or end with '_id'",
+                col_name
             )));
         }
 
@@ -207,9 +226,13 @@ async fn execute_table_definition(
         let idx_name = idx.trim().to_string();
         validate_identifier_format(&idx_name, "Index name")?;
 
-        if !sql_columns.iter().any(|c| c.starts_with(&format!("\"{}\"", idx_name))) {
+        if !sql_columns
+            .iter()
+            .any(|c| c.starts_with(&format!("\"{}\"", idx_name)))
+        {
             return Err(Status::invalid_argument(format!(
-                        "Index column '{}' not found", idx_name
+                "Index column '{}' not found",
+                idx_name
             )));
         }
 
@@ -218,7 +241,15 @@ async fn execute_table_definition(
     }
 
     // SQL INJECTION TODO needs check
-    let (create_sql, index_sql) = generate_table_sql(tx, &profile_name, &table_name, &sql_columns, &indexes, &links).await?;
+    let (create_sql, index_sql) = generate_table_sql(
+        tx,
+        &profile_name,
+        &table_name,
+        &sql_columns,
+        &indexes,
+        &links,
+    )
+    .await?;
 
     let stored_columns_json = serde_json::to_value(&stored_columns)
         .map_err(|e| Status::internal(format!("Failed to serialize columns: {}", e)))?;
@@ -254,7 +285,7 @@ async fn execute_table_definition(
         let clean_col = col_name.trim_matches('"');
 
         // Default empty config — currently only character_limits block, none set.
-        let default_cfg = serde_json::json!({ 
+        let default_cfg = serde_json::json!({
             "character_limits": { "min": 0, "max": 0, "warn_at": null, "count_mode": "CHARS" }
         });
 
@@ -262,13 +293,18 @@ async fn execute_table_definition(
             r#"INSERT INTO table_validation_rules (table_def_id, data_key, config)
            VALUES ($1, $2, $3)
            ON CONFLICT (table_def_id, data_key) DO NOTHING"#,
-           table_def.id,
-           clean_col,
-           default_cfg
+            table_def.id,
+            clean_col,
+            default_cfg
         )
         .execute(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Failed to insert default validation rule for column {}: {}", clean_col, e)))?;
+        .map_err(|e| {
+            Status::internal(format!(
+                "Failed to insert default validation rule for column {}: {}",
+                clean_col, e
+            ))
+        })?;
     }
 
     for (linked_id, is_required) in links {
@@ -326,11 +362,10 @@ async fn generate_table_sql(
 
         // Simply use the full table name
         let null_clause = if *required { "NOT NULL" } else { "" };
-        system_columns.push(
-            format!("\"{}_id\" BIGINT {} REFERENCES {}(id)",
-                linked_table, null_clause, qualified_linked_table
-            )
-        );
+        system_columns.push(format!(
+            "\"{}_id\" BIGINT {} REFERENCES {}(id)",
+            linked_table, null_clause, qualified_linked_table
+        ));
     }
 
     let all_columns = system_columns

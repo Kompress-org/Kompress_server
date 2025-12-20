@@ -1,10 +1,10 @@
 // tests/table_script/comprehensive_error_scenarios_tests.rs
 
 use crate::common::setup_isolated_db;
-use server::table_script::handlers::post_table_script::post_table_script;  // Fixed import
-use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use rstest::*;
+use server::table_script::handlers::post_table_script::post_table_script; // Fixed import
 use sqlx::PgPool;
 
 /// Helper function to create a test table with specified columns
@@ -48,55 +48,55 @@ pub fn error_scenarios() -> Vec<(&'static str, &'static str, Vec<&'static str>, 
             "bigint_target",
             r#"(+ "10" "20")"#,
             vec!["cannot", "create", "script", "bigint"],
-            "BIGINT target column should be rejected"
+            "BIGINT target column should be rejected",
         ),
         (
             "date_target",
             r#"(+ "10" "20")"#,
             vec!["cannot", "create", "script", "date"],
-            "DATE target column should be rejected"
+            "DATE target column should be rejected",
         ),
         (
             "timestamp_target",
             r#"(+ "10" "20")"#,
             vec!["cannot", "create", "script", "timestamptz"],
-            "TIMESTAMPTZ target column should be rejected"
+            "TIMESTAMPTZ target column should be rejected",
         ),
         (
             "valid_numeric",
             r#"(+ (steel_get_column "error_table" "text_col") "10")"#,
             vec!["mathematical", "text", "operations"],
-            "TEXT in mathematical operations should be rejected"
+            "TEXT in mathematical operations should be rejected",
         ),
         (
             "valid_numeric",
             r#"(* (steel_get_column "error_table" "boolean_col") "5")"#,
             vec!["mathematical", "boolean", "operations"],
-            "BOOLEAN in mathematical operations should be rejected"
+            "BOOLEAN in mathematical operations should be rejected",
         ),
         (
             "valid_numeric",
             r#"(/ (steel_get_column "error_table" "bigint_col") "2")"#,
             vec!["mathematical", "bigint", "operations"],
-            "BIGINT in mathematical operations should be rejected"
+            "BIGINT in mathematical operations should be rejected",
         ),
         (
             "valid_numeric",
             r#"(sqrt (steel_get_column "error_table" "date_col"))"#,
             vec!["mathematical", "date", "operations"],
-            "DATE in mathematical operations should be rejected"
+            "DATE in mathematical operations should be rejected",
         ),
         (
             "valid_numeric",
             r#"(+ (steel_get_column "nonexistent_table" "column") "10")"#,
             vec!["table", "does not exist", "nonexistent_table"],
-            "Nonexistent table should be rejected"
+            "Nonexistent table should be rejected",
         ),
         (
             "valid_numeric",
             r#"(+ (steel_get_column "error_table" "nonexistent_column") "10")"#,
             vec!["column", "does not exist", "nonexistent_column"],
-            "Nonexistent column should be rejected"
+            "Nonexistent column should be rejected",
         ),
     ]
 }
@@ -111,16 +111,46 @@ async fn test_comprehensive_error_scenarios(
 
     // Create comprehensive error test table
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "valid_numeric".into(), field_type: "NUMERIC(10, 2)".into() },
-        ColumnDefinition { name: "valid_integer".into(), field_type: "INTEGER".into() },
-        ColumnDefinition { name: "text_col".into(), field_type: "TEXT".into() },
-        ColumnDefinition { name: "boolean_col".into(), field_type: "BOOLEAN".into() },
-        ColumnDefinition { name: "bigint_col".into(), field_type: "BIGINT".into() },
-        ColumnDefinition { name: "date_col".into(), field_type: "DATE".into() },
-        ColumnDefinition { name: "timestamp_col".into(), field_type: "TIMESTAMPTZ".into() },
-        ColumnDefinition { name: "bigint_target".into(), field_type: "BIGINT".into() },
-        ColumnDefinition { name: "date_target".into(), field_type: "DATE".into() },
-        ColumnDefinition { name: "timestamp_target".into(), field_type: "TIMESTAMPTZ".into() },
+        ColumnDefinition {
+            name: "valid_numeric".into(),
+            field_type: "NUMERIC(10, 2)".into(),
+        },
+        ColumnDefinition {
+            name: "valid_integer".into(),
+            field_type: "INTEGER".into(),
+        },
+        ColumnDefinition {
+            name: "text_col".into(),
+            field_type: "TEXT".into(),
+        },
+        ColumnDefinition {
+            name: "boolean_col".into(),
+            field_type: "BOOLEAN".into(),
+        },
+        ColumnDefinition {
+            name: "bigint_col".into(),
+            field_type: "BIGINT".into(),
+        },
+        ColumnDefinition {
+            name: "date_col".into(),
+            field_type: "DATE".into(),
+        },
+        ColumnDefinition {
+            name: "timestamp_col".into(),
+            field_type: "TIMESTAMPTZ".into(),
+        },
+        ColumnDefinition {
+            name: "bigint_target".into(),
+            field_type: "BIGINT".into(),
+        },
+        ColumnDefinition {
+            name: "date_target".into(),
+            field_type: "DATE".into(),
+        },
+        ColumnDefinition {
+            name: "timestamp_target".into(),
+            field_type: "TIMESTAMPTZ".into(),
+        },
     ];
 
     let table_id = create_test_table(&pool, schema_id, "error_table", columns).await;
@@ -130,7 +160,7 @@ async fn test_comprehensive_error_scenarios(
             table_definition_id: table_id,
             target_column: target_column.to_string(),
             script: script.to_string(),
-            description: description.to_string(),  // Fixed: removed Some()
+            description: description.to_string(), // Fixed: removed Some()
         };
 
         let result = post_table_script(&pool, request).await;
@@ -142,7 +172,9 @@ async fn test_comprehensive_error_scenarios(
             assert!(
                 error_message.contains(&keyword.to_lowercase()),
                 "Error message should contain '{}' for: {}. Got: {}",
-                keyword, description, error_message
+                keyword,
+                description,
+                error_message
             );
         }
     }
@@ -152,16 +184,14 @@ async fn test_comprehensive_error_scenarios(
 #[case::empty_script("", "Empty script should be rejected")]
 #[case::malformed_parentheses("(+ 10 20", "Unbalanced parentheses should be rejected")]
 #[tokio::test]
-async fn test_malformed_script_scenarios(
-    #[case] script: &str,
-    #[case] description: &str,
-) {
+async fn test_malformed_script_scenarios(#[case] script: &str, #[case] description: &str) {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "result".into(), field_type: "NUMERIC(10, 2)".into() }
-    ];
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
+        name: "result".into(),
+        field_type: "NUMERIC(10, 2)".into(),
+    }];
     let table_id = create_test_table(&pool, schema_id, "malformed_test", columns).await;
 
     let request = PostTableScriptRequest {
@@ -176,19 +206,20 @@ async fn test_malformed_script_scenarios(
 }
 
 #[rstest]
-#[case::invalid_function("(invalid_function 10 20)", "Invalid function should pass basic validation")]
+#[case::invalid_function(
+    "(invalid_function 10 20)",
+    "Invalid function should pass basic validation"
+)]
 #[case::mixed_quotes(r#"(' "10" 20)"#, "Mixed quotes should pass basic validation")]
 #[tokio::test]
-async fn test_advanced_validation_scenarios(
-    #[case] script: &str,
-    #[case] description: &str,
-) {
+async fn test_advanced_validation_scenarios(#[case] script: &str, #[case] description: &str) {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "result".into(), field_type: "NUMERIC(10, 2)".into() }
-    ];
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
+        name: "result".into(),
+        field_type: "NUMERIC(10, 2)".into(),
+    }];
     let table_id = create_test_table(&pool, schema_id, "advanced_test", columns).await;
 
     let request = PostTableScriptRequest {
@@ -203,7 +234,10 @@ async fn test_advanced_validation_scenarios(
     // That's expected behavior - basic validation only catches structural errors
     match result {
         Ok(_) => {
-            println!("Note: {} passed validation (will be caught by Steel engine at runtime)", description);
+            println!(
+                "Note: {} passed validation (will be caught by Steel engine at runtime)",
+                description
+            );
         }
         Err(_) => {
             println!("Note: {} was caught by validation", description);
@@ -231,15 +265,27 @@ async fn test_dependency_cycle_detection() {
 
     // Create table_b first
     let table_b_columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "value_b".into(), field_type: "NUMERIC(10, 2)".into() },
-        ColumnDefinition { name: "result_b".into(), field_type: "NUMERIC(10, 2)".into() },
+        ColumnDefinition {
+            name: "value_b".into(),
+            field_type: "NUMERIC(10, 2)".into(),
+        },
+        ColumnDefinition {
+            name: "result_b".into(),
+            field_type: "NUMERIC(10, 2)".into(),
+        },
     ];
     let table_b_id = create_test_table(&pool, schema_id, "table_b", table_b_columns).await;
 
     // Create table_a
     let table_a_columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "value_a".into(), field_type: "NUMERIC(10, 2)".into() },
-        ColumnDefinition { name: "result_a".into(), field_type: "NUMERIC(10, 2)".into() },
+        ColumnDefinition {
+            name: "value_a".into(),
+            field_type: "NUMERIC(10, 2)".into(),
+        },
+        ColumnDefinition {
+            name: "result_a".into(),
+            field_type: "NUMERIC(10, 2)".into(),
+        },
     ];
     let table_a_id = create_test_table(&pool, schema_id, "table_a", table_a_columns).await;
 
@@ -292,16 +338,14 @@ async fn test_dependency_cycle_detection() {
 #[case::special_chars_table("test-table", "Table with special characters")]
 #[case::unicode_column("测试列", "Unicode column name")]
 #[tokio::test]
-async fn test_edge_case_identifiers(
-    #[case] identifier: String,
-    #[case] description: &str,
-) {
+async fn test_edge_case_identifiers(#[case] identifier: String, #[case] description: &str) {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "result".into(), field_type: "NUMERIC(10, 2)".into() }
-    ];
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
+        name: "result".into(),
+        field_type: "NUMERIC(10, 2)".into(),
+    }];
     let table_id = create_test_table(&pool, schema_id, "identifier_test", columns).await;
 
     // Test with edge case identifier in script
@@ -311,7 +355,7 @@ async fn test_edge_case_identifiers(
         table_definition_id: table_id,
         target_column: "result".to_string(),
         script,
-        description: description.to_string(),  // Fixed: removed Some()
+        description: description.to_string(), // Fixed: removed Some()
     };
 
     let result = post_table_script(&pool, request).await;
@@ -338,9 +382,10 @@ async fn test_sql_injection_prevention() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "result".into(), field_type: "NUMERIC(10, 2)".into() }
-    ];
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
+        name: "result".into(),
+        field_type: "NUMERIC(10, 2)".into(),
+    }];
     let table_id = create_test_table(&pool, schema_id, "injection_test", columns).await;
 
     // Attempt SQL injection through script content
@@ -355,7 +400,7 @@ async fn test_sql_injection_prevention() {
             table_definition_id: table_id,
             target_column: "result".to_string(),
             script: script.to_string(),
-            description: "SQL injection attempt".to_string(),  // Fixed: removed Some()
+            description: "SQL injection attempt".to_string(), // Fixed: removed Some()
         };
 
         let result = post_table_script(&pool, request).await;
@@ -372,7 +417,11 @@ async fn test_sql_injection_prevention() {
                 .await
                 .expect("Should be able to check table existence");
 
-                assert_eq!(table_exists, Some(1), "Table should still exist after potential injection attempt");
+                assert_eq!(
+                    table_exists,
+                    Some(1),
+                    "Table should still exist after potential injection attempt"
+                );
             }
             Err(_) => {
                 // Script was rejected, which is also acceptable
@@ -387,8 +436,14 @@ async fn test_performance_with_deeply_nested_expressions() {
     let schema_id = get_default_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "x".into(), field_type: "NUMERIC(15, 8)".into() },
-        ColumnDefinition { name: "performance_result".into(), field_type: "NUMERIC(25, 12)".into() },
+        ColumnDefinition {
+            name: "x".into(),
+            field_type: "NUMERIC(15, 8)".into(),
+        },
+        ColumnDefinition {
+            name: "performance_result".into(),
+            field_type: "NUMERIC(25, 12)".into(),
+        },
     ];
     let table_id = create_test_table(&pool, schema_id, "performance_test", columns).await;
 
@@ -415,7 +470,7 @@ async fn test_performance_with_deeply_nested_expressions() {
         table_definition_id: table_id,
         target_column: "performance_result".to_string(),
         script: deeply_nested_script.to_string(),
-        description: "Performance test with deeply nested expressions".to_string(),  // Fixed: removed Some()
+        description: "Performance test with deeply nested expressions".to_string(), // Fixed: removed Some()
     };
 
     let start_time = std::time::Instant::now();
@@ -436,10 +491,22 @@ async fn test_concurrent_script_creation() {
     let schema_id = get_default_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "value".into(), field_type: "NUMERIC(10, 2)".into() },
-        ColumnDefinition { name: "result1".into(), field_type: "NUMERIC(10, 2)".into() },
-        ColumnDefinition { name: "result2".into(), field_type: "NUMERIC(10, 2)".into() },
-        ColumnDefinition { name: "result3".into(), field_type: "NUMERIC(10, 2)".into() },
+        ColumnDefinition {
+            name: "value".into(),
+            field_type: "NUMERIC(10, 2)".into(),
+        },
+        ColumnDefinition {
+            name: "result1".into(),
+            field_type: "NUMERIC(10, 2)".into(),
+        },
+        ColumnDefinition {
+            name: "result2".into(),
+            field_type: "NUMERIC(10, 2)".into(),
+        },
+        ColumnDefinition {
+            name: "result3".into(),
+            field_type: "NUMERIC(10, 2)".into(),
+        },
     ];
     let table_id = create_test_table(&pool, schema_id, "concurrent_test", columns).await;
 
@@ -452,7 +519,7 @@ async fn test_concurrent_script_creation() {
                     table_definition_id: table_id,
                     target_column: "result1".to_string(),
                     script: r#"(+ (steel_get_column "concurrent_test" "value") "10")"#.to_string(),
-                    description: "Concurrent script 1".to_string(),  // Fixed: removed Some()
+                    description: "Concurrent script 1".to_string(), // Fixed: removed Some()
                 };
                 post_table_script(&pool, request).await
             }
@@ -464,7 +531,7 @@ async fn test_concurrent_script_creation() {
                     table_definition_id: table_id,
                     target_column: "result2".to_string(),
                     script: r#"(* (steel_get_column "concurrent_test" "value") "2")"#.to_string(),
-                    description: "Concurrent script 2".to_string(),  // Fixed: removed Some()
+                    description: "Concurrent script 2".to_string(), // Fixed: removed Some()
                 };
                 post_table_script(&pool, request).await
             }
@@ -476,7 +543,7 @@ async fn test_concurrent_script_creation() {
                     table_definition_id: table_id,
                     target_column: "result3".to_string(),
                     script: r#"(/ (steel_get_column "concurrent_test" "value") "3")"#.to_string(),
-                    description: "Concurrent script 3".to_string(),  // Fixed: removed Some()
+                    description: "Concurrent script 3".to_string(), // Fixed: removed Some()
                 };
                 post_table_script(&pool, request).await
             }
@@ -489,7 +556,11 @@ async fn test_concurrent_script_creation() {
     // All should succeed
     for (i, result) in results.into_iter().enumerate() {
         let script_result = result.expect("Task should not panic");
-        assert!(script_result.is_ok(), "Concurrent script {} should succeed", i + 1);
+        assert!(
+            script_result.is_ok(),
+            "Concurrent script {} should succeed",
+            i + 1
+        );
     }
 }
 
@@ -498,10 +569,15 @@ async fn test_error_message_localization_and_clarity() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "text_col".into(), field_type: "TEXT".into() },
-        ColumnDefinition { name: "result".into(), field_type: "NUMERIC(10, 2)".into() },
+        ColumnDefinition {
+            name: "text_col".into(),
+            field_type: "TEXT".into(),
+        },
+        ColumnDefinition {
+            name: "result".into(),
+            field_type: "NUMERIC(10, 2)".into(),
+        },
     ];
     let table_id = create_test_table(&pool, schema_id, "error_clarity_test", columns).await;
 
@@ -512,11 +588,14 @@ async fn test_error_message_localization_and_clarity() {
         table_definition_id: table_id,
         target_column: "result".to_string(),
         script: script.to_string(),
-        description: "Error message clarity test".to_string(),  // Fixed: removed Some()
+        description: "Error message clarity test".to_string(), // Fixed: removed Some()
     };
 
     let result = post_table_script(&pool, request).await;
-    assert!(result.is_err(), "Should reject TEXT in mathematical operations");
+    assert!(
+        result.is_err(),
+        "Should reject TEXT in mathematical operations"
+    );
 
     let error_message = result.unwrap_err().to_string();
 
@@ -536,7 +615,8 @@ async fn test_error_message_localization_and_clarity() {
     // Should mention specific problematic elements
     let error_lower = error_message.to_lowercase();
     let relevant_keywords = ["text", "mathematical", "operation", "column"];
-    let keyword_count = relevant_keywords.iter()
+    let keyword_count = relevant_keywords
+        .iter()
         .filter(|&&keyword| error_lower.contains(keyword))
         .count();
 

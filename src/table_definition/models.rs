@@ -21,16 +21,21 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
 /// reusable decimal number validation
 pub fn validate_decimal_number_format(num_str: &str, param_name: &str) -> Result<(), Status> {
     if num_str.is_empty() {
-        return Err(Status::invalid_argument(format!("{} cannot be empty", param_name)));
+        return Err(Status::invalid_argument(format!(
+            "{} cannot be empty",
+            param_name
+        )));
     }
     if num_str.starts_with('+') || num_str.starts_with('-') {
         return Err(Status::invalid_argument(format!(
-            "{} cannot have explicit positive/negative signs", param_name
+            "{} cannot have explicit positive/negative signs",
+            param_name
         )));
     }
     if num_str.contains('.') {
         return Err(Status::invalid_argument(format!(
-            "{} must be a whole number (no decimal point)", param_name
+            "{} must be a whole number (no decimal point)",
+            param_name
         )));
     }
     if num_str.len() > 1 && num_str.starts_with('0') {
@@ -43,7 +48,8 @@ pub fn validate_decimal_number_format(num_str: &str, param_name: &str) -> Result
     }
     if !num_str.chars().all(|c| c.is_ascii_digit()) {
         return Err(Status::invalid_argument(format!(
-            "{} contains invalid characters. Only digits allowed", param_name
+            "{} contains invalid characters. Only digits allowed",
+            param_name
         )));
     }
     Ok(())
@@ -54,7 +60,8 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
     let lower_field_type = field_type.to_lowercase();
 
     if lower_field_type.starts_with("decimal(") && lower_field_type.ends_with(')') {
-        let args = lower_field_type.strip_prefix("decimal(")
+        let args = lower_field_type
+            .strip_prefix("decimal(")
             .and_then(|s| s.strip_suffix(')'))
             .ok_or_else(|| Status::invalid_argument("Invalid decimal format"))?;
 
@@ -65,9 +72,11 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
             validate_decimal_number_format(precision_str, "precision")?;
             validate_decimal_number_format(scale_str, "scale")?;
 
-            let precision = precision_str.parse::<u32>()
+            let precision = precision_str
+                .parse::<u32>()
                 .map_err(|_| Status::invalid_argument("Invalid precision"))?;
-            let scale = scale_str.parse::<u32>()
+            let scale = scale_str
+                .parse::<u32>()
                 .map_err(|_| Status::invalid_argument("Invalid scale"))?;
 
             if precision < 1 {
@@ -79,7 +88,7 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
             return Ok(format!("NUMERIC({}, {})", precision, scale));
         } else {
             return Err(Status::invalid_argument(
-                "Invalid decimal format. Expected decimal(precision, scale)"
+                "Invalid decimal format. Expected decimal(precision, scale)",
             ));
         }
     }

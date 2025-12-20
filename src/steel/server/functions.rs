@@ -1,12 +1,12 @@
 // src/steel/server/functions.rs
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use steel::rvals::SteelVal;
 use sqlx::PgPool;
+use sqlx::Row;
 use std::collections::HashMap;
 use std::sync::Arc;
+use steel::rvals::SteelVal;
 use thiserror::Error;
-use sqlx::Row;
 
 #[derive(Debug, Error)]
 pub enum FunctionError {
@@ -51,10 +51,7 @@ impl SteelContext {
         .ok_or_else(|| FunctionError::TableNotFound(table_name.to_string()))?;
 
         let columns: Vec<ColumnDefinition> = serde_json::from_value(table_def.columns)
-            .map_err(|e| FunctionError::DatabaseError(format!(
-                "Invalid column data: {}",
-                e
-            )))?;
+            .map_err(|e| FunctionError::DatabaseError(format!("Invalid column data: {}", e)))?;
 
         for col_def in columns {
             if col_def.name == column_name {
@@ -102,18 +99,13 @@ impl SteelContext {
         Ok(column_type)
     }
 
-    pub fn steel_get_column(
-        &self,
-        table: &str,
-        column: &str,
-    ) -> Result<SteelVal, SteelVal> {
+    pub fn steel_get_column(&self, table: &str, column: &str) -> Result<SteelVal, SteelVal> {
         if table == self.current_table {
             // current table
             let column_type = tokio::task::block_in_place(|| {
                 let handle = tokio::runtime::Handle::current();
-                handle.block_on(async {
-                    self.validate_column_type_and_get_type(table, column).await
-                })
+                handle
+                    .block_on(async { self.validate_column_type_and_get_type(table, column).await })
             });
 
             let column_type = match column_type {
@@ -125,15 +117,10 @@ impl SteelContext {
                 .row_data
                 .get(column)
                 .map(|v| {
-                    let converted =
-                        self.convert_value_to_steel_format(v, &column_type);
+                    let converted = self.convert_value_to_steel_format(v, &column_type);
                     SteelVal::StringV(converted.into())
                 })
-                .ok_or_else(|| {
-                    SteelVal::StringV(
-                        format!("Column {} not found", column).into(),
-                    )
-                });
+                .ok_or_else(|| SteelVal::StringV(format!("Column {} not found", column).into()));
         }
 
         // Cross-table via FK: use exact table name FK convention: "<table>_id"
@@ -141,40 +128,30 @@ impl SteelContext {
             let handle = tokio::runtime::Handle::current();
             handle.block_on(async {
                 let fk_column = format!("{}_id", table);
-                let fk_value = self
-                    .row_data
-                    .get(&fk_column)
-                    .ok_or_else(|| {
-                        FunctionError::ForeignKeyNotFound(format!(
-                            "Foreign key column '{}' not found on '{}'",
-                            fk_column, self.current_table
-                        ))
-                    })?;
+                let fk_value = self.row_data.get(&fk_column).ok_or_else(|| {
+                    FunctionError::ForeignKeyNotFound(format!(
+                        "Foreign key column '{}' not found on '{}'",
+                        fk_column, self.current_table
+                    ))
+                })?;
 
-                let column_type =
-                    self.validate_column_type_and_get_type(table, column)
-                        .await?;
+                let column_type = self
+                    .validate_column_type_and_get_type(table, column)
+                    .await?;
 
                 // TODO SQL INJECTION cant figure it out now, user cant make mistake
                 let raw_value = sqlx::query_scalar::<_, String>(&format!(
                     "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1",
                     column, self.schema_name, table
                 ))
-                .bind(
-                    fk_value
-                        .parse::<i64>()
-                        .map_err(|_| {
-                            FunctionError::DatabaseError(
-                                "Invalid foreign key format".into(),
-                            )
-                        })?,
-                )
+                .bind(fk_value.parse::<i64>().map_err(|_| {
+                    FunctionError::DatabaseError("Invalid foreign key format".into())
+                })?)
                 .fetch_one(&*self.db_pool)
                 .await
                 .map_err(|e| FunctionError::DatabaseError(e.to_string()))?;
 
-                let converted =
-                    self.convert_value_to_steel_format(&raw_value, &column_type);
+                let converted = self.convert_value_to_steel_format(&raw_value, &column_type);
                 Ok::<String, FunctionError>(converted)
             })
         });
@@ -196,9 +173,9 @@ impl SteelContext {
             let result = tokio::task::block_in_place(|| {
                 let handle = tokio::runtime::Handle::current();
                 handle.block_on(async {
-                    let column_type =
-                        self.validate_column_type_and_get_type(table, column)
-                            .await?;
+                    let column_type = self
+                        .validate_column_type_and_get_type(table, column)
+                        .await?;
 
                     // TODO SQL INJECTION cant figure it out now, user cant make mistake
                     let raw_value = sqlx::query_scalar::<_, String>(&format!(
@@ -210,8 +187,7 @@ impl SteelContext {
                     .await
                     .map_err(|e| FunctionError::DatabaseError(e.to_string()))?;
 
-                    let converted = self
-                        .convert_value_to_steel_format(&raw_value, &column_type);
+                    let converted = self.convert_value_to_steel_format(&raw_value, &column_type);
                     Ok::<String, FunctionError>(converted)
                 })
             });
@@ -231,15 +207,12 @@ impl SteelContext {
 
                 let column_type = tokio::task::block_in_place(|| {
                     let handle = tokio::runtime::Handle::current();
-                    handle.block_on(async {
-                        self.get_column_type(table, column).await
-                    })
+                    handle.block_on(async { self.get_column_type(table, column).await })
                 });
 
                 match column_type {
                     Ok(ct) => {
-                        let converted =
-                            self.convert_value_to_steel_format(trimmed, &ct);
+                        let converted = self.convert_value_to_steel_format(trimmed, &ct);
                         Ok(SteelVal::StringV(converted.into()))
                     }
                     Err(_) => Ok(SteelVal::StringV(trimmed.into())),
@@ -248,9 +221,7 @@ impl SteelContext {
                 Err(SteelVal::StringV("Index out of bounds".into()))
             }
         } else {
-            Err(SteelVal::StringV(
-                "Expected comma-separated string".into(),
-            ))
+            Err(SteelVal::StringV("Expected comma-separated string".into()))
         }
     }
 
@@ -314,7 +285,13 @@ fn normalize_data_type(data_type: &str) -> String {
 
 fn contains_prohibited_column_access(query: &str) -> bool {
     let query_upper = query.to_uppercase();
-    let patterns = ["EXTRACT(", "DATE_PART(", "::DATE", "::TIMESTAMPTZ", "::BIGINT"];
+    let patterns = [
+        "EXTRACT(",
+        "DATE_PART(",
+        "::DATE",
+        "::TIMESTAMPTZ",
+        "::BIGINT",
+    ];
     patterns.iter().any(|p| query_upper.contains(p))
 }
 

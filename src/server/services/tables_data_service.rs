@@ -2,19 +2,20 @@
 
 use tonic::{Request, Response, Status};
 // Add these imports
-use tokio::sync::mpsc;
 use crate::indexer::IndexCommand;
+use tokio::sync::mpsc;
 
-use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
-use common::proto::komp_ac::common::CountResponse;
-use common::proto::komp_ac::tables_data::{
-    PostTableDataRequest, PostTableDataResponse,
-    PutTableDataRequest, PutTableDataResponse,
-    DeleteTableDataRequest, DeleteTableDataResponse,
-    GetTableDataRequest, GetTableDataResponse,
-    GetTableDataCountRequest, GetTableDataByPositionRequest,
+use crate::tables_data::handlers::{
+    delete_table_data, get_table_data, get_table_data_by_position, get_table_data_count,
+    post_table_data, put_table_data,
 };
-use crate::tables_data::handlers::{post_table_data, put_table_data, delete_table_data, get_table_data, get_table_data_count, get_table_data_by_position};
+use common::proto::komp_ac::common::CountResponse;
+use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
+use common::proto::komp_ac::tables_data::{
+    DeleteTableDataRequest, DeleteTableDataResponse, GetTableDataByPositionRequest,
+    GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse, PostTableDataRequest,
+    PostTableDataResponse, PutTableDataRequest, PutTableDataResponse,
+};
 use sqlx::PgPool;
 
 #[derive(Debug)]
@@ -32,12 +33,7 @@ impl TablesData for TablesDataService {
     ) -> Result<Response<PostTableDataResponse>, Status> {
         let request = request.into_inner();
         // MODIFIED: Pass the indexer_tx to the handler
-        let response = post_table_data(
-            &self.db_pool,
-            request,
-            &self.indexer_tx,
-        )
-        .await?;
+        let response = post_table_data(&self.db_pool, request, &self.indexer_tx).await?;
         Ok(Response::new(response))
     }
 
@@ -46,12 +42,7 @@ impl TablesData for TablesDataService {
         request: Request<PutTableDataRequest>,
     ) -> Result<Response<PutTableDataResponse>, Status> {
         let request = request.into_inner();
-        let response = put_table_data(
-            &self.db_pool,
-            request,
-            &self.indexer_tx,
-        )
-        .await?;
+        let response = put_table_data(&self.db_pool, request, &self.indexer_tx).await?;
         Ok(Response::new(response))
     }
 

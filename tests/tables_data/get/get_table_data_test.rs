@@ -1,25 +1,25 @@
 // tests/tables_data/handlers/get_table_data_test.rs
-use rstest::{fixture, rstest};
-use server::tables_data::handlers::get_table_data;
-use common::proto::komp_ac::tables_data::GetTableDataRequest;
 use crate::common::setup_test_db;
-use sqlx::{PgPool, Row};
-use tonic;
 use chrono::Utc;
-use serde_json::json;
-use std::collections::HashMap;
+use common::proto::komp_ac::table_definition::{
+    ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest, TableLink,
+};
+use common::proto::komp_ac::tables_data::GetTableDataRequest;
+use common::proto::komp_ac::tables_data::PostTableDataRequest;
 use futures::future::join_all;
+use prost_types::value::Kind;
+use prost_types::Value;
 use rand::distr::Alphanumeric;
 use rand::Rng;
+use rstest::{fixture, rstest};
+use serde_json::json;
 use server::table_definition::handlers::post_table_definition;
+use server::tables_data::handlers::get_table_data;
 use server::tables_data::handlers::post_table_data;
-use common::proto::komp_ac::table_definition::{
-    PostTableDefinitionRequest, ColumnDefinition as TableColumnDefinition, TableLink
-};
-use common::proto::komp_ac::tables_data::PostTableDataRequest;
-use prost_types::Value;
-use prost_types::value::Kind;
+use sqlx::{PgPool, Row};
+use std::collections::HashMap;
 use tokio::sync::mpsc;
+use tonic;
 
 #[fixture]
 async fn pool() -> PgPool {
@@ -36,7 +36,10 @@ async fn closed_pool(#[future] pool: PgPool) -> PgPool {
 #[fixture]
 async fn schema(#[future] pool: PgPool) -> (PgPool, String, i64) {
     let pool = pool.await;
-    let schema_name = format!("testschema_{}", Utc::now().timestamp_nanos_opt().unwrap_or_default());
+    let schema_name = format!(
+        "testschema_{}",
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    );
 
     // Insert into schemas table instead of profiles
     let schema = sqlx::query!(
@@ -58,9 +61,14 @@ async fn schema(#[future] pool: PgPool) -> (PgPool, String, i64) {
 }
 
 #[fixture]
-async fn table_definition(#[future] schema: (PgPool, String, i64)) -> (PgPool, String, String, i64) {
+async fn table_definition(
+    #[future] schema: (PgPool, String, i64),
+) -> (PgPool, String, String, i64) {
     let (pool, schema_name, schema_id) = schema.await;
-    let table_name = format!("test_table_{}", Utc::now().timestamp_nanos_opt().unwrap_or_default());
+    let table_name = format!(
+        "test_table_{}",
+        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+    );
 
     // Define columns and indexes for the table
     let columns = json!([
@@ -100,16 +108,15 @@ async fn table_definition(#[future] schema: (PgPool, String, i64)) -> (PgPool, S
         qualified_table
     );
 
-    sqlx::query(&create_table)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(&create_table).execute(&pool).await.unwrap();
 
     (pool, schema_name, table_name, table_def.id)
 }
 
 #[fixture]
-async fn regular_record(#[future] table_definition: (PgPool, String, String, i64)) -> (PgPool, String, String, i64) {
+async fn regular_record(
+    #[future] table_definition: (PgPool, String, String, i64),
+) -> (PgPool, String, String, i64) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     // Insert a record with all fields
@@ -135,7 +142,9 @@ async fn regular_record(#[future] table_definition: (PgPool, String, String, i64
 }
 
 #[fixture]
-async fn null_fields_record(#[future] table_definition: (PgPool, String, String, i64)) -> (PgPool, String, String, i64) {
+async fn null_fields_record(
+    #[future] table_definition: (PgPool, String, String, i64),
+) -> (PgPool, String, String, i64) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     // Insert a record with only basic fields (all others will be NULL)
@@ -146,17 +155,16 @@ async fn null_fields_record(#[future] table_definition: (PgPool, String, String,
         qualified_table
     );
 
-    let record = sqlx::query(&query)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let record = sqlx::query(&query).fetch_one(&pool).await.unwrap();
 
     let id: i64 = record.get("id");
     (pool, schema_name, table_name, id)
 }
 
 #[fixture]
-async fn deleted_record(#[future] table_definition: (PgPool, String, String, i64)) -> (PgPool, String, String, i64) {
+async fn deleted_record(
+    #[future] table_definition: (PgPool, String, String, i64),
+) -> (PgPool, String, String, i64) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     // Insert a deleted record
@@ -178,47 +186,70 @@ async fn deleted_record(#[future] table_definition: (PgPool, String, String, i64
     (pool, schema_name, table_name, id)
 }
 
-async fn assert_response_matches(pool: &PgPool, schema_name: &str, table_name: &str, id: i64, response: &HashMap<String, String>) {
+async fn assert_response_matches(
+    pool: &PgPool,
+    schema_name: &str,
+    table_name: &str,
+    id: i64,
+    response: &HashMap<String, String>,
+) {
     let qualified_table = format!("\"{}\".\"{}\"", schema_name, table_name);
     let columns = "id, deleted, name, age, email, is_active";
-    let query = format!(r#"SELECT {} FROM {} WHERE id = $1"#, columns, qualified_table);
+    let query = format!(
+        r#"SELECT {} FROM {} WHERE id = $1"#,
+        columns, qualified_table
+    );
 
-    let row = sqlx::query(&query)
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    let row = sqlx::query(&query).bind(id).fetch_one(pool).await.unwrap();
 
     assert_eq!(row.get::<i64, _>("id").to_string(), response["id"]);
-    assert_eq!(row.get::<bool, _>("deleted").to_string(), response["deleted"]);
+    assert_eq!(
+        row.get::<bool, _>("deleted").to_string(),
+        response["deleted"]
+    );
 
     // Check optional fields
     let name: Option<String> = row.try_get("name").unwrap_or(None);
     assert_eq!(name.unwrap_or_default(), response["name"]);
 
     let age: Option<i32> = row.try_get("age").unwrap_or(None);
-    assert_eq!(age.map(|v| v.to_string()).unwrap_or_default(), response["age"]);
+    assert_eq!(
+        age.map(|v| v.to_string()).unwrap_or_default(),
+        response["age"]
+    );
 
     let email: Option<String> = row.try_get("email").unwrap_or(None);
     assert_eq!(email.unwrap_or_default(), response["email"]);
 
     let is_active: Option<bool> = row.try_get("is_active").unwrap_or(None);
-    assert_eq!(is_active.map(|v| v.to_string()).unwrap_or_default(), response["is_active"]);
+    assert_eq!(
+        is_active.map(|v| v.to_string()).unwrap_or_default(),
+        response["is_active"]
+    );
 }
 
 async fn cleanup_test_data(pool: &PgPool, schema_name: &str, table_name: &str) {
     let qualified_table = format!("\"{}\".\"{}\"", schema_name, table_name);
-    let _ = sqlx::query(&format!(r#"DROP TABLE IF EXISTS {} CASCADE"#, qualified_table))
-        .execute(pool)
-        .await;
+    let _ = sqlx::query(&format!(
+        r#"DROP TABLE IF EXISTS {} CASCADE"#,
+        qualified_table
+    ))
+    .execute(pool)
+    .await;
 
-    let _ = sqlx::query!("DELETE FROM table_definitions WHERE table_name = $1", table_name)
-        .execute(pool)
-        .await;
+    let _ = sqlx::query!(
+        "DELETE FROM table_definitions WHERE table_name = $1",
+        table_name
+    )
+    .execute(pool)
+    .await;
 
-    let _ = sqlx::query(&format!(r#"DROP SCHEMA IF EXISTS "{}" CASCADE"#, schema_name))
-        .execute(pool)
-        .await;
+    let _ = sqlx::query(&format!(
+        r#"DROP SCHEMA IF EXISTS "{}" CASCADE"#,
+        schema_name
+    ))
+    .execute(pool)
+    .await;
 
     let _ = sqlx::query!("DELETE FROM schemas WHERE name = $1", schema_name)
         .execute(pool)
@@ -227,9 +258,7 @@ async fn cleanup_test_data(pool: &PgPool, schema_name: &str, table_name: &str) {
 
 #[rstest]
 #[tokio::test]
-async fn test_get_table_data_success(
-    #[future] regular_record: (PgPool, String, String, i64),
-) {
+async fn test_get_table_data_success(#[future] regular_record: (PgPool, String, String, i64)) {
     let (pool, schema_name, table_name, id) = regular_record.await;
 
     let request = GetTableDataRequest {
@@ -280,9 +309,7 @@ async fn test_get_optional_fields_null(
 
 #[rstest]
 #[tokio::test]
-async fn test_get_nonexistent_id(
-    #[future] table_definition: (PgPool, String, String, i64),
-) {
+async fn test_get_nonexistent_id(#[future] table_definition: (PgPool, String, String, i64)) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     let request = GetTableDataRequest {
@@ -301,9 +328,7 @@ async fn test_get_nonexistent_id(
 
 #[rstest]
 #[tokio::test]
-async fn test_get_deleted_record(
-    #[future] deleted_record: (PgPool, String, String, i64),
-) {
+async fn test_get_deleted_record(#[future] deleted_record: (PgPool, String, String, i64)) {
     let (pool, schema_name, table_name, id) = deleted_record.await;
 
     let request = GetTableDataRequest {
@@ -322,9 +347,7 @@ async fn test_get_deleted_record(
 
 #[rstest]
 #[tokio::test]
-async fn test_get_database_error(
-    #[future] closed_pool: PgPool,
-) {
+async fn test_get_database_error(#[future] closed_pool: PgPool) {
     let closed_pool = closed_pool.await;
 
     let request = GetTableDataRequest {
@@ -341,9 +364,7 @@ async fn test_get_database_error(
 
 #[rstest]
 #[tokio::test]
-async fn test_get_special_characters(
-    #[future] table_definition: (PgPool, String, String, i64),
-) {
+async fn test_get_special_characters(#[future] table_definition: (PgPool, String, String, i64)) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     let qualified_table = format!("\"{}\".\"{}\"", schema_name, table_name);
@@ -381,9 +402,7 @@ async fn test_get_special_characters(
 
 #[rstest]
 #[tokio::test]
-async fn test_get_max_length_fields(
-    #[future] table_definition: (PgPool, String, String, i64),
-) {
+async fn test_get_max_length_fields(#[future] table_definition: (PgPool, String, String, i64)) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     let long_name = "a".repeat(255);
@@ -421,9 +440,7 @@ async fn test_get_max_length_fields(
 
 #[rstest]
 #[tokio::test]
-async fn test_get_invalid_profile(
-    #[future] pool: PgPool,
-) {
+async fn test_get_invalid_profile(#[future] pool: PgPool) {
     let pool = pool.await;
 
     let request = GetTableDataRequest {
@@ -440,9 +457,7 @@ async fn test_get_invalid_profile(
 
 #[rstest]
 #[tokio::test]
-async fn test_get_invalid_table(
-    #[future] schema: (PgPool, String, i64),
-) {
+async fn test_get_invalid_table(#[future] schema: (PgPool, String, i64)) {
     let (pool, schema_name, _) = schema.await;
 
     let request = GetTableDataRequest {
@@ -461,9 +476,7 @@ async fn test_get_invalid_table(
 
 #[rstest]
 #[tokio::test]
-async fn test_get_invalid_column(
-    #[future] regular_record: (PgPool, String, String, i64),
-) {
+async fn test_get_invalid_column(#[future] regular_record: (PgPool, String, String, i64)) {
     let (pool, schema_name, table_name, id) = regular_record.await;
 
     let request = GetTableDataRequest {

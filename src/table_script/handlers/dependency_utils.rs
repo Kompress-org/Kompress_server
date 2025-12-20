@@ -1,8 +1,8 @@
 // src/table_script/handlers/dependency_utils.rs
 // Utility functions for dependency analysis and debugging
 
-use sqlx::PgPool;
 use serde_json::{json, Value};
+use sqlx::PgPool;
 use std::collections::HashMap;
 
 /// Get a visual representation of the dependency graph for a schema
@@ -30,11 +30,13 @@ pub async fn get_dependency_graph_visualization(
 
     let mut graph = HashMap::new();
     for dep in dependencies {
-        let source_entry = graph.entry(dep.source_table.clone()).or_insert_with(|| json!({
-            "table": dep.source_table,
-            "dependencies": []
-        }));
-        
+        let source_entry = graph.entry(dep.source_table.clone()).or_insert_with(|| {
+            json!({
+                "table": dep.source_table,
+                "dependencies": []
+            })
+        });
+
         if let Some(deps_array) = source_entry.get_mut("dependencies") {
             if let Some(deps) = deps_array.as_array_mut() {
                 deps.push(json!({
@@ -72,9 +74,12 @@ pub async fn check_schema_for_cycles(
 
     let mut graph: HashMap<i64, Vec<i64>> = HashMap::new();
     let mut table_names: HashMap<i64, String> = HashMap::new();
-    
+
     for dep in dependencies {
-        graph.entry(dep.source_table_id).or_default().push(dep.target_table_id);
+        graph
+            .entry(dep.source_table_id)
+            .or_default()
+            .push(dep.target_table_id);
         table_names.insert(dep.source_table_id, dep.source_table);
         table_names.insert(dep.target_table_id, dep.target_table);
     }
@@ -86,13 +91,9 @@ pub async fn check_schema_for_cycles(
 
     for &node in graph.keys() {
         if !visited.contains(&node) {
-            if let Some(cycle) = detect_cycle_dfs(
-                node, 
-                &graph, 
-                &mut visited, 
-                &mut rec_stack, 
-                &table_names
-            ) {
+            if let Some(cycle) =
+                detect_cycle_dfs(node, &graph, &mut visited, &mut rec_stack, &table_names)
+            {
                 cycles.push(cycle);
             }
         }
@@ -114,13 +115,21 @@ fn detect_cycle_dfs(
     if let Some(neighbors) = graph.get(&node) {
         for &neighbor in neighbors {
             if !visited.contains(&neighbor) {
-                if let Some(cycle) = detect_cycle_dfs(neighbor, graph, visited, rec_stack, table_names) {
+                if let Some(cycle) =
+                    detect_cycle_dfs(neighbor, graph, visited, rec_stack, table_names)
+                {
                     return Some(cycle);
                 }
             } else if rec_stack.contains(&neighbor) {
                 // Found a cycle
-                let node_name = table_names.get(&node).cloned().unwrap_or_else(|| node.to_string());
-                let neighbor_name = table_names.get(&neighbor).cloned().unwrap_or_else(|| neighbor.to_string());
+                let node_name = table_names
+                    .get(&node)
+                    .cloned()
+                    .unwrap_or_else(|| node.to_string());
+                let neighbor_name = table_names
+                    .get(&neighbor)
+                    .cloned()
+                    .unwrap_or_else(|| neighbor.to_string());
                 return Some(format!("{} -> {}", node_name, neighbor_name));
             }
         }
@@ -167,7 +176,10 @@ pub async fn get_table_processing_order(
 
     // Build graph and calculate in-degrees
     for dep in dependencies {
-        graph.entry(dep.target_table_id).or_default().push(dep.source_table_id);
+        graph
+            .entry(dep.target_table_id)
+            .or_default()
+            .push(dep.source_table_id);
         *in_degree.entry(dep.source_table_id).or_insert(0) += 1;
     }
 
@@ -177,7 +189,7 @@ pub async fn get_table_processing_order(
         .filter(|(_, &degree)| degree == 0)
         .map(|(&id, _)| id)
         .collect();
-    
+
     let mut result = Vec::new();
 
     while let Some(node) = queue.pop() {
@@ -197,7 +209,9 @@ pub async fn get_table_processing_order(
 
     // If result doesn't contain all tables, there are cycles
     if result.len() != all_tables.len() {
-        return Err(sqlx::Error::Protocol("Circular dependencies detected - cannot determine processing order".into()));
+        return Err(sqlx::Error::Protocol(
+            "Circular dependencies detected - cannot determine processing order".into(),
+        ));
     }
 
     Ok(result)
@@ -213,14 +227,14 @@ mod tests {
         let mut graph = HashMap::new();
         graph.insert(1, vec![2]);
         graph.insert(2, vec![1]); // 1 -> 2 -> 1 (cycle)
-        
+
         let mut table_names = HashMap::new();
         table_names.insert(1, "table_a".to_string());
         table_names.insert(2, "table_b".to_string());
-        
+
         let mut visited = std::collections::HashSet::new();
         let mut rec_stack = std::collections::HashSet::new();
-        
+
         let cycle = detect_cycle_dfs(1, &graph, &mut visited, &mut rec_stack, &table_names);
         assert!(cycle.is_some());
         let cycle_str = cycle.unwrap();

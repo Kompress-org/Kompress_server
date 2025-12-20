@@ -1,8 +1,8 @@
 // src/tables_data/handlers/delete_table_data.rs
-use tonic::Status;
-use sqlx::PgPool;
+use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
-use crate::shared::schema_qualifier::qualify_table_name_for_data; // Import schema qualifier
+use sqlx::PgPool;
+use tonic::Status; // Import schema qualifier
 
 pub async fn delete_table_data(
     db_pool: &PgPool,
@@ -38,12 +38,8 @@ pub async fn delete_table_data(
     }
 
     // Qualify table name with schema
-    let qualified_table = qualify_table_name_for_data(
-        db_pool,
-        &request.profile_name,
-        &request.table_name,
-    )
-    .await?;
+    let qualified_table =
+        qualify_table_name_for_data(db_pool, &request.profile_name, &request.table_name).await?;
 
     // Perform soft delete using qualified table name
     let query = format!(

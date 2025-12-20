@@ -1,10 +1,10 @@
 // tests/table_script/mathematical_operations_tests.rs
 
 use crate::common::setup_isolated_db;
-use server::table_script::handlers::post_table_script::post_table_script;  // Fixed import
-use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use rstest::*;
+use server::table_script::handlers::post_table_script::post_table_script; // Fixed import
 use sqlx::PgPool;
 
 /// Helper function to create a test table with specified columns
@@ -48,14 +48,12 @@ pub fn steel_decimal_operations() -> Vec<(&'static str, &'static str, &'static s
         ("-", "subtraction", "binary"),
         ("*", "multiplication", "binary"),
         ("/", "division", "binary"),
-
         // Advanced math
         ("sqrt", "square_root", "unary"),
         ("abs", "absolute_value", "unary"),
         ("min", "minimum", "binary"),
         ("max", "maximum", "binary"),
         ("pow", "power", "binary"),
-
         // Comparison operations
         (">", "greater_than", "binary"),
         ("<", "less_than", "binary"),
@@ -72,7 +70,11 @@ pub fn precision_scenarios() -> Vec<(&'static str, &'static str, &'static str)> 
     vec![
         ("NUMERIC(5, 2)", "999.99", "Low precision"),
         ("NUMERIC(10, 4)", "999999.9999", "Medium precision"),
-        ("NUMERIC(28, 15)", "9999999999999.999999999999999", "High precision"),
+        (
+            "NUMERIC(28, 15)",
+            "9999999999999.999999999999999",
+            "High precision",
+        ),
         ("NUMERIC(14, 4)", "9999999999.9999", "Currency precision"),
         ("NUMERIC(5, 4)", "9.9999", "Percentage precision"),
     ]
@@ -92,9 +94,10 @@ async fn test_steel_decimal_literal_operations(
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "result".to_string(), field_type: "NUMERIC(30, 15)".to_string() }
-    ];
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
+        name: "result".to_string(),
+        field_type: "NUMERIC(30, 15)".to_string(),
+    }];
     let table_id = create_test_table(&pool, schema_id, "literal_test", columns).await;
 
     let script = format!(r#"({} "{}" "{}")"#, operation, value1, value2);
@@ -103,7 +106,7 @@ async fn test_steel_decimal_literal_operations(
         table_definition_id: table_id,
         target_column: "result".to_string(),
         script,
-        description: format!("Steel decimal {} with literals", operation),  // Fixed: removed Some()
+        description: format!("Steel decimal {} with literals", operation), // Fixed: removed Some()
     };
 
     let result = post_table_script(&pool, request).await;
@@ -123,16 +126,19 @@ async fn test_steel_decimal_literal_operations(
 #[case::numeric_power("NUMERIC(8, 4)", "pow")]
 #[case::high_precision("NUMERIC(28, 15)", "*")]
 #[tokio::test]
-async fn test_steel_decimal_column_operations(
-    #[case] column_type: &str,
-    #[case] operation: &str,
-) {
+async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case] operation: &str) {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "test_value".to_string(), field_type: column_type.to_string() },
-        ColumnDefinition { name: "result".to_string(), field_type: "NUMERIC(30, 15)".to_string() },
+        ColumnDefinition {
+            name: "test_value".to_string(),
+            field_type: column_type.to_string(),
+        },
+        ColumnDefinition {
+            name: "result".to_string(),
+            field_type: "NUMERIC(30, 15)".to_string(),
+        },
     ];
     let table_id = create_test_table(&pool, schema_id, "column_test", columns).await;
 
@@ -155,7 +161,7 @@ async fn test_steel_decimal_column_operations(
         table_definition_id: table_id,
         target_column: "result".to_string(),
         script,
-        description: format!("Steel decimal {} with {} column", operation, column_type),  // Fixed: removed Some()
+        description: format!("Steel decimal {} with {} column", operation, column_type), // Fixed: removed Some()
     };
 
     let result = post_table_script(&pool, request).await;
@@ -177,11 +183,26 @@ async fn test_complex_financial_calculation(
 
     // Create a realistic financial calculation table
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "principal".to_string(), field_type: "NUMERIC(16, 2)".to_string() },        // Principal amount
-        ColumnDefinition { name: "annual_rate".to_string(), field_type: "NUMERIC(6, 5)".to_string() },       // Interest rate
-        ColumnDefinition { name: "years".to_string(), field_type: "INTEGER".to_string() },                   // Time period
-        ColumnDefinition { name: "compounding_periods".to_string(), field_type: "INTEGER".to_string() },     // Compounding frequency
-        ColumnDefinition { name: "compound_interest".to_string(), field_type: "NUMERIC(20, 8)".to_string() }, // Result
+        ColumnDefinition {
+            name: "principal".to_string(),
+            field_type: "NUMERIC(16, 2)".to_string(),
+        }, // Principal amount
+        ColumnDefinition {
+            name: "annual_rate".to_string(),
+            field_type: "NUMERIC(6, 5)".to_string(),
+        }, // Interest rate
+        ColumnDefinition {
+            name: "years".to_string(),
+            field_type: "INTEGER".to_string(),
+        }, // Time period
+        ColumnDefinition {
+            name: "compounding_periods".to_string(),
+            field_type: "INTEGER".to_string(),
+        }, // Compounding frequency
+        ColumnDefinition {
+            name: "compound_interest".to_string(),
+            field_type: "NUMERIC(20, 8)".to_string(),
+        }, // Result
     ];
 
     let table_id = create_test_table(&pool, schema_id, "financial_calc", columns).await;
@@ -202,11 +223,14 @@ async fn test_complex_financial_calculation(
         table_definition_id: table_id,
         target_column: "compound_interest".to_string(),
         script: compound_script.to_string(),
-        description: "Complex compound interest calculation".to_string(),  // Fixed: removed Some()
+        description: "Complex compound interest calculation".to_string(), // Fixed: removed Some()
     };
 
     let result = post_table_script(&pool, request).await;
-    assert!(result.is_ok(), "Complex financial calculation should succeed");
+    assert!(
+        result.is_ok(),
+        "Complex financial calculation should succeed"
+    );
 }
 
 #[tokio::test]
@@ -215,10 +239,22 @@ async fn test_scientific_precision_calculations() {
     let schema_id = get_default_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "measurement_a".to_string(), field_type: "NUMERIC(25, 15)".to_string() },
-        ColumnDefinition { name: "measurement_b".to_string(), field_type: "NUMERIC(25, 15)".to_string() },
-        ColumnDefinition { name: "coefficient".to_string(), field_type: "NUMERIC(10, 8)".to_string() },
-        ColumnDefinition { name: "scientific_result".to_string(), field_type: "NUMERIC(30, 18)".to_string() },
+        ColumnDefinition {
+            name: "measurement_a".to_string(),
+            field_type: "NUMERIC(25, 15)".to_string(),
+        },
+        ColumnDefinition {
+            name: "measurement_b".to_string(),
+            field_type: "NUMERIC(25, 15)".to_string(),
+        },
+        ColumnDefinition {
+            name: "coefficient".to_string(),
+            field_type: "NUMERIC(10, 8)".to_string(),
+        },
+        ColumnDefinition {
+            name: "scientific_result".to_string(),
+            field_type: "NUMERIC(30, 18)".to_string(),
+        },
     ];
 
     let table_id = create_test_table(&pool, schema_id, "scientific_data", columns).await;
@@ -236,11 +272,14 @@ async fn test_scientific_precision_calculations() {
         table_definition_id: table_id,
         target_column: "scientific_result".to_string(),
         script: scientific_script.to_string(),
-        description: "High precision scientific calculation".to_string(),  // Fixed: removed Some()
+        description: "High precision scientific calculation".to_string(), // Fixed: removed Some()
     };
 
     let result = post_table_script(&pool, request).await;
-    assert!(result.is_ok(), "High precision scientific calculation should succeed");
+    assert!(
+        result.is_ok(),
+        "High precision scientific calculation should succeed"
+    );
 }
 
 #[rstest]
@@ -249,16 +288,19 @@ async fn test_scientific_precision_calculations() {
 #[case::currency_standard("NUMERIC(14, 4)", "Standard currency precision")]
 #[case::percentage_precision("NUMERIC(5, 4)", "Percentage precision")]
 #[tokio::test]
-async fn test_precision_boundary_conditions(
-    #[case] numeric_type: &str,
-    #[case] description: &str,
-) {
+async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] description: &str) {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "boundary_value".to_string(), field_type: numeric_type.to_string() },
-        ColumnDefinition { name: "result".to_string(), field_type: "NUMERIC(30, 15)".to_string() },
+        ColumnDefinition {
+            name: "boundary_value".to_string(),
+            field_type: numeric_type.to_string(),
+        },
+        ColumnDefinition {
+            name: "result".to_string(),
+            field_type: "NUMERIC(30, 15)".to_string(),
+        },
     ];
 
     let table_id = create_test_table(&pool, schema_id, "boundary_test", columns).await;
@@ -269,11 +311,15 @@ async fn test_precision_boundary_conditions(
         table_definition_id: table_id,
         target_column: "result".to_string(),
         script: script.to_string(),
-        description: description.to_string(),  // Fixed: removed Some()
+        description: description.to_string(), // Fixed: removed Some()
     };
 
     let result = post_table_script(&pool, request).await;
-    assert!(result.is_ok(), "{} should work with steel_decimal", description);
+    assert!(
+        result.is_ok(),
+        "{} should work with steel_decimal",
+        description
+    );
 }
 
 #[tokio::test]
@@ -282,10 +328,22 @@ async fn test_mixed_integer_and_numeric_operations() {
     let schema_id = get_default_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "integer_quantity".to_string(), field_type: "INTEGER".to_string() },
-        ColumnDefinition { name: "numeric_price".to_string(), field_type: "NUMERIC(10, 4)".to_string() },
-        ColumnDefinition { name: "numeric_tax_rate".to_string(), field_type: "NUMERIC(5, 4)".to_string() },
-        ColumnDefinition { name: "total_with_tax".to_string(), field_type: "NUMERIC(15, 4)".to_string() },
+        ColumnDefinition {
+            name: "integer_quantity".to_string(),
+            field_type: "INTEGER".to_string(),
+        },
+        ColumnDefinition {
+            name: "numeric_price".to_string(),
+            field_type: "NUMERIC(10, 4)".to_string(),
+        },
+        ColumnDefinition {
+            name: "numeric_tax_rate".to_string(),
+            field_type: "NUMERIC(5, 4)".to_string(),
+        },
+        ColumnDefinition {
+            name: "total_with_tax".to_string(),
+            field_type: "NUMERIC(15, 4)".to_string(),
+        },
     ];
 
     let table_id = create_test_table(&pool, schema_id, "mixed_types_calc", columns).await;
@@ -302,11 +360,14 @@ async fn test_mixed_integer_and_numeric_operations() {
         table_definition_id: table_id,
         target_column: "total_with_tax".to_string(),
         script: mixed_script.to_string(),
-        description: "Mixed INTEGER and NUMERIC calculation".to_string(),  // Fixed: removed Some()
+        description: "Mixed INTEGER and NUMERIC calculation".to_string(), // Fixed: removed Some()
     };
 
     let result = post_table_script(&pool, request).await;
-    assert!(result.is_ok(), "Mixed INTEGER and NUMERIC operations should succeed");
+    assert!(
+        result.is_ok(),
+        "Mixed INTEGER and NUMERIC operations should succeed"
+    );
 }
 
 #[rstest]
@@ -323,8 +384,14 @@ async fn test_mathematical_edge_cases(
     let schema_id = get_default_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "test_value".to_string(), field_type: "NUMERIC(15, 6)".to_string() },
-        ColumnDefinition { name: "result".to_string(), field_type: "NUMERIC(20, 8)".to_string() },
+        ColumnDefinition {
+            name: "test_value".to_string(),
+            field_type: "NUMERIC(15, 6)".to_string(),
+        },
+        ColumnDefinition {
+            name: "result".to_string(),
+            field_type: "NUMERIC(20, 8)".to_string(),
+        },
     ];
 
     let table_id = create_test_table(&pool, schema_id, "edge_case_test", columns).await;
@@ -348,7 +415,7 @@ async fn test_mathematical_edge_cases(
         table_definition_id: table_id,
         target_column: "result".to_string(),
         script,
-        description: description.to_string(),  // Fixed: removed Some()
+        description: description.to_string(), // Fixed: removed Some()
     };
 
     // Note: These operations should either succeed (if steel_decimal handles them gracefully)
@@ -379,9 +446,18 @@ async fn test_comparison_operations_with_valid_types() {
     let schema_id = get_default_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "value_a".to_string(), field_type: "NUMERIC(10, 2)".to_string() },
-        ColumnDefinition { name: "value_b".to_string(), field_type: "INTEGER".to_string() },
-        ColumnDefinition { name: "comparison_result".to_string(), field_type: "BOOLEAN".to_string() },
+        ColumnDefinition {
+            name: "value_a".to_string(),
+            field_type: "NUMERIC(10, 2)".to_string(),
+        },
+        ColumnDefinition {
+            name: "value_b".to_string(),
+            field_type: "INTEGER".to_string(),
+        },
+        ColumnDefinition {
+            name: "comparison_result".to_string(),
+            field_type: "BOOLEAN".to_string(),
+        },
     ];
 
     let table_id = create_test_table(&pool, schema_id, "comparison_test", columns).await;
@@ -399,7 +475,7 @@ async fn test_comparison_operations_with_valid_types() {
             table_definition_id: table_id,
             target_column: "comparison_result".to_string(),
             script,
-            description: format!("Comparison operation: {}", operation),  // Fixed: removed Some()
+            description: format!("Comparison operation: {}", operation), // Fixed: removed Some()
         };
 
         let result = post_table_script(&pool, request).await;
@@ -417,10 +493,22 @@ async fn test_nested_mathematical_expressions() {
     let schema_id = get_default_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { name: "x".to_string(), field_type: "NUMERIC(15, 8)".to_string() },
-        ColumnDefinition { name: "y".to_string(), field_type: "NUMERIC(15, 8)".to_string() },
-        ColumnDefinition { name: "z".to_string(), field_type: "INTEGER".to_string() },
-        ColumnDefinition { name: "nested_result".to_string(), field_type: "NUMERIC(25, 12)".to_string() },
+        ColumnDefinition {
+            name: "x".to_string(),
+            field_type: "NUMERIC(15, 8)".to_string(),
+        },
+        ColumnDefinition {
+            name: "y".to_string(),
+            field_type: "NUMERIC(15, 8)".to_string(),
+        },
+        ColumnDefinition {
+            name: "z".to_string(),
+            field_type: "INTEGER".to_string(),
+        },
+        ColumnDefinition {
+            name: "nested_result".to_string(),
+            field_type: "NUMERIC(25, 12)".to_string(),
+        },
     ];
 
     let table_id = create_test_table(&pool, schema_id, "nested_calc", columns).await;
@@ -442,9 +530,12 @@ async fn test_nested_mathematical_expressions() {
         table_definition_id: table_id,
         target_column: "nested_result".to_string(),
         script: nested_script.to_string(),
-        description: "Deeply nested mathematical expression".to_string(),  // Fixed: removed Some()
+        description: "Deeply nested mathematical expression".to_string(), // Fixed: removed Some()
     };
 
     let result = post_table_script(&pool, request).await;
-    assert!(result.is_ok(), "Deeply nested mathematical expressions should succeed");
+    assert!(
+        result.is_ok(),
+        "Deeply nested mathematical expressions should succeed"
+    );
 }

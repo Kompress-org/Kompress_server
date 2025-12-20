@@ -1,35 +1,35 @@
 // tests/tables_data/post/post_table_data_steel_decimal_test.rs
 
-use sqlx::PgPool;
 use common::proto::komp_ac::{
-    table_definition::{PostTableDefinitionRequest, ColumnDefinition},
+    table_definition::{ColumnDefinition, PostTableDefinitionRequest},
     table_script::PostTableScriptRequest,
     tables_data::PostTableDataRequest,
 };
 use prost_types::value::Kind;
 use prost_types::Value as ProtoValue;
+use sqlx::PgPool;
 use std::collections::HashMap;
-use tokio::sync::mpsc;
 use std::sync::Arc;
+use tokio::sync::mpsc;
 
 use server::indexer::IndexCommand;
+use server::steel::server::execution::{self, Value};
+use server::steel::server::functions::SteelContext;
 use server::table_definition::handlers::post_table_definition::post_table_definition;
 use server::table_script::handlers::post_table_script::post_table_script;
 use server::tables_data::handlers::post_table_data::post_table_data;
-use server::steel::server::execution::{self, Value};
-use server::steel::server::functions::SteelContext;
 
 // Helper function to discover what steel_decimal actually produces
 async fn discover_steel_decimal_output(
     pool: &PgPool,
-    script: &str, 
+    script: &str,
     input_data: HashMap<String, String>,
     column_type: &str,
 ) -> Result<String, String> {
     // Execute steel script to get the calculated value
     let context = SteelContext {
         current_table: "test_table".to_string(),
-        schema_id: 1, 
+        schema_id: 1,
         schema_name: "test_schema".to_string(),
         row_data: input_data.clone(),
         db_pool: Arc::new(pool.clone()),
@@ -51,20 +51,22 @@ async fn discover_steel_decimal_output(
         return Err("Script must return string values".to_string());
     };
 
-    let steel_value = script_output.pop()
+    let steel_value = script_output
+        .pop()
         .ok_or_else(|| "Script returned no values".to_string())?;
 
     // See how PostgreSQL formats this value when cast to the target column type
-    let stored_value = sqlx::query_scalar::<_, String>(&format!(
-        "SELECT ($1::{})::TEXT", column_type
-    ))
-    .bind(&steel_value)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| format!("Failed to cast value: {}", e))?;
+    let stored_value =
+        sqlx::query_scalar::<_, String>(&format!("SELECT ($1::{})::TEXT", column_type))
+            .bind(&steel_value)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| format!("Failed to cast value: {}", e))?;
 
-    println!("STEEL_DECIMAL DEBUG: Script '{}' -> Raw: '{}' -> DB Formatted: '{}'", 
-             script, steel_value, stored_value);
+    println!(
+        "STEEL_DECIMAL DEBUG: Script '{}' -> Raw: '{}' -> DB Formatted: '{}'",
+        script, steel_value, stored_value
+    );
 
     Ok(stored_value)
 }
@@ -119,14 +121,14 @@ async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) 
 
 async fn create_indexer_channel() -> mpsc::Sender<IndexCommand> {
     let (tx, mut rx) = mpsc::channel(100);
-    
+
     // Spawn a task to consume messages to prevent blocking
     tokio::spawn(async move {
         while let Some(_) = rx.recv().await {
             // Just consume messages for testing
         }
     });
-    
+
     tx
 }
 
@@ -148,15 +150,24 @@ async fn test_basic_arithmetic_validation_success(pool: PgPool) {
 
     // Test data insertion with correct calculation: 25.50 * 3 = 76.5
     let mut data = HashMap::new();
-    data.insert("price".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("25.50".to_string())),
-    });
-    data.insert("quantity".to_string(), ProtoValue {
-        kind: Some(Kind::NumberValue(3.0)), // INTEGER column expects NumberValue
-    });
-    data.insert("total".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("76.5".to_string())), // Steel decimal normalizes to "76.5"
-    });
+    data.insert(
+        "price".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("25.50".to_string())),
+        },
+    );
+    data.insert(
+        "quantity".to_string(),
+        ProtoValue {
+            kind: Some(Kind::NumberValue(3.0)), // INTEGER column expects NumberValue
+        },
+    );
+    data.insert(
+        "total".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("76.5".to_string())), // Steel decimal normalizes to "76.5"
+        },
+    );
 
     let data_request = PostTableDataRequest {
         profile_name: "test_arithmetic".to_string(),
@@ -164,7 +175,9 @@ async fn test_basic_arithmetic_validation_success(pool: PgPool) {
         data,
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx).await.unwrap();
+    let response = post_table_data(&pool, data_request, &indexer_tx)
+        .await
+        .unwrap();
     assert!(response.success);
     assert!(response.inserted_id > 0);
 }
@@ -186,15 +199,24 @@ async fn test_basic_arithmetic_validation_failure(pool: PgPool) {
 
     // Test data insertion with incorrect calculation
     let mut data = HashMap::new();
-    data.insert("price".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("25.50".to_string())),
-    });
-    data.insert("quantity".to_string(), ProtoValue {
-        kind: Some(Kind::NumberValue(3.0)),
-    });
-    data.insert("total".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("70.00".to_string())), // Wrong! Should be 76.50
-    });
+    data.insert(
+        "price".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("25.50".to_string())),
+        },
+    );
+    data.insert(
+        "quantity".to_string(),
+        ProtoValue {
+            kind: Some(Kind::NumberValue(3.0)),
+        },
+    );
+    data.insert(
+        "total".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("70.00".to_string())), // Wrong! Should be 76.50
+        },
+    );
 
     let data_request = PostTableDataRequest {
         profile_name: "test_arithmetic_fail".to_string(),
@@ -207,7 +229,7 @@ async fn test_basic_arithmetic_validation_failure(pool: PgPool) {
 
     let error = result.unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
-    
+
     // --- START OF FIX ---
     // The old assertion was looking for "Expected '...'".
     // The new error message is "Script calculated '...' but user provided '...'"
@@ -236,15 +258,26 @@ async fn test_division_with_precision(pool: PgPool) {
 
     // Test with precise division
     let mut data = HashMap::new();
-    data.insert("price".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("33.33".to_string())),
-    });
-    data.insert("total".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("100.00".to_string())),
-    });
-    data.insert("percentage".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("300.03000300030003000300030003".to_string())), // Full precision result from steel_decimal
-    });
+    data.insert(
+        "price".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("33.33".to_string())),
+        },
+    );
+    data.insert(
+        "total".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("100.00".to_string())),
+        },
+    );
+    data.insert(
+        "percentage".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue(
+                "300.03000300030003000300030003".to_string(),
+            )), // Full precision result from steel_decimal
+        },
+    );
 
     let data_request = PostTableDataRequest {
         profile_name: "test_division".to_string(),
@@ -252,7 +285,9 @@ async fn test_division_with_precision(pool: PgPool) {
         data,
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx).await.unwrap();
+    let response = post_table_data(&pool, data_request, &indexer_tx)
+        .await
+        .unwrap();
     assert!(response.success);
 }
 
@@ -273,15 +308,24 @@ async fn test_complex_formula_validation(pool: PgPool) {
 
     // Test complex calculation: (100 * 2) + (100 * 2 * 0.08) = 200 + 16 = 216
     let mut data = HashMap::new();
-    data.insert("price".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("100.00".to_string())),
-    });
-    data.insert("quantity".to_string(), ProtoValue {
-        kind: Some(Kind::NumberValue(2.0)), // INTEGER column expects NumberValue
-    });
-    data.insert("total".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("216".to_string())), // Steel decimal normalizes to "216"
-    });
+    data.insert(
+        "price".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("100.00".to_string())),
+        },
+    );
+    data.insert(
+        "quantity".to_string(),
+        ProtoValue {
+            kind: Some(Kind::NumberValue(2.0)), // INTEGER column expects NumberValue
+        },
+    );
+    data.insert(
+        "total".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("216".to_string())), // Steel decimal normalizes to "216"
+        },
+    );
 
     let data_request = PostTableDataRequest {
         profile_name: "test_complex".to_string(),
@@ -289,7 +333,9 @@ async fn test_complex_formula_validation(pool: PgPool) {
         data,
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx).await.unwrap();
+    let response = post_table_data(&pool, data_request, &indexer_tx)
+        .await
+        .unwrap();
     assert!(response.success);
 }
 
@@ -310,15 +356,24 @@ async fn test_steel_decimal_function_calls_directly(pool: PgPool) {
 
     // Test: (10.50 * 2) + 5.00 = 21 + 5 = 26
     let mut data = HashMap::new();
-    data.insert("price".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("10.50".to_string())),
-    });
-    data.insert("quantity".to_string(), ProtoValue {
-        kind: Some(Kind::NumberValue(2.0)), // INTEGER column expects NumberValue
-    });
-    data.insert("total".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("26".to_string())), // Steel decimal normalizes to "26"
-    });
+    data.insert(
+        "price".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("10.50".to_string())),
+        },
+    );
+    data.insert(
+        "quantity".to_string(),
+        ProtoValue {
+            kind: Some(Kind::NumberValue(2.0)), // INTEGER column expects NumberValue
+        },
+    );
+    data.insert(
+        "total".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("26".to_string())), // Steel decimal normalizes to "26"
+        },
+    );
 
     let data_request = PostTableDataRequest {
         profile_name: "test_direct".to_string(),
@@ -326,7 +381,9 @@ async fn test_steel_decimal_function_calls_directly(pool: PgPool) {
         data,
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx).await.unwrap();
+    let response = post_table_data(&pool, data_request, &indexer_tx)
+        .await
+        .unwrap();
     assert!(response.success);
 }
 
@@ -347,12 +404,18 @@ async fn test_scientific_notation_support(pool: PgPool) {
 
     // Test: 25.50 + 100 = 125.5
     let mut data = HashMap::new();
-    data.insert("price".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("25.50".to_string())),
-    });
-    data.insert("total".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("125.5".to_string())), // Steel decimal normalizes to "125.5"
-    });
+    data.insert(
+        "price".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("25.50".to_string())),
+        },
+    );
+    data.insert(
+        "total".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("125.5".to_string())), // Steel decimal normalizes to "125.5"
+        },
+    );
 
     let data_request = PostTableDataRequest {
         profile_name: "test_scientific".to_string(),
@@ -360,7 +423,9 @@ async fn test_scientific_notation_support(pool: PgPool) {
         data,
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx).await.unwrap();
+    let response = post_table_data(&pool, data_request, &indexer_tx)
+        .await
+        .unwrap();
     assert!(response.success);
 }
 
@@ -391,10 +456,13 @@ async fn test_advanced_math_functions(pool: PgPool) {
     let response = post_table_definition(&pool, request).await.unwrap();
     assert!(response.success);
 
-    let schema_row = sqlx::query!("SELECT id FROM schemas WHERE name = $1", "test_advanced_math")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let schema_row = sqlx::query!(
+        "SELECT id FROM schemas WHERE name = $1",
+        "test_advanced_math"
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
 
     let table_row = sqlx::query!(
         "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
@@ -429,15 +497,24 @@ async fn test_advanced_math_functions(pool: PgPool) {
 
     // Insert test data: sqrt(16) = 4, 16^2 = 256
     let mut data = HashMap::new();
-    data.insert("input".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("16".to_string())), // Steel decimal format
-    });
-    data.insert("square_root".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("4".to_string())), // Steel decimal normalizes: sqrt(16) = "4"
-    });
-    data.insert("power_result".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("256".to_string())), // Steel decimal normalizes: 16^2 = "256"
-    });
+    data.insert(
+        "input".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("16".to_string())), // Steel decimal format
+        },
+    );
+    data.insert(
+        "square_root".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("4".to_string())), // Steel decimal normalizes: sqrt(16) = "4"
+        },
+    );
+    data.insert(
+        "power_result".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("256".to_string())), // Steel decimal normalizes: 16^2 = "256"
+        },
+    );
 
     let data_request = PostTableDataRequest {
         profile_name: "test_advanced_math".to_string(),
@@ -445,7 +522,9 @@ async fn test_advanced_math_functions(pool: PgPool) {
         data,
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx).await.unwrap();
+    let response = post_table_data(&pool, data_request, &indexer_tx)
+        .await
+        .unwrap();
     assert!(response.success);
 }
 
@@ -523,21 +602,36 @@ async fn test_financial_calculations(pool: PgPool) {
 
     // Test: 1000 * (1.05)^2 = 1102.5 and 1000 * 0.05 = 50
     let mut data = HashMap::new();
-    data.insert("principal".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("1000".to_string())),
-    });
-    data.insert("rate".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("0.05".to_string())),
-    });
-    data.insert("time".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("2".to_string())),
-    });
-    data.insert("compound_result".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("1102.5".to_string())), // Steel decimal normalizes to "1102.5"
-    });
-    data.insert("percentage_result".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("50".to_string())), // Steel decimal normalizes to "50"
-    });
+    data.insert(
+        "principal".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("1000".to_string())),
+        },
+    );
+    data.insert(
+        "rate".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("0.05".to_string())),
+        },
+    );
+    data.insert(
+        "time".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("2".to_string())),
+        },
+    );
+    data.insert(
+        "compound_result".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("1102.5".to_string())), // Steel decimal normalizes to "1102.5"
+        },
+    );
+    data.insert(
+        "percentage_result".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("50".to_string())), // Steel decimal normalizes to "50"
+        },
+    );
 
     let data_request = PostTableDataRequest {
         profile_name: "test_financial".to_string(),
@@ -545,7 +639,9 @@ async fn test_financial_calculations(pool: PgPool) {
         data,
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx).await.unwrap();
+    let response = post_table_data(&pool, data_request, &indexer_tx)
+        .await
+        .unwrap();
     assert!(response.success);
 }
 
@@ -565,9 +661,14 @@ async fn test_precision_handling(pool: PgPool) {
     post_table_script(&pool, script_request).await.unwrap();
 
     let mut data = HashMap::new();
-    data.insert("total".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("0.3333333333333333333333333333".to_string())),
-    });
+    data.insert(
+        "total".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue(
+                "0.3333333333333333333333333333".to_string(),
+            )),
+        },
+    );
 
     let data_request = PostTableDataRequest {
         profile_name: "test_precision".to_string(),
@@ -575,7 +676,9 @@ async fn test_precision_handling(pool: PgPool) {
         data,
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx).await.unwrap();
+    let response = post_table_data(&pool, data_request, &indexer_tx)
+        .await
+        .unwrap();
     assert!(response.success);
 }
 
@@ -604,18 +707,30 @@ async fn test_multiple_script_validations(pool: PgPool) {
 
     // Test: 50 * 4 = 200 and 200 / 50 = 4
     let mut data = HashMap::new();
-    data.insert("price".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("50.00".to_string())),
-    });
-    data.insert("quantity".to_string(), ProtoValue {
-        kind: Some(Kind::NumberValue(4.0)), // INTEGER column expects NumberValue
-    });
-    data.insert("total".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("200".to_string())), // Steel decimal normalizes to "200"
-    });
-    data.insert("percentage".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("4".to_string())), // Steel decimal normalizes to "4"
-    });
+    data.insert(
+        "price".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("50.00".to_string())),
+        },
+    );
+    data.insert(
+        "quantity".to_string(),
+        ProtoValue {
+            kind: Some(Kind::NumberValue(4.0)), // INTEGER column expects NumberValue
+        },
+    );
+    data.insert(
+        "total".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("200".to_string())), // Steel decimal normalizes to "200"
+        },
+    );
+    data.insert(
+        "percentage".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("4".to_string())), // Steel decimal normalizes to "4"
+        },
+    );
 
     let data_request = PostTableDataRequest {
         profile_name: "test_multiple".to_string(),
@@ -623,7 +738,9 @@ async fn test_multiple_script_validations(pool: PgPool) {
         data,
     };
 
-    let response = post_table_data(&pool, data_request, &indexer_tx).await.unwrap();
+    let response = post_table_data(&pool, data_request, &indexer_tx)
+        .await
+        .unwrap();
     assert!(response.success);
 }
 
@@ -643,12 +760,18 @@ async fn test_steel_script_error_handling(pool: PgPool) {
     post_table_script(&pool, script_request).await.unwrap();
 
     let mut data = HashMap::new();
-    data.insert("price".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("100.00".to_string())),
-    });
-    data.insert("total".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("999.99".to_string())),
-    });
+    data.insert(
+        "price".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("100.00".to_string())),
+        },
+    );
+    data.insert(
+        "total".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("999.99".to_string())),
+        },
+    );
 
     let data_request = PostTableDataRequest {
         profile_name: "test_errors".to_string(),
@@ -658,7 +781,7 @@ async fn test_steel_script_error_handling(pool: PgPool) {
 
     let result = post_table_data(&pool, data_request, &indexer_tx).await;
     assert!(result.is_err());
-    
+
     let error = result.unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
     assert!(error.message().contains("Script execution failed"));
@@ -680,12 +803,18 @@ async fn test_decimal_overflow_protection(pool: PgPool) {
     post_table_script(&pool, script_request).await.unwrap();
 
     let mut data = HashMap::new();
-    data.insert("price".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("999.99".to_string())),
-    });
-    data.insert("total".to_string(), ProtoValue {
-        kind: Some(Kind::StringValue("1.0".to_string())),
-    });
+    data.insert(
+        "price".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("999.99".to_string())),
+        },
+    );
+    data.insert(
+        "total".to_string(),
+        ProtoValue {
+            kind: Some(Kind::StringValue("1.0".to_string())),
+        },
+    );
 
     let data_request = PostTableDataRequest {
         profile_name: "test_overflow".to_string(),
