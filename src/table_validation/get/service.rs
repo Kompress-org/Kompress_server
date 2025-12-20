@@ -44,7 +44,7 @@ impl TableValidationService for TableValidationSvc {
                     let has_meaningful_limits = fv
                         .limits
                         .as_ref()
-                        .map_or(false, |l| l.min > 0 || l.max > 0 || l.warn_at.is_some());
+                        .is_some_and(|l| l.min > 0 || l.max > 0 || l.warn_at.is_some());
                     let has_mask = fv.mask.is_some();
                     if !has_meaningful_limits && !has_mask {
                         continue;

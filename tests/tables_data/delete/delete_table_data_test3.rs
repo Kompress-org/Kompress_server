@@ -226,8 +226,8 @@ async fn test_delete_preserves_all_other_fields(
     assert_eq!(before_id, after_id, "ID should not change");
     assert_eq!(before_name, after_name, "Name should not change");
     assert_eq!(before_created_at, after_created_at, "Created timestamp should not change");
-    assert_eq!(before_deleted, false, "Record should initially be not deleted");
-    assert_eq!(after_deleted, true, "Record should be marked as deleted after operation");
+    assert!(!before_deleted, "Record should initially be not deleted");
+    assert!(after_deleted, "Record should be marked as deleted after operation");
 }
 
 #[rstest]

@@ -992,7 +992,7 @@ async fn test_update_mixed_null_and_valid_data_comprehensive(
     let stored_real_bigint: i64 = row.get("my_real_bigint");
 
     assert_eq!(stored_text, "Updated with mixed data");
-    assert_eq!(stored_bool, true);
+    assert!(stored_bool);
     assert!(stored_timestamp.is_none());
     assert_eq!(stored_bigint, 42);
     assert!(stored_money.is_none());

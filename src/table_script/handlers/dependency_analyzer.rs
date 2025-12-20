@@ -338,7 +338,7 @@ impl DependencyAnalyzer {
             }
 
             // Ensure table names are available for error reporting
-            if !table_names.contains_key(&table_id) {
+            if let std::collections::hash_map::Entry::Vacant(e) = table_names.entry(table_id) {
                 let source_name = sqlx::query_scalar!(
                     "SELECT table_name FROM table_definitions WHERE id = $1",
                     table_id
@@ -347,7 +347,7 @@ impl DependencyAnalyzer {
                 .await
                 .map_err(|e| DependencyError::DatabaseError { error: e.to_string() })?;
 
-                table_names.insert(table_id, source_name);
+                e.insert(source_name);
             }
         }
 
@@ -372,9 +372,7 @@ impl DependencyAnalyzer {
 
         if let Some(neighbors) = graph.get(&node) {
             for &neighbor in neighbors {
-                if !states.contains_key(&neighbor) {
-                    states.insert(neighbor, NodeState::Unvisited);
-                }
+                states.entry(neighbor).or_insert(NodeState::Unvisited);
 
                 match states.get(&neighbor).copied().unwrap_or(NodeState::Unvisited) {
                     NodeState::Visiting => {
@@ -513,16 +511,14 @@ impl DependencyAnalyzer {
         for &node in graph.keys() {
             if states.get(&node) == Some(&NodeState::Unvisited) {
                 let mut path = Vec::new();
-                if let Err(cycle_error) = self.dfs_visit(
+                self.dfs_visit(
                     node,
                     &mut states,
                     graph,
                     &mut path,
                     table_names,
                     starting_table
-                ) {
-                    return Err(cycle_error);
-                }
+                )?
             }
         }
 

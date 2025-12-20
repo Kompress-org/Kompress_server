@@ -586,7 +586,7 @@ pub async fn post_table_script(
         &request.target_column,
         &table_def.columns,
     )
-    .map_err(|e| Status::invalid_argument(e))?;
+    .map_err(Status::invalid_argument)?;
 
     // REORDER: Math validation FIRST so we get specific error messages for math operations
     validate_math_operations_column_types(db_pool, table_def.schema_id, &request.script).await?;
@@ -596,7 +596,7 @@ pub async fn post_table_script(
 
     // Validate SQL queries in script for prohibited type operations
     validate_sql_queries_in_script(&request.script)
-        .map_err(|e| Status::invalid_argument(e))?;
+        .map_err(Status::invalid_argument)?;
 
     // Create dependency analyzer for this schema
     let analyzer = DependencyAnalyzer::new(table_def.schema_id);
@@ -604,14 +604,14 @@ pub async fn post_table_script(
     // Analyze script dependencies
     let dependencies = analyzer
         .analyze_script_dependencies(&request.script, &table_def.table_name)
-        .map_err(|e| Status::from(e))?;
+        .map_err(Status::from)?;
 
     // Check for circular dependencies BEFORE making any changes
     // Pass the transaction to ensure we see any existing dependencies
     analyzer
         .check_for_cycles(&mut tx, table_def.id, &dependencies)
         .await
-        .map_err(|e| Status::from(e))?;
+        .map_err(Status::from)?;
 
     // Transform the script using steel_decimal (this happens AFTER validation)
     let steel_decimal = SteelDecimal::new();
@@ -653,7 +653,7 @@ pub async fn post_table_script(
     analyzer
         .save_dependencies(&mut tx, script_record.id, table_def.id, &dependencies)
         .await
-        .map_err(|e| Status::from(e))?;
+        .map_err(Status::from)?;
 
     // Only now commit the entire transaction - script + dependencies together
     tx.commit().await

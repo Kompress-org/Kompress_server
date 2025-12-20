@@ -360,7 +360,7 @@ async fn test_update_correct_data_types_success(
     let stored_bigint: i32 = row.get("my_bigint");
 
     assert_eq!(stored_text, "Updated String");
-    assert_eq!(stored_bool, true);
+    assert!(stored_bool);
     assert_eq!(stored_bigint, 142);
 }
 

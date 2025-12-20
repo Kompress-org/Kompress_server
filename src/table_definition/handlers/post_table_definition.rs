@@ -16,7 +16,7 @@ pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Resu
         return Err(Status::invalid_argument(format!("{} cannot start with underscore", identifier_type)));
     }
 
-    if s.chars().next().map_or(false, |c| c.is_ascii_digit()) {
+    if s.chars().next().is_some_and(|c| c.is_ascii_digit()) {
         return Err(Status::invalid_argument(format!("{} cannot start with a number", identifier_type)));
     }
 

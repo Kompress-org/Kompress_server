@@ -1,4 +1,5 @@
 // tests/mod.rs
+#![allow(clippy::uninlined_format_args)]
 
 pub mod tables_data;
 pub mod common;

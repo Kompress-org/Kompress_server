@@ -186,7 +186,7 @@ async fn test_correct_data_types_success(#[future] data_type_test_context: DataT
     // let stored_bigint: i64 = row.get("my_bigint");
 
     assert_eq!(stored_text, "Test String");
-    assert_eq!(stored_bool, true);
+    assert!(stored_bool);
     assert_eq!(stored_bigint, 42);
 }
 
@@ -840,7 +840,7 @@ async fn test_mixed_null_and_valid_data(#[future] data_type_test_context: DataTy
     let stored_money: Option<Decimal> = row.get("my_money");
 
     assert_eq!(stored_text, "Mixed data test");
-    assert_eq!(stored_bool, true);
+    assert!(stored_bool);
     assert!(stored_timestamp.is_none());
     assert_eq!(stored_bigint, 42);
     assert!(stored_money.is_none());

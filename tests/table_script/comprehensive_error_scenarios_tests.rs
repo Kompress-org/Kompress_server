@@ -281,7 +281,7 @@ async fn test_dependency_cycle_detection() {
             assert!(
                 error_msg.contains("cycle") || error_msg.contains("circular"),
                 "Circular dependency should be detected properly: {}",
-                error.to_string()
+                error
             );
         }
     }
@@ -305,7 +305,7 @@ async fn test_edge_case_identifiers(
     let table_id = create_test_table(&pool, schema_id, "identifier_test", columns).await;
 
     // Test with edge case identifier in script
-    let script = format!(r#"(+ "10" "20")"#); // Simple script, focus on identifier handling
+    let script = r#"(+ "10" "20")"#.to_string(); // Simple script, focus on identifier handling
 
     let request = PostTableScriptRequest {
         table_definition_id: table_id,
@@ -535,7 +535,7 @@ async fn test_error_message_localization_and_clarity() {
 
     // Should mention specific problematic elements
     let error_lower = error_message.to_lowercase();
-    let relevant_keywords = vec!["text", "mathematical", "operation", "column"];
+    let relevant_keywords = ["text", "mathematical", "operation", "column"];
     let keyword_count = relevant_keywords.iter()
         .filter(|&&keyword| error_lower.contains(keyword))
         .count();

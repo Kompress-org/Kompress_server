@@ -149,7 +149,7 @@ pub async fn put_table_data(
                 }
             } else {
                 // Script references linked table - add foreign key column
-                let fk_column = format!("{}_id", dep.target_table.split('_').last().unwrap_or(&dep.target_table));
+                let fk_column = format!("{}_id", dep.target_table.split('_').next_back().unwrap_or(&dep.target_table));
                 required_columns.insert(fk_column);
             }
         }

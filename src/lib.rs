@@ -1,6 +1,7 @@
 // src/lib.rs
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::todo, clippy::panic)]
+#![allow(clippy::uninlined_format_args)]
 
 pub mod db;
 pub mod auth;

@@ -57,7 +57,7 @@ pub async fn get_profile_tree(
             .map(|record| {
                 // Handle the Option<Value> properly
                 let dependencies = record.dependencies
-                    .map(|val| serde_json::from_value::<Vec<serde_json::Value>>(val))
+                    .map(serde_json::from_value::<Vec<serde_json::Value>>)
                     .transpose()
                     .unwrap_or_else(|_| Some(Vec::new()))
                     .unwrap_or_default();
