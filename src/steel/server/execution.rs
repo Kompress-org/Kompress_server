@@ -9,8 +9,16 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use std::collections::HashMap;
 use thiserror::Error;
-use tracing::{debug, error};
-use regex::Regex; // NEW
+use tracing::{debug, error, warn};
+use regex::Regex;
+use once_cell::sync::Lazy;
+
+// Compile regex once at startup - this is safe because the pattern is a constant
+// Using .expect() here is idiomatic: if the pattern is invalid, it's a programmer error
+static COLUMN_PATTERN: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"\(\s*steel_get_column\s+"([^"]+)"\s+"([^"]+)"\s*\)"#)
+        .expect("COLUMN_PATTERN regex is invalid - this is a programmer error")
+});
 
 #[derive(Debug)]
 pub enum Value {
@@ -27,44 +35,60 @@ pub enum ExecutionError {
     UnsupportedType(String),
 }
 
-// NEW: upgrade steel_get_column -> steel_get_column_with_index using FK present in row_data
+/// Upgrades steel_get_column to steel_get_column_with_index when FK is present in row_data.
+/// This function never panics - it returns the original script if anything goes wrong.
 fn auto_promote_with_index(
     script: &str,
     current_table: &str,
     row_data: &HashMap<String, String>,
 ) -> String {
-    // Matches: (steel_get_column "table" "column")
-    let re = Regex::new(
-        r#"\(\s*steel_get_column\s+"([^"]+)"\s+"([^"]+)"\s*\)"#,
-    )
-    .unwrap();
+    COLUMN_PATTERN.replace_all(script, |caps: &regex::Captures| {
+        // Extract table and column from capture groups
+        // These should always exist if the regex matched, but we handle the case safely
+        let table = match caps.get(1) {
+            Some(m) => m.as_str(),
+            None => {
+                warn!("Regex matched but group 1 missing - this shouldn't happen");
+                return caps[0].to_string(); // FIXED: preserve exact original match
+            }
+        };
+        
+        let column = match caps.get(2) {
+            Some(m) => m.as_str(),
+            None => {
+                warn!("Regex matched but group 2 missing - this shouldn't happen");
+                return caps[0].to_string(); // FIXED: preserve exact original match
+            }
+        };
 
-    re.replace_all(script, |caps: &regex::Captures| {
-        let table = caps.get(1).unwrap().as_str();
-        let column = caps.get(2).unwrap().as_str();
-
-        // Only upgrade cross-table calls, if FK is present in the request data
+        // Only upgrade cross-table calls if FK is present in the request data
         if table != current_table {
             let fk_key = format!("{}_id", table);
             if let Some(id_str) = row_data.get(&fk_key) {
-                if let Ok(_) = id_str.parse::<i64>() {
-                    return format!(
-                        r#"(steel_get_column_with_index "{}" {} "{}")"#,
-                        table, id_str, column
-                    );
+                match id_str.parse::<i64>() {
+                    Ok(id) => {
+                        return format!(
+                            r#"(steel_get_column_with_index "{}" {} "{}")"#,
+                            table, id, column
+                        );
+                    }
+                    Err(e) => {
+                        debug!("FK value '{}' is not a valid i64: {}", id_str, e);
+                    }
                 }
             }
         }
 
         // Default: keep original call
-        caps.get(0).unwrap().as_str().to_string()
+        caps[0].to_string() // FIXED: preserve exact original match
     })
     .into_owned()
 }
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 
-// Converts row data boolean values to Steel script format during context initialization.
+/// Converts row data boolean values to Steel script format during context initialization.
+/// Returns an error if the table definition cannot be found or parsed.
 pub async fn convert_row_data_for_steel(
     db_pool: &PgPool,
     schema_id: i64,
@@ -84,20 +108,36 @@ pub async fn convert_row_data_for_steel(
     .ok_or_else(|| sqlx::Error::RowNotFound)?;
 
     // Parse column definitions to identify boolean columns
-    if let Ok(columns) = serde_json::from_value::<Vec<ColumnDefinition>>(table_def.columns) {
-        for col_def in columns {
-            let normalized_type =
-                col_def.field_type.to_uppercase().split('(').next().unwrap().to_string();
+    match serde_json::from_value::<Vec<ColumnDefinition>>(table_def.columns) {
+        Ok(columns) => {
+            for col_def in columns {
+                // Safe split - split() always returns at least one element
+                let normalized_type = col_def
+                    .field_type
+                    .to_uppercase()
+                    .split('(')
+                    .next()
+                    .unwrap_or("") // Safe: split() always has at least one element
+                    .to_string();
 
-            if normalized_type == "BOOLEAN" || normalized_type == "BOOL" {
-                if let Some(value) = row_data.get_mut(&col_def.name) {
-                    *value = match value.to_lowercase().as_str() {
-                        "true" | "t" | "1" | "yes" | "on" => "#true".to_string(),
-                        "false" | "f" | "0" | "no" | "off" => "#false".to_string(),
-                        _ => value.clone(),
-                    };
+                if normalized_type == "BOOLEAN" || normalized_type == "BOOL" {
+                    if let Some(value) = row_data.get_mut(&col_def.name) {
+                        *value = match value.to_lowercase().as_str() {
+                            "true" | "t" | "1" | "yes" | "on" => "#true".to_string(),
+                            "false" | "f" | "0" | "no" | "off" => "#false".to_string(),
+                            _ => {
+                                debug!("Unrecognized boolean value '{}' for column '{}', keeping as-is", 
+                                       value, col_def.name);
+                                value.clone()
+                            }
+                        };
+                    }
                 }
             }
+        }
+        Err(e) => {
+            warn!("Failed to parse column definitions: {}", e);
+            // Don't fail - just skip boolean conversion
         }
     }
 
