@@ -1,1 +1,5 @@
 docs-prod/
+perf.data
+perf.data.old
+metrics.json
+metrics_output/
