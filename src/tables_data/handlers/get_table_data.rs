@@ -43,15 +43,11 @@ pub async fn get_table_data(
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
 
-    // Directly extract names, no split(" ") parsing anymore
     let mut user_columns = Vec::new();
     for col_def in stored_columns {
         user_columns.push(col_def.name.trim().to_string());
     }
 
-    // --- START OF FIX ---
-
-    // 1. Get all foreign key columns for this table
     let fk_columns_query = sqlx::query!(
         r#"SELECT ltd.table_name
         FROM table_definition_links tdl
@@ -63,28 +59,20 @@ pub async fn get_table_data(
     .await
     .map_err(|e| Status::internal(format!("Foreign key lookup error: {}", e)))?;
 
-    // 2. Build the list of foreign key column names using full table names
     let mut foreign_key_columns = Vec::new();
     for fk in fk_columns_query {
-        // Use the full table name, not a stripped version
         foreign_key_columns.push(format!("{}_id", fk.table_name));
     }
 
-    // 3. Prepare a complete list of all columns to select
     let mut all_column_names = vec!["id".to_string(), "deleted".to_string()];
     all_column_names.extend(user_columns);
     all_column_names.extend(foreign_key_columns);
 
-    // 4. Build the SELECT clause with all columns
     let columns_clause = all_column_names
         .iter()
         .map(|name| format!("COALESCE(\"{0}\"::TEXT, '') AS \"{0}\"", name))
         .collect::<Vec<_>>()
         .join(", ");
-
-    // --- END OF FIX ---
-
-    // Qualify table name with schema
     let qualified_table = qualify_table_name_for_data(db_pool, &profile_name, &table_name).await?;
 
     let sql = format!(
@@ -92,7 +80,6 @@ pub async fn get_table_data(
         columns_clause, qualified_table
     );
 
-    // Execute query with enhanced error handling
     let row_result = sqlx::query(&sql).bind(record_id).fetch_one(db_pool).await;
 
     let row = match row_result {
@@ -111,7 +98,6 @@ pub async fn get_table_data(
         }
     };
 
-    // Build response data from the complete list of columns
     let mut data = HashMap::new();
     for column_name in &all_column_names {
         let value: String = row.try_get(column_name.as_str()).map_err(|e| {

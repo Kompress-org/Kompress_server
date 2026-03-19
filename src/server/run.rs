@@ -32,10 +32,8 @@ pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error:
     let addr = "[::1]:50051".parse()?;
     tracing::info!("Unified Server listening on {}", addr);
 
-    // 1. Create the MPSC channel for indexer commands
     let (indexer_tx, indexer_rx) = mpsc::channel::<IndexCommand>(100); // Buffer of 100 messages
 
-    // 2. Spawn the background indexer task
     let indexer_pool = db_pool.clone();
     tokio::spawn(indexer_task(indexer_pool, indexer_rx));
 
@@ -43,7 +41,6 @@ pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error:
         .register_encoded_file_descriptor_set(FILE_DESCRIPTOR_SET)
         .build_v1()?;
 
-    // Initialize services, passing the indexer sender to the relevant ones
     let table_definition_service = TableDefinitionService {
         db_pool: db_pool.clone(),
     };

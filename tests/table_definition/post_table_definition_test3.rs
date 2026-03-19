@@ -1,10 +1,5 @@
 // tests/table_definition/post_table_definition_test3.rs
 
-// NOTE: All 'use' statements have been removed from this file.
-// They are inherited from the parent file that includes this one.
-
-// ========= Helper Functions for this Test File =========
-
 /// Checks that a table definition does NOT exist for a given profile and table name.
 async fn assert_table_definition_does_not_exist(pool: &PgPool, profile_name: &str, table_name: &str) {
     let count: i64 = sqlx::query_scalar!(
@@ -26,14 +21,11 @@ async fn assert_table_definition_does_not_exist(pool: &PgPool, profile_name: &st
     );
 }
 
-// ========= Category 2: Advanced Identifier and Naming Collisions =========
-
 #[rstest]
 #[tokio::test]
 async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
     let pool = pool.await;
 
-    // Use a unique table name to avoid conflicts with other tests
     let unique_id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -41,7 +33,6 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
     let customers_table = format!("customers_collision_{}", unique_id);
     let orders_table = format!("orders_collision_{}", unique_id);
 
-    // First, create the prerequisite table using the proper API
     let customers_request = PostTableDefinitionRequest {
         profile_name: "default".into(),
         table_name: customers_table.clone(),
@@ -53,19 +44,15 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
         indexes: vec![],
     };
 
-    // Create the customers table
     let customers_result = post_table_definition(&pool, customers_request).await;
     assert!(customers_result.is_ok(), "Failed to create prerequisite customers table: {:?}", customers_result);
 
-    // Now test the collision scenario
-    // This should fail because we're trying to create a "customers_collision_xxxxx_id" column
-    // while also linking to the table (which auto-generates the same foreign key)
     let fk_column_name = format!("{}_id", customers_table);
     let request = PostTableDefinitionRequest {
         profile_name: "default".into(),
         table_name: orders_table,
         columns: vec![ColumnDefinition {
-            name: fk_column_name.clone(), // This will collide with the generated FK
+            name: fk_column_name.clone(),
             field_type: "integer".into(),
         }],
         links: vec![TableLink {
@@ -75,10 +62,8 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
         indexes: vec![],
     };
 
-    // Act
     let result = post_table_definition(&pool, request).await;
 
-    // Assert - this should now fail with InvalidArgument because of the column name validation
     let err = result.unwrap_err();
     assert_eq!(
         err.code(),
@@ -87,7 +72,6 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
         err
     );
 
-    // FIXED: More flexible error message check
     assert!(
         err.message().contains("Column name") &&
         err.message().contains("cannot be") &&
@@ -100,8 +84,6 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: PgPool) {
-    // Scenario: The request itself contains two columns with the same name.
-    // Expected: Database error on CREATE TABLE with duplicate column definition.
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         profile_name: "default".into(),
@@ -119,10 +101,8 @@ async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: PgPool) 
         ..Default::default()
     };
 
-    // Act
     let result = post_table_definition(&pool, request).await;
 
-    // Assert
     let err = result.unwrap_err();
     assert_eq!(err.code(), Code::Internal);
 }
@@ -132,10 +112,8 @@ async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: PgPool) 
 async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
     let pool = pool.await;
 
-    // FIXED: Use valid table name instead of invalid one
     let table_name = "my_invoices";
 
-    // 1. Create the table with a VALID name
     let create_req = PostTableDefinitionRequest {
         profile_name: "default".into(),
         table_name: table_name.into(),
@@ -148,7 +126,6 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
     let resp = post_table_definition(&pool, create_req).await.unwrap();
     assert!(resp.sql.contains(&format!("\"default\".\"{}\"", table_name)));
 
-    // 2. Link to the correct name - should succeed
     let link_req_success = PostTableDefinitionRequest {
         profile_name: "default".into(),
         table_name: "payments".into(),
@@ -166,28 +143,22 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
     assert!(success_resp.success);
 }
 
-// ========= Category 3: Complex Link and Profile Logic =========
-
 #[rstest]
 #[tokio::test]
 async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
-    // Scenario: A table attempts to link to itself in the same request.
-    // Expected: NotFound, because the table definition doesn't exist yet at link-check time.
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         profile_name: "default".into(),
         table_name: "employees".into(),
         links: vec![TableLink {
-            linked_table_name: "employees".into(), // Self-reference
-            required: false,                       // For a manager_id FK
+            linked_table_name: "employees".into(),
+            required: false,
         }],
         ..Default::default()
     };
 
-    // Act
     let result = post_table_definition(&pool, request).await;
 
-    // Assert
     let err = result.unwrap_err();
     assert_eq!(err.code(), Code::NotFound);
     assert!(err.message().contains("Linked table employees not found"));
@@ -196,38 +167,31 @@ async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 async fn test_behavior_on_empty_profile_name(#[future] pool: PgPool) {
-    // Scenario: Attempt to create a table with an empty profile name.
-    // Expected: This should be rejected by input validation.
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         profile_name: "".into(),
         table_name: "table_in_empty_profile".into(),
         ..Default::default()
     };
-    // Act
     let result = post_table_definition(&pool, request).await;
-    // Assert
     let err = result.unwrap_err();
     assert_eq!(
         err.code(),
-        Code::InvalidArgument,  // Changed from Internal
+        Code::InvalidArgument,
         "Expected InvalidArgument error from input validation"
     );
     assert!(
-        err.message().contains("Profile name cannot be empty"),  // Updated message
+        err.message().contains("Profile name cannot be empty"),
         "Unexpected error message: {}",
         err.message()
     );
 }
-
-// ========= Category 4: Concurrency =========
 
 #[rstest]
 #[tokio::test]
 async fn test_race_condition_on_table_creation(#[future] pool: PgPool) {
     let pool = pool.await;
 
-    // FIXED: Use unique profile and table names to avoid conflicts between test runs
     let unique_id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -247,13 +211,11 @@ async fn test_race_condition_on_table_creation(#[future] pool: PgPool) {
     let pool1 = pool.clone();
     let pool2 = pool.clone();
 
-    // Act
     let (res1, res2) = tokio::join!(
         post_table_definition(&pool1, request1),
         post_table_definition(&pool2, request2)
     );
 
-    // Assert
     let results = vec![res1, res2];
     let success_count = results.iter().filter(|r| r.is_ok()).count();
     let failure_count = results.iter().filter(|r| r.is_err()).count();

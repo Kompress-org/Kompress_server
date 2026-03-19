@@ -5,7 +5,6 @@ use common::proto::komp_ac::table_structure::{
 use sqlx::PgPool;
 use tonic::Status;
 
-// Helper struct to map query results
 #[derive(sqlx::FromRow, Debug)]
 struct DbColumnInfo {
     column_name: String,
@@ -22,7 +21,6 @@ pub async fn get_table_structure(
     let table_name = request.table_name;
     let table_schema = &profile_name;
 
-    // 1. Validate Profile
     let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
         .fetch_optional(db_pool)
         .await
@@ -40,7 +38,6 @@ pub async fn get_table_structure(
         }
     };
 
-    // 2. Validate Table within Profile
     sqlx::query!(
         "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
         schema_id,
@@ -56,7 +53,6 @@ pub async fn get_table_structure(
         ))
     })?;
 
-    // 3. Query information_schema for column details
     let query_str = r#"
         SELECT
             c.column_name,
@@ -98,7 +94,7 @@ pub async fn get_table_structure(
 
     let db_columns = sqlx::query_as::<_, DbColumnInfo>(query_str)
         .bind(table_schema)
-        .bind(&table_name) // Use the validated table_name
+        .bind(&table_name)
         .fetch_all(db_pool)
         .await
         .map_err(|e| {
@@ -109,10 +105,10 @@ pub async fn get_table_structure(
         })?;
 
     if db_columns.is_empty() {
-        // This could mean the table exists in table_definitions but not in information_schema,
-        // or it has no columns. The latter is unlikely for a created table.
-        // Depending on desired behavior, you could return an error or an empty list.
-        // For now, returning an empty list if the table was validated.
+        return Err(Status::internal(format!(
+            "Table '{}.{}' exists in table_definitions but has no columns in information_schema",
+            profile_name, table_name
+        )));
     }
 
     let columns = db_columns

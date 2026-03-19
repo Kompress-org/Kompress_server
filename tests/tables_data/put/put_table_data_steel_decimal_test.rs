@@ -994,11 +994,6 @@ async fn test_decimal_precision_behavior(pool: PgPool) {
     }
 }
 
-// ============================================================================
-// NEW HANDLER-BASED TESTS (added alongside existing tests)
-// ============================================================================
-
-// Create table schema using the handler (like the API would)
 async fn setup_test_schema_via_handler(
     pool: &PgPool,
     profile_name: &str,
@@ -1037,7 +1032,6 @@ async fn setup_test_schema_via_handler(
     Ok(())
 }
 
-// Add script using the handler (like the API would)
 async fn add_validation_script_via_handler(
     pool: &PgPool,
     profile_name: &str,
@@ -1048,7 +1042,6 @@ async fn add_validation_script_via_handler(
     println!("📜 Adding validation script for column: {}", target_column);
     println!("Script: {}", script);
 
-    // Get table definition ID
     let schema_row = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
         .fetch_one(pool)
         .await?;
@@ -1073,7 +1066,6 @@ async fn add_validation_script_via_handler(
     Ok(())
 }
 
-// Create initial record using the handler (like the API would)
 async fn create_initial_record_via_handler(
     pool: &PgPool,
     profile_name: &str,
@@ -1135,37 +1127,32 @@ async fn test_put_complex_formula_validation_via_handlers(pool: PgPool) {
 
     let indexer_tx = create_indexer_channel().await;
 
-    // 1. Create table via handler (simulating API call)
     setup_test_schema_via_handler(&pool, "test_put_complex_handlers", "order")
         .await
         .expect("Failed to create table schema");
 
-    // 2. Add validation script via handler (simulating API call)
     add_validation_script_via_handler(
         &pool,
         "test_put_complex_handlers",
         "order",
         "total",
-        "(+ (* $price $quantity) (* (* $price $quantity) 0.08))", // Total with 8% tax
+        "(+ (* $price $quantity) (* (* $price $quantity) 0.08))",
     )
     .await
     .expect("Failed to add validation script");
 
-    // 3. Create initial record via handler with CORRECT initial values
-    // For price=10.00, quantity=1: total should be (10*1) + (10*1*0.08) = 10.80
     let record_id = create_initial_record_via_handler(
         &pool,
         "test_put_complex_handlers",
         "order",
         &indexer_tx,
-        "10.00", // price
-        1.0,     // quantity
-        "10.80", // total (correct calculation: 10 + 0.8 = 10.80)
+        "10.00",
+        1.0,
+        "10.80",
     )
     .await
     .expect("Failed to create initial record");
 
-    // 4. Update record via handler (simulating API call) - this should trigger validation
     println!("🔄 Attempting to update record...");
     println!("New values: price=100.00, quantity=2.0, total=216.00");
     println!("Expected calculation: (100.00 × 2) + (100.00 × 2 × 0.08) = 200 + 16 = 216.00");
@@ -1197,7 +1184,6 @@ async fn test_put_complex_formula_validation_via_handlers(pool: PgPool) {
         data: update_data,
     };
 
-    // This should succeed if the validation works correctly
     let response = put_table_data(&pool, put_request, &indexer_tx).await;
 
     match response {
@@ -1219,37 +1205,32 @@ async fn test_put_basic_arithmetic_validation_via_handlers(pool: PgPool) {
 
     let indexer_tx = create_indexer_channel().await;
 
-    // Create table
     setup_test_schema_via_handler(&pool, "test_put_arithmetic_handlers", "invoice")
         .await
         .expect("Failed to create table schema");
 
-    // Add simple multiplication script
     add_validation_script_via_handler(
         &pool,
         "test_put_arithmetic_handlers",
         "invoice",
         "total",
-        "(* $price $quantity)", // Simple: Total = Price × Quantity
+        "(* $price $quantity)",
     )
     .await
     .expect("Failed to add validation script");
 
-    // Create initial record with correct values
-    // For price=10.00, quantity=1: total should be 10*1 = 10.00
     let record_id = create_initial_record_via_handler(
         &pool,
         "test_put_arithmetic_handlers",
         "invoice",
         &indexer_tx,
-        "10.00", // price
-        1.0,     // quantity
-        "10.00", // total (correct: 10*1 = 10.00)
+        "10.00",
+        1.0,
+        "10.00",
     )
     .await
     .expect("Failed to create initial record");
 
-    // Update with correct calculation
     println!("🔄 Testing correct calculation: 25.50 × 3 = 76.50");
 
     let mut update_data = HashMap::new();
@@ -1292,12 +1273,10 @@ async fn test_put_arithmetic_validation_failure_via_handlers(pool: PgPool) {
 
     let indexer_tx = create_indexer_channel().await;
 
-    // Create table
     setup_test_schema_via_handler(&pool, "test_put_arithmetic_fail_handlers", "invoice")
         .await
         .expect("Failed to create table schema");
 
-    // Add validation script
     add_validation_script_via_handler(
         &pool,
         "test_put_arithmetic_fail_handlers",
@@ -1308,20 +1287,18 @@ async fn test_put_arithmetic_validation_failure_via_handlers(pool: PgPool) {
     .await
     .expect("Failed to add validation script");
 
-    // Create initial record with correct values
     let record_id = create_initial_record_via_handler(
         &pool,
         "test_put_arithmetic_fail_handlers",
         "invoice",
         &indexer_tx,
-        "10.00", // price
-        1.0,     // quantity
-        "10.00", // total (correct: 10*1 = 10.00)
+        "10.00",
+        1.0,
+        "10.00",
     )
     .await
     .expect("Failed to create initial record");
 
-    // Update with INCORRECT calculation (should fail)
     println!(
         "🔄 Testing incorrect calculation: 25.50 × 3 = 76.50, but providing 70.00 (should fail)"
     );
@@ -1342,7 +1319,7 @@ async fn test_put_arithmetic_validation_failure_via_handlers(pool: PgPool) {
     update_data.insert(
         "total".to_string(),
         ProtoValue {
-            kind: Some(Kind::StringValue("70.00".to_string())), // WRONG! Should be 76.50
+            kind: Some(Kind::StringValue("70.00".to_string())),
         },
     );
 
@@ -1355,7 +1332,6 @@ async fn test_put_arithmetic_validation_failure_via_handlers(pool: PgPool) {
 
     let response = put_table_data(&pool, put_request, &indexer_tx).await;
 
-    // This should fail with validation error
     assert!(response.is_err());
     let error = response.unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);

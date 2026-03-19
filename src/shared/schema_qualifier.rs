@@ -6,7 +6,6 @@ use tonic::Status;
 // solution with many data and requests
 
 /// Qualifies a table name by checking for its existence in the table_definitions table.
-/// This is the robust, "source of truth" approach.
 ///
 /// Rules:
 /// - If a table is found in `table_definitions`, it is qualified with the 'gen' schema.
@@ -36,7 +35,6 @@ pub async fn qualify_table_name(
     if definition_exists {
         Ok(format!("\"{}\".\"{}\"", profile_name, table_name))
     } else {
-        // It's not a user-defined table, so it must be a system table in 'public.
         Ok(format!("\"{}\"", table_name))
     }
 }

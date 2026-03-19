@@ -1,7 +1,6 @@
 // src/server/services/tables_data_service.rs
 
 use tonic::{Request, Response, Status};
-// Add these imports
 use crate::indexer::IndexCommand;
 use tokio::sync::mpsc;
 
@@ -21,7 +20,6 @@ use sqlx::PgPool;
 #[derive(Debug)]
 pub struct TablesDataService {
     pub db_pool: PgPool,
-    // MODIFIED: Add the sender field
     pub indexer_tx: mpsc::Sender<IndexCommand>,
 }
 
@@ -32,7 +30,6 @@ impl TablesData for TablesDataService {
         request: Request<PostTableDataRequest>,
     ) -> Result<Response<PostTableDataResponse>, Status> {
         let request = request.into_inner();
-        // MODIFIED: Pass the indexer_tx to the handler
         let response = post_table_data(&self.db_pool, request, &self.indexer_tx).await?;
         Ok(Response::new(response))
     }
@@ -46,7 +43,6 @@ impl TablesData for TablesDataService {
         Ok(Response::new(response))
     }
 
-    // ...and delete_table_data
     async fn delete_table_data(
         &self,
         request: Request<DeleteTableDataRequest>,

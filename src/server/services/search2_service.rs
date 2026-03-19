@@ -33,7 +33,6 @@ impl Search2 for Search2Service {
             .await
             .map_err(|e| Status::internal(format!("Count query error: {}", e)))?;
 
-        // Convert to response format
         let hits = rows
             .into_iter()
             .map(|row| Hit {
@@ -61,7 +60,6 @@ async fn build_search_query(
     // You can add profile_name to the proto later if needed
     let profile_name = "default";
 
-    // NOW AWAIT THE ASYNC FUNCTION CALL
     let qualified_table = qualify_table_name_for_data(db_pool, profile_name, &request.table_name)
         .await
         .map_err(|e| format!("Invalid table name: {}", e))?;
@@ -69,13 +67,11 @@ async fn build_search_query(
     let mut conditions = vec!["deleted = FALSE".to_string()];
     let mut bind_values = Vec::new();
 
-    // Build WHERE conditions from column filters
     for filter in &request.column_filters {
         let condition = build_filter_condition(filter, &mut bind_values)?;
         conditions.push(condition);
     }
 
-    // Add text search fallback if provided
     if let Some(text_query) = &request.text_query {
         if !text_query.trim().is_empty() {
             bind_values.push(format!("%{}%", text_query.to_lowercase()));
@@ -88,7 +84,6 @@ async fn build_search_query(
 
     let where_clause = conditions.join(" AND ");
 
-    // Build ORDER BY clause
     let order_clause = if let Some(order_by) = &request.order_by {
         validate_identifier_format(order_by, "Order by column").map_err(|e| e.to_string())?;
         let direction = if request.order_desc.unwrap_or(false) {
@@ -103,13 +98,11 @@ async fn build_search_query(
 
     let limit_clause = format!("LIMIT {}", request.limit.unwrap_or(100));
 
-    // Main query
     let sql = format!(
         "SELECT id, to_jsonb(t) AS data FROM {} t WHERE {} {} {}",
         qualified_table, where_clause, order_clause, limit_clause
     );
 
-    // Count query (for pagination)
     let count_sql = format!(
         "SELECT COUNT(*) FROM {} t WHERE {}",
         qualified_table, where_clause
@@ -122,10 +115,9 @@ fn build_filter_condition(
     filter: &ColumnFilter,
     bind_values: &mut Vec<String>,
 ) -> Result<String, String> {
-    // Validate column identifier
     validate_identifier_format(&filter.column_name, "Column name").map_err(|e| e.to_string())?;
 
-    // FIX DEPRECATED WARNING - USE TryFrom INSTEAD
+    // TODO this needs further check
     let filter_type =
         FilterType::try_from(filter.filter_type).map_err(|_| "Invalid filter type".to_string())?;
 
@@ -184,7 +176,6 @@ async fn execute_query(
 ) -> Result<Vec<QueryRow>, sqlx::Error> {
     let mut query = sqlx::query(sql);
 
-    // Bind all parameters
     for value in bind_values {
         query = query.bind(value);
     }
@@ -212,7 +203,6 @@ async fn execute_count_query(
 ) -> Result<i32, sqlx::Error> {
     let mut query = sqlx::query(sql);
 
-    // Bind all parameters
     for value in bind_values {
         query = query.bind(value);
     }

@@ -1,9 +1,5 @@
 // tests/table_definition/post_table_definition_test5.rs
 
-// NOTE: All 'use' statements are inherited from the parent file that includes this one.
-
-// ========= Category 7: Schema Validation and Edge Cases =========
-
 #[rstest]
 #[tokio::test]
 async fn test_schema_name_validation_reserved_names(#[future] pool: PgPool) {
@@ -66,8 +62,7 @@ async fn test_schema_name_validation_sql_injection(#[future] pool: PgPool) {
 #[tokio::test]
 async fn test_schema_name_length_limits(#[future] pool: PgPool) {
     let pool = pool.await;
-    
-    // Test schema name length limits (63 chars in PostgreSQL)
+
     let long_name = "a".repeat(64);
     let request = PostTableDefinitionRequest {
         profile_name: long_name,
@@ -114,14 +109,11 @@ async fn test_unicode_in_schema_names_rejected(#[future] pool: PgPool) {
     }
 }
 
-// ========= Category 8: Foreign Key Edge Cases =========
-
 #[rstest]
 #[tokio::test]
 async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
     let pool = pool.await;
 
-    // Create tables with similar suffixes
     let req1 = PostTableDefinitionRequest {
         profile_name: "default".into(),
         table_name: "customers_146053".into(),
@@ -140,10 +132,9 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
     };
     post_table_definition(&pool, req2).await.unwrap();
 
-    // Create a table linking to both - should succeed with full table names
     let request = PostTableDefinitionRequest {
         profile_name: "default".into(),
-        table_name: "orders_test".into(), // Use unique name to avoid conflicts
+        table_name: "orders_test".into(),
         columns: vec![],
         indexes: vec![],
         links: vec![
@@ -160,15 +151,12 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
 
     let result = post_table_definition(&pool, request).await;
 
-    // Should succeed - no collision with full table names
     assert!(result.is_ok());
     let response = result.unwrap();
 
-    // Verify both FK columns are created with full table names
     assert!(response.sql.contains("\"customers_146053_id\""));
     assert!(response.sql.contains("\"suppliers_146053_id\""));
 
-    // Verify both are NOT NULL (required = true)
     assert!(response.sql.contains("\"customers_146053_id\" BIGINT NOT NULL"));
     assert!(response.sql.contains("\"suppliers_146053_id\" BIGINT NOT NULL"));
 }
@@ -177,8 +165,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
 #[tokio::test]
 async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
     let pool = pool.await;
-    
-    // Create table in schema A
+
     let req_a = PostTableDefinitionRequest {
         profile_name: "scheam_a".into(),
         table_name: "users".into(),
@@ -187,15 +174,14 @@ async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
         links: vec![],
     };
     post_table_definition(&pool, req_a).await.unwrap();
-    
-    // Try to link from schema B to schema A's table
+
     let req_b = PostTableDefinitionRequest {
         profile_name: "schema_b".into(),
         table_name: "orders".into(),
         columns: vec![],
         indexes: vec![],
         links: vec![TableLink {
-            linked_table_name: "users".into(), // This should not find A.users
+            linked_table_name: "users".into(),
             required: true,
         }],
     };
@@ -204,8 +190,6 @@ async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
     assert!(result.is_err());
     assert!(result.unwrap_err().message().contains("not found"));
 }
-
-// ========= Category 9: Concurrent Operations =========
 
 #[rstest]
 #[tokio::test]
@@ -239,8 +223,7 @@ async fn test_concurrent_schema_creation(#[future] pool: PgPool) {
 #[tokio::test]
 async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
     let pool = pool.await;
-    
-    // Create several tables to link to
+
     for i in 0..5 {
         let request = PostTableDefinitionRequest {
             profile_name: "default".into(),
@@ -251,8 +234,7 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
         };
         post_table_definition(&pool, request).await.unwrap();
     }
-    
-    // Create a table that links to all of them
+
     let links = (0..5).map(|i| TableLink {
         linked_table_name: format!("target_table_{}", i),
         required: false,
@@ -270,14 +252,11 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
     assert!(result.is_ok());
 }
 
-// ========= Category 10: Empty and Boundary Cases =========
-
 #[rstest]
 #[tokio::test]
 async fn test_empty_schema_and_table_names_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
-    
-    // Test empty schema name
+
     let request = PostTableDefinitionRequest {
         profile_name: "".into(),
         table_name: "valid_table".into(),
@@ -288,8 +267,7 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: PgPool) {
     let result = post_table_definition(&pool, request).await;
     assert!(result.is_err());
     assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
-    
-    // Test empty table name
+
     let request = PostTableDefinitionRequest {
         profile_name: "default".into(),
         table_name: "".into(),
@@ -307,9 +285,8 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: PgPool) {
 async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     let pool = pool.await;
 
-    // First, verify that uppercase letters are rejected
     let invalid_request = PostTableDefinitionRequest {
-        profile_name: "TestSchema".into(), // Contains uppercase - should be rejected
+        profile_name: "TestSchema".into(),
         table_name: "test_table".into(),
         columns: vec![],
         indexes: vec![],
@@ -321,7 +298,6 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     assert_eq!(err.code(), Code::InvalidArgument);
     assert!(err.message().contains("contains invalid characters"));
 
-    // Now test with valid lowercase names - create first schema
     let request1 = PostTableDefinitionRequest {
         profile_name: "test_schema_a".into(),
         table_name: "test_table".into(),
@@ -331,10 +307,9 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     };
     post_table_definition(&pool, request1).await.unwrap();
 
-    // Different lowercase schema should work fine
     let request2 = PostTableDefinitionRequest {
         profile_name: "test_schema_b".into(),
-        table_name: "test_table".into(), // Same table name, different schema
+        table_name: "test_table".into(),
         columns: vec![],
         indexes: vec![],
         links: vec![],
@@ -342,10 +317,9 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     let result2 = post_table_definition(&pool, request2).await;
     assert!(result2.is_ok(), "Different schemas should allow same table names");
 
-    // Same schema name should cause table collision
     let request3 = PostTableDefinitionRequest {
-        profile_name: "test_schema_a".into(), // Same schema as request1
-        table_name: "test_table".into(),      // Same table name as request1
+        profile_name: "test_schema_a".into(),
+        table_name: "test_table".into(),
         columns: vec![],
         indexes: vec![],
         links: vec![],
@@ -360,8 +334,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
 #[tokio::test]
 async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
-    
-    // Test schema name with whitespace
+
     let request = PostTableDefinitionRequest {
         profile_name: "test schema".into(),
         table_name: "test_table".into(),
@@ -372,8 +345,7 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
     let result = post_table_definition(&pool, request).await;
     assert!(result.is_err());
     assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
-    
-    // Test table name with whitespace
+
     let request = PostTableDefinitionRequest {
         profile_name: "default".into(),
         table_name: "test table".into(),
@@ -384,8 +356,7 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
     let result = post_table_definition(&pool, request).await;
     assert!(result.is_err());
     assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
-    
-    // Test column name with whitespace
+
     let request = PostTableDefinitionRequest {
         profile_name: "default".into(),
         table_name: "test_table".into(),

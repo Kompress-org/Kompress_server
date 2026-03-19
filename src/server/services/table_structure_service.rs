@@ -1,6 +1,5 @@
 // src/server/services/table_structure_service.rs
 use tonic::{Request, Response, Status};
-// Correct the import path for the TableStructureService trait
 use crate::table_structure::handlers::get_table_structure;
 use common::proto::komp_ac::table_structure::table_structure_service_server::TableStructureService;
 use common::proto::komp_ac::table_structure::{GetTableStructureRequest, TableStructureResponse};

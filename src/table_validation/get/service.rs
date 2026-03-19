@@ -21,25 +21,20 @@ impl TableValidationService for TableValidationSvc {
     ) -> Result<Response<TableValidationResponse>, Status> {
         let req = req.into_inner();
 
-        // 1. Get table_def_id
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
             .await
             .map_err(|_| Status::not_found("Table definition not found"))?;
 
-        // 2. Get validations
         let rules = repo::get_validations(&self.db, table_def_id)
             .await
             .map_err(|e| Status::internal(format!("Failed to fetch rules: {}", e)))?;
 
-        // 3. Parse JSON directly into proto types
         let mut fields_out = Vec::new();
         for r in rules {
             match serde_json::from_value::<FieldValidation>(r.config) {
                 Ok(mut fv) => {
-                    // Set the data_key from the database row
                     fv.data_key = r.data_key;
 
-                    // Keep entries that have either meaningful limits or a mask
                     let has_meaningful_limits = fv
                         .limits
                         .as_ref()
@@ -73,9 +68,7 @@ impl TableValidationService for TableValidationSvc {
             .await
             .map_err(|_| Status::not_found("Table definition not found"))?;
 
-        // Check if validation is provided
         if let Some(validation) = req.validation {
-            // Convert proto FieldValidation directly to JSON
             let json_value = serde_json::to_value(&validation)
                 .map_err(|e| Status::internal(format!("serialize error: {e}")))?;
 

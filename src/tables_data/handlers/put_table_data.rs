@@ -61,12 +61,10 @@ pub async fn put_table_data(
     .map_err(|e| Status::internal(format!("Table lookup error: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
-    // Parse column definitions from JSON format (now ColumnDefinition objects)
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
 
-    // Convert ColumnDefinition → (name, sql_type)
     let mut columns = Vec::new();
     for col_def in stored_columns {
         let col_name = col_def.name.trim().to_string();
@@ -76,7 +74,6 @@ pub async fn put_table_data(
         columns.push((col_name, sql_type));
     }
 
-    // Build list of valid system columns (foreign keys and special columns)
     let fk_columns = sqlx::query!(
         r#"SELECT ltd.table_name
         FROM table_definition_links tdl
@@ -93,7 +90,6 @@ pub async fn put_table_data(
         system_columns.push(format!("{}_id", fk.table_name));
     }
 
-    // Validate all requested columns exist and are editable
     let system_columns_set: std::collections::HashSet<_> =
         system_columns.iter().map(|s| s.as_str()).collect();
     let user_columns: Vec<&String> = columns.iter().map(|(name, _)| name).collect();
@@ -104,7 +100,6 @@ pub async fn put_table_data(
         }
     }
 
-    // Fetch validation scripts for this table
     let scripts = sqlx::query!(
         "SELECT id, target_column, script FROM table_scripts WHERE table_definitions_id = $1",
         table_def.id
@@ -113,10 +108,8 @@ pub async fn put_table_data(
     .await
     .map_err(|e| Status::internal(format!("Failed to fetch scripts: {}", e)))?;
 
-    // Determine minimal set of columns needed for script execution context
     let mut required_columns = std::collections::HashSet::new();
 
-    // Always need: id, target columns of scripts, and columns being updated
     required_columns.insert("id".to_string());
     for script_record in &scripts {
         required_columns.insert(script_record.target_column.clone());
@@ -125,7 +118,6 @@ pub async fn put_table_data(
         required_columns.insert(key.clone());
     }
 
-    // Add columns referenced by scripts based on pre-computed dependencies
     if !scripts.is_empty() {
         let script_ids: Vec<i64> = scripts.iter().map(|s| s.id).collect();
 

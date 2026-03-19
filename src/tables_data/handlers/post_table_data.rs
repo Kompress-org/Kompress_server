@@ -56,12 +56,10 @@ pub async fn post_table_data(
 
     let table_def = table_def.ok_or_else(|| Status::not_found("Table not found"))?;
 
-    // Parse column definitions from JSON format
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
 
-    // convert ColumnDefinition -> (name, sql_type) using the same map_field_type logic
     let mut columns = Vec::new();
     for col_def in stored_columns {
         let col_name = col_def.name.trim().to_string();
@@ -71,7 +69,6 @@ pub async fn post_table_data(
         columns.push((col_name, sql_type));
     }
 
-    // Build list of valid system columns (foreign keys and special columns)
     let fk_columns = sqlx::query!(
         r#"SELECT ltd.table_name
         FROM table_definition_links tdl
@@ -91,7 +88,6 @@ pub async fn post_table_data(
     let system_columns_set: std::collections::HashSet<_> =
         system_columns.iter().map(|s| s.as_str()).collect();
 
-    // Validate all requested columns exist and are insertable
     let user_columns: Vec<&String> = columns.iter().map(|(name, _)| name).collect();
     for key in request.data.keys() {
         if !system_columns_set.contains(key.as_str()) && !user_columns.contains(&&key.to_string()) {
@@ -99,7 +95,6 @@ pub async fn post_table_data(
         }
     }
 
-    // Convert proto values to strings for script execution context
     let mut string_data_for_scripts = HashMap::new();
     for (key, proto_value) in &request.data {
         let str_val = match &proto_value.kind {

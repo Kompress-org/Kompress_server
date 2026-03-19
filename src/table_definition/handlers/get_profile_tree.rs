@@ -15,14 +15,12 @@ pub async fn get_profile_tree(
 ) -> Result<Response<ProfileTreeResponse>, Status> {
     let mut profiles = Vec::new();
 
-    // Get all schemas (internally changed from profiles to schemas)
     let schema_records = sqlx::query!("SELECT id, name FROM schemas ORDER BY name")
         .fetch_all(db_pool)
         .await
         .map_err(|e| Status::internal(format!("Failed to fetch schemas: {}", e)))?;
 
     for schema in schema_records {
-        // Get all tables with their dependencies from the links table
         let tables = sqlx::query!(
             r#"
             SELECT
@@ -50,11 +48,9 @@ pub async fn get_profile_tree(
         .await
         .map_err(|e| Status::internal(format!("Failed to fetch tables: {}", e)))?;
 
-        // Convert to protobuf format
         let proto_tables = tables
             .into_iter()
             .map(|record| {
-                // Handle the Option<Value> properly
                 let dependencies = record
                     .dependencies
                     .map(serde_json::from_value::<Vec<serde_json::Value>>)
@@ -73,7 +69,6 @@ pub async fn get_profile_tree(
             })
             .collect();
 
-        // External API still returns "profiles" for compatibility
         profiles.push(Profile {
             name: schema.name,
             tables: proto_tables,

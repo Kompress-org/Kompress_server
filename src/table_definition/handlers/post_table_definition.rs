@@ -8,7 +8,6 @@ use common::proto::komp_ac::table_definition::{
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 
-// NEW: Helper function to provide detailed error messages
 pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Result<(), Status> {
     if s.is_empty() {
         return Err(Status::invalid_argument(format!(
