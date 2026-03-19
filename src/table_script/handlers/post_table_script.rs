@@ -424,13 +424,12 @@ fn is_prohibited_type(data_type: &str) -> bool {
 
 /// Normalize data type for comparison (handle NUMERIC variations, etc.)
 fn normalize_data_type(data_type: &str) -> String {
-    data_type
-        .to_uppercase()
-        .split('(') // Remove precision/scale from NUMERIC(x,y)
-        .next()
-        .unwrap_or(data_type)
-        .trim()
-        .to_string()
+    let upper = data_type.to_uppercase();
+    let normalized = upper
+        .split_once('(')
+        .map(|(prefix, _)| prefix)
+        .unwrap_or(upper.as_str());
+    normalized.trim().to_string()
 }
 
 /// Parse Steel script to extract all table/column references

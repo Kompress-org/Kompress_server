@@ -91,6 +91,9 @@ pub enum DependencyError {
     DatabaseError {
         error: String,
     },
+    InternalError {
+        error: String,
+    },
 }
 
 impl From<DependencyError> for Status {
@@ -117,6 +120,7 @@ impl From<DependencyError> for Status {
             DependencyError::DatabaseError { error } => {
                 Status::internal(format!("Database error: {}", error))
             }
+            DependencyError::InternalError { error } => Status::internal(error),
         }
     }
 }
@@ -421,17 +425,28 @@ impl DependencyAnalyzer {
                         }
 
                         // Found a cycle - build the cycle path
-                        let cycle_start_idx = path.iter().position(|&x| x == neighbor).unwrap_or(0);
+                        let cycle_start_idx = path.iter().position(|&x| x == neighbor).ok_or_else(|| {
+                            DependencyError::InternalError {
+                                error: format!(
+                                    "Cycle detection invariant violated: visiting node {} was not found in DFS path",
+                                    neighbor
+                                ),
+                            }
+                        })?;
                         let cycle_path: Vec<String> = path[cycle_start_idx..]
                             .iter()
                             .chain(std::iter::once(&neighbor))
                             .map(|&id| {
-                                table_names
-                                    .get(&id)
-                                    .cloned()
-                                    .unwrap_or_else(|| id.to_string())
+                                table_names.get(&id).cloned().ok_or_else(|| {
+                                    DependencyError::InternalError {
+                                        error: format!(
+                                            "Cycle detection invariant violated: missing table name for node {}",
+                                            id
+                                        ),
+                                    }
+                                })
                             })
-                            .collect();
+                            .collect::<Result<Vec<_>, _>>()?;
 
                         // Only report as error if cycle involves multiple tables
                         if cycle_path.len() > 2
@@ -440,7 +455,12 @@ impl DependencyAnalyzer {
                             let involving_script = table_names
                                 .get(&starting_table)
                                 .cloned()
-                                .unwrap_or_else(|| starting_table.to_string());
+                                .ok_or_else(|| DependencyError::InternalError {
+                                    error: format!(
+                                        "Cycle detection invariant violated: missing table name for starting table {}",
+                                        starting_table
+                                    ),
+                                })?;
 
                             return Err(DependencyError::CircularDependency {
                                 cycle_path,

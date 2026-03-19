@@ -147,12 +147,14 @@ pub async fn put_table_data(
                 }
             } else {
                 // Script references linked table - add foreign key column
+                let fk_base = dep
+                    .target_table
+                    .rsplit_once('_')
+                    .map(|(_, suffix)| suffix)
+                    .unwrap_or(dep.target_table.as_str());
                 let fk_column = format!(
                     "{}_id",
-                    dep.target_table
-                        .split('_')
-                        .next_back()
-                        .unwrap_or(&dep.target_table)
+                    fk_base
                 );
                 required_columns.insert(fk_column);
             }

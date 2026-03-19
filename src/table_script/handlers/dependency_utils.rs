@@ -16,7 +16,7 @@ pub async fn get_dependency_graph_visualization(
             tt.table_name as target_table,
             sd.dependency_type,
             sd.context_info,
-            COUNT(*) as dependency_count
+            COUNT(*) as "dependency_count!"
            FROM script_dependencies sd
            JOIN table_definitions st ON sd.source_table_id = st.id
            JOIN table_definitions tt ON sd.target_table_id = tt.id
@@ -43,7 +43,7 @@ pub async fn get_dependency_graph_visualization(
                     "target": dep.target_table,
                     "type": dep.dependency_type,
                     "context": dep.context_info,
-                    "count": dep.dependency_count.unwrap_or(0)
+                    "count": dep.dependency_count
                 }));
             }
         }
@@ -59,7 +59,7 @@ pub async fn get_dependency_graph_visualization(
 pub async fn check_schema_for_cycles(
     db_pool: &PgPool,
     schema_id: i64,
-) -> Result<Vec<String>, sqlx::Error> {
+) -> Result<Vec<String>, String> {
     // This is a simplified cycle detection for monitoring purposes
     let dependencies = sqlx::query!(
         r#"SELECT sd.source_table_id, sd.target_table_id, st.table_name as source_table, tt.table_name as target_table
@@ -70,7 +70,8 @@ pub async fn check_schema_for_cycles(
         schema_id
     )
     .fetch_all(db_pool)
-    .await?;
+    .await
+    .map_err(|e| e.to_string())?;
 
     let mut graph: HashMap<i64, Vec<i64>> = HashMap::new();
     let mut table_names: HashMap<i64, String> = HashMap::new();
@@ -92,7 +93,7 @@ pub async fn check_schema_for_cycles(
     for &node in graph.keys() {
         if !visited.contains(&node) {
             if let Some(cycle) =
-                detect_cycle_dfs(node, &graph, &mut visited, &mut rec_stack, &table_names)
+                detect_cycle_dfs(node, &graph, &mut visited, &mut rec_stack, &table_names)?
             {
                 cycles.push(cycle);
             }
@@ -108,7 +109,7 @@ fn detect_cycle_dfs(
     visited: &mut std::collections::HashSet<i64>,
     rec_stack: &mut std::collections::HashSet<i64>,
     table_names: &HashMap<i64, String>,
-) -> Option<String> {
+) -> Result<Option<String>, String> {
     visited.insert(node);
     rec_stack.insert(node);
 
@@ -116,27 +117,27 @@ fn detect_cycle_dfs(
         for &neighbor in neighbors {
             if !visited.contains(&neighbor) {
                 if let Some(cycle) =
-                    detect_cycle_dfs(neighbor, graph, visited, rec_stack, table_names)
+                    detect_cycle_dfs(neighbor, graph, visited, rec_stack, table_names)?
                 {
-                    return Some(cycle);
+                    return Ok(Some(cycle));
                 }
             } else if rec_stack.contains(&neighbor) {
                 // Found a cycle
                 let node_name = table_names
                     .get(&node)
                     .cloned()
-                    .unwrap_or_else(|| node.to_string());
+                    .ok_or_else(|| format!("Missing table name for dependency node {}", node))?;
                 let neighbor_name = table_names
                     .get(&neighbor)
                     .cloned()
-                    .unwrap_or_else(|| neighbor.to_string());
-                return Some(format!("{} -> {}", node_name, neighbor_name));
+                    .ok_or_else(|| format!("Missing table name for dependency node {}", neighbor))?;
+                return Ok(Some(format!("{} -> {}", node_name, neighbor_name)));
             }
         }
     }
 
     rec_stack.remove(&node);
-    None
+    Ok(None)
 }
 
 /// Get processing order for tables based on dependencies
