@@ -50,24 +50,29 @@ pub async fn get_profile_tree(
 
         let proto_tables = tables
             .into_iter()
-            .map(|record| {
+            .map(|record| -> Result<Table, Status> {
                 let dependencies = record
                     .dependencies
                     .map(serde_json::from_value::<Vec<serde_json::Value>>)
                     .transpose()
-                    .unwrap_or_else(|_| Some(Vec::new()))
+                    .map_err(|e| {
+                        Status::internal(format!(
+                            "Failed to parse dependencies for table '{}': {}",
+                            record.table_name, e
+                        ))
+                    })?
                     .unwrap_or_default();
 
-                Table {
+                Ok(Table {
                     id: record.table_id,
                     name: record.table_name,
                     depends_on: dependencies
                         .into_iter()
                         .filter_map(|d| d["linked_name"].as_str().map(|s| s.to_string()))
                         .collect(),
-                }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
 
         profiles.push(Profile {
             name: schema.name,

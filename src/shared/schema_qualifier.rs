@@ -29,7 +29,7 @@ pub async fn qualify_table_name(
     .await
     .map_err(|e| Status::internal(format!("Schema lookup failed: {}", e)))?
     .exists
-    .unwrap_or(false);
+    .ok_or_else(|| Status::internal("EXISTS query returned NULL unexpectedly"))?;
 
     // SQL INJECTION prevention. profile_name was sanitized at the table_defition
     if definition_exists {

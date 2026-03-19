@@ -60,15 +60,15 @@ pub async fn delete_table(
         .map_err(|e| Status::internal(format!("Definition deletion failed: {}", e)))?;
 
     // Check and clean up schema if empty
-    let remaining = sqlx::query!(
-        "SELECT COUNT(*) as count FROM table_definitions WHERE schema_id = $1",
-        schema_id
+    let remaining = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM table_definitions WHERE schema_id = $1",
     )
+    .bind(schema_id)
     .fetch_one(&mut *transaction)
     .await
     .map_err(|e| Status::internal(format!("Count query failed: {}", e)))?;
 
-    if remaining.count.unwrap_or(1) == 0 {
+    if remaining == 0 {
         // Drop the PostgreSQL schema if empty
         let drop_schema_sql = format!(r#"DROP SCHEMA IF EXISTS "{}" CASCADE"#, schema_name);
         sqlx::query(&drop_schema_sql)

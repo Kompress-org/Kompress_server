@@ -141,8 +141,12 @@ fn build_filter_condition(
             format!("\"{}\" ILIKE ${}", filter.column_name, param_idx)
         }
         FilterType::Range => {
+            let upper_bound = filter
+                .value2
+                .as_ref()
+                .ok_or_else(|| "Range filter requires value2".to_string())?;
             bind_values.push(filter.value.clone());
-            bind_values.push(filter.value2.as_ref().unwrap_or(&"".to_string()).clone());
+            bind_values.push(upper_bound.clone());
             format!(
                 "\"{}\" BETWEEN ${} AND ${}",
                 filter.column_name,
@@ -184,14 +188,13 @@ async fn execute_query(
 
     let results = rows
         .into_iter()
-        .map(|row| QueryRow {
-            id: row.try_get("id").unwrap_or(0),
-            content_json: row
-                .try_get::<serde_json::Value, _>("data")
-                .unwrap_or(serde_json::Value::Null)
-                .to_string(),
+        .map(|row| -> Result<QueryRow, sqlx::Error> {
+            Ok(QueryRow {
+                id: row.try_get("id")?,
+                content_json: row.try_get::<serde_json::Value, _>("data")?.to_string(),
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()?;
 
     Ok(results)
 }
@@ -208,7 +211,7 @@ async fn execute_count_query(
     }
 
     let row = query.fetch_one(pool).await?;
-    let count: i64 = row.try_get(0).unwrap_or(0);
+    let count: i64 = row.try_get(0)?;
 
     Ok(count as i32)
 }

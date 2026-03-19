@@ -72,10 +72,14 @@ pub async fn register(
         }
     })?;
 
+    let email = user
+        .email
+        .ok_or_else(|| Status::internal("Registered user has no email"))?;
+
     Ok(Response::new(AuthResponse {
         id: user.id.to_string(),
         username: user.username,
-        email: user.email.unwrap_or_default(),
+        email,
         role: user.role,
     }))
 }

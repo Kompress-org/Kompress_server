@@ -187,7 +187,9 @@ pub async fn put_table_data(
 
     let mut current_row_data = HashMap::new();
     for col_name in &required_columns {
-        let value: String = current_row.try_get(col_name.as_str()).unwrap_or_default();
+        let value: String = current_row
+            .try_get(col_name.as_str())
+            .map_err(|e| Status::internal(format!("Failed to read current value for '{}': {}", col_name, e)))?;
         current_row_data.insert(col_name.clone(), value);
     }
 
@@ -313,26 +315,60 @@ pub async fn put_table_data(
                 return Err(Status::invalid_argument(format!("Validation failed for column '{}': Script calculated '{}', but user provided '{}'", target_column, script_output, user_value)));
             }
         } else {
-            // Case B: Column is NOT being updated - prevent unauthorized script-triggered changes
             let current_value = current_row_data
                 .get(&target_column)
                 .cloned()
-                .unwrap_or_default();
+                .ok_or_else(|| {
+                    Status::internal(format!(
+                        "Current value for '{}' is missing from fetched row data",
+                        target_column
+                    ))
+                })?;
 
             let values_match = match target_sql_type {
                 s if s.starts_with("NUMERIC") => {
-                    let current_decimal = Decimal::from_str(&current_value).unwrap_or_default();
-                    let script_decimal = Decimal::from_str(&script_output).unwrap_or_default();
+                    let current_decimal = Decimal::from_str(&current_value).map_err(|_| {
+                        Status::internal(format!(
+                            "Current value for '{}' is not a valid decimal",
+                            target_column
+                        ))
+                    })?;
+                    let script_decimal = Decimal::from_str(&script_output).map_err(|_| {
+                        Status::internal(format!(
+                            "Script for '{}' produced invalid decimal",
+                            target_column
+                        ))
+                    })?;
                     current_decimal == script_decimal
                 }
                 "INTEGER" | "BIGINT" => {
-                    let current_int: i64 = current_value.parse().unwrap_or_default();
-                    let script_int: i64 = script_output.parse().unwrap_or_default();
+                    let current_int: i64 = current_value.parse().map_err(|_| {
+                        Status::internal(format!(
+                            "Current value for '{}' is not a valid integer",
+                            target_column
+                        ))
+                    })?;
+                    let script_int: i64 = script_output.parse().map_err(|_| {
+                        Status::internal(format!(
+                            "Script for '{}' produced invalid integer",
+                            target_column
+                        ))
+                    })?;
                     current_int == script_int
                 }
                 "BOOLEAN" => {
-                    let current_bool: bool = current_value.parse().unwrap_or(false);
-                    let script_bool: bool = script_output.parse().unwrap_or(false);
+                    let current_bool: bool = current_value.parse().map_err(|_| {
+                        Status::internal(format!(
+                            "Current value for '{}' is not a valid boolean",
+                            target_column
+                        ))
+                    })?;
+                    let script_bool: bool = script_output.parse().map_err(|_| {
+                        Status::internal(format!(
+                            "Script for '{}' produced invalid boolean",
+                            target_column
+                        ))
+                    })?;
                     current_bool == script_bool
                 }
                 _ => current_value == script_output,
