@@ -398,7 +398,6 @@ impl DependencyAnalyzer {
 
     /// Performs depth-first search to detect cycles in the dependency graph.
     fn dfs_visit(
-        &self,
         node: i64,
         states: &mut HashMap<i64, NodeState>,
         graph: &HashMap<i64, Vec<i64>>,
@@ -469,7 +468,7 @@ impl DependencyAnalyzer {
                         }
                     }
                     NodeState::Unvisited => {
-                        self.dfs_visit(neighbor, states, graph, path, table_names, starting_table)?;
+                        Self::dfs_visit(neighbor, states, graph, path, table_names, starting_table)?;
                     }
                     NodeState::Visited => {
                         // Already processed, no cycle through this path
@@ -583,7 +582,7 @@ impl DependencyAnalyzer {
         for &node in graph.keys() {
             if states.get(&node) == Some(&NodeState::Unvisited) {
                 let mut path = Vec::new();
-                self.dfs_visit(
+                Self::dfs_visit(
                     node,
                     &mut states,
                     graph,
