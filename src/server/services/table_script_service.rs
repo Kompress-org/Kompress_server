@@ -1,7 +1,10 @@
 // src/server/services/table_script_service.rs
 use crate::table_script::handlers::post_table_script;
+use crate::table_script::handlers::dependency_analyzer::ScriptDependencyContext;
+use crate::table_script::repo::{get_dependencies_for_script, get_scripts_for_table};
 use common::proto::komp_ac::table_script::{
-    table_script_server::TableScript, PostTableScriptRequest, TableScriptResponse,
+    table_script_server::TableScript, GetTableScriptsRequest, GetTableScriptsResponse,
+    PostTableScriptRequest, ScriptDependency, StoredTableScript, TableScriptResponse,
 };
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
@@ -20,5 +23,90 @@ impl TableScript for TableScriptService {
         let request = request.into_inner();
         let response = post_table_script(&self.db_pool, request).await?;
         Ok(Response::new(response))
+    }
+
+    async fn get_table_scripts(
+        &self,
+        request: Request<GetTableScriptsRequest>,
+    ) -> Result<Response<GetTableScriptsResponse>, Status> {
+        let request = request.into_inner();
+
+        let schema = sqlx::query!(
+            "SELECT id FROM schemas WHERE name = $1",
+            request.profile_name
+        )
+        .fetch_optional(&self.db_pool)
+        .await
+        .map_err(|e| Status::internal(format!("Profile lookup error: {}", e)))?;
+
+        let schema_id = schema
+            .ok_or_else(|| Status::not_found("Profile not found"))?
+            .id;
+
+        let table_exists = sqlx::query_scalar!(
+            "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
+            schema_id,
+            request.table_name
+        )
+        .fetch_optional(&self.db_pool)
+        .await
+        .map_err(|e| Status::internal(format!("Table lookup error: {}", e)))?;
+
+        if table_exists.is_none() {
+            return Err(Status::not_found("Table not found"));
+        }
+
+        let scripts = get_scripts_for_table(&self.db_pool, schema_id, &request.table_name)
+            .await
+            .map_err(|e| Status::internal(format!("Failed to fetch table scripts: {}", e)))?;
+
+        let mut out = Vec::with_capacity(scripts.len());
+        for script in scripts {
+            let deps = get_dependencies_for_script(&self.db_pool, script.id)
+                .await
+                .map_err(|e| {
+                    Status::internal(format!(
+                        "Failed to fetch dependencies for script {}: {}",
+                        script.id, e
+                    ))
+                })?;
+
+            let dependencies = deps
+                .into_iter()
+                .map(|dep| {
+                    let (column, index, query_fragment) = match dep.context {
+                        Some(ScriptDependencyContext::ColumnAccess { column }) => {
+                            (column, 0, String::new())
+                        }
+                        Some(ScriptDependencyContext::IndexedAccess { column, index }) => {
+                            (column, index, String::new())
+                        }
+                        Some(ScriptDependencyContext::SqlQuery { query_fragment }) => {
+                            (String::new(), 0, query_fragment)
+                        }
+                        None => (String::new(), 0, String::new()),
+                    };
+
+                    ScriptDependency {
+                        target_table: dep.target_table_name,
+                        dependency_type: dep.dependency_type,
+                        column,
+                        index,
+                        query_fragment,
+                    }
+                })
+                .collect();
+
+            out.push(StoredTableScript {
+                id: script.id,
+                target_column: script.target_column,
+                target_column_type: script.target_column_type,
+                script: script.script,
+                description: script.description.unwrap_or_default(),
+                dependencies,
+            });
+        }
+
+        Ok(Response::new(GetTableScriptsResponse { scripts: out }))
     }
 }
