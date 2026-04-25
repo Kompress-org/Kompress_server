@@ -127,10 +127,9 @@ fn detect_cycle_dfs(
                     .get(&node)
                     .cloned()
                     .ok_or_else(|| format!("Missing table name for dependency node {}", node))?;
-                let neighbor_name = table_names
-                    .get(&neighbor)
-                    .cloned()
-                    .ok_or_else(|| format!("Missing table name for dependency node {}", neighbor))?;
+                let neighbor_name = table_names.get(&neighbor).cloned().ok_or_else(|| {
+                    format!("Missing table name for dependency node {}", neighbor)
+                })?;
                 return Ok(Some(format!("{} -> {}", node_name, neighbor_name)));
             }
         }

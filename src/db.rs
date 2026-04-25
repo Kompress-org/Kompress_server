@@ -19,8 +19,8 @@ impl DatabaseConfig {
     pub fn from_env() -> Result<Self, String> {
         let username =
             std::env::var("RUST_DB_USER").map_err(|_| "RUST_DB_USER must be set".to_string())?;
-        let password =
-            std::env::var("RUST_DB_PASSWORD").map_err(|_| "RUST_DB_PASSWORD must be set".to_string())?;
+        let password = std::env::var("RUST_DB_PASSWORD")
+            .map_err(|_| "RUST_DB_PASSWORD must be set".to_string())?;
         let host =
             std::env::var("RUST_DB_HOST").map_err(|_| "RUST_DB_HOST must be set".to_string())?;
         let port = std::env::var("RUST_DB_PORT")

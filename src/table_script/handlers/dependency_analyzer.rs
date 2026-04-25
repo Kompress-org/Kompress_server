@@ -468,7 +468,14 @@ impl DependencyAnalyzer {
                         }
                     }
                     NodeState::Unvisited => {
-                        Self::dfs_visit(neighbor, states, graph, path, table_names, starting_table)?;
+                        Self::dfs_visit(
+                            neighbor,
+                            states,
+                            graph,
+                            path,
+                            table_names,
+                            starting_table,
+                        )?;
                     }
                     NodeState::Visited => {
                         // Already processed, no cycle through this path

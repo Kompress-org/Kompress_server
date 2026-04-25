@@ -152,10 +152,7 @@ pub async fn put_table_data(
                     .rsplit_once('_')
                     .map(|(_, suffix)| suffix)
                     .unwrap_or(dep.target_table.as_str());
-                let fk_column = format!(
-                    "{}_id",
-                    fk_base
-                );
+                let fk_column = format!("{}_id", fk_base);
                 required_columns.insert(fk_column);
             }
         }
@@ -189,9 +186,12 @@ pub async fn put_table_data(
 
     let mut current_row_data = HashMap::new();
     for col_name in &required_columns {
-        let value: String = current_row
-            .try_get(col_name.as_str())
-            .map_err(|e| Status::internal(format!("Failed to read current value for '{}': {}", col_name, e)))?;
+        let value: String = current_row.try_get(col_name.as_str()).map_err(|e| {
+            Status::internal(format!(
+                "Failed to read current value for '{}': {}",
+                col_name, e
+            ))
+        })?;
         current_row_data.insert(col_name.clone(), value);
     }
 

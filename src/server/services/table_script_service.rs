@@ -1,6 +1,6 @@
 // src/server/services/table_script_service.rs
-use crate::table_script::handlers::post_table_script;
 use crate::table_script::handlers::dependency_analyzer::ScriptDependencyContext;
+use crate::table_script::handlers::post_table_script;
 use crate::table_script::repo::{get_dependencies_for_script, get_scripts_for_table};
 use common::proto::komp_ac::table_script::{
     table_script_server::TableScript, GetTableScriptsRequest, GetTableScriptsResponse,

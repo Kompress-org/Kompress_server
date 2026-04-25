@@ -1,8 +1,8 @@
 // src/server/services/tables_data_service.rs
 
-use tonic::{Request, Response, Status};
 use crate::indexer::IndexCommand;
 use tokio::sync::mpsc;
+use tonic::{Request, Response, Status};
 
 use crate::tables_data::handlers::{
     delete_table_data, get_table_data, get_table_data_by_position, get_table_data_count,

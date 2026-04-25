@@ -505,10 +505,12 @@ mod integration_tests {
             .await;
 
         // Script that references its own target column - this should be rejected
-        let self_referencing_script =
-            r#"(+ (steel_get_column "self_ref_table" "source_value") (steel_get_column "self_ref_table" "result_column"))"#;
+        let self_referencing_script = r#"(+ (steel_get_column "self_ref_table" "source_value") (steel_get_column "self_ref_table" "result_column"))"#;
 
-        println!("Testing self-referencing script: {}", self_referencing_script);
+        println!(
+            "Testing self-referencing script: {}",
+            self_referencing_script
+        );
 
         let result = helper
             .create_script(table_id, "result_column", self_referencing_script)
@@ -523,8 +525,8 @@ mod integration_tests {
 
         let error = result.unwrap_err();
         assert!(
-            error.to_string().contains("self") 
-                || error.to_string().contains("circular") 
+            error.to_string().contains("self")
+                || error.to_string().contains("circular")
                 || error.to_string().contains("cycle"),
             "Error message should mention self-reference or cycle, got: {}",
             error.message()
