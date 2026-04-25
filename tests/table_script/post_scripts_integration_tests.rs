@@ -481,6 +481,59 @@ mod integration_tests {
         println!("=== DEPENDENCY TEST DEBUG END ===");
     }
 
+    /// Test that a script cannot reference its own target column (self-reference).
+    /// This would create a circular dependency where the result depends on itself.
+    #[tokio::test]
+    async fn test_script_cannot_reference_own_target_column() {
+        let helper = TableScriptTestHelper::new().await;
+
+        // Create a table with source and result columns
+        let table_id = helper
+            .create_table_with_types(
+                "self_ref_table",
+                vec![
+                    ColumnDefinition {
+                        name: "source_value".to_string(),
+                        field_type: "NUMERIC(10, 2)".to_string(),
+                    },
+                    ColumnDefinition {
+                        name: "result_column".to_string(),
+                        field_type: "NUMERIC(15, 5)".to_string(),
+                    },
+                ],
+            )
+            .await;
+
+        // Script that references its own target column - this should be rejected
+        let self_referencing_script =
+            r#"(+ (steel_get_column "self_ref_table" "source_value") (steel_get_column "self_ref_table" "result_column"))"#;
+
+        println!("Testing self-referencing script: {}", self_referencing_script);
+
+        let result = helper
+            .create_script(table_id, "result_column", self_referencing_script)
+            .await;
+
+        // Self-reference MUST be rejected - this is the actual test
+        assert!(
+            result.is_err(),
+            "Script for column 'result_column' should NOT be allowed to reference itself. \
+             A script cannot read from the column it is computing."
+        );
+
+        let error = result.unwrap_err();
+        assert!(
+            error.to_string().contains("self") 
+                || error.to_string().contains("circular") 
+                || error.to_string().contains("cycle"),
+            "Error message should mention self-reference or cycle, got: {}",
+            error.message()
+        );
+
+        println!("✓ Self-reference correctly blocked: {}", error.message());
+        println!("=== SELF-REFERENCE TEST PASSED ===");
+    }
+
     #[tokio::test]
     async fn test_error_message_quality() {
         let helper = TableScriptTestHelper::new().await;
