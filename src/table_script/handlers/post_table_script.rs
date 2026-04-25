@@ -285,6 +285,109 @@ fn extract_math_column_references(script: &str) -> Result<Vec<(String, String)>,
     Ok(validator.column_references)
 }
 
+fn validate_no_target_column_self_reference(
+    script: &str,
+    current_table_name: &str,
+    target_column: &str,
+) -> Result<(), Status> {
+    let mut parser = Parser::new(script);
+    let expressions = parser
+        .parse()
+        .map_err(|e| Status::invalid_argument(format!("Script parsing failed: {}", e)))?;
+
+    for expr in &expressions {
+        validate_expr_no_target_self_reference(expr, current_table_name, target_column)?;
+    }
+
+    Ok(())
+}
+
+fn validate_expr_no_target_self_reference(
+    expr: &SExpr,
+    current_table_name: &str,
+    target_column: &str,
+) -> Result<(), Status> {
+    match expr {
+        SExpr::Atom(atom) => {
+            let target_variable = format!("${}", target_column);
+            if atom == &target_variable {
+                return Err(Status::invalid_argument(format!(
+                    "Self-reference detected: script for column '{}' in table '{}' cannot reference its own target column",
+                    target_column, current_table_name
+                )));
+            }
+
+            Ok(())
+        }
+        SExpr::List(elements) => {
+            if let Some(SExpr::Atom(func)) = elements.first() {
+                match func.as_str() {
+                    "steel_get_column" if elements.len() >= 3 => {
+                        if let (SExpr::Atom(table), SExpr::Atom(column)) =
+                            (&elements[1], &elements[2])
+                        {
+                            let table_name = unquote_string(table)?;
+                            let column_name = unquote_string(column)?;
+
+                            if table_name == current_table_name && column_name == target_column {
+                                return Err(Status::invalid_argument(format!(
+                                    "Self-reference detected: script for column '{}' in table '{}' cannot reference its own target column",
+                                    target_column, current_table_name
+                                )));
+                            }
+                        }
+                    }
+                    "steel_get_column_with_index" if elements.len() >= 4 => {
+                        if let (SExpr::Atom(table), SExpr::Atom(column)) =
+                            (&elements[1], &elements[3])
+                        {
+                            let table_name = unquote_string(table)?;
+                            let column_name = unquote_string(column)?;
+
+                            if table_name == current_table_name && column_name == target_column {
+                                return Err(Status::invalid_argument(format!(
+                                    "Self-reference detected: script for column '{}' in table '{}' cannot reference its own target column",
+                                    target_column, current_table_name
+                                )));
+                            }
+                        }
+                    }
+                    "get-var" if elements.len() >= 2 => {
+                        if let SExpr::Atom(variable) = &elements[1] {
+                            let variable_name = unquote_string(variable)?;
+
+                            if variable_name == target_column {
+                                return Err(Status::invalid_argument(format!(
+                                    "Self-reference detected: script for column '{}' in table '{}' cannot reference its own target column",
+                                    target_column, current_table_name
+                                )));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            for element in elements {
+                validate_expr_no_target_self_reference(element, current_table_name, target_column)?;
+            }
+
+            Ok(())
+        }
+    }
+}
+
+fn unquote_string(s: &str) -> Result<String, Status> {
+    if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
+        Ok(s[1..s.len() - 1].to_string())
+    } else {
+        Err(Status::invalid_argument(format!(
+            "Expected quoted string, got: {}",
+            s
+        )))
+    }
+}
+
 /// Validate that mathematical operations don't use TEXT or BOOLEAN columns
 async fn validate_math_operations_column_types(
     db_pool: &PgPool,
@@ -625,6 +728,12 @@ pub async fn post_table_script(
     )
     .map_err(Status::invalid_argument)?;
 
+    validate_no_target_column_self_reference(
+        &request.script,
+        &table_def.table_name,
+        &request.target_column,
+    )?;
+
     // REORDER: Math validation FIRST so we get specific error messages for math operations
     validate_math_operations_column_types(db_pool, table_def.schema_id, &request.script).await?;
 
@@ -762,4 +871,44 @@ fn generate_warnings(
     }
 
     warnings.join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_no_target_column_self_reference;
+
+    #[test]
+    fn rejects_explicit_self_reference_via_steel_get_column() {
+        let result = validate_no_target_column_self_reference(
+            r#"(+ (steel_get_column "orders" "amount") (steel_get_column "orders" "total"))"#,
+            "orders",
+            "total",
+        );
+
+        assert!(result.is_err());
+        assert!(result.unwrap_err().message().contains("Self-reference"));
+    }
+
+    #[test]
+    fn rejects_explicit_self_reference_via_get_var() {
+        let result = validate_no_target_column_self_reference(
+            r#"(+ (get-var "total") (get-var "amount"))"#,
+            "orders",
+            "total",
+        );
+
+        assert!(result.is_err());
+        assert!(result.unwrap_err().message().contains("Self-reference"));
+    }
+
+    #[test]
+    fn allows_same_table_reference_to_other_columns() {
+        let result = validate_no_target_column_self_reference(
+            r#"(+ (steel_get_column "orders" "amount") (steel_get_column "orders" "tax"))"#,
+            "orders",
+            "total",
+        );
+
+        assert!(result.is_ok());
+    }
 }
