@@ -1,10 +1,10 @@
 // src/server/services/table_definition_service.rs
-use crate::table_definition::handlers::{delete_table, get_profile_tree, post_table_definition};
+use crate::table_definition::handlers::{delete_table, get_profile_details, get_profile_tree, post_table_definition};
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
         table_definition_server::TableDefinition, DeleteTableRequest, DeleteTableResponse,
-        PostTableDefinitionRequest, ProfileTreeResponse, TableDefinitionResponse,
+        GetProfileDetailsRequest, GetProfileDetailsResponse, PostTableDefinitionRequest, ProfileTreeResponse, TableDefinitionResponse,
     },
 };
 use sqlx::PgPool;
@@ -36,6 +36,13 @@ impl TableDefinition for TableDefinitionService {
         request: Request<Empty>,
     ) -> Result<Response<ProfileTreeResponse>, Status> {
         get_profile_tree::get_profile_tree(&self.db_pool, request).await
+    }
+
+    async fn get_profile_details(
+        &self,
+        request: Request<GetProfileDetailsRequest>,
+    ) -> Result<Response<GetProfileDetailsResponse>, Status> {
+        get_profile_details::get_profile_details(&self.db_pool, request).await
     }
 
     async fn delete_table(
