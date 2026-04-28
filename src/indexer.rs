@@ -1,6 +1,7 @@
 // src/indexer.rs
 
 use crate::search_schema;
+use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use sqlx::{PgPool, Row};
 use tantivy::schema::Schema;
 use tantivy::schema::Term;
@@ -19,6 +20,7 @@ pub enum IndexCommand {
 
 #[derive(Debug)]
 pub struct IndexCommandData {
+    pub profile_name: String,
     pub table_name: String,
     pub row_id: i64,
 }
@@ -42,8 +44,8 @@ pub async fn indexer_task(pool: PgPool, mut receiver: Receiver<IndexCommand>) {
 
 /// Handles adding or updating a document in a Tantivy index.
 async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::Result<()> {
-    // SQL injection prevented by table_name being validated already at post table definition
-    let qualified_table = format!("gen.\"{}\"", data.table_name);
+    let qualified_table =
+        qualify_table_name_for_data(pool, &data.profile_name, &data.table_name).await?;
     let query_str = format!(
         "SELECT to_jsonb(t) AS data FROM {} t WHERE id = $1",
         qualified_table
@@ -55,7 +57,7 @@ async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::
     let json_data: serde_json::Value = row.try_get("data")?;
     let slovak_text = extract_text_content(&json_data);
 
-    let (mut writer, schema) = get_index_writer(&data.table_name)?;
+    let (mut writer, schema) = get_index_writer(&data.profile_name, &data.table_name)?;
     let pg_id_field = schema
         .get_field("pg_id")
         .map_err(|e| anyhow::anyhow!("Schema missing required field 'pg_id': {}", e))?;
@@ -89,7 +91,7 @@ async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::
 
 /// Handles deleting a document from a Tantivy index.
 async fn handle_delete(_pool: &PgPool, data: IndexCommandData) -> anyhow::Result<()> {
-    let (mut writer, schema) = get_index_writer(&data.table_name)?;
+    let (mut writer, schema) = get_index_writer(&data.profile_name, &data.table_name)?;
     let pg_id_field = schema
         .get_field("pg_id")
         .map_err(|e| anyhow::anyhow!("Schema missing required field 'pg_id': {}", e))?;
@@ -107,8 +109,8 @@ async fn handle_delete(_pool: &PgPool, data: IndexCommandData) -> anyhow::Result
 }
 
 /// Helper to get or create an index and return its writer and schema.
-fn get_index_writer(table_name: &str) -> anyhow::Result<(IndexWriter, Schema)> {
-    let index = search_schema::get_or_create_index(table_name)?;
+fn get_index_writer(profile_name: &str, table_name: &str) -> anyhow::Result<(IndexWriter, Schema)> {
+    let index = search_schema::get_or_create_index(profile_name, table_name)?;
     let schema = index.schema();
     let writer = index.writer(100_000_000)?; // 100MB heap
     Ok((writer, schema))

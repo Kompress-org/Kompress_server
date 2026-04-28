@@ -48,8 +48,7 @@ impl TablesData for TablesDataService {
         request: Request<DeleteTableDataRequest>,
     ) -> Result<Response<DeleteTableDataResponse>, Status> {
         let request = request.into_inner();
-        // TODO: Update delete_table_data handler to accept and use indexer_tx
-        let response = delete_table_data(&self.db_pool, request).await?;
+        let response = delete_table_data(&self.db_pool, request, &self.indexer_tx).await?;
         Ok(Response::new(response))
     }
 

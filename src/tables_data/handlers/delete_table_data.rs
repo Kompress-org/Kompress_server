@@ -1,12 +1,16 @@
 // src/tables_data/handlers/delete_table_data.rs
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
+use crate::indexer::{IndexCommand, IndexCommandData};
 use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
 use sqlx::PgPool;
+use tokio::sync::mpsc;
 use tonic::Status; // Import schema qualifier
+use tracing::error;
 
 pub async fn delete_table_data(
     db_pool: &PgPool,
     request: DeleteTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<DeleteTableDataResponse, Status> {
     // Lookup profile
     let schema = sqlx::query!(
@@ -70,7 +74,22 @@ pub async fn delete_table_data(
         }
     };
 
-    Ok(DeleteTableDataResponse {
-        success: rows_affected > 0,
-    })
+    let success = rows_affected > 0;
+
+    if success {
+        let command = IndexCommand::Delete(IndexCommandData {
+            profile_name: request.profile_name.clone(),
+            table_name: request.table_name.clone(),
+            row_id: request.record_id,
+        });
+
+        if let Err(e) = indexer_tx.send(command).await {
+            error!(
+                "CRITICAL: DB delete for table '{}' in profile '{}' (id: {}) succeeded but failed to queue index delete: {}. Search index is now inconsistent.",
+                request.table_name, request.profile_name, request.record_id, e
+            );
+        }
+    }
+
+    Ok(DeleteTableDataResponse { success })
 }

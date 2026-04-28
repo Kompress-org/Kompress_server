@@ -458,6 +458,7 @@ pub async fn post_table_data(
 
     // Queue record for search index update
     let command = IndexCommand::AddOrUpdate(IndexCommandData {
+        profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         row_id: inserted_id,
     });
