@@ -57,10 +57,16 @@ async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::
     let json_data: serde_json::Value = row.try_get("data")?;
     let slovak_text = extract_text_content(&json_data);
 
-    let (mut writer, schema) = get_index_writer(&data.profile_name, &data.table_name)?;
+    let (mut writer, schema) = get_index_writer(&data.profile_name)?;
     let pg_id_field = schema
         .get_field("pg_id")
         .map_err(|e| anyhow::anyhow!("Schema missing required field 'pg_id': {}", e))?;
+    let table_name_field = schema
+        .get_field("table_name")
+        .map_err(|e| anyhow::anyhow!("Schema missing required field 'table_name': {}", e))?;
+    let row_key_field = schema
+        .get_field("row_key")
+        .map_err(|e| anyhow::anyhow!("Schema missing required field 'row_key': {}", e))?;
     let prefix_edge_field = schema
         .get_field("prefix_edge")
         .map_err(|e| anyhow::anyhow!("Schema missing required field 'prefix_edge': {}", e))?;
@@ -71,11 +77,13 @@ async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::
         .get_field("text_ngram")
         .map_err(|e| anyhow::anyhow!("Schema missing required field 'text_ngram': {}", e))?;
 
-    let id_term = Term::from_field_u64(pg_id_field, data.row_id as u64);
-    writer.delete_term(id_term);
+    let row_key = search_schema::search_row_key(&data.table_name, data.row_id);
+    writer.delete_term(Term::from_field_text(row_key_field, &row_key));
 
     writer.add_document(doc!(
         pg_id_field => data.row_id as u64,
+        table_name_field => data.table_name.clone(),
+        row_key_field => row_key,
         prefix_edge_field => slovak_text.clone(),
         prefix_full_field => slovak_text.clone(),
         text_ngram_field => slovak_text
@@ -91,13 +99,13 @@ async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::
 
 /// Handles deleting a document from a Tantivy index.
 async fn handle_delete(_pool: &PgPool, data: IndexCommandData) -> anyhow::Result<()> {
-    let (mut writer, schema) = get_index_writer(&data.profile_name, &data.table_name)?;
-    let pg_id_field = schema
-        .get_field("pg_id")
-        .map_err(|e| anyhow::anyhow!("Schema missing required field 'pg_id': {}", e))?;
+    let (mut writer, schema) = get_index_writer(&data.profile_name)?;
+    let row_key_field = schema
+        .get_field("row_key")
+        .map_err(|e| anyhow::anyhow!("Schema missing required field 'row_key': {}", e))?;
 
-    let id_term = Term::from_field_u64(pg_id_field, data.row_id as u64);
-    writer.delete_term(id_term);
+    let row_key = search_schema::search_row_key(&data.table_name, data.row_id);
+    writer.delete_term(Term::from_field_text(row_key_field, &row_key));
     writer.commit()?;
 
     info!(
@@ -109,8 +117,8 @@ async fn handle_delete(_pool: &PgPool, data: IndexCommandData) -> anyhow::Result
 }
 
 /// Helper to get or create an index and return its writer and schema.
-fn get_index_writer(profile_name: &str, table_name: &str) -> anyhow::Result<(IndexWriter, Schema)> {
-    let index = search_schema::get_or_create_index(profile_name, table_name)?;
+fn get_index_writer(profile_name: &str) -> anyhow::Result<(IndexWriter, Schema)> {
+    let index = search_schema::get_or_create_index(profile_name)?;
     let schema = index.schema();
     let writer = index.writer(100_000_000)?; // 100MB heap
     Ok((writer, schema))
