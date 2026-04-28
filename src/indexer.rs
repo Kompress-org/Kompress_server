@@ -9,6 +9,8 @@ use tantivy::{doc, IndexWriter};
 use tokio::sync::mpsc::Receiver;
 use tracing::{error, info, warn};
 
+use common::search::normalize_exact_value;
+
 /// Defines the commands that can be sent to the indexer task.
 #[derive(Debug)]
 pub enum IndexCommand {
@@ -56,6 +58,7 @@ async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::
         .await?;
     let json_data: serde_json::Value = row.try_get("data")?;
     let slovak_text = extract_text_content(&json_data);
+    let column_exact_values = extract_column_exact_values(&json_data);
 
     let (mut writer, schema) = get_index_writer(&data.profile_name)?;
     let pg_id_field = schema
@@ -67,6 +70,9 @@ async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::
     let row_key_field = schema
         .get_field("row_key")
         .map_err(|e| anyhow::anyhow!("Schema missing required field 'row_key': {}", e))?;
+    let column_exact_field = schema
+        .get_field("column_exact")
+        .map_err(|e| anyhow::anyhow!("Schema missing required field 'column_exact': {}", e))?;
     let prefix_edge_field = schema
         .get_field("prefix_edge")
         .map_err(|e| anyhow::anyhow!("Schema missing required field 'prefix_edge': {}", e))?;
@@ -80,14 +86,20 @@ async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::
     let row_key = search_schema::search_row_key(&data.table_name, data.row_id);
     writer.delete_term(Term::from_field_text(row_key_field, &row_key));
 
-    writer.add_document(doc!(
+    let mut document = doc!(
         pg_id_field => data.row_id as u64,
         table_name_field => data.table_name.clone(),
         row_key_field => row_key,
         prefix_edge_field => slovak_text.clone(),
         prefix_full_field => slovak_text.clone(),
         text_ngram_field => slovak_text
-    ))?;
+    );
+
+    for value in column_exact_values {
+        document.add_text(column_exact_field, value);
+    }
+
+    writer.add_document(document)?;
 
     writer.commit()?;
     info!(
@@ -145,4 +157,28 @@ fn extract_text_content(json_data: &serde_json::Value) -> String {
     }
 
     full_text.trim().to_string()
+}
+
+fn extract_column_exact_values(json_data: &serde_json::Value) -> Vec<String> {
+    let mut values = Vec::new();
+
+    if let Some(obj) = json_data.as_object() {
+        for (key, value) in obj {
+            let normalized_value = match value {
+                serde_json::Value::String(s) => {
+                    let trimmed = s.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    normalize_exact_value(trimmed)
+                }
+                serde_json::Value::Number(n) => normalize_exact_value(&n.to_string()),
+                _ => continue,
+            };
+
+            values.push(format!("{}:{}", key.to_ascii_lowercase(), normalized_value));
+        }
+    }
+
+    values
 }
