@@ -1,10 +1,13 @@
 // src/server/services/table_definition_service.rs
-use crate::table_definition::handlers::{delete_table, get_profile_details, get_profile_tree, post_table_definition};
+use crate::table_definition::handlers::{
+    delete_table, get_profile_details, get_profile_tree, post_table_definition,
+};
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
         table_definition_server::TableDefinition, DeleteTableRequest, DeleteTableResponse,
-        GetProfileDetailsRequest, GetProfileDetailsResponse, PostTableDefinitionRequest, ProfileTreeResponse, TableDefinitionResponse,
+        GetProfileDetailsRequest, GetProfileDetailsResponse, PostTableDefinitionRequest,
+        ProfileTreeResponse, TableDefinitionResponse,
     },
 };
 use sqlx::PgPool;
