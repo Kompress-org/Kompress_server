@@ -57,9 +57,7 @@ pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error:
     let auth_service = AuthServiceImpl {
         db_pool: db_pool.clone(),
     };
-    let search_service = SearcherService {
-        pool: db_pool.clone(),
-    };
+    let search_service = SearcherService::new(db_pool.clone());
     let search2_service = Search2Service {
         db_pool: db_pool.clone(),
     };

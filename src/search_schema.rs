@@ -4,7 +4,7 @@ use std::fs::create_dir_all;
 use tantivy::Index;
 
 pub use common::search::{
-    create_search_schema, register_slovak_tokenizers, search_index_path, search_row_key,
+    create_search_schema, register_tokenizers, search_index_path, search_row_key, SchemaFields,
 };
 
 /// Gets an existing index or creates a new one.
@@ -19,6 +19,6 @@ pub fn get_or_create_index(profile_name: &str) -> tantivy::Result<Index> {
         Index::create_in_dir(&index_path, schema)?
     };
 
-    register_slovak_tokenizers(&index)?;
+    register_tokenizers(&index)?;
     Ok(index)
 }

@@ -1,15 +1,14 @@
-// src/indexer.rs
+use std::collections::BTreeMap;
 
-use crate::search_schema;
+use crate::search_schema::{self, SchemaFields};
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
+use common::search::normalize_column_name;
+use serde_json::{Map, Value};
 use sqlx::{PgPool, Row};
-use tantivy::schema::Schema;
-use tantivy::schema::Term;
-use tantivy::{doc, IndexWriter};
+use tantivy::schema::{OwnedValue, Schema, Term};
+use tantivy::{IndexWriter, TantivyDocument};
 use tokio::sync::mpsc::Receiver;
 use tracing::{error, info, warn};
-
-use common::search::normalize_exact_value;
 
 /// Defines the commands that can be sent to the indexer task.
 #[derive(Debug)]
@@ -56,52 +55,39 @@ async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::
         .bind(data.row_id)
         .fetch_one(pool)
         .await?;
-    let json_data: serde_json::Value = row.try_get("data")?;
-    let slovak_text = extract_text_content(&json_data);
-    let column_exact_values = extract_column_exact_values(&json_data);
+    let raw_json: Value = row.try_get("data")?;
+    let projected = project_for_index(&raw_json);
 
-    let (mut writer, schema) = get_index_writer(&data.profile_name)?;
-    let pg_id_field = schema
-        .get_field("pg_id")
-        .map_err(|e| anyhow::anyhow!("Schema missing required field 'pg_id': {}", e))?;
-    let table_name_field = schema
-        .get_field("table_name")
-        .map_err(|e| anyhow::anyhow!("Schema missing required field 'table_name': {}", e))?;
-    let row_key_field = schema
-        .get_field("row_key")
-        .map_err(|e| anyhow::anyhow!("Schema missing required field 'row_key': {}", e))?;
-    let column_exact_field = schema
-        .get_field("column_exact")
-        .map_err(|e| anyhow::anyhow!("Schema missing required field 'column_exact': {}", e))?;
-    let prefix_edge_field = schema
-        .get_field("prefix_edge")
-        .map_err(|e| anyhow::anyhow!("Schema missing required field 'prefix_edge': {}", e))?;
-    let prefix_full_field = schema
-        .get_field("prefix_full")
-        .map_err(|e| anyhow::anyhow!("Schema missing required field 'prefix_full': {}", e))?;
-    let text_ngram_field = schema
-        .get_field("text_ngram")
-        .map_err(|e| anyhow::anyhow!("Schema missing required field 'text_ngram': {}", e))?;
-
+    let (mut writer, _schema, fields) = get_index_writer(&data.profile_name)?;
     let row_key = search_schema::search_row_key(&data.table_name, data.row_id);
-    writer.delete_term(Term::from_field_text(row_key_field, &row_key));
+    writer.delete_term(Term::from_field_text(fields.row_key, &row_key));
 
-    let mut document = doc!(
-        pg_id_field => data.row_id as u64,
-        table_name_field => data.table_name.clone(),
-        row_key_field => row_key,
-        prefix_edge_field => slovak_text.clone(),
-        prefix_full_field => slovak_text.clone(),
-        text_ngram_field => slovak_text
-    );
-
-    for value in column_exact_values {
-        document.add_text(column_exact_field, value);
+    let is_empty = projected
+        .as_object()
+        .map(|object| object.is_empty())
+        .unwrap_or(true);
+    if is_empty {
+        writer.commit()?;
+        info!(
+            "Removed stale search document for {}:{} because it has no indexable cells.",
+            data.table_name, data.row_id
+        );
+        return Ok(());
     }
 
-    writer.add_document(document)?;
+    let object = projected_to_object(&projected);
 
+    let mut document = TantivyDocument::default();
+    document.add_u64(fields.pg_id, data.row_id as u64);
+    document.add_text(fields.table_name, &data.table_name);
+    document.add_text(fields.row_key, &row_key);
+    document.add_object(fields.data_word, object.clone());
+    document.add_object(fields.data_ngram, object.clone());
+    document.add_object(fields.data_exact, object);
+
+    writer.add_document(document)?;
     writer.commit()?;
+
     info!(
         "Successfully indexed document id:{} for table:{}",
         data.row_id, data.table_name
@@ -111,13 +97,9 @@ async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::
 
 /// Handles deleting a document from a Tantivy index.
 async fn handle_delete(_pool: &PgPool, data: IndexCommandData) -> anyhow::Result<()> {
-    let (mut writer, schema) = get_index_writer(&data.profile_name)?;
-    let row_key_field = schema
-        .get_field("row_key")
-        .map_err(|e| anyhow::anyhow!("Schema missing required field 'row_key': {}", e))?;
-
+    let (mut writer, _schema, fields) = get_index_writer(&data.profile_name)?;
     let row_key = search_schema::search_row_key(&data.table_name, data.row_id);
-    writer.delete_term(Term::from_field_text(row_key_field, &row_key));
+    writer.delete_term(Term::from_field_text(fields.row_key, &row_key));
     writer.commit()?;
 
     info!(
@@ -129,56 +111,56 @@ async fn handle_delete(_pool: &PgPool, data: IndexCommandData) -> anyhow::Result
 }
 
 /// Helper to get or create an index and return its writer and schema.
-fn get_index_writer(profile_name: &str) -> anyhow::Result<(IndexWriter, Schema)> {
+fn get_index_writer(profile_name: &str) -> anyhow::Result<(IndexWriter, Schema, SchemaFields)> {
     let index = search_schema::get_or_create_index(profile_name)?;
     let schema = index.schema();
+    let fields = SchemaFields::from(&schema)
+        .map_err(|e| anyhow::anyhow!("Search index schema mismatch. Reindex required: {}", e))?;
     let writer = index.writer(100_000_000)?; // 100MB heap
-    Ok((writer, schema))
+    Ok((writer, schema, fields))
 }
 
-/// Extract all text content from a JSON object for indexing
-fn extract_text_content(json_data: &serde_json::Value) -> String {
-    let mut full_text = String::new();
+/// Builds the indexable JSON view of a row.
+fn project_for_index(raw: &Value) -> Value {
+    let Some(object) = raw.as_object() else {
+        return Value::Object(Map::new());
+    };
 
-    if let Some(obj) = json_data.as_object() {
-        for value in obj.values() {
-            match value {
-                serde_json::Value::String(s) => {
-                    full_text.push_str(s);
-                    full_text.push(' ');
+    let mut out = Map::new();
+    for (key, value) in object {
+        let normalized_key = normalize_column_name(key);
+        if normalized_key == "id" || normalized_key == "deleted" {
+            continue;
+        }
+
+        let normalized_value = match value {
+            Value::String(text) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    continue;
                 }
-                serde_json::Value::Number(n) => {
-                    full_text.push_str(&n.to_string());
-                    full_text.push(' ');
-                }
-                _ => {}
+                trimmed.to_string()
+            }
+            Value::Number(number) => number.to_string(),
+            _ => continue,
+        };
+
+        out.insert(normalized_key, Value::String(normalized_value));
+    }
+
+    Value::Object(out)
+}
+
+fn projected_to_object(projected: &Value) -> BTreeMap<String, OwnedValue> {
+    let mut object = BTreeMap::new();
+
+    if let Some(map) = projected.as_object() {
+        for (key, value) in map {
+            if let Some(text) = value.as_str() {
+                object.insert(key.clone(), OwnedValue::from(text.to_string()));
             }
         }
     }
 
-    full_text.trim().to_string()
-}
-
-fn extract_column_exact_values(json_data: &serde_json::Value) -> Vec<String> {
-    let mut values = Vec::new();
-
-    if let Some(obj) = json_data.as_object() {
-        for (key, value) in obj {
-            let normalized_value = match value {
-                serde_json::Value::String(s) => {
-                    let trimmed = s.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    normalize_exact_value(trimmed)
-                }
-                serde_json::Value::Number(n) => normalize_exact_value(&n.to_string()),
-                _ => continue,
-            };
-
-            values.push(format!("{}:{}", key.to_ascii_lowercase(), normalized_value));
-        }
-    }
-
-    values
+    object
 }
