@@ -191,6 +191,26 @@ async fn assert_table_structure_is_correct(
     }
 }
 
+async fn assert_table_does_not_exist(pool: &PgPool, schema_name: &str, table_name: &str) {
+    let table_exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (
+            SELECT FROM information_schema.tables
+            WHERE table_schema = $1 AND table_name = $2
+        )",
+    )
+    .bind(schema_name)
+    .bind(table_name)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+
+    assert!(
+        !table_exists,
+        "Table '{}.{}' should not have been created",
+        schema_name, table_name
+    );
+}
+
 // ========= Tests =========
 
 #[rstest]

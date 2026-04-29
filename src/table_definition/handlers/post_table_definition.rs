@@ -6,7 +6,19 @@ use common::proto::komp_ac::table_definition::{
     PostTableDefinitionRequest, TableDefinitionResponse,
 };
 use sqlx::{PgPool, Postgres, Transaction};
+use std::collections::HashSet;
 use tonic::Status;
+
+const MAX_IDENTIFIER_LENGTH: usize = 63;
+
+struct PreparedTableDefinition {
+    profile_name: String,
+    table_name: String,
+    stored_columns: Vec<ColumnDefinition>,
+    sql_columns: Vec<String>,
+    indexes: Vec<String>,
+    links: Vec<(String, bool)>,
+}
 
 pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Result<(), Status> {
     if s.is_empty() {
@@ -30,7 +42,6 @@ pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Resu
         )));
     }
 
-    // Check for invalid characters
     let invalid_chars: Vec<char> = s
         .chars()
         .filter(|c| !c.is_ascii_lowercase() && !c.is_ascii_digit() && *c != '_')
@@ -43,7 +54,6 @@ pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Resu
         )));
     }
 
-    // Check for uppercase letters specifically to give a helpful message
     if s.chars().any(|c| c.is_ascii_uppercase()) {
         return Err(Status::invalid_argument(format!(
             "{} contains uppercase letters. Only lowercase letters are allowed",
@@ -66,60 +76,133 @@ fn is_reserved_schema(schema_name: &str) -> bool {
     lower == "public" || lower == "information_schema" || lower.starts_with("pg_")
 }
 
-pub async fn post_table_definition(
-    db_pool: &PgPool,
-    request: PostTableDefinitionRequest,
-) -> Result<TableDefinitionResponse, Status> {
-    // Create owned copies of the strings after validation
-    let profile_name = {
-        let trimmed = request.profile_name.trim();
-        validate_identifier_format(trimmed, "Profile name")?;
-        trimmed.to_string()
-    };
+fn validate_exact_identifier(s: &str, identifier_type: &str) -> Result<String, Status> {
+    if s != s.trim() {
+        return Err(Status::invalid_argument(format!(
+            "{} cannot have leading or trailing whitespace",
+            identifier_type
+        )));
+    }
 
-    // Add validation to prevent reserved schemas
+    validate_identifier_format(s, identifier_type)?;
+
+    if s.len() > MAX_IDENTIFIER_LENGTH {
+        return Err(Status::invalid_argument(format!(
+            "{} '{}' exceeds the {} character limit.",
+            identifier_type, s, MAX_IDENTIFIER_LENGTH
+        )));
+    }
+
+    Ok(s.to_string())
+}
+
+fn validate_table_identifier(table_name: &str, identifier_type: &str) -> Result<String, Status> {
+    let table_name = validate_exact_identifier(table_name, identifier_type)?;
+
+    if is_invalid_table_name(&table_name) {
+        return Err(Status::invalid_argument(format!(
+            "{} cannot be 'id', 'deleted', 'created_at' or end with '_id'",
+            identifier_type
+        )));
+    }
+
+    Ok(table_name)
+}
+
+fn prepare_table_definition(
+    request: PostTableDefinitionRequest,
+) -> Result<PreparedTableDefinition, Status> {
+    let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
+
     if is_reserved_schema(&profile_name) {
         return Err(Status::invalid_argument(
             "Profile name is reserved and cannot be used",
         ));
     }
 
-    const MAX_IDENTIFIER_LENGTH: usize = 63;
+    let table_name = validate_table_identifier(&request.table_name, "Table name")?;
 
-    if profile_name.len() > MAX_IDENTIFIER_LENGTH {
-        return Err(Status::invalid_argument(format!(
-            "Profile name '{}' exceeds the {} character limit.",
-            profile_name, MAX_IDENTIFIER_LENGTH
-        )));
-    }
+    let mut seen_columns = HashSet::new();
+    let mut stored_columns = Vec::new();
+    let mut sql_columns = Vec::new();
+    for col_def in request.columns {
+        let col_name = validate_table_identifier(&col_def.name, "Column name")?;
 
-    let table_name = {
-        let trimmed = request.table_name.trim();
-        validate_identifier_format(trimmed, "Table name")?;
-
-        if trimmed.len() > MAX_IDENTIFIER_LENGTH {
+        if !seen_columns.insert(col_name.clone()) {
             return Err(Status::invalid_argument(format!(
-                "Table name '{}' exceeds the {} character limit.",
-                trimmed, MAX_IDENTIFIER_LENGTH
+                "Duplicate column name '{}'",
+                col_name
             )));
         }
 
-        // Check invalid table names on the original input
-        if is_invalid_table_name(trimmed) {
-            return Err(Status::invalid_argument(
-                "Table name cannot be 'id', 'deleted', 'created_at' or end with '_id'",
-            ));
+        let sql_type = map_field_type(&col_def.field_type)?;
+        sql_columns.push(format!("\"{}\" {}", col_name, sql_type));
+        stored_columns.push(ColumnDefinition {
+            name: col_name,
+            field_type: col_def.field_type,
+        });
+    }
+
+    let mut seen_indexes = HashSet::new();
+    let mut indexes = Vec::new();
+    for idx in request.indexes {
+        let idx_name = validate_exact_identifier(&idx, "Index name")?;
+
+        if !seen_indexes.insert(idx_name.clone()) {
+            return Err(Status::invalid_argument(format!(
+                "Duplicate index '{}'",
+                idx_name
+            )));
         }
 
-        trimmed.to_string()
-    };
+        if !seen_columns.contains(&idx_name) {
+            return Err(Status::invalid_argument(format!(
+                "Index column '{}' not found",
+                idx_name
+            )));
+        }
+
+        indexes.push(idx_name);
+    }
+
+    let mut seen_links = HashSet::new();
+    let mut links = Vec::new();
+    for link in request.links {
+        let linked_table_name =
+            validate_table_identifier(&link.linked_table_name, "Linked table name")?;
+
+        if !seen_links.insert(linked_table_name.clone()) {
+            return Err(Status::invalid_argument(format!(
+                "Duplicate link to table '{}'",
+                linked_table_name
+            )));
+        }
+
+        links.push((linked_table_name, link.required));
+    }
+
+    Ok(PreparedTableDefinition {
+        profile_name,
+        table_name,
+        stored_columns,
+        sql_columns,
+        indexes,
+        links,
+    })
+}
+
+pub async fn post_table_definition(
+    db_pool: &PgPool,
+    request: PostTableDefinitionRequest,
+) -> Result<TableDefinitionResponse, Status> {
+    let prepared = prepare_table_definition(request)?;
 
     let mut tx = db_pool
         .begin()
         .await
         .map_err(|e| Status::internal(format!("Failed to start transaction: {}", e)))?;
 
-    match execute_table_definition(&mut tx, request, table_name, profile_name).await {
+    match execute_table_definition(&mut tx, prepared).await {
         Ok(response) => {
             tx.commit()
                 .await
@@ -135,125 +218,79 @@ pub async fn post_table_definition(
 
 async fn execute_table_definition(
     tx: &mut Transaction<'_, Postgres>,
-    mut request: PostTableDefinitionRequest,
-    table_name: String,
-    profile_name: String,
+    prepared: PreparedTableDefinition,
 ) -> Result<TableDefinitionResponse, Status> {
-    // Use the validated profile_name for schema insertion
-    let schema = sqlx::query!(
-        "INSERT INTO schemas (name) VALUES ($1)
-         ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-         RETURNING id",
-        profile_name // Use the validated profile name
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|e| Status::internal(format!("Schema error: {}", e)))?;
+    let PreparedTableDefinition {
+        profile_name,
+        table_name,
+        stored_columns,
+        sql_columns,
+        indexes,
+        links,
+    } = prepared;
 
-    // Create PostgreSQL schema if it doesn't exist
-    // SQL INJECTION verified, its safe, trust me bro
-    let create_schema_sql = format!("CREATE SCHEMA IF NOT EXISTS \"{}\"", profile_name);
-    sqlx::query(&create_schema_sql)
-        .execute(&mut **tx)
+    let existing_schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", &profile_name)
+        .fetch_optional(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Schema creation failed: {}", e)))?;
+        .map_err(|e| Status::internal(format!("Schema lookup failed: {}", e)))?;
 
-    let mut links = Vec::new();
-    let mut seen_tables = std::collections::HashSet::new();
-
-    for link in request.links.drain(..) {
-        // Check for duplicate link
-        if !seen_tables.insert(link.linked_table_name.clone()) {
-            return Err(Status::invalid_argument(format!(
-                "Duplicate link to table '{}'",
-                link.linked_table_name
+    let schema_id = existing_schema.map(|schema| schema.id);
+    let mut resolved_links = Vec::new();
+    for (linked_table_name, required) in links {
+        let Some(schema_id) = schema_id else {
+            return Err(Status::not_found(format!(
+                "Linked table {} not found",
+                linked_table_name
             )));
-        }
+        };
 
         let linked_table = sqlx::query!(
             "SELECT id FROM table_definitions
              WHERE schema_id = $1 AND table_name = $2",
-            schema.id,
-            link.linked_table_name
+            schema_id,
+            &linked_table_name
         )
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| Status::internal(format!("Linked table lookup failed: {}", e)))?;
 
         let linked_id = linked_table
-            .ok_or_else(|| {
-                Status::not_found(format!("Linked table {} not found", link.linked_table_name))
-            })?
+            .ok_or_else(|| Status::not_found(format!("Linked table {} not found", linked_table_name)))?
             .id;
 
-        links.push((linked_id, link.required));
+        resolved_links.push((linked_id, required));
     }
 
-    let mut stored_columns = Vec::new();
-    let mut sql_columns = Vec::new();
-
-    for col_def in request.columns.drain(..) {
-        let col_name = col_def.name.trim().to_string();
-        validate_identifier_format(&col_name, "Column name")?;
-
-        if col_name.ends_with("_id")
-            || col_name == "id"
-            || col_name == "deleted"
-            || col_name == "created_at"
-        {
-            return Err(Status::invalid_argument(format!(
-                "Column name '{}' cannot be 'id', 'deleted', 'created_at' or end with '_id'",
-                col_name
-            )));
+    let schema_id = match schema_id {
+        Some(schema_id) => schema_id,
+        None => {
+            sqlx::query!(
+                "INSERT INTO schemas (name) VALUES ($1)
+                 ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+                 RETURNING id",
+                &profile_name
+            )
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|e| Status::internal(format!("Schema error: {}", e)))?
+            .id
         }
+    };
 
-        let sql_type = map_field_type(&col_def.field_type)?;
-        // SQL INJECTION checked col_name is validated, sql_type is numeric or map_field_type
-        sql_columns.push(format!("\"{}\" {}", col_name, sql_type));
-
-        // push the proto type (serde serializable)
-        stored_columns.push(ColumnDefinition {
-            name: col_name,
-            field_type: col_def.field_type,
-        });
-    }
-
-    // Indexes
-    let mut stored_indexes = Vec::new();
-    let mut indexes = Vec::new();
-    for idx in request.indexes.drain(..) {
-        let idx_name = idx.trim().to_string();
-        validate_identifier_format(&idx_name, "Index name")?;
-
-        if !sql_columns
-            .iter()
-            .any(|c| c.starts_with(&format!("\"{}\"", idx_name)))
-        {
-            return Err(Status::invalid_argument(format!(
-                "Index column '{}' not found",
-                idx_name
-            )));
-        }
-
-        stored_indexes.push(idx_name.clone());
-        indexes.push(idx_name);
-    }
-
-    // SQL INJECTION TODO needs check
     let (create_sql, index_sql) = generate_table_sql(
         tx,
         &profile_name,
         &table_name,
         &sql_columns,
         &indexes,
-        &links,
+        &resolved_links,
     )
     .await?;
 
     let stored_columns_json = serde_json::to_value(&stored_columns)
         .map_err(|e| Status::internal(format!("Failed to serialize columns: {}", e)))?;
 
-    let stored_indexes_json = serde_json::to_value(&stored_indexes)
+    let stored_indexes_json = serde_json::to_value(&indexes)
         .map_err(|e| Status::internal(format!("Failed to serialize indexes: {}", e)))?;
 
     let table_def = sqlx::query!(
@@ -261,7 +298,7 @@ async fn execute_table_definition(
            (schema_id, table_name, columns, indexes)
            VALUES ($1, $2, $3, $4)
            RETURNING id"#,
-        schema.id,
+        schema_id,
         &table_name,
         stored_columns_json,
         stored_indexes_json
@@ -270,7 +307,6 @@ async fn execute_table_definition(
     .await
     .map_err(|e| {
         if let Some(db_err) = e.as_database_error() {
-            // Update constraint name to match new schema
             if db_err.constraint() == Some("idx_table_definitions_schema_table") {
                 return Status::already_exists("Table already exists in this profile");
             }
@@ -279,11 +315,9 @@ async fn execute_table_definition(
     })?;
 
     for col_def in &sql_columns {
-        // Column string looks like "\"name\" TYPE", split out identifier
         let col_name = col_def.split_whitespace().next().unwrap_or("");
         let clean_col = col_name.trim_matches('"');
 
-        // Default empty config — currently only character_limits block, none set.
         let default_cfg = serde_json::json!({
             "character_limits": { "min": 0, "max": 0, "warn_at": null, "count_mode": "CHARS" }
         });
@@ -306,7 +340,7 @@ async fn execute_table_definition(
         })?;
     }
 
-    for (linked_id, is_required) in links {
+    for (linked_id, is_required) in resolved_links {
         sqlx::query!(
             "INSERT INTO table_definition_links
              (source_table_id, linked_table_id, is_required)
@@ -320,6 +354,12 @@ async fn execute_table_definition(
         .map_err(|e| Status::internal(format!("Failed to save link: {}", e)))?;
     }
 
+    let create_schema_sql = format!("CREATE SCHEMA IF NOT EXISTS \"{}\"", profile_name);
+    sqlx::query(&create_schema_sql)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Schema creation failed: {}", e)))?;
+
     sqlx::query(&create_sql)
         .execute(&mut **tx)
         .await
@@ -332,7 +372,6 @@ async fn execute_table_definition(
             .map_err(|e| Status::internal(format!("Index creation failed: {}", e)))?;
     }
 
-    // SQL INJECTION safe
     Ok(TableDefinitionResponse {
         success: true,
         sql: format!("{}\n{}", create_sql, index_sql.join("\n")),
@@ -347,19 +386,16 @@ async fn generate_table_sql(
     indexes: &[String],
     links: &[(i64, bool)],
 ) -> Result<(String, Vec<String>), Status> {
-    // SQL INJECTION safe
     let qualified_table = format!("\"{}\".\"{}\"", profile_name, table_name);
     let mut system_columns = vec![
         "id BIGSERIAL PRIMARY KEY".to_string(),
         "deleted BOOLEAN NOT NULL DEFAULT FALSE".to_string(),
     ];
 
-    // SQL INJECTION safe
     for (linked_id, required) in links {
         let linked_table = get_table_name_by_id(tx, *linked_id).await?;
         let qualified_linked_table = format!("\"{}\".\"{}\"", profile_name, linked_table);
 
-        // Simply use the full table name
         let null_clause = if *required { "NOT NULL" } else { "" };
         system_columns.push(format!(
             "\"{}_id\" BIGINT {} REFERENCES {}(id)",
@@ -373,14 +409,12 @@ async fn generate_table_sql(
         .cloned()
         .collect::<Vec<_>>();
 
-    // SQL INJECTION safe
     let create_sql = format!(
         "CREATE TABLE {} (\n    {},\n    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP\n)",
         qualified_table,
         all_columns.join(",\n    ")
     );
 
-    // SQL INJECTION safe
     let mut all_indexes = Vec::new();
     for (linked_id, _) in links {
         let linked_table = get_table_name_by_id(tx, *linked_id).await?;

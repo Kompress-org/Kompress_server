@@ -17,11 +17,13 @@ use common::proto::komp_ac::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest, TableLink,
 };
 use common::proto::komp_ac::tables_data::{
-    DeleteTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+    DeleteTableDataRequest, DeleteTableDataResponse, PostTableDataRequest, PutTableDataRequest,
 };
 use server::indexer::IndexCommand;
 use server::table_definition::handlers::post_table_definition;
-use server::tables_data::handlers::{delete_table_data, post_table_data, put_table_data};
+use server::tables_data::handlers::{
+    delete_table_data as delete_table_data_handler, post_table_data, put_table_data,
+};
 
 lazy_static::lazy_static! {
     static ref TEST_MUTEX: Arc<Mutex<()>> = Arc::new(Mutex::new(()));
@@ -42,6 +44,24 @@ fn string_to_proto_value(s: &str) -> Value {
     Value {
         kind: Some(Kind::StringValue(s.to_string())),
     }
+}
+
+async fn create_test_indexer_channel() -> mpsc::Sender<IndexCommand> {
+    let (tx, mut rx) = mpsc::channel(100);
+
+    tokio::spawn(async move {
+        while rx.recv().await.is_some() {}
+    });
+
+    tx
+}
+
+async fn delete_table_data(
+    db_pool: &PgPool,
+    request: DeleteTableDataRequest,
+) -> Result<DeleteTableDataResponse, tonic::Status> {
+    let indexer_tx = create_test_indexer_channel().await;
+    delete_table_data_handler(db_pool, request, &indexer_tx).await
 }
 
 // ========= Fixtures =========

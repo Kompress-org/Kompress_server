@@ -371,3 +371,26 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
     assert!(result.is_err());
     assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
 }
+
+#[rstest]
+#[tokio::test]
+async fn test_leading_or_trailing_whitespace_is_rejected_without_creation(#[future] pool: PgPool) {
+    let pool = pool.await;
+    let request = PostTableDefinitionRequest {
+        profile_name: "default ".into(),
+        table_name: " strict_table".into(),
+        columns: vec![ColumnDefinition {
+            name: "name".into(),
+            field_type: "text".into(),
+        }],
+        indexes: vec![],
+        links: vec![],
+    };
+
+    let err = post_table_definition(&pool, request).await.unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument);
+    assert!(err.message().contains("leading or trailing whitespace"));
+
+    assert_table_definition_does_not_exist(&pool, "default", "strict_table").await;
+    assert_table_does_not_exist(&pool, "default", "strict_table").await;
+}

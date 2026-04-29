@@ -148,8 +148,9 @@ async fn test_column_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
     assert!(result.is_err(), "Column names ending with '_id' should be rejected");
     if let Err(status) = result {
         assert_eq!(status.code(), tonic::Code::InvalidArgument);
-        assert!(status.message().contains("Column name 'legacy_order_id' cannot be") &&
-                status.message().contains("end with '_id'"));
+        assert!(status
+            .message()
+            .contains("Column name cannot be 'id', 'deleted', 'created_at' or end with '_id'"));
     }
 }
 

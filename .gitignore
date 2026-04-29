@@ -4,3 +4,4 @@ perf.data.old
 metrics.json
 metrics_output/
 .codex
+.env

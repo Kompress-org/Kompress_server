@@ -1,13 +1,12 @@
 // tests/common/mod.rs
 
-use dotenvy::dotenv;
 use rand::distr::Alphanumeric;
 use rand::Rng;
 use sqlx::{postgres::PgPoolOptions, Connection, Executor, PgConnection, PgPool};
 use std::env;
 
 fn get_database_url() -> String {
-    dotenv().ok();
+    dotenvy::from_filename(".env_test").ok();
     env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set")
 }
 

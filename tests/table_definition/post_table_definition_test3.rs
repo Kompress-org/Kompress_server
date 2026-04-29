@@ -85,9 +85,10 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
 #[tokio::test]
 async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: PgPool) {
     let pool = pool.await;
+    let table_name = "duplicate_cols";
     let request = PostTableDefinitionRequest {
         profile_name: "default".into(),
-        table_name: "duplicate_cols".into(),
+        table_name: table_name.into(),
         columns: vec![
             ColumnDefinition {
                 name: "product_name".into(),
@@ -104,7 +105,37 @@ async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: PgPool) 
     let result = post_table_definition(&pool, request).await;
 
     let err = result.unwrap_err();
-    assert_eq!(err.code(), Code::Internal);
+    assert_eq!(err.code(), Code::InvalidArgument);
+    assert!(err.message().contains("Duplicate column name 'product_name'"));
+
+    assert_table_definition_does_not_exist(&pool, "default", table_name).await;
+    assert_table_does_not_exist(&pool, "default", table_name).await;
+}
+
+#[rstest]
+#[tokio::test]
+async fn test_fail_on_duplicate_indexes_in_request(#[future] pool: PgPool) {
+    let pool = pool.await;
+    let table_name = "duplicate_indexes";
+    let request = PostTableDefinitionRequest {
+        profile_name: "default".into(),
+        table_name: table_name.into(),
+        columns: vec![ColumnDefinition {
+            name: "product_name".into(),
+            field_type: "text".into(),
+        }],
+        indexes: vec!["product_name".into(), "product_name".into()],
+        ..Default::default()
+    };
+
+    let result = post_table_definition(&pool, request).await;
+
+    let err = result.unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument);
+    assert!(err.message().contains("Duplicate index 'product_name'"));
+
+    assert_table_definition_does_not_exist(&pool, "default", table_name).await;
+    assert_table_does_not_exist(&pool, "default", table_name).await;
 }
 
 #[rstest]
