@@ -3,5 +3,6 @@ perf.data
 perf.data.old
 metrics.json
 metrics_output/
+tantivy_indexes/
 .codex
 .env

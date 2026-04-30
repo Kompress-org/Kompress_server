@@ -1,24 +1,62 @@
 // src/table_structure/handlers/table_structure.rs
 use common::proto::komp_ac::table_structure::{
-    GetTableStructureRequest, TableColumn, TableStructureResponse,
+    GetTableStructureRequest, GetTableStructureResponse, TableColumn, TableStructureResponse,
 };
 use sqlx::PgPool;
+use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
 #[derive(sqlx::FromRow, Debug)]
 struct DbColumnInfo {
+    table_name: String,
     column_name: String,
     formatted_data_type: String,
     is_nullable: bool,
     is_primary_key: bool,
 }
 
+fn is_valid_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+}
+
+fn validate_table_names(table_names: &[String]) -> Result<(), Status> {
+    if table_names.is_empty() {
+        return Err(Status::invalid_argument(
+            "At least one table name must be provided",
+        ));
+    }
+
+    let mut seen = HashSet::new();
+
+    for table_name in table_names {
+        if !is_valid_identifier(table_name) {
+            return Err(Status::invalid_argument(format!(
+                "Invalid table name '{}'. Table names must match ^[a-z0-9_]+$",
+                table_name
+            )));
+        }
+
+        if !seen.insert(table_name) {
+            return Err(Status::invalid_argument(format!(
+                "Duplicate table name '{}' in request",
+                table_name
+            )));
+        }
+    }
+
+    Ok(())
+}
+
 pub async fn get_table_structure(
     db_pool: &PgPool,
     request: GetTableStructureRequest,
-) -> Result<TableStructureResponse, Status> {
+) -> Result<GetTableStructureResponse, Status> {
     let profile_name = request.profile_name;
-    let table_name = request.table_name;
+    let table_names = request.table_names;
+    validate_table_names(&table_names)?;
     let table_schema = &profile_name;
 
     let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
@@ -38,23 +76,34 @@ pub async fn get_table_structure(
         }
     };
 
-    sqlx::query!(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
-        schema_id,
-        table_name
+    let found_table_names = sqlx::query_scalar::<_, String>(
+        "SELECT table_name FROM table_definitions WHERE schema_id = $1 AND table_name = ANY($2)",
     )
-    .fetch_optional(db_pool)
+    .bind(schema_id)
+    .bind(&table_names)
+    .fetch_all(db_pool)
     .await
     .map_err(|e| Status::internal(format!("Failed to query table_definitions: {}", e)))?
-    .ok_or_else(|| {
-        Status::not_found(format!(
-            "Table '{}' not found in profile '{}'",
-            table_name, profile_name
-        ))
-    })?;
+    .into_iter()
+    .collect::<HashSet<_>>();
+
+    let missing_tables = table_names
+        .iter()
+        .filter(|table_name| !found_table_names.contains(*table_name))
+        .cloned()
+        .collect::<Vec<_>>();
+
+    if !missing_tables.is_empty() {
+        return Err(Status::not_found(format!(
+            "Tables [{}] not found in profile '{}'",
+            missing_tables.join(", "),
+            profile_name
+        )));
+    }
 
     let query_str = r#"
         SELECT
+            c.table_name,
             c.column_name,
             CASE
                 WHEN c.udt_name = 'varchar' AND c.character_maximum_length IS NOT NULL THEN
@@ -87,39 +136,60 @@ pub async fn get_table_structure(
             information_schema.columns c
         WHERE
             c.table_schema = $1
-            AND c.table_name = $2
+            AND c.table_name = ANY($2)
         ORDER BY
+            c.table_name,
             c.ordinal_position;
     "#;
 
     let db_columns = sqlx::query_as::<_, DbColumnInfo>(query_str)
         .bind(table_schema)
-        .bind(&table_name)
+        .bind(&table_names)
         .fetch_all(db_pool)
         .await
         .map_err(|e| {
             Status::internal(format!(
-                "Failed to query column information for table '{}': {}",
-                table_name, e
+                "Failed to query column information for profile '{}' tables [{}]: {}",
+                profile_name,
+                table_names.join(", "),
+                e
             ))
         })?;
 
-    if db_columns.is_empty() {
+    let mut columns_by_table = HashMap::<String, Vec<TableColumn>>::new();
+    for db_col in db_columns {
+        columns_by_table
+            .entry(db_col.table_name)
+            .or_default()
+            .push(TableColumn {
+                name: db_col.column_name,
+                data_type: db_col.formatted_data_type,
+                is_nullable: db_col.is_nullable,
+                is_primary_key: db_col.is_primary_key,
+            });
+    }
+
+    let missing_columns = table_names
+        .iter()
+        .filter(|table_name| !columns_by_table.contains_key(*table_name))
+        .cloned()
+        .collect::<Vec<_>>();
+
+    if !missing_columns.is_empty() {
         return Err(Status::internal(format!(
-            "Table '{}.{}' exists in table_definitions but has no columns in information_schema",
-            profile_name, table_name
+            "Tables [{}] exist in table_definitions but have no columns in information_schema for profile '{}'",
+            missing_columns.join(", "),
+            profile_name
         )));
     }
 
-    let columns = db_columns
+    let table_structures = table_names
         .into_iter()
-        .map(|db_col| TableColumn {
-            name: db_col.column_name,
-            data_type: db_col.formatted_data_type,
-            is_nullable: db_col.is_nullable,
-            is_primary_key: db_col.is_primary_key,
+        .map(|table_name| {
+            let columns = columns_by_table.remove(&table_name).unwrap_or_default();
+            (table_name, TableStructureResponse { columns })
         })
         .collect();
 
-    Ok(TableStructureResponse { columns })
+    Ok(GetTableStructureResponse { table_structures })
 }

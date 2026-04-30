@@ -1,40 +1,38 @@
 grpcurl -plaintext \
   -d '{
     "profile_name": "default",
-    "table_name": "2025_customer"
+    "table_names": ["2025_customer", "2025_order"]
   }' \
   localhost:50051 \
   komp_ac.table_structure.TableStructureService/GetTableStructure
 {
-  "columns": [
-    {
-      "name": "id",
-      "dataType": "INT8",
-      "isPrimaryKey": true
+  "tableStructures": {
+    "2025_customer": {
+      "columns": [
+        {
+          "name": "id",
+          "dataType": "INT8",
+          "isPrimaryKey": true
+        },
+        {
+          "name": "deleted",
+          "dataType": "BOOL"
+        }
+      ]
     },
-    {
-      "name": "deleted",
-      "dataType": "BOOL"
-    },
-    {
-      "name": "full_name",
-      "dataType": "TEXT",
-      "isNullable": true
-    },
-    {
-      "name": "email",
-      "dataType": "VARCHAR(255)",
-      "isNullable": true
-    },
-    {
-      "name": "loyalty_status",
-      "dataType": "BOOL",
-      "isNullable": true
-    },
-    {
-      "name": "created_at",
-      "dataType": "TIMESTAMPTZ",
-      "isNullable": true
+    "2025_order": {
+      "columns": [
+        {
+          "name": "id",
+          "dataType": "INT8",
+          "isPrimaryKey": true
+        },
+        {
+          "name": "created_at",
+          "dataType": "TIMESTAMPTZ",
+          "isNullable": true
+        }
+      ]
     }
-  ]
+  }
 }

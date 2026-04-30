@@ -1,0 +1,152 @@
+use crate::common::setup_isolated_db;
+use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::komp_ac::table_structure::GetTableStructureRequest;
+use server::table_definition::handlers::post_table_definition;
+use server::table_structure::handlers::get_table_structure;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tonic::Code;
+
+fn unique_profile_name(prefix: &str) -> String {
+    format!(
+        "{}_{}",
+        prefix,
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time should be after unix epoch")
+            .as_nanos()
+    )
+}
+
+async fn create_table(
+    pool: &sqlx::PgPool,
+    profile_name: &str,
+    table_name: &str,
+    column_name: &str,
+    field_type: &str,
+) {
+    post_table_definition(
+        pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.to_string(),
+            table_name: table_name.to_string(),
+            columns: vec![ColumnDefinition {
+                name: column_name.to_string(),
+                field_type: field_type.to_string(),
+            }],
+            indexes: vec![],
+            links: vec![],
+        },
+    )
+    .await
+    .expect("failed to create test table");
+}
+
+#[tokio::test]
+async fn get_table_structure_returns_multiple_tables_in_one_response() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("table_structure_batch");
+    let first_table = "customers";
+    let second_table = "orders";
+
+    create_table(&pool, &profile_name, first_table, "full_name", "text").await;
+    create_table(&pool, &profile_name, second_table, "total", "int").await;
+
+    let response = get_table_structure(
+        &pool,
+        GetTableStructureRequest {
+            profile_name: profile_name.clone(),
+            table_names: vec![first_table.to_string(), second_table.to_string()],
+        },
+    )
+    .await
+    .expect("expected batched table structure response");
+
+    assert_eq!(response.table_structures.len(), 2);
+
+    let first_columns = response
+        .table_structures
+        .get(first_table)
+        .expect("missing first table response")
+        .columns
+        .iter()
+        .map(|column| column.name.as_str())
+        .collect::<Vec<_>>();
+    assert!(first_columns.contains(&"id"));
+    assert!(first_columns.contains(&"full_name"));
+
+    let second_columns = response
+        .table_structures
+        .get(second_table)
+        .expect("missing second table response")
+        .columns
+        .iter()
+        .map(|column| column.name.as_str())
+        .collect::<Vec<_>>();
+    assert!(second_columns.contains(&"id"));
+    assert!(second_columns.contains(&"total"));
+}
+
+#[tokio::test]
+async fn get_table_structure_rejects_missing_table_in_batch() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("table_structure_missing");
+    let existing_table = "customers";
+    let missing_table = "missing_table";
+
+    create_table(&pool, &profile_name, existing_table, "full_name", "text").await;
+
+    let err = get_table_structure(
+        &pool,
+        GetTableStructureRequest {
+            profile_name: profile_name.clone(),
+            table_names: vec![existing_table.to_string(), missing_table.to_string()],
+        },
+    )
+    .await
+    .expect_err("expected missing table to fail");
+
+    assert_eq!(err.code(), Code::NotFound);
+    assert!(err.message().contains(missing_table));
+    assert!(err.message().contains(&profile_name));
+}
+
+#[tokio::test]
+async fn get_table_structure_rejects_invalid_table_name() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("table_structure_invalid_name");
+
+    let err = get_table_structure(
+        &pool,
+        GetTableStructureRequest {
+            profile_name,
+            table_names: vec!["Bad-Table".to_string()],
+        },
+    )
+    .await
+    .expect_err("expected invalid table name to fail");
+
+    assert_eq!(err.code(), Code::InvalidArgument);
+    assert!(err.message().contains("Bad-Table"));
+}
+
+#[tokio::test]
+async fn get_table_structure_rejects_duplicate_table_names() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("table_structure_duplicate");
+    let table_name = "customers";
+
+    create_table(&pool, &profile_name, table_name, "full_name", "text").await;
+
+    let err = get_table_structure(
+        &pool,
+        GetTableStructureRequest {
+            profile_name,
+            table_names: vec![table_name.to_string(), table_name.to_string()],
+        },
+    )
+    .await
+    .expect_err("expected duplicate table names to fail");
+
+    assert_eq!(err.code(), Code::InvalidArgument);
+    assert!(err.message().contains(table_name));
+}
