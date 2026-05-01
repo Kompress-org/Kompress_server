@@ -16,6 +16,7 @@ use tonic::Status;
 use crate::steel::server::execution::{self, Value};
 
 use crate::indexer::{IndexCommand, IndexCommandData};
+use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use tokio::sync::mpsc;
 use tracing::error;
 
@@ -59,6 +60,10 @@ pub async fn post_table_data(
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
+    let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
+        .await
+        .map_err(|e| Status::internal(format!("Column mapping lookup error: {}", e)))?;
+    let display_to_physical = display_to_physical_map(&column_mappings);
 
     let mut columns = Vec::new();
     for col_def in stored_columns {
@@ -193,7 +198,14 @@ pub async fn post_table_data(
     let mut param_idx = 1;
 
     for (col, proto_value) in request.data {
-        // Determine SQL type for proper parameter binding
+        let sql_column_name = if system_columns_set.contains(col.as_str()) {
+            col.as_str()
+        } else {
+            display_to_physical
+                .get(&col)
+                .map(|name| name.as_str())
+                .ok_or_else(|| Status::invalid_argument(format!("Column not found: {}", col)))?
+        };
         let sql_type = if system_columns_set.contains(col.as_str()) {
             match col.as_str() {
                 "deleted" => "BOOLEAN",
@@ -229,7 +241,7 @@ pub async fn post_table_data(
                     Status::internal(format!("Failed to add null parameter for {}: {}", col, e))
                 })?;
 
-                columns_list.push(format!("\"{}\"", col));
+                columns_list.push(format!("\"{}\"", sql_column_name));
                 placeholders.push(format!("${}", param_idx));
                 param_idx += 1;
                 continue;
@@ -404,7 +416,7 @@ pub async fn post_table_data(
             }
         }
 
-        columns_list.push(format!("\"{}\"", col));
+        columns_list.push(format!("\"{}\"", sql_column_name));
         placeholders.push(format!("${}", param_idx));
         param_idx += 1;
     }

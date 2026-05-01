@@ -15,9 +15,17 @@ struct PreparedTableDefinition {
     profile_name: String,
     table_name: String,
     stored_columns: Vec<ColumnDefinition>,
-    sql_columns: Vec<String>,
+    sql_columns: Vec<SqlColumnDefinition>,
     indexes: Vec<String>,
     links: Vec<(String, bool)>,
+}
+
+struct SqlColumnDefinition {
+    ordinal: i32,
+    display_name: String,
+    physical_name: String,
+    field_type: String,
+    sql_type: String,
 }
 
 pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Result<(), Status> {
@@ -125,7 +133,7 @@ fn prepare_table_definition(
     let mut seen_columns = HashSet::new();
     let mut stored_columns = Vec::new();
     let mut sql_columns = Vec::new();
-    for col_def in request.columns {
+    for (idx, col_def) in request.columns.into_iter().enumerate() {
         let col_name = validate_table_identifier(&col_def.name, "Column name")?;
 
         if !seen_columns.insert(col_name.clone()) {
@@ -136,7 +144,13 @@ fn prepare_table_definition(
         }
 
         let sql_type = map_field_type(&col_def.field_type)?;
-        sql_columns.push(format!("\"{}\" {}", col_name, sql_type));
+        sql_columns.push(SqlColumnDefinition {
+            ordinal: (idx + 1) as i32,
+            display_name: col_name.clone(),
+            physical_name: (idx + 1).to_string(),
+            field_type: col_def.field_type.clone(),
+            sql_type,
+        });
         stored_columns.push(ColumnDefinition {
             name: col_name,
             field_type: col_def.field_type,
@@ -314,20 +328,36 @@ async fn execute_table_definition(
         Status::internal(format!("Database error: {}", e))
     })?;
 
-    for col_def in &sql_columns {
-        let col_name = col_def.split_whitespace().next().unwrap_or("");
-        let clean_col = col_name.trim_matches('"');
+    for column in &sql_columns {
+        sqlx::query(
+            r#"
+            INSERT INTO table_definition_columns (
+                table_definition_id, ordinal, physical_name, display_name, field_type
+            )
+            VALUES ($1, $2, $3, $4, $5)
+            "#,
+        )
+        .bind(table_def.id)
+        .bind(column.ordinal)
+        .bind(&column.physical_name)
+        .bind(&column.display_name)
+        .bind(&column.field_type)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Failed to save column mapping: {}", e)))?;
+    }
 
+    for column in &sql_columns {
         let default_cfg = serde_json::json!({
             "character_limits": { "min": 0, "max": 0, "warn_at": null, "count_mode": "CHARS" }
         });
 
         sqlx::query!(
-            r#"INSERT INTO table_validation_rules (table_def_id, data_key, config)
+           r#"INSERT INTO table_validation_rules (table_def_id, data_key, config)
            VALUES ($1, $2, $3)
            ON CONFLICT (table_def_id, data_key) DO NOTHING"#,
             table_def.id,
-            clean_col,
+            &column.display_name,
             default_cfg
         )
         .execute(&mut **tx)
@@ -335,7 +365,7 @@ async fn execute_table_definition(
         .map_err(|e| {
             Status::internal(format!(
                 "Failed to insert default validation rule for column {}: {}",
-                clean_col, e
+                column.display_name, e
             ))
         })?;
     }
@@ -382,7 +412,7 @@ async fn generate_table_sql(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     table_name: &str,
-    columns: &[String],
+    columns: &[SqlColumnDefinition],
     indexes: &[String],
     links: &[(i64, bool)],
 ) -> Result<(String, Vec<String>), Status> {
@@ -403,9 +433,27 @@ async fn generate_table_sql(
         ));
     }
 
+    let index_columns = indexes
+        .iter()
+        .map(|display_name| {
+            columns
+                .iter()
+                .find(|column| &column.display_name == display_name)
+                .map(|column| (display_name, column.physical_name.as_str()))
+                .ok_or_else(|| {
+                    Status::invalid_argument(format!("Index column '{}' not found", display_name))
+                })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let user_sql_columns = columns
+        .iter()
+        .map(|column| format!("\"{}\" {}", column.physical_name, column.sql_type))
+        .collect::<Vec<_>>();
+
     let all_columns = system_columns
         .iter()
-        .chain(columns.iter())
+        .chain(user_sql_columns.iter())
         .cloned()
         .collect::<Vec<_>>();
 
@@ -424,10 +472,10 @@ async fn generate_table_sql(
         ));
     }
 
-    for idx in indexes {
+    for (display_name, physical_name) in index_columns {
         all_indexes.push(format!(
             "CREATE INDEX \"idx_{}_{}\" ON {} (\"{}\")",
-            table_name, idx, qualified_table, idx
+            table_name, display_name, qualified_table, physical_name
         ));
     }
 

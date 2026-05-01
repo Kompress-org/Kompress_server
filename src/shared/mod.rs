@@ -1,3 +1,4 @@
 // src/shared/mod.rs
+pub mod column_mapping;
 pub mod date_utils;
 pub mod schema_qualifier;

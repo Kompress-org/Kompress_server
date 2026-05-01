@@ -14,6 +14,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use crate::indexer::{IndexCommand, IndexCommandData};
+use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::steel::server::execution::{self, Value};
 use crate::table_definition::models::map_field_type;
 use tokio::sync::mpsc;
@@ -64,6 +65,10 @@ pub async fn put_table_data(
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
+    let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
+        .await
+        .map_err(|e| Status::internal(format!("Column mapping lookup error: {}", e)))?;
+    let display_to_physical = display_to_physical_map(&column_mappings);
 
     let mut columns = Vec::new();
     for col_def in stored_columns {
@@ -168,7 +173,13 @@ pub async fn put_table_data(
 
     let columns_clause = required_columns
         .iter()
-        .map(|name| format!("COALESCE(\"{0}\"::TEXT, '') AS \"{0}\"", name))
+        .map(|name| {
+            if let Some(physical_name) = display_to_physical.get(name) {
+                format!("COALESCE(\"{}\"::TEXT, '') AS \"{}\"", physical_name, name)
+            } else {
+                format!("COALESCE(\"{0}\"::TEXT, '') AS \"{0}\"", name)
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ");
 
@@ -388,6 +399,15 @@ pub async fn put_table_data(
     let mut param_idx = 1;
 
     for (col, proto_value) in request.data {
+        let sql_column_name = if system_columns_set.contains(col.as_str()) {
+            col.as_str()
+        } else {
+            display_to_physical
+                .get(&col)
+                .map(|name| name.as_str())
+                .ok_or_else(|| Status::invalid_argument(format!("Column not found: {}", col)))?
+        };
+
         // Determine SQL type for proper parameter binding
         let sql_type = if system_columns_set.contains(col.as_str()) {
             match col.as_str() {
@@ -424,7 +444,7 @@ pub async fn put_table_data(
                     Status::internal(format!("Failed to add null parameter for {}: {}", col, e))
                 })?;
 
-                set_clauses.push(format!("\"{}\" = ${}", col, param_idx));
+                set_clauses.push(format!("\"{}\" = ${}", sql_column_name, param_idx));
                 param_idx += 1;
                 continue;
             }
@@ -588,7 +608,7 @@ pub async fn put_table_data(
             }
         }
 
-        set_clauses.push(format!("\"{}\" = ${}", col, param_idx));
+        set_clauses.push(format!("\"{}\" = ${}", sql_column_name, param_idx));
         param_idx += 1;
     }
 

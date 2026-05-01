@@ -1,6 +1,7 @@
 // src/tables_data/handlers/get_table_data.rs
 
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
+use crate::shared::column_mapping::{load_table_column_mappings, ordered_display_names};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, GetTableDataResponse};
 use sqlx::{PgPool, Row};
@@ -42,11 +43,11 @@ pub async fn get_table_data(
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
+    let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
+        .await
+        .map_err(|e| Status::internal(format!("Column mapping lookup error: {}", e)))?;
 
-    let mut user_columns = Vec::new();
-    for col_def in stored_columns {
-        user_columns.push(col_def.name.trim().to_string());
-    }
+    let user_columns = ordered_display_names(&column_mappings);
 
     let fk_columns_query = sqlx::query!(
         r#"SELECT ltd.table_name
@@ -65,12 +66,21 @@ pub async fn get_table_data(
     }
 
     let mut all_column_names = vec!["id".to_string(), "deleted".to_string()];
-    all_column_names.extend(user_columns);
+    all_column_names.extend(user_columns.clone());
     all_column_names.extend(foreign_key_columns);
 
     let columns_clause = all_column_names
         .iter()
-        .map(|name| format!("COALESCE(\"{0}\"::TEXT, '') AS \"{0}\"", name))
+        .map(|name| {
+            if let Some(mapping) = column_mappings.iter().find(|mapping| mapping.display_name == *name) {
+                format!(
+                    "COALESCE(\"{}\"::TEXT, '') AS \"{}\"",
+                    mapping.physical_name, mapping.display_name
+                )
+            } else {
+                format!("COALESCE(\"{0}\"::TEXT, '') AS \"{0}\"", name)
+            }
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let qualified_table = qualify_table_name_for_data(db_pool, &profile_name, &table_name).await?;

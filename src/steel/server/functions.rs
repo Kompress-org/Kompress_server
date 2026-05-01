@@ -1,5 +1,6 @@
 // src/steel/server/functions.rs
 
+use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use sqlx::PgPool;
 use sqlx::Row;
@@ -63,6 +64,41 @@ impl SteelContext {
             "Column '{}' not found in table '{}'",
             column_name, table_name
         )))
+    }
+
+    async fn get_physical_column_name(
+        &self,
+        table_name: &str,
+        column_name: &str,
+    ) -> Result<String, FunctionError> {
+        let table_def = sqlx::query!(
+            r#"SELECT id, columns FROM table_definitions
+               WHERE schema_id = $1 AND table_name = $2"#,
+            self.schema_id,
+            table_name
+        )
+        .fetch_optional(&*self.db_pool)
+        .await
+        .map_err(|e| FunctionError::DatabaseError(e.to_string()))?
+        .ok_or_else(|| FunctionError::TableNotFound(table_name.to_string()))?;
+
+        let columns: Vec<ColumnDefinition> = serde_json::from_value(table_def.columns)
+            .map_err(|e| FunctionError::DatabaseError(format!("Invalid column data: {}", e)))?;
+        let display_to_physical = display_to_physical_map(
+            &load_table_column_mappings(&self.db_pool, table_def.id, &columns)
+                .await
+                .map_err(|e| FunctionError::DatabaseError(e.to_string()))?,
+        );
+
+        display_to_physical
+            .get(column_name)
+            .cloned()
+            .ok_or_else(|| {
+                FunctionError::ColumnNotFound(format!(
+                    "Column '{}' not found in table '{}'",
+                    column_name, table_name
+                ))
+            })
     }
 
     fn convert_value_to_steel_format(&self, value: &str, column_type: &str) -> String {
@@ -138,11 +174,12 @@ impl SteelContext {
                 let column_type = self
                     .validate_column_type_and_get_type(table, column)
                     .await?;
+                let physical_column = self.get_physical_column_name(table, column).await?;
 
                 // TODO SQL INJECTION cant figure it out now, user cant make mistake
                 let raw_value = sqlx::query_scalar::<_, String>(&format!(
                     "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1",
-                    column, self.schema_name, table
+                    physical_column, self.schema_name, table
                 ))
                 .bind(fk_value.parse::<i64>().map_err(|_| {
                     FunctionError::DatabaseError("Invalid foreign key format".into())
@@ -176,11 +213,12 @@ impl SteelContext {
                     let column_type = self
                         .validate_column_type_and_get_type(table, column)
                         .await?;
+                    let physical_column = self.get_physical_column_name(table, column).await?;
 
                     // TODO SQL INJECTION cant figure it out now, user cant make mistake
                     let raw_value = sqlx::query_scalar::<_, String>(&format!(
                         "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1",
-                        column, self.schema_name, table
+                        physical_column, self.schema_name, table
                     ))
                     .bind(index)
                     .fetch_one(&*self.db_pool)

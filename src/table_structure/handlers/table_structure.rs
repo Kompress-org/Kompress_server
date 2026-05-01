@@ -1,8 +1,11 @@
 // src/table_structure/handlers/table_structure.rs
+use crate::shared::column_mapping::{load_table_column_mappings, physical_to_display_map};
+use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_structure::{
     GetTableStructureRequest, GetTableStructureResponse, TableColumn, TableStructureResponse,
 };
 use sqlx::PgPool;
+use sqlx::Row;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
@@ -101,6 +104,38 @@ pub async fn get_table_structure(
         )));
     }
 
+    let mapping_rows = sqlx::query(
+        r#"
+        SELECT id, table_name, columns
+        FROM table_definitions
+        WHERE schema_id = $1 AND table_name = ANY($2)
+        "#,
+    )
+    .bind(schema_id)
+    .bind(&table_names)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|e| Status::internal(format!("Failed to load table mappings: {}", e)))?;
+
+    let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
+    for row in mapping_rows {
+        let table_definition_id: i64 = row
+            .try_get("id")
+            .map_err(|e| Status::internal(format!("Failed to read table id: {}", e)))?;
+        let table_name: String = row
+            .try_get("table_name")
+            .map_err(|e| Status::internal(format!("Failed to read table name: {}", e)))?;
+        let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(
+            row.try_get("columns")
+                .map_err(|e| Status::internal(format!("Failed to read column metadata: {}", e)))?,
+        )
+        .map_err(|e| Status::internal(format!("Failed to parse column metadata: {}", e)))?;
+        let mappings = load_table_column_mappings(db_pool, table_definition_id, &stored_columns)
+            .await
+            .map_err(|e| Status::internal(format!("Failed to load column mappings: {}", e)))?;
+        display_names_by_table.insert(table_name, physical_to_display_map(&mappings));
+    }
+
     let query_str = r#"
         SELECT
             c.table_name,
@@ -158,11 +193,16 @@ pub async fn get_table_structure(
 
     let mut columns_by_table = HashMap::<String, Vec<TableColumn>>::new();
     for db_col in db_columns {
+        let display_name = display_names_by_table
+            .get(&db_col.table_name)
+            .and_then(|mappings| mappings.get(&db_col.column_name))
+            .cloned()
+            .unwrap_or(db_col.column_name);
         columns_by_table
             .entry(db_col.table_name)
             .or_default()
             .push(TableColumn {
-                name: db_col.column_name,
+                name: display_name,
                 data_type: db_col.formatted_data_type,
                 is_nullable: db_col.is_nullable,
                 is_primary_key: db_col.is_primary_key,

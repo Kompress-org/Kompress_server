@@ -1,6 +1,11 @@
 // src/server/services/search2_service.rs
+use crate::shared::column_mapping::{
+    display_to_physical_map, load_table_column_mappings, remap_row_json_to_display_names,
+    TableColumnMapping,
+};
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::table_definition::handlers::post_table_definition::validate_identifier_format;
+use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::search2::{
     search2_response::Hit, search2_server::Search2, ColumnFilter, FilterType, Search2Request,
     Search2Response,
@@ -21,11 +26,11 @@ impl Search2 for Search2Service {
     ) -> Result<Response<Search2Response>, Status> {
         let req = request.into_inner();
 
-        let (sql, bind_values, count_sql) = build_search_query(&self.db_pool, &req)
+        let (sql, bind_values, count_sql, column_mappings) = build_search_query(&self.db_pool, &req)
             .await
             .map_err(|e| Status::invalid_argument(format!("Query build error: {}", e)))?;
 
-        let rows = execute_query(&self.db_pool, &sql, &bind_values)
+        let rows = execute_query(&self.db_pool, &sql, &bind_values, &column_mappings)
             .await
             .map_err(|e| Status::internal(format!("Database error: {}", e)))?;
 
@@ -55,7 +60,7 @@ struct QueryRow {
 async fn build_search_query(
     db_pool: &PgPool,
     request: &Search2Request,
-) -> Result<(String, Vec<String>, String), String> {
+) -> Result<(String, Vec<String>, String, Vec<TableColumnMapping>), String> {
     // Since Search2Request doesn't have profile_name, use "default"
     // You can add profile_name to the proto later if needed
     let profile_name = "default";
@@ -63,12 +68,43 @@ async fn build_search_query(
     let qualified_table = qualify_table_name_for_data(db_pool, profile_name, &request.table_name)
         .await
         .map_err(|e| format!("Invalid table name: {}", e))?;
+    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+        .bind(profile_name)
+        .fetch_one(db_pool)
+        .await
+        .map_err(|e| format!("Profile lookup error: {}", e))?;
+    let table_def = sqlx::query(
+        r#"
+        SELECT id, columns
+        FROM table_definitions
+        WHERE schema_id = $1 AND table_name = $2
+        "#,
+    )
+    .bind(schema_id)
+    .bind(&request.table_name)
+    .fetch_optional(db_pool)
+    .await
+    .map_err(|e| format!("Table lookup error: {}", e))?
+    .ok_or_else(|| format!("Table '{}' not found", request.table_name))?;
+    let table_definition_id: i64 = table_def
+        .try_get("id")
+        .map_err(|e| format!("Table id read error: {}", e))?;
+    let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(
+        table_def
+            .try_get("columns")
+            .map_err(|e| format!("Column metadata read error: {}", e))?,
+    )
+    .map_err(|e| format!("Column parsing error: {}", e))?;
+    let column_mappings = load_table_column_mappings(db_pool, table_definition_id, &stored_columns)
+        .await
+        .map_err(|e| format!("Column mapping lookup error: {}", e))?;
+    let display_to_physical = display_to_physical_map(&column_mappings);
 
     let mut conditions = vec!["deleted = FALSE".to_string()];
     let mut bind_values = Vec::new();
 
     for filter in &request.column_filters {
-        let condition = build_filter_condition(filter, &mut bind_values)?;
+        let condition = build_filter_condition(filter, &display_to_physical, &mut bind_values)?;
         conditions.push(condition);
     }
 
@@ -91,7 +127,11 @@ async fn build_search_query(
         } else {
             "ASC"
         };
-        format!("ORDER BY \"{}\" {}", order_by, direction)
+        let sql_order_by = display_to_physical
+            .get(order_by)
+            .map(|name| name.as_str())
+            .unwrap_or(order_by.as_str());
+        format!("ORDER BY \"{}\" {}", sql_order_by, direction)
     } else {
         "ORDER BY id DESC".to_string()
     };
@@ -108,14 +148,19 @@ async fn build_search_query(
         qualified_table, where_clause
     );
 
-    Ok((sql, bind_values, count_sql))
+    Ok((sql, bind_values, count_sql, column_mappings))
 }
 
 fn build_filter_condition(
     filter: &ColumnFilter,
+    display_to_physical: &std::collections::HashMap<String, String>,
     bind_values: &mut Vec<String>,
 ) -> Result<String, String> {
     validate_identifier_format(&filter.column_name, "Column name").map_err(|e| e.to_string())?;
+    let sql_column_name = display_to_physical
+        .get(&filter.column_name)
+        .map(|name| name.as_str())
+        .unwrap_or(filter.column_name.as_str());
 
     // TODO this needs further check
     let filter_type =
@@ -126,19 +171,19 @@ fn build_filter_condition(
     let condition = match filter_type {
         FilterType::Equals => {
             bind_values.push(filter.value.clone());
-            format!("\"{}\" = ${}", filter.column_name, param_idx)
+            format!("\"{}\" = ${}", sql_column_name, param_idx)
         }
         FilterType::Contains => {
             bind_values.push(format!("%{}%", filter.value));
-            format!("\"{}\" ILIKE ${}", filter.column_name, param_idx)
+            format!("\"{}\" ILIKE ${}", sql_column_name, param_idx)
         }
         FilterType::StartsWith => {
             bind_values.push(format!("{}%", filter.value));
-            format!("\"{}\" ILIKE ${}", filter.column_name, param_idx)
+            format!("\"{}\" ILIKE ${}", sql_column_name, param_idx)
         }
         FilterType::EndsWith => {
             bind_values.push(format!("%{}", filter.value));
-            format!("\"{}\" ILIKE ${}", filter.column_name, param_idx)
+            format!("\"{}\" ILIKE ${}", sql_column_name, param_idx)
         }
         FilterType::Range => {
             let upper_bound = filter
@@ -149,24 +194,24 @@ fn build_filter_condition(
             bind_values.push(upper_bound.clone());
             format!(
                 "\"{}\" BETWEEN ${} AND ${}",
-                filter.column_name,
+                sql_column_name,
                 param_idx,
                 param_idx + 1
             )
         }
         FilterType::GreaterThan => {
             bind_values.push(filter.value.clone());
-            format!("\"{}\" > ${}", filter.column_name, param_idx)
+            format!("\"{}\" > ${}", sql_column_name, param_idx)
         }
         FilterType::LessThan => {
             bind_values.push(filter.value.clone());
-            format!("\"{}\" < ${}", filter.column_name, param_idx)
+            format!("\"{}\" < ${}", sql_column_name, param_idx)
         }
         FilterType::IsNull => {
-            format!("\"{}\" IS NULL", filter.column_name)
+            format!("\"{}\" IS NULL", sql_column_name)
         }
         FilterType::IsNotNull => {
-            format!("\"{}\" IS NOT NULL", filter.column_name)
+            format!("\"{}\" IS NOT NULL", sql_column_name)
         }
     };
 
@@ -177,6 +222,7 @@ async fn execute_query(
     pool: &PgPool,
     sql: &str,
     bind_values: &[String],
+    column_mappings: &[TableColumnMapping],
 ) -> Result<Vec<QueryRow>, sqlx::Error> {
     let mut query = sqlx::query(sql);
 
@@ -189,9 +235,11 @@ async fn execute_query(
     let results = rows
         .into_iter()
         .map(|row| -> Result<QueryRow, sqlx::Error> {
+            let raw_json = row.try_get::<serde_json::Value, _>("data")?;
+            let remapped_json = remap_row_json_to_display_names(raw_json, column_mappings);
             Ok(QueryRow {
                 id: row.try_get("id")?,
-                content_json: row.try_get::<serde_json::Value, _>("data")?.to_string(),
+                content_json: remapped_json.to_string(),
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
