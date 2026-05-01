@@ -1,13 +1,15 @@
 // src/server/services/table_definition_service.rs
 use crate::table_definition::handlers::{
     delete_table, get_profile_details, get_profile_tree, post_table_definition,
+    rename_column_alias,
 };
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
         table_definition_server::TableDefinition, DeleteTableRequest, DeleteTableResponse,
         GetProfileDetailsRequest, GetProfileDetailsResponse, PostTableDefinitionRequest,
-        ProfileTreeResponse, TableDefinitionResponse,
+        ProfileTreeResponse, RenameColumnAliasRequest, RenameColumnAliasResponse,
+        TableDefinitionResponse,
     },
 };
 use sqlx::PgPool;
@@ -46,6 +48,14 @@ impl TableDefinition for TableDefinitionService {
         request: Request<GetProfileDetailsRequest>,
     ) -> Result<Response<GetProfileDetailsResponse>, Status> {
         get_profile_details::get_profile_details(&self.db_pool, request).await
+    }
+
+    async fn rename_column_alias(
+        &self,
+        request: Request<RenameColumnAliasRequest>,
+    ) -> Result<Response<RenameColumnAliasResponse>, Status> {
+        let response = rename_column_alias(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
     }
 
     async fn delete_table(

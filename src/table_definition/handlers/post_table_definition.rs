@@ -79,12 +79,12 @@ fn is_invalid_table_name(table_name: &str) -> bool {
         || table_name == "created_at"
 }
 
-fn is_reserved_schema(schema_name: &str) -> bool {
+pub(crate) fn is_reserved_schema(schema_name: &str) -> bool {
     let lower = schema_name.to_lowercase();
     lower == "public" || lower == "information_schema" || lower.starts_with("pg_")
 }
 
-fn validate_exact_identifier(s: &str, identifier_type: &str) -> Result<String, Status> {
+pub(crate) fn validate_exact_identifier(s: &str, identifier_type: &str) -> Result<String, Status> {
     if s != s.trim() {
         return Err(Status::invalid_argument(format!(
             "{} cannot have leading or trailing whitespace",
@@ -104,7 +104,7 @@ fn validate_exact_identifier(s: &str, identifier_type: &str) -> Result<String, S
     Ok(s.to_string())
 }
 
-fn validate_table_identifier(table_name: &str, identifier_type: &str) -> Result<String, Status> {
+pub(crate) fn validate_table_identifier(table_name: &str, identifier_type: &str) -> Result<String, Status> {
     let table_name = validate_exact_identifier(table_name, identifier_type)?;
 
     if is_invalid_table_name(&table_name) {
