@@ -2,8 +2,9 @@
 
 use rand::distr::Alphanumeric;
 use rand::Rng;
-use sqlx::{postgres::PgPoolOptions, Connection, Executor, PgConnection, PgPool};
+use sqlx::{postgres::PgPoolOptions, Connection, Executor, PgConnection, PgPool, Row};
 use std::env;
+use std::collections::HashMap;
 
 fn get_database_url() -> String {
     dotenvy::from_filename(".env_test").ok();
@@ -90,4 +91,64 @@ pub async fn setup_isolated_db() -> PgPool {
 /// This allows existing tests to continue working without modification
 pub async fn setup_test_db() -> PgPool {
     setup_isolated_db().await
+}
+
+pub async fn load_display_to_physical_map(
+    pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
+) -> HashMap<String, String> {
+    sqlx::query(
+        r#"
+        SELECT tdc.display_name, tdc.physical_name
+        FROM table_definition_columns tdc
+        JOIN table_definitions td ON td.id = tdc.table_definition_id
+        JOIN schemas s ON s.id = td.schema_id
+        WHERE s.name = $1 AND td.table_name = $2
+        ORDER BY tdc.ordinal
+        "#,
+    )
+    .bind(profile_name)
+    .bind(table_name)
+    .fetch_all(pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| {
+        (
+            row.get::<String, _>("display_name"),
+            row.get::<String, _>("physical_name"),
+        )
+    })
+    .collect()
+}
+
+pub async fn resolve_db_column_name(
+    pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
+    display_name: &str,
+) -> String {
+    load_display_to_physical_map(pool, profile_name, table_name)
+        .await
+        .remove(display_name)
+        .unwrap_or_else(|| display_name.to_string())
+}
+
+pub async fn resolve_db_column_names(
+    pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
+    display_names: &[&str],
+) -> Vec<String> {
+    let mappings = load_display_to_physical_map(pool, profile_name, table_name).await;
+    display_names
+        .iter()
+        .map(|display_name| {
+            mappings
+                .get(*display_name)
+                .cloned()
+                .unwrap_or_else(|| (*display_name).to_string())
+        })
+        .collect()
 }

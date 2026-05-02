@@ -1,6 +1,7 @@
 // tests/table_definition/post_table_definition_test.rs
 
 // Keep all your normal use statements
+use crate::common::resolve_db_column_name;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, PostTableDefinitionRequest, TableLink,
 };
@@ -157,13 +158,14 @@ async fn assert_table_structure_is_correct(
     ); // CHANGE: dynamic schema in error message
 
     for (col_name, col_type) in expected_cols {
+        let db_col_name = resolve_db_column_name(pool, schema_name, table_name, col_name).await;
         let record = sqlx::query(
             "SELECT data_type FROM information_schema.columns
              WHERE table_schema = $1 AND table_name = $2 AND column_name = $3",
         )
         .bind(schema_name) // CHANGE: use dynamic schema instead of 'gen'
         .bind(table_name)
-        .bind(col_name)
+        .bind(&db_col_name)
         .fetch_optional(pool)
         .await
         .unwrap();
@@ -171,8 +173,8 @@ async fn assert_table_structure_is_correct(
         let found_type = record
             .unwrap_or_else(|| {
                 panic!(
-                    "Column '{}' not found in table '{}.{}'",
-                    col_name, schema_name, table_name
+                    "Column '{}' (physical '{}') not found in table '{}.{}'",
+                    col_name, db_col_name, schema_name, table_name
                 )
             })
             .get::<String, _>("data_type"); // CHANGE: dynamic schema in error message
@@ -243,8 +245,8 @@ async fn test_create_table_success(#[future] pool: PgPool) {
     assert!(response
         .sql
         .contains("CREATE TABLE \"default\".\"invoices\""));
-    assert!(response.sql.contains("\"invoice_number\" TEXT"));
-    assert!(response.sql.contains("\"amount\" NUMERIC(10, 2)"));
+    assert!(response.sql.contains("\"1\" TEXT"));
+    assert!(response.sql.contains("\"2\" NUMERIC(10, 2)"));
     assert!(response
         .sql
         .contains("CREATE INDEX \"idx_invoices_invoice_number\""));

@@ -33,7 +33,7 @@ async fn test_field_type_mapping_various_casing(#[future] pool: PgPool) {
         };
         let resp = post_table_definition(&pool, req).await.unwrap();
         assert!(
-            resp.sql.contains(&format!("\"col\" {}", expected_sql)),
+            resp.sql.contains(&format!("\"1\" {}", expected_sql)),
             "field‐type {:?} did not map to {} in `{}`",
             input,
             expected_sql,

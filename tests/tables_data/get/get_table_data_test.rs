@@ -1,5 +1,5 @@
 // tests/tables_data/handlers/get_table_data_test.rs
-use crate::common::setup_test_db;
+use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
 use chrono::Utc;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest, TableLink,
@@ -12,7 +12,6 @@ use prost_types::Value;
 use rand::distr::Alphanumeric;
 use rand::Rng;
 use rstest::{fixture, rstest};
-use serde_json::json;
 use server::table_definition::handlers::post_table_definition;
 use server::tables_data::handlers::get_table_data;
 use server::tables_data::handlers::post_table_data;
@@ -70,47 +69,46 @@ async fn table_definition(
         Utc::now().timestamp_nanos_opt().unwrap_or_default()
     );
 
-    // Define columns and indexes for the table
-    let columns = json!([
-        { "name": "name", "field_type": "text" },
-        { "name": "age", "field_type": "integer" },
-        { "name": "email", "field_type": "text" },
-        { "name": "is_active", "field_type": "boolean" }
-    ]);
-    let indexes = json!([]);
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: schema_name.clone(),
+            table_name: table_name.clone(),
+            columns: vec![
+                TableColumnDefinition {
+                    name: "name".into(),
+                    field_type: "text".into(),
+                },
+                TableColumnDefinition {
+                    name: "age".into(),
+                    field_type: "integer".into(),
+                },
+                TableColumnDefinition {
+                    name: "email".into(),
+                    field_type: "text".into(),
+                },
+                TableColumnDefinition {
+                    name: "is_active".into(),
+                    field_type: "boolean".into(),
+                },
+            ],
+            indexes: vec![],
+            links: vec![],
+        },
+    )
+    .await
+    .unwrap();
 
-    // Use schema_id instead of profile_id
-    let table_def = sqlx::query!(
-        "INSERT INTO table_definitions (schema_id, table_name, columns, indexes) VALUES ($1, $2, $3, $4) RETURNING id",
+    let table_def_id = sqlx::query_scalar!(
+        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
         schema_id,
-        table_name,
-        columns,
-        indexes
+        table_name
     )
     .fetch_one(&pool)
     .await
     .unwrap();
 
-    // Create actual table in the schema
-    let qualified_table = format!("\"{}\".\"{}\"", schema_name, table_name);
-    let create_table = format!(
-        r#"
-        CREATE TABLE {} (
-            id BIGSERIAL PRIMARY KEY,
-            deleted BOOLEAN NOT NULL DEFAULT FALSE,
-            name TEXT,
-            age INTEGER,
-            email TEXT,
-            is_active BOOLEAN,
-            created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-        )
-        "#,
-        qualified_table
-    );
-
-    sqlx::query(&create_table).execute(&pool).await.unwrap();
-
-    (pool, schema_name, table_name, table_def.id)
+    (pool, schema_name, table_name, table_def_id)
 }
 
 #[fixture]
@@ -121,11 +119,17 @@ async fn regular_record(
 
     // Insert a record with all fields
     let qualified_table = format!("\"{}\".\"{}\"", schema_name, table_name);
+    let physical_columns =
+        resolve_db_column_names(&pool, &schema_name, &table_name, &["name", "age", "email", "is_active"]).await;
     let query = format!(
-        r#"INSERT INTO {} (name, age, email, is_active)
+        r#"INSERT INTO {} ("{}", "{}", "{}", "{}")
         VALUES ($1, $2, $3, $4)
         RETURNING id"#,
-        qualified_table
+        qualified_table,
+        physical_columns[0],
+        physical_columns[1],
+        physical_columns[2],
+        physical_columns[3]
     );
 
     let record = sqlx::query(&query)
@@ -194,7 +198,12 @@ async fn assert_response_matches(
     response: &HashMap<String, String>,
 ) {
     let qualified_table = format!("\"{}\".\"{}\"", schema_name, table_name);
-    let columns = "id, deleted, name, age, email, is_active";
+    let physical_columns =
+        resolve_db_column_names(pool, schema_name, table_name, &["name", "age", "email", "is_active"]).await;
+    let columns = format!(
+        r#"id, deleted, "{}" AS name, "{}" AS age, "{}" AS email, "{}" AS is_active"#,
+        physical_columns[0], physical_columns[1], physical_columns[2], physical_columns[3]
+    );
     let query = format!(
         r#"SELECT {} FROM {} WHERE id = $1"#,
         columns, qualified_table
@@ -368,11 +377,14 @@ async fn test_get_special_characters(#[future] table_definition: (PgPool, String
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     let qualified_table = format!("\"{}\".\"{}\"", schema_name, table_name);
+    let physical_columns = resolve_db_column_names(&pool, &schema_name, &table_name, &["name", "email"]).await;
     let query = format!(
-        r#"INSERT INTO {} (name, email)
+        r#"INSERT INTO {} ("{}", "{}")
         VALUES ($1, $2)
         RETURNING id"#,
-        qualified_table
+        qualified_table,
+        physical_columns[0],
+        physical_columns[1]
     );
 
     let record = sqlx::query(&query)
@@ -407,11 +419,13 @@ async fn test_get_max_length_fields(#[future] table_definition: (PgPool, String,
 
     let long_name = "a".repeat(255);
     let qualified_table = format!("\"{}\".\"{}\"", schema_name, table_name);
+    let name_column = resolve_db_column_name(&pool, &schema_name, &table_name, "name").await;
     let query = format!(
-        r#"INSERT INTO {} (name)
+        r#"INSERT INTO {} ("{}")
         VALUES ($1)
         RETURNING id"#,
-        qualified_table
+        qualified_table,
+        name_column
     );
 
     let record = sqlx::query(&query)

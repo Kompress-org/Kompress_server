@@ -116,12 +116,22 @@ async fn test_integer_boundary_values_comprehensive(#[future] integer_robustness
 
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
         assert!(result.is_ok(), "Failed for i32 value {}: {}", value, description);
+        let physical_columns = db_columns_for(
+            &context.pool,
+            &context.profile_name,
+            &context.integer_only_table,
+            &["value1", "value2"],
+        )
+        .await;
 
         // Verify correct storage
         let response = result.unwrap();
         let query = format!(
-            r#"SELECT value1, value2 FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.integer_only_table
+            r#"SELECT "{}" AS value1, "{}" AS value2 FROM "{}"."{}" WHERE id = $1"#,
+            physical_columns[0],
+            physical_columns[1],
+            context.profile_name,
+            context.integer_only_table
         );
         let row = sqlx::query(&query)
             .bind(response.inserted_id)
@@ -168,12 +178,22 @@ async fn test_bigint_boundary_values_comprehensive(#[future] integer_robustness_
 
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
         assert!(result.is_ok(), "Failed for i64 value {}: {}", value, description);
+        let physical_columns = db_columns_for(
+            &context.pool,
+            &context.profile_name,
+            &context.bigint_only_table,
+            &["value1", "value2"],
+        )
+        .await;
 
         // Verify correct storage
         let response = result.unwrap();
         let query = format!(
-            r#"SELECT value1, value2 FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.bigint_only_table
+            r#"SELECT "{}" AS value1, "{}" AS value2 FROM "{}"."{}" WHERE id = $1"#,
+            physical_columns[0],
+            physical_columns[1],
+            context.profile_name,
+            context.bigint_only_table
         );
         let row = sqlx::query(&query)
             .bind(response.inserted_id)
@@ -313,9 +333,16 @@ async fn test_bigint_successful_roundtrip_values(#[future] integer_robustness_co
 
         // Verify it was stored correctly
         if let Ok(response) = result {
+            let value1_column = db_column_for(
+                &context.pool,
+                &context.profile_name,
+                &context.bigint_only_table,
+                "value1",
+            )
+            .await;
             let query = format!(
-                r#"SELECT value1 FROM "{}"."{}" WHERE id = $1"#,
-                context.profile_name, context.bigint_only_table
+                r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+                value1_column, context.profile_name, context.bigint_only_table
             );
             let stored_value: i64 = sqlx::query_scalar(&query)
                 .bind(response.inserted_id)
@@ -359,12 +386,24 @@ async fn test_mixed_integer_types_in_same_table(#[future] integer_robustness_con
 
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
         assert!(result.is_ok(), "Failed for mixed integer test: {}", description);
+        let physical_columns = db_columns_for(
+            &context.pool,
+            &context.profile_name,
+            &context.mixed_integer_table,
+            &["small_int", "big_int", "another_int", "another_bigint"],
+        )
+        .await;
 
         // Verify correct storage with correct types
         let response = result.unwrap();
         let query = format!(
-            r#"SELECT small_int, big_int, another_int, another_bigint FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.mixed_integer_table
+            r#"SELECT "{}" AS small_int, "{}" AS big_int, "{}" AS another_int, "{}" AS another_bigint FROM "{}"."{}" WHERE id = $1"#,
+            physical_columns[0],
+            physical_columns[1],
+            physical_columns[2],
+            physical_columns[3],
+            context.profile_name,
+            context.mixed_integer_table
         );
         let row = sqlx::query(&query)
             .bind(response.inserted_id)
@@ -470,12 +509,24 @@ async fn test_null_integer_handling_comprehensive(#[future] integer_robustness_c
 
     let result = post_table_data(&context.pool, request, &indexer_tx).await;
     assert!(result.is_ok(), "Should succeed with null integer values");
+    let physical_columns = db_columns_for(
+        &context.pool,
+        &context.profile_name,
+        &context.mixed_integer_table,
+        &["small_int", "big_int", "another_int", "another_bigint"],
+    )
+    .await;
 
     // Verify null storage
     let response = result.unwrap();
     let query = format!(
-        r#"SELECT small_int, big_int, another_int, another_bigint FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.mixed_integer_table
+        r#"SELECT "{}" AS small_int, "{}" AS big_int, "{}" AS another_int, "{}" AS another_bigint FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0],
+        physical_columns[1],
+        physical_columns[2],
+        physical_columns[3],
+        context.profile_name,
+        context.mixed_integer_table
     );
     let row = sqlx::query(&query)
         .bind(response.inserted_id)

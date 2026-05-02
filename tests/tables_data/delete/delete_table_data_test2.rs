@@ -222,11 +222,13 @@ async fn test_update_succeeds_on_soft_deleted_record(
     assert!(put_result.is_ok(), "PUT should succeed on a soft-deleted record (current behavior).");
     let put_res = put_result.unwrap();
     assert!(put_res.success);
+    let name_column =
+        db_column_for(&context.pool, &context.profile_name, &context.category_table, "name").await;
 
     // Verify the name was updated, but the record remains marked as deleted.
     let row = sqlx::query(&format!(
-        r#"SELECT name, deleted FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.category_table
+        r#"SELECT "{}" AS name, deleted FROM "{}"."{}" WHERE id = $1"#,
+        name_column, context.profile_name, context.category_table
     ))
     .bind(category_id)
     .fetch_one(&context.pool)

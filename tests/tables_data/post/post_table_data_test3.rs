@@ -165,11 +165,23 @@ async fn test_correct_data_types_success(#[future] data_type_test_context: DataT
     let response = post_table_data(&context.pool, request, &indexer_tx).await.unwrap();
     assert!(response.success);
     assert!(response.inserted_id > 0);
+    let physical_columns = db_columns_for(
+        &context.pool,
+        &context.profile_name,
+        &context.table_name,
+        &["my_text", "my_bool", "my_timestamp", "my_bigint"],
+    )
+    .await;
 
     // Verify data was stored correctly
     let query = format!(
-        r#"SELECT my_text, my_bool, my_timestamp, my_bigint FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS my_text, "{}" AS my_bool, "{}" AS my_timestamp, "{}" AS my_bigint FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0],
+        physical_columns[1],
+        physical_columns[2],
+        physical_columns[3],
+        context.profile_name,
+        context.table_name
     );
     let row = sqlx::query(&query)
         .bind(response.inserted_id)
@@ -420,11 +432,22 @@ async fn test_null_values_for_all_types(#[future] data_type_test_context: DataTy
 
     let response = post_table_data(&context.pool, request, &indexer_tx).await.unwrap();
     assert!(response.success);
+    let physical_columns = db_columns_for(
+        &context.pool,
+        &context.profile_name,
+        &context.table_name,
+        &["my_bool", "my_timestamp", "my_bigint"],
+    )
+    .await;
 
     // Verify nulls were stored correctly
     let query = format!(
-        r#"SELECT my_bool, my_timestamp, my_bigint FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS my_bool, "{}" AS my_timestamp, "{}" AS my_bigint FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0],
+        physical_columns[1],
+        physical_columns[2],
+        context.profile_name,
+        context.table_name
     );
 
     let row = sqlx::query(&query)
@@ -631,14 +654,16 @@ async fn test_multiple_foreign_keys_scenario(#[future] foreign_key_test_context:
 
     let result = post_table_data(&context.pool, order_request, &indexer_tx).await;
     assert!(result.is_ok(), "Insert with multiple valid foreign keys should succeed");
+    let quantity_column =
+        db_column_for(&context.pool, &context.profile_name, &context.order_table, "quantity").await;
 
     // Verify the data was inserted correctly
     let product_id_col = format!("{}_id", context.product_table);
     let category_id_col = format!("{}_id", context.category_table);
 
     let query = format!(
-        r#"SELECT quantity, "{}", "{}" FROM "{}"."{}" WHERE id = $1"#,
-        product_id_col, category_id_col, context.profile_name, context.order_table
+        r#"SELECT "{}" AS quantity, "{}", "{}" FROM "{}"."{}" WHERE id = $1"#,
+        quantity_column, product_id_col, category_id_col, context.profile_name, context.order_table
     );
 
     let row = sqlx::query(&query)
@@ -710,11 +735,13 @@ async fn test_boolean_edge_cases(#[future] data_type_test_context: DataTypeTestC
         };
 
         let response = post_table_data(&context.pool, request, &indexer_tx).await.unwrap();
+        let my_bool_column =
+            db_column_for(&context.pool, &context.profile_name, &context.table_name, "my_bool").await;
 
         // Verify boolean was stored correctly
         let query = format!(
-            r#"SELECT my_bool FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.table_name
+            r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+            my_bool_column, context.profile_name, context.table_name
         );
 
         let stored_bool: bool = sqlx::query_scalar::<_, bool>(&query)
@@ -817,11 +844,24 @@ async fn test_mixed_null_and_valid_data(#[future] data_type_test_context: DataTy
     };
     let response = post_table_data(&context.pool, request, &indexer_tx).await.unwrap();
     assert!(response.success);
+    let physical_columns = db_columns_for(
+        &context.pool,
+        &context.profile_name,
+        &context.table_name,
+        &["my_text", "my_bool", "my_timestamp", "my_bigint", "my_money"],
+    )
+    .await;
 
     // Verify mixed null and valid data was stored correctly
     let query = format!(
-        r#"SELECT my_text, my_bool, my_timestamp, my_bigint, my_money FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS my_text, "{}" AS my_bool, "{}" AS my_timestamp, "{}" AS my_bigint, "{}" AS my_money FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0],
+        physical_columns[1],
+        physical_columns[2],
+        physical_columns[3],
+        physical_columns[4],
+        context.profile_name,
+        context.table_name
     );
     let row = sqlx::query(&query)
         .bind(response.inserted_id)

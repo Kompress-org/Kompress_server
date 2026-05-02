@@ -1,5 +1,5 @@
 // tests/tables_data/handlers/get_table_data_by_position_test.rs
-use crate::common::setup_test_db;
+use crate::common::{resolve_db_column_name, setup_test_db};
 use chrono::Utc;
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::GetTableDataByPositionRequest;
@@ -88,20 +88,21 @@ async fn cleanup_test_environment(pool: &PgPool, schema_id: i64, profile_name: &
 async fn test_retrieves_correct_record_by_position(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
+    let firma_column = resolve_db_column_name(&pool, &profile_name, &table_name, "firma").await;
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
     let id1: i64 = sqlx::query_scalar(&format!(
-        r#"INSERT INTO "{}"."{}" (firma) VALUES ('Test 1') RETURNING id"#,
-        profile_name, table_name
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Test 1') RETURNING id"#,
+        profile_name, table_name, firma_column
     ))
     .fetch_one(&mut *tx)
     .await
     .unwrap();
 
     let id2: i64 = sqlx::query_scalar(&format!(
-        r#"INSERT INTO "{}"."{}" (firma) VALUES ('Test 2') RETURNING id"#,
-        profile_name, table_name
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Test 2') RETURNING id"#,
+        profile_name, table_name, firma_column
     ))
     .fetch_one(&mut *tx)
     .await
@@ -134,12 +135,13 @@ async fn test_retrieves_correct_record_by_position(#[future] pool: PgPool) {
 async fn test_excludes_deleted_records(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
+    let firma_column = resolve_db_column_name(&pool, &profile_name, &table_name, "firma").await;
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
     let id1: i64 = sqlx::query_scalar(&format!(
-        r#"INSERT INTO "{}"."{}" (firma) VALUES ('Test 1') RETURNING id"#,
-        profile_name, table_name
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Test 1') RETURNING id"#,
+        profile_name, table_name, firma_column
     ))
     .fetch_one(&mut *tx)
     .await
@@ -147,16 +149,16 @@ async fn test_excludes_deleted_records(#[future] pool: PgPool) {
 
     // Insert and delete a record
     let deleted_id: i64 = sqlx::query_scalar(&format!(
-        r#"INSERT INTO "{}"."{}" (firma) VALUES ('Deleted') RETURNING id"#,
-        profile_name, table_name
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Deleted') RETURNING id"#,
+        profile_name, table_name, firma_column
     ))
     .fetch_one(&mut *tx)
     .await
     .unwrap();
 
     let id2: i64 = sqlx::query_scalar(&format!(
-        r#"INSERT INTO "{}"."{}" (firma) VALUES ('Test 2') RETURNING id"#,
-        profile_name, table_name
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Test 2') RETURNING id"#,
+        profile_name, table_name, firma_column
     ))
     .fetch_one(&mut *tx)
     .await
@@ -198,6 +200,7 @@ async fn test_excludes_deleted_records(#[future] pool: PgPool) {
 async fn test_invalid_position(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
+    let firma_column = resolve_db_column_name(&pool, &profile_name, &table_name, "firma").await;
 
     // Test position 0
     let request = GetTableDataByPositionRequest {
@@ -227,12 +230,13 @@ async fn test_invalid_position(#[future] pool: PgPool) {
 async fn test_position_out_of_bounds(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
+    let firma_column = resolve_db_column_name(&pool, &profile_name, &table_name, "firma").await;
 
     // Insert one record
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (firma) VALUES ('Test 1')"#,
-        profile_name, table_name
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Test 1')"#,
+        profile_name, table_name, firma_column
     ))
     .execute(&mut *tx)
     .await

@@ -44,28 +44,31 @@ async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
     };
 
     post_table_definition(&pool, child_request).await.unwrap();
+    let parent_name_column = resolve_db_column_name(&pool, &profile_name, parent_table, "name").await;
+    let child_description_column =
+        resolve_db_column_name(&pool, &profile_name, child_table, "description").await;
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
     let parent_id: i64 = sqlx::query_scalar(&format!(
-        r#"INSERT INTO "{}"."{}" (name) VALUES ('Parent 1') RETURNING id"#,
-        profile_name, parent_table
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Parent 1') RETURNING id"#,
+        profile_name, parent_table, parent_name_column
     ))
     .fetch_one(&mut *tx)
     .await
     .unwrap();
 
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (parent_table_id, description) VALUES ({}, 'Child 1')"#,
-        profile_name, child_table, parent_id
+        r#"INSERT INTO "{}"."{}" (parent_table_id, "{}") VALUES ({}, 'Child 1')"#,
+        profile_name, child_table, child_description_column, parent_id
     ))
     .execute(&mut *tx)
     .await
     .unwrap();
 
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (parent_table_id, description) VALUES ({}, 'Child 2')"#,
-        profile_name, child_table, parent_id
+        r#"INSERT INTO "{}"."{}" (parent_table_id, "{}") VALUES ({}, 'Child 2')"#,
+        profile_name, child_table, child_description_column, parent_id
     ))
     .execute(&mut *tx)
     .await
@@ -151,34 +154,39 @@ async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
     };
 
     post_table_definition(&pool, child_request).await.unwrap();
+    let name_column = resolve_db_column_name(&pool, &profile_name, "users", "name").await;
+    let category_name_column =
+        resolve_db_column_name(&pool, &profile_name, "categories", "name").await;
+    let tag_name_column = resolve_db_column_name(&pool, &profile_name, "tags", "name").await;
+    let post_title_column = resolve_db_column_name(&pool, &profile_name, "posts", "title").await;
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
 
     let user_id: i64 = sqlx::query_scalar(&format!(
-        r#"INSERT INTO "{}"."{}" (name) VALUES ('User1') RETURNING id"#,
-        profile_name, "users"
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('User1') RETURNING id"#,
+        profile_name, "users", name_column
     )).fetch_one(&mut *tx).await.unwrap();
 
     let category_id: i64 = sqlx::query_scalar(&format!(
-        r#"INSERT INTO "{}"."{}" (name) VALUES ('Tech') RETURNING id"#,
-        profile_name, "categories"
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Tech') RETURNING id"#,
+        profile_name, "categories", category_name_column
     )).fetch_one(&mut *tx).await.unwrap();
 
     let tag_id: i64 = sqlx::query_scalar(&format!(
-        r#"INSERT INTO "{}"."{}" (name) VALUES ('Important') RETURNING id"#,
-        profile_name, "tags"
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Important') RETURNING id"#,
+        profile_name, "tags", tag_name_column
     )).fetch_one(&mut *tx).await.unwrap();
 
     // Insert posts with foreign keys
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (title, users_id, categories_id, tags_id) VALUES ('Post 1', {}, {}, {})"#,
-        profile_name, "posts", user_id, category_id, tag_id
+        r#"INSERT INTO "{}"."{}" ("{}", users_id, categories_id, tags_id) VALUES ('Post 1', {}, {}, {})"#,
+        profile_name, "posts", post_title_column, user_id, category_id, tag_id
     )).execute(&mut *tx).await.unwrap();
 
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (title, users_id, categories_id) VALUES ('Post 2', {}, {})"#,
-        profile_name, "posts", user_id, category_id
+        r#"INSERT INTO "{}"."{}" ("{}", users_id, categories_id) VALUES ('Post 2', {}, {})"#,
+        profile_name, "posts", post_title_column, user_id, category_id
     )).execute(&mut *tx).await.unwrap();
 
     tx.commit().await.unwrap();
@@ -239,20 +247,24 @@ async fn test_required_vs_optional_foreign_keys(#[future] pool: PgPool) {
         ],
     };
     post_table_definition(&pool, child_request).await.unwrap();
+    let company_name_column =
+        resolve_db_column_name(&pool, &profile_name, "companies", "name").await;
+    let employee_name_column =
+        resolve_db_column_name(&pool, &profile_name, "employees", "name").await;
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
 
     let company_id: i64 = sqlx::query_scalar(&format!(
-        r#"INSERT INTO "{}"."{}" (name) VALUES ('TechCorp') RETURNING id"#,
-        profile_name, "companies"
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('TechCorp') RETURNING id"#,
+        profile_name, "companies", company_name_column
     )).fetch_one(&mut *tx).await.unwrap();
 
     // Insert employees with required foreign key
     for i in 1..=5 {
         sqlx::query(&format!(
-            r#"INSERT INTO "{}"."{}" (name, companies_id) VALUES ('Employee {}', {})"#,
-            profile_name, "employees", i, company_id
+            r#"INSERT INTO "{}"."{}" ("{}", companies_id) VALUES ('Employee {}', {})"#,
+            profile_name, "employees", employee_name_column, i, company_id
         )).execute(&mut *tx).await.unwrap();
     }
 
@@ -305,6 +317,8 @@ async fn test_performance_stress_large_dataset(#[future] pool: PgPool) {
         links: vec![],
     };
     post_table_definition(&pool, request).await.unwrap();
+    let physical_columns =
+        resolve_db_column_names(&pool, &profile_name, table_name, &["data", "number"]).await;
 
     // Insert 10,000 records in batches
     let mut tx = pool.begin().await.unwrap();
@@ -316,16 +330,16 @@ async fn test_performance_stress_large_dataset(#[future] pool: PgPool) {
         }
 
         let sql = format!(
-            r#"INSERT INTO "{}"."{}" (data, number) VALUES {}"#,
-            profile_name, table_name, values.join(", ")
+            r#"INSERT INTO "{}"."{}" ("{}", "{}") VALUES {}"#,
+            profile_name, table_name, physical_columns[0], physical_columns[1], values.join(", ")
         );
         sqlx::query(&sql).execute(&mut *tx).await.unwrap();
     }
 
     // Mark some as deleted
     sqlx::query(&format!(
-        r#"UPDATE "{}"."{}" SET deleted = true WHERE number <= 1000"#,
-        profile_name, table_name
+        r#"UPDATE "{}"."{}" SET deleted = true WHERE "{}" <= 1000"#,
+        profile_name, table_name, physical_columns[1]
     )).execute(&mut *tx).await.unwrap();
 
     tx.commit().await.unwrap();
@@ -375,12 +389,15 @@ async fn test_maximum_identifier_lengths(#[future] pool: PgPool) {
     };
 
     post_table_definition(&pool, request).await.unwrap();
+    let max_column_name = "c".repeat(63);
+    let db_column_name =
+        resolve_db_column_name(&pool, &max_profile_name, &max_table_name, &max_column_name).await;
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(&format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('test')"#,
-        max_profile_name, max_table_name, "c".repeat(63)
+        max_profile_name, max_table_name, db_column_name
     )).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
 
@@ -448,25 +465,29 @@ async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
 
     // Insert hierarchical data
     let mut tx = pool.begin().await.unwrap();
+    let a_name_column = resolve_db_column_name(&pool, &profile_name, tables[0], "name").await;
+    let b_data_column = resolve_db_column_name(&pool, &profile_name, tables[1], "data").await;
+    let c_data_column = resolve_db_column_name(&pool, &profile_name, tables[2], "data").await;
+    let d_data_column = resolve_db_column_name(&pool, &profile_name, tables[3], "data").await;
 
     let a_id: i64 = sqlx::query_scalar(&format!(
-        r#"INSERT INTO "{}"."{}" (name) VALUES ('Root') RETURNING id"#,
-        profile_name, tables[0]
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Root') RETURNING id"#,
+        profile_name, tables[0], a_name_column
     )).fetch_one(&mut *tx).await.unwrap();
 
     let b_id: i64 = sqlx::query_scalar(&format!(
-        r#"INSERT INTO "{}"."{}" (data, table_a_id) VALUES ('Level B', {}) RETURNING id"#,
-        profile_name, tables[1], a_id
+        r#"INSERT INTO "{}"."{}" ("{}", table_a_id) VALUES ('Level B', {}) RETURNING id"#,
+        profile_name, tables[1], b_data_column, a_id
     )).fetch_one(&mut *tx).await.unwrap();
 
     let c_id: i64 = sqlx::query_scalar(&format!(
-        r#"INSERT INTO "{}"."{}" (data, table_b_id) VALUES ('Level C', {}) RETURNING id"#,
-        profile_name, tables[2], b_id
+        r#"INSERT INTO "{}"."{}" ("{}", table_b_id) VALUES ('Level C', {}) RETURNING id"#,
+        profile_name, tables[2], c_data_column, b_id
     )).fetch_one(&mut *tx).await.unwrap();
 
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (data, table_c_id) VALUES ('Level D', {})"#,
-        profile_name, tables[3], c_id
+        r#"INSERT INTO "{}"."{}" ("{}", table_c_id) VALUES ('Level D', {})"#,
+        profile_name, tables[3], d_data_column, c_id
     )).execute(&mut *tx).await.unwrap();
 
     tx.commit().await.unwrap();
@@ -510,13 +531,14 @@ async fn test_concurrent_insert_and_count(#[future] pool: PgPool) {
         links: vec![],
     };
     post_table_definition(&pool, request).await.unwrap();
+    let value_column = resolve_db_column_name(&pool, &profile_name, table_name, "value").await;
 
     // Insert initial data
     let mut tx = pool.begin().await.unwrap();
     for i in 1..=100 {
         sqlx::query(&format!(
-            r#"INSERT INTO "{}"."{}" (value) VALUES ({})"#,
-            profile_name, table_name, i
+            r#"INSERT INTO "{}"."{}" ("{}") VALUES ({})"#,
+            profile_name, table_name, value_column, i
         )).execute(&mut *tx).await.unwrap();
     }
     tx.commit().await.unwrap();
@@ -551,13 +573,14 @@ async fn test_concurrent_insert_and_count(#[future] pool: PgPool) {
         let pool_clone = pool.clone();
         let profile_name_clone = profile_name.clone();
         let table_name_clone = table_name.to_string();
+        let value_column = value_column.clone();
 
         let handle = tokio::spawn(async move {
             for j in 1..=20 {
                 let value = (i * 100) + j + 1000; // Ensure unique values
                 sqlx::query(&format!(
-                    r#"INSERT INTO "{}"."{}" (value) VALUES ({})"#,
-                    profile_name_clone, table_name_clone, value
+                    r#"INSERT INTO "{}"."{}" ("{}") VALUES ({})"#,
+                    profile_name_clone, table_name_clone, value_column, value
                 )).execute(&pool_clone).await.unwrap();
                 tokio::time::sleep(tokio::time::Duration::from_millis(5)).await;
             }
@@ -610,13 +633,14 @@ async fn test_edge_case_all_records_deleted(#[future] pool: PgPool) {
         links: vec![],
     };
     post_table_definition(&pool, request).await.unwrap();
+    let data_column = resolve_db_column_name(&pool, &profile_name, table_name, "data").await;
 
     // Insert and then delete all records
     let mut tx = pool.begin().await.unwrap();
     for i in 1..=50 {
         sqlx::query(&format!(
-            r#"INSERT INTO "{}"."{}" (data) VALUES ('Record {}')"#,
-            profile_name, table_name, i
+            r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Record {}')"#,
+            profile_name, table_name, data_column, i
         )).execute(&mut *tx).await.unwrap();
     }
 
@@ -671,20 +695,22 @@ async fn test_cross_schema_isolation(#[future] pool: PgPool) {
 
     // Insert different amounts of data in each schema
     let mut tx = pool.begin().await.unwrap();
+    let profile1_data_column = resolve_db_column_name(&pool, &profile1, table_name, "data").await;
+    let profile2_data_column = resolve_db_column_name(&pool, &profile2, table_name, "data").await;
 
     // Schema 1: 10 records
     for i in 1..=10 {
         sqlx::query(&format!(
-            r#"INSERT INTO "{}"."{}" (data) VALUES ('Schema1 Record {}')"#,
-            profile1, table_name, i
+            r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Schema1 Record {}')"#,
+            profile1, table_name, profile1_data_column, i
         )).execute(&mut *tx).await.unwrap();
     }
 
     // Schema 2: 25 records
     for i in 1..=25 {
         sqlx::query(&format!(
-            r#"INSERT INTO "{}"."{}" (data) VALUES ('Schema2 Record {}')"#,
-            profile2, table_name, i
+            r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Schema2 Record {}')"#,
+            profile2, table_name, profile2_data_column, i
         )).execute(&mut *tx).await.unwrap();
     }
 

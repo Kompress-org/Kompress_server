@@ -100,10 +100,11 @@ async fn test_insert_valid_decimal_string(#[future] decimal_test_context: TestCo
         .await
         .unwrap();
     assert!(response.success);
+    let physical_columns = db_columns(&context, &["price", "rate"]).await;
 
     let query = format!(
-        r#"SELECT price, rate FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS price, "{}" AS rate FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0], physical_columns[1], context.profile_name, context.table_name
     );
     let row = sqlx::query(&query)
         .bind(response.inserted_id)
@@ -164,10 +165,11 @@ async fn test_decimal_rounding_behavior(#[future] decimal_test_context: TestCont
         .await
         .unwrap();
     assert!(response.success);
+    let price_column = db_column(&context, "price").await;
 
     let price: Decimal = sqlx::query_scalar(&format!(
-        r#"SELECT price FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+        price_column, context.profile_name, context.table_name
     ))
     .bind(response.inserted_id)
     .fetch_one(&context.pool)
@@ -199,10 +201,11 @@ async fn test_insert_null_and_empty_string_for_decimal(
         .await
         .unwrap();
     assert!(response.success);
+    let physical_columns = db_columns(&context, &["price", "rate"]).await;
 
     let row = sqlx::query(&format!(
-        r#"SELECT price, rate FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS price, "{}" AS rate FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0], physical_columns[1], context.profile_name, context.table_name
     ))
     .bind(response.inserted_id)
     .fetch_one(&context.pool)

@@ -204,11 +204,12 @@ async fn test_update_unicode_special_characters_comprehensive(
             .await
             .unwrap();
         assert!(response.success, "Failed for string: '{}'", test_string);
+        let firma_column = db_column(&context, "firma").await;
 
         // Verify the data was updated correctly
         let query = format!(
-            r#"SELECT firma FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.table_name
+            r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+            firma_column, context.profile_name, context.table_name
         );
         let stored_firma: String = sqlx::query_scalar(&query)
             .bind(record_id)
@@ -295,11 +296,12 @@ async fn test_update_large_text_fields(#[future] test_context: TestContext) {
             .await
             .unwrap();
         assert!(response.success, "Failed for size: {}", size);
+        let firma_column = db_column(&context, "firma").await;
 
         // Verify the large text was stored correctly
         let query = format!(
-            r#"SELECT firma FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.table_name
+            r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+            firma_column, context.profile_name, context.table_name
         );
         let stored_firma: String = sqlx::query_scalar(&query)
             .bind(record_id)
@@ -343,11 +345,22 @@ async fn test_update_correct_data_types_success(
         .unwrap();
     assert!(response.success);
     assert_eq!(response.updated_id, record_id);
+    let physical_columns = db_columns_for(
+        &context.pool,
+        &context.profile_name,
+        &context.table_name,
+        &["my_text", "my_bool", "my_bigint"],
+    )
+    .await;
 
     // Verify data was updated correctly
     let query = format!(
-        r#"SELECT my_text, my_bool, my_bigint FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS my_text, "{}" AS my_bool, "{}" AS my_bigint FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0],
+        physical_columns[1],
+        physical_columns[2],
+        context.profile_name,
+        context.table_name
     );
     let row = sqlx::query(&query)
         .bind(record_id)
@@ -476,10 +489,20 @@ async fn test_update_valid_decimal_string(
         .await
         .unwrap();
     assert!(response.success);
+    let physical_columns = db_columns_for(
+        &context.pool,
+        &context.profile_name,
+        &context.table_name,
+        &["price", "rate"],
+    )
+    .await;
 
     let query = format!(
-        r#"SELECT price, rate FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS price, "{}" AS rate FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0],
+        physical_columns[1],
+        context.profile_name,
+        context.table_name
     );
     let row = sqlx::query(&query)
         .bind(record_id)
@@ -668,11 +691,12 @@ async fn test_update_rapid_sequential_operations(#[future] test_context: TestCon
 
     let duration = start_time.elapsed();
     println!("50 rapid updates took: {:?}", duration);
+    let firma_column = db_column(&context, "firma").await;
 
     // Verify all records were updated
     let query = format!(
-        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE firma LIKE 'Updated Rapid Company%'"#,
-        context.profile_name, context.table_name
+        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE "{}" LIKE 'Updated Rapid Company%'"#,
+        context.profile_name, context.table_name, firma_column
     );
 
     let count: i64 = sqlx::query_scalar(&query)
@@ -772,11 +796,22 @@ async fn test_update_null_values_for_all_types(
         .await
         .unwrap();
     assert!(response.success);
+    let physical_columns = db_columns_for(
+        &context.pool,
+        &context.profile_name,
+        &context.table_name,
+        &["my_bool", "my_timestamp", "my_bigint"],
+    )
+    .await;
 
     // Verify nulls were stored correctly
     let query = format!(
-        r#"SELECT my_bool, my_timestamp, my_bigint FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS my_bool, "{}" AS my_timestamp, "{}" AS my_bigint FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0],
+        physical_columns[1],
+        physical_columns[2],
+        context.profile_name,
+        context.table_name
     );
 
     let row = sqlx::query(&query)
@@ -934,11 +969,12 @@ async fn test_update_indexer_failure_resilience(#[future] test_context: TestCont
     let update_response = put_table_data(&context.pool, update_request, &failed_indexer_tx).await.unwrap();
     assert!(update_response.success);
     assert_eq!(update_response.updated_id, record_id);
+    let physical_columns = db_columns(&context, &["kz", "firma"]).await;
 
     // Verify data was updated despite indexer failure
     let query = format!(
-        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE kz = 'FAIL123' AND firma = 'Updated Despite Indexer Failure'"#,
-        context.profile_name, context.table_name
+        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE "{}" = 'FAIL123' AND "{}" = 'Updated Despite Indexer Failure'"#,
+        context.profile_name, context.table_name, physical_columns[0], physical_columns[1]
     );
 
     let count: i64 = sqlx::query_scalar(&query)
@@ -993,11 +1029,12 @@ async fn test_update_empty_strings_become_null(#[future] test_context: TestConte
             .await
             .unwrap();
         assert!(response.success, "Failed for test case: {}", test_name);
+        let physical_columns = db_columns(&context, &["ulica", "telefon"]).await;
 
         // Check what was actually stored
         let query = format!(
-            r#"SELECT ulica, telefon FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.table_name
+            r#"SELECT "{}" AS ulica, "{}" AS telefon FROM "{}"."{}" WHERE id = $1"#,
+            physical_columns[0], physical_columns[1], context.profile_name, context.table_name
         );
 
         let row = sqlx::query(&query)
@@ -1049,11 +1086,12 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
 
     let response1 = put_table_data(&context.pool, request1, &context.indexer_tx).await.unwrap();
     assert!(response1.success);
+    let physical_columns = db_columns(&context, &["ulica", "telefon"]).await;
 
     // Verify fields are now NULL
     let query = format!(
-        r#"SELECT ulica, telefon FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS ulica, "{}" AS telefon FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0], physical_columns[1], context.profile_name, context.table_name
     );
 
     let row = sqlx::query(&query)
@@ -1157,11 +1195,17 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
 
         let response = put_table_data(&context.pool, request, &context.indexer_tx).await.unwrap();
         assert!(response.success, "Failed at: {}", step_description);
+        let physical_columns = db_columns(&context, &["ulica", "telefon", "mesto", "kz"]).await;
 
         // Verify the state after this update
         let query = format!(
-            r#"SELECT ulica, telefon, mesto, kz FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.table_name
+            r#"SELECT "{}" AS ulica, "{}" AS telefon, "{}" AS mesto, "{}" AS kz FROM "{}"."{}" WHERE id = $1"#,
+            physical_columns[0],
+            physical_columns[1],
+            physical_columns[2],
+            physical_columns[3],
+            context.profile_name,
+            context.table_name
         );
 
         let row = sqlx::query(&query)
@@ -1272,11 +1316,12 @@ async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: Test
     }
 
     assert_eq!(received_commands, num_updates, "Should receive indexer command for each update");
+    let physical_columns = db_columns(&context, &["firma", "kz"]).await;
 
     // Verify final state
     let query = format!(
-        r#"SELECT firma, kz FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS firma, "{}" AS kz FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0], physical_columns[1], context.profile_name, context.table_name
     );
 
     let row = sqlx::query(&query)

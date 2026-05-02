@@ -181,11 +181,13 @@ async fn test_delete_preserves_all_other_fields(
     };
     let category_res = post_table_data(&context.pool, category_req, &context.indexer_tx).await.unwrap();
     let category_id = category_res.inserted_id;
-    
+    let name_column =
+        db_column_for(&context.pool, &context.profile_name, &context.category_table, "name").await;
+
     // Capture state before deletion
     let before_query = format!(
-        "SELECT id, name, deleted, created_at FROM \"{}\".\"{}\" WHERE id = $1",
-        context.profile_name, context.category_table
+        "SELECT id, \"{}\" AS name, deleted, created_at FROM \"{}\".\"{}\" WHERE id = $1",
+        name_column, context.profile_name, context.category_table
     );
     let before_row = sqlx::query(&before_query)
         .bind(category_id)
@@ -209,8 +211,8 @@ async fn test_delete_preserves_all_other_fields(
     
     // Assert: Verify only 'deleted' field changed
     let after_query = format!(
-        "SELECT id, name, deleted, created_at FROM \"{}\".\"{}\" WHERE id = $1",
-        context.profile_name, context.category_table
+        "SELECT id, \"{}\" AS name, deleted, created_at FROM \"{}\".\"{}\" WHERE id = $1",
+        name_column, context.profile_name, context.category_table
     );
     let after_row = sqlx::query(&after_query)
         .bind(category_id)
@@ -317,11 +319,13 @@ async fn test_delete_then_post_same_data(
     // Assert: Should succeed with a new ID
     assert!(second_res.success);
     assert_ne!(first_id, second_res.inserted_id, "New record should have different ID");
+    let name_column =
+        db_column_for(&context.pool, &context.profile_name, &context.category_table, "name").await;
     
     // Verify both records exist in database
     let count_query = format!(
-        "SELECT COUNT(*) as total FROM \"{}\".\"{}\" WHERE name = 'Reusable Name'",
-        context.profile_name, context.category_table
+        "SELECT COUNT(*) as total FROM \"{}\".\"{}\" WHERE \"{}\" = 'Reusable Name'",
+        context.profile_name, context.category_table, name_column
     );
     let count: i64 = sqlx::query_scalar(&count_query).fetch_one(&context.pool).await.unwrap();
     assert_eq!(count, 2, "Should have 2 records with same name (one deleted, one active)");

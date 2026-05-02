@@ -12,7 +12,7 @@ use std::collections::HashMap;
 // The post_table_data handler is used in the "Arrange" step of each test to create initial data.
 use server::tables_data::handlers::post_table_data;
 // The put_table_data handler is the function we are testing.
-use crate::common::setup_test_db;
+use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
 use futures;
 use rand::distr::Alphanumeric;
 use rand::Rng;
@@ -94,6 +94,44 @@ async fn create_initial_record(context: &TestContext, initial_data: HashMap<Stri
     response.inserted_id
 }
 
+async fn db_column_for(
+    pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
+    display_name: &str,
+) -> String {
+    resolve_db_column_name(pool, profile_name, table_name, display_name).await
+}
+
+async fn db_columns_for(
+    pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
+    display_names: &[&str],
+) -> Vec<String> {
+    resolve_db_column_names(pool, profile_name, table_name, display_names).await
+}
+
+async fn db_column(context: &TestContext, display_name: &str) -> String {
+    db_column_for(
+        &context.pool,
+        &context.profile_name,
+        &context.table_name,
+        display_name,
+    )
+    .await
+}
+
+async fn db_columns(context: &TestContext, display_names: &[&str]) -> Vec<String> {
+    db_columns_for(
+        &context.pool,
+        &context.profile_name,
+        &context.table_name,
+        display_names,
+    )
+    .await
+}
+
 // ========= Fixtures =========
 
 #[derive(Clone)]
@@ -157,14 +195,15 @@ async fn test_update_table_data_success(#[future] test_context: TestContext) {
     let response = put_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .unwrap();
+    let physical_columns = db_columns(&context, &["firma", "ulica"]).await;
 
     // Assert
     assert!(response.success);
     assert_eq!(response.updated_id, record_id);
 
     let row = sqlx::query(&format!(
-        r#"SELECT firma, ulica FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS firma, "{}" AS ulica FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0], physical_columns[1], context.profile_name, context.table_name
     ))
     .bind(record_id)
     .fetch_one(&context.pool)
@@ -204,11 +243,12 @@ async fn test_update_table_data_whitespace_trimming(#[future] test_context: Test
     put_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .unwrap();
+    let physical_columns = db_columns(&context, &["firma", "telefon"]).await;
 
     // Assert
     let row = sqlx::query(&format!(
-        r#"SELECT firma, telefon FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS firma, "{}" AS telefon FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0], physical_columns[1], context.profile_name, context.table_name
     ))
     .bind(record_id)
     .fetch_one(&context.pool)
@@ -243,11 +283,12 @@ async fn test_update_field_to_null_with_empty_string(#[future] test_context: Tes
     put_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .unwrap();
+    let telefon_column = db_column(&context, "telefon").await;
 
     // Assert
     let telefon: Option<String> = sqlx::query_scalar(&format!(
-        r#"SELECT telefon FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+        telefon_column, context.profile_name, context.table_name
     ))
     .bind(record_id)
     .fetch_one(&context.pool)
@@ -284,11 +325,12 @@ async fn test_update_telefon_length_limit_error(#[future] test_context: TestCont
     // Assert
     assert!(result.is_err());
     assert_eq!(result.unwrap_err().code(), tonic::Code::Internal);
+    let telefon_column = db_column(&context, "telefon").await;
 
     // Verify original data is untouched
     let telefon: String = sqlx::query_scalar(&format!(
-        r#"SELECT telefon FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+        telefon_column, context.profile_name, context.table_name
     ))
     .bind(record_id)
     .fetch_one(&context.pool)
@@ -354,11 +396,12 @@ async fn test_update_with_empty_data_request(#[future] test_context: TestContext
     let response = result.unwrap();
     assert!(response.success);
     assert_eq!(response.updated_id, record_id);
+    let firma_column = db_column(&context, "firma").await;
 
     // Verify original data is untouched
     let firma: String = sqlx::query_scalar(&format!(
-        r#"SELECT firma FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+        firma_column, context.profile_name, context.table_name
     ))
     .bind(record_id)
     .fetch_one(&context.pool)
@@ -394,11 +437,12 @@ async fn test_update_sql_injection_protection(#[future] test_context: TestContex
     put_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .unwrap();
+    let firma_column = db_column(&context, "firma").await;
 
     // Assert
     let firma: String = sqlx::query_scalar(&format!(
-        r#"SELECT firma FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+        firma_column, context.profile_name, context.table_name
     ))
     .bind(record_id)
     .fetch_one(&context.pool)
@@ -480,10 +524,11 @@ async fn test_concurrent_updates_different_records(#[future] test_context: TestC
     for result in results {
         assert!(result.unwrap().is_ok());
     }
+    let mesto_column = db_column(&context, "mesto").await;
 
     let count: i64 = sqlx::query_scalar(&format!(
-        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE mesto LIKE 'City-%'"#,
-        context.profile_name, context.table_name
+        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE "{}" LIKE 'City-%'"#,
+        context.profile_name, context.table_name, mesto_column
     ))
     .fetch_one(&context.pool)
     .await

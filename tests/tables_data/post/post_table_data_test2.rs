@@ -44,6 +44,7 @@ async fn test_boolean_system_column_validation(#[future] test_context: TestConte
 async fn test_unicode_special_characters_comprehensive(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
+    let firma_column = db_column(&context, "firma").await;
 
     let special_strings = vec![
         "José María González",     // Accented characters
@@ -66,8 +67,8 @@ async fn test_unicode_special_characters_comprehensive(#[future] test_context: T
 
         // Verify the data was stored correctly
         let query = format!(
-            r#"SELECT firma FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.table_name
+            r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+            firma_column, context.profile_name, context.table_name
         );
 
         let stored_firma: Option<String> = sqlx::query_scalar::<_, Option<String>>(&query)
@@ -120,6 +121,7 @@ async fn test_field_length_boundaries(#[future] test_context: TestContext) {
 async fn test_empty_strings_become_null(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
+    let ulica_column = db_column(&context, "ulica").await;
 
     let test_cases = vec![
         ("", "empty_string"),
@@ -138,8 +140,8 @@ async fn test_empty_strings_become_null(#[future] test_context: TestContext) {
 
         // Check what was actually stored
         let query = format!(
-            r#"SELECT ulica FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.table_name
+            r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+            ulica_column, context.profile_name, context.table_name
         );
 
         let stored_ulica: Option<String> = sqlx::query_scalar::<_, Option<String>>(&query)
@@ -163,6 +165,7 @@ async fn test_empty_strings_become_null(#[future] test_context: TestContext) {
 #[tokio::test]
 async fn test_concurrent_inserts_same_table(#[future] test_context: TestContext) {
     let context = test_context.await;
+    let firma_column = db_column(&context, "firma").await;
 
     use futures::future::join_all;
 
@@ -189,8 +192,8 @@ async fn test_concurrent_inserts_same_table(#[future] test_context: TestContext)
 
     // Verify all records were inserted
     let query = format!(
-        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE firma LIKE 'Concurrent Company%'"#,
-        context.profile_name, context.table_name
+        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE "{}" LIKE 'Concurrent Company%'"#,
+        context.profile_name, context.table_name, firma_column
     );
 
     let count: i64 = sqlx::query_scalar::<_, i64>(&query)
@@ -246,6 +249,7 @@ async fn test_empty_data_request(#[future] test_context: TestContext) {
 async fn test_rapid_sequential_inserts(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
+    let firma_column = db_column(&context, "firma").await;
 
     let start_time = std::time::Instant::now();
 
@@ -265,8 +269,8 @@ async fn test_rapid_sequential_inserts(#[future] test_context: TestContext) {
 
     // Verify all records were inserted
     let query = format!(
-        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE firma LIKE 'Rapid Company%'"#,
-        context.profile_name, context.table_name
+        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE "{}" LIKE 'Rapid Company%'"#,
+        context.profile_name, context.table_name, firma_column
     );
 
     let count: i64 = sqlx::query_scalar::<_, i64>(&query)
@@ -283,6 +287,7 @@ async fn test_rapid_sequential_inserts(#[future] test_context: TestContext) {
 async fn test_sql_injection_protection(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
+    let physical_columns = db_columns(&context, &["firma", "kz"]).await;
 
     let injection_attempts = vec![
         "'; DROP TABLE users; --",
@@ -306,8 +311,8 @@ async fn test_sql_injection_protection(#[future] test_context: TestContext) {
 
         // Verify the injection attempt was stored as literal text
         let query = format!(
-            r#"SELECT firma FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.table_name
+            r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+            physical_columns[0], context.profile_name, context.table_name
         );
 
         let stored_firma: String = sqlx::query_scalar::<_, String>(&query)
@@ -321,8 +326,8 @@ async fn test_sql_injection_protection(#[future] test_context: TestContext) {
 
     // Verify the table still exists and has the expected number of records
     let query = format!(
-        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE kz LIKE 'INJ%'"#,
-        context.profile_name, context.table_name
+        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE "{}" LIKE 'INJ%'"#,
+        context.profile_name, context.table_name, physical_columns[1]
     );
 
     let count: i64 = sqlx::query_scalar::<_, i64>(&query)
@@ -339,6 +344,7 @@ async fn test_sql_injection_protection(#[future] test_context: TestContext) {
 async fn test_large_text_fields(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
+    let firma_column = db_column(&context, "firma").await;
 
     // Test various large text sizes (except telefon which has length limits)
     let sizes = vec![1000, 5000, 10000];
@@ -355,8 +361,8 @@ async fn test_large_text_fields(#[future] test_context: TestContext) {
 
         // Verify the large text was stored correctly
         let query = format!(
-            r#"SELECT firma FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.table_name
+            r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+            firma_column, context.profile_name, context.table_name
         );
 
         let stored_firma: String = sqlx::query_scalar::<_, String>(&query)
@@ -407,6 +413,7 @@ async fn test_indexer_command_generation(#[future] test_context: TestContext) {
 #[tokio::test]
 async fn test_indexer_failure_resilience(#[future] test_context: TestContext) {
     let context = test_context.await;
+    let kz_column = db_column(&context, "kz").await;
 
     // Create a closed channel to simulate indexer failure
     let (indexer_tx, indexer_rx) = mpsc::channel(1);
@@ -422,8 +429,8 @@ async fn test_indexer_failure_resilience(#[future] test_context: TestContext) {
 
     // Verify data was inserted despite indexer failure
     let query = format!(
-        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE kz = 'RES123'"#,
-        context.profile_name, context.table_name
+        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE "{}" = 'RES123'"#,
+        context.profile_name, context.table_name, kz_column
     );
 
     let count: i64 = sqlx::query_scalar::<_, i64>(&query)

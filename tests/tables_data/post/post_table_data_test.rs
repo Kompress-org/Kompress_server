@@ -1,5 +1,5 @@
 // tests/tables_data/handlers/post_table_data_test.rs
-use crate::common::setup_test_db;
+use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
 use chrono::Utc;
 use common::proto::komp_ac::table_definition::TableLink;
 use common::proto::komp_ac::table_definition::{
@@ -202,11 +202,69 @@ fn create_table_request(
     }
 }
 
+async fn db_column_for(
+    pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
+    display_name: &str,
+) -> String {
+    resolve_db_column_name(
+        pool,
+        profile_name,
+        table_name,
+        display_name,
+    )
+    .await
+}
+
+async fn db_columns_for(
+    pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
+    display_names: &[&str],
+) -> Vec<String> {
+    resolve_db_column_names(
+        pool,
+        profile_name,
+        table_name,
+        display_names,
+    )
+    .await
+}
+
+async fn db_column(context: &TestContext, display_name: &str) -> String {
+    db_column_for(
+        &context.pool,
+        &context.profile_name,
+        &context.table_name,
+        display_name,
+    )
+    .await
+}
+
+async fn db_columns(context: &TestContext, display_names: &[&str]) -> Vec<String> {
+    db_columns_for(
+        &context.pool,
+        &context.profile_name,
+        &context.table_name,
+        display_names,
+    )
+    .await
+}
+
 async fn assert_table_response(
     context: &TestContext,
     response: &PostTableDataResponse,
     expected: &HashMap<String, String>,
 ) {
+    let physical_columns = db_columns(
+        context,
+        &[
+            "firma", "kz", "drc", "ulica", "psc", "mesto", "stat", "banka", "ucet", "skladm",
+            "ico", "kontakt", "telefon", "skladu", "fax",
+        ],
+    )
+    .await;
     // Use dynamic query since table is created at runtime with unique names
     let query = format!(
         r#"SELECT * FROM "{}"."{}" WHERE id = $1"#,
@@ -220,32 +278,32 @@ async fn assert_table_response(
         .unwrap();
 
     // Get values from Row dynamically
-    let firma: String = row.get("firma");
+    let firma: String = row.get(physical_columns[0].as_str());
     let deleted: bool = row.get("deleted");
 
     assert_eq!(firma, expected["firma"]);
     assert!(!deleted);
 
     // Check optional fields
-    let check_field = |field: &str, expected_value: &str| {
-        let db_value: Option<String> = row.get(field);
+    let check_field = |physical_field: &str, expected_value: &str| {
+        let db_value: Option<String> = row.get(physical_field);
         assert_eq!(db_value.as_deref().unwrap_or(""), expected_value);
     };
 
-    check_field("kz", expected.get("kz").unwrap_or(&String::new()));
-    check_field("drc", expected.get("drc").unwrap_or(&String::new()));
-    check_field("ulica", expected.get("ulica").unwrap_or(&String::new()));
-    check_field("psc", expected.get("psc").unwrap_or(&String::new()));
-    check_field("mesto", expected.get("mesto").unwrap_or(&String::new()));
-    check_field("stat", expected.get("stat").unwrap_or(&String::new()));
-    check_field("banka", expected.get("banka").unwrap_or(&String::new()));
-    check_field("ucet", expected.get("ucet").unwrap_or(&String::new()));
-    check_field("skladm", expected.get("skladm").unwrap_or(&String::new()));
-    check_field("ico", expected.get("ico").unwrap_or(&String::new()));
-    check_field("kontakt", expected.get("kontakt").unwrap_or(&String::new()));
-    check_field("telefon", expected.get("telefon").unwrap_or(&String::new()));
-    check_field("skladu", expected.get("skladu").unwrap_or(&String::new()));
-    check_field("fax", expected.get("fax").unwrap_or(&String::new()));
+    check_field(physical_columns[1].as_str(), expected.get("kz").unwrap_or(&String::new()));
+    check_field(physical_columns[2].as_str(), expected.get("drc").unwrap_or(&String::new()));
+    check_field(physical_columns[3].as_str(), expected.get("ulica").unwrap_or(&String::new()));
+    check_field(physical_columns[4].as_str(), expected.get("psc").unwrap_or(&String::new()));
+    check_field(physical_columns[5].as_str(), expected.get("mesto").unwrap_or(&String::new()));
+    check_field(physical_columns[6].as_str(), expected.get("stat").unwrap_or(&String::new()));
+    check_field(physical_columns[7].as_str(), expected.get("banka").unwrap_or(&String::new()));
+    check_field(physical_columns[8].as_str(), expected.get("ucet").unwrap_or(&String::new()));
+    check_field(physical_columns[9].as_str(), expected.get("skladm").unwrap_or(&String::new()));
+    check_field(physical_columns[10].as_str(), expected.get("ico").unwrap_or(&String::new()));
+    check_field(physical_columns[11].as_str(), expected.get("kontakt").unwrap_or(&String::new()));
+    check_field(physical_columns[12].as_str(), expected.get("telefon").unwrap_or(&String::new()));
+    check_field(physical_columns[13].as_str(), expected.get("skladu").unwrap_or(&String::new()));
+    check_field(physical_columns[14].as_str(), expected.get("fax").unwrap_or(&String::new()));
 
     // Handle timestamp conversion
     let created_at: Option<chrono::DateTime<Utc>> = row.get("created_at");
@@ -288,10 +346,11 @@ async fn test_create_table_data_whitespace_trimming(
     )
     .await
     .unwrap();
+    let physical_columns = db_columns(&context, &["firma", "telefon"]).await;
 
     let query = format!(
-        r#"SELECT firma, telefon FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS firma, "{}" AS telefon FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0], physical_columns[1], context.profile_name, context.table_name
     );
 
     let row = sqlx::query(&query)
@@ -324,10 +383,11 @@ async fn test_create_table_data_empty_optional_fields(
     )
     .await
     .unwrap();
+    let telefon_column = db_column(&context, "telefon").await;
 
     let query = format!(
-        r#"SELECT telefon FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+        telefon_column, context.profile_name, context.table_name
     );
 
     let telefon: Option<String> = sqlx::query_scalar(&query)
@@ -394,10 +454,11 @@ async fn test_create_table_data_special_characters(
     )
     .await
     .unwrap();
+    let ulica_column = db_column(&context, "ulica").await;
 
     let query = format!(
-        r#"SELECT ulica FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS ulica FROM "{}"."{}" WHERE id = $1"#,
+        ulica_column, context.profile_name, context.table_name
     );
 
     let row = sqlx::query(&query)
@@ -444,10 +505,11 @@ async fn test_create_table_data_optional_fields_null_vs_empty(
     )
     .await
     .unwrap();
+    let telefon_column = db_column(&context, "telefon").await;
 
     let query = format!(
-        r#"SELECT telefon FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+        telefon_column, context.profile_name, context.table_name
     );
 
     let telefon: Option<String> = sqlx::query_scalar(&query)
@@ -477,10 +539,11 @@ async fn test_create_table_data_field_length_limits(
     )
     .await
     .unwrap();
+    let physical_columns = db_columns(&context, &["firma", "telefon"]).await;
 
     let query = format!(
-        r#"SELECT firma, telefon FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS firma, "{}" AS telefon FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0], physical_columns[1], context.profile_name, context.table_name
     );
 
     let row = sqlx::query(&query)
@@ -521,10 +584,15 @@ async fn test_create_table_data_with_null_values(#[future] test_context: TestCon
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .unwrap();
+    let physical_columns = db_columns(&context, &["firma", "telefon", "ulica"]).await;
 
     let query = format!(
-        r#"SELECT firma, telefon, ulica FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS firma, "{}" AS telefon, "{}" AS ulica FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0],
+        physical_columns[1],
+        physical_columns[2],
+        context.profile_name,
+        context.table_name
     );
 
     let row = sqlx::query(&query)

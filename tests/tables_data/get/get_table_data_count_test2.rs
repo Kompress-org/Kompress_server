@@ -22,12 +22,13 @@ async fn test_schema_with_special_characters(#[future] pool: PgPool) {
     };
 
     post_table_definition(&pool, request).await.unwrap();
+    let name_column = resolve_db_column_name(&pool, profile_name, table_name, "name").await;
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (name) VALUES ('Test Data')"#,
-        profile_name, table_name
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Test Data')"#,
+        profile_name, table_name, name_column
     ))
     .execute(&mut *tx)
     .await
@@ -76,13 +77,14 @@ async fn test_large_dataset_count(#[future] pool: PgPool) {
     };
 
     post_table_definition(&pool, request).await.unwrap();
+    let value_column = resolve_db_column_name(&pool, &profile_name, table_name, "value").await;
 
     // Insert 1000 records
     let mut tx = pool.begin().await.unwrap();
     for i in 1..=1000 {
         sqlx::query(&format!(
-            r#"INSERT INTO "{}"."{}" (value) VALUES ({})"#,
-            profile_name, table_name, i
+            r#"INSERT INTO "{}"."{}" ("{}") VALUES ({})"#,
+            profile_name, table_name, value_column, i
         ))
         .execute(&mut *tx)
         .await
@@ -91,8 +93,8 @@ async fn test_large_dataset_count(#[future] pool: PgPool) {
 
     // Mark some as deleted
     sqlx::query(&format!(
-        r#"UPDATE "{}"."{}" SET deleted = true WHERE value <= 100"#,
-        profile_name, table_name
+        r#"UPDATE "{}"."{}" SET deleted = true WHERE "{}" <= 100"#,
+        profile_name, table_name, value_column
     ))
     .execute(&mut *tx)
     .await
@@ -141,36 +143,37 @@ async fn test_mixed_deleted_states(#[future] pool: PgPool) {
     };
 
     post_table_definition(&pool, request).await.unwrap();
+    let status_column = resolve_db_column_name(&pool, &profile_name, table_name, "status").await;
 
     // Insert various combinations
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (status, deleted) VALUES ('active', false)"#,
-        profile_name, table_name
+        r#"INSERT INTO "{}"."{}" ("{}", deleted) VALUES ('active', false)"#,
+        profile_name, table_name, status_column
     ))
     .execute(&mut *tx)
     .await
     .unwrap();
 
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (status, deleted) VALUES ('active', true)"#,
-        profile_name, table_name
+        r#"INSERT INTO "{}"."{}" ("{}", deleted) VALUES ('active', true)"#,
+        profile_name, table_name, status_column
     ))
     .execute(&mut *tx)
     .await
     .unwrap();
 
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (status, deleted) VALUES ('inactive', false)"#,
-        profile_name, table_name
+        r#"INSERT INTO "{}"."{}" ("{}", deleted) VALUES ('inactive', false)"#,
+        profile_name, table_name, status_column
     ))
     .execute(&mut *tx)
     .await
     .unwrap();
 
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (status, deleted) VALUES ('inactive', true)"#,
-        profile_name, table_name
+        r#"INSERT INTO "{}"."{}" ("{}", deleted) VALUES ('inactive', true)"#,
+        profile_name, table_name, status_column
     ))
     .execute(&mut *tx)
     .await
@@ -219,11 +222,12 @@ async fn test_case_sensitivity_in_names(#[future] pool: PgPool) {
     };
 
     post_table_definition(&pool, request).await.unwrap();
+    let data_column = resolve_db_column_name(&pool, profile_name, table_name, "data").await;
 
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (data) VALUES ('test data')"#,
-        profile_name, table_name
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('test data')"#,
+        profile_name, table_name, data_column
     ))
     .execute(&mut *tx)
     .await
@@ -281,13 +285,14 @@ async fn test_concurrent_count_requests(#[future] pool: PgPool) {
     };
 
     post_table_definition(&pool, request).await.unwrap();
+    let counter_column = resolve_db_column_name(&pool, &profile_name, table_name, "counter").await;
 
     // Insert initial data
     let mut tx = pool.begin().await.unwrap();
     for i in 1..=50 {
         sqlx::query(&format!(
-            r#"INSERT INTO "{}"."{}" (counter) VALUES ({})"#,
-            profile_name, table_name, i
+            r#"INSERT INTO "{}"."{}" ("{}") VALUES ({})"#,
+            profile_name, table_name, counter_column, i
         ))
         .execute(&mut *tx)
         .await
@@ -419,21 +424,38 @@ async fn test_numeric_column_types_count(#[future] pool: PgPool) {
     };
 
     post_table_definition(&pool, request).await.unwrap();
+    let physical_columns = resolve_db_column_names(
+        &pool,
+        &profile_name,
+        table_name,
+        &["big_number", "small_number", "decimal_number", "timestamp_col"],
+    )
+    .await;
 
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (big_number, small_number, decimal_number, timestamp_col)
+        r#"INSERT INTO "{}"."{}" ("{}", "{}", "{}", "{}")
            VALUES (9223372036854775807, 2147483647, 99999999.99, NOW())"#,
-        profile_name, table_name
+        profile_name,
+        table_name,
+        physical_columns[0],
+        physical_columns[1],
+        physical_columns[2],
+        physical_columns[3]
     ))
     .execute(&mut *tx)
     .await
     .unwrap();
 
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (big_number, small_number, decimal_number, timestamp_col, deleted)
+        r#"INSERT INTO "{}"."{}" ("{}", "{}", "{}", "{}", deleted)
            VALUES (1, 1, 1.00, NOW(), true)"#,
-        profile_name, table_name
+        profile_name,
+        table_name,
+        physical_columns[0],
+        physical_columns[1],
+        physical_columns[2],
+        physical_columns[3]
     ))
     .execute(&mut *tx)
     .await
@@ -486,12 +508,19 @@ async fn test_indexed_columns_count(#[future] pool: PgPool) {
     };
 
     post_table_definition(&pool, request).await.unwrap();
+    let physical_columns = resolve_db_column_names(
+        &pool,
+        &profile_name,
+        table_name,
+        &["searchable_field", "category"],
+    )
+    .await;
 
     let mut tx = pool.begin().await.unwrap();
     for i in 1..=20 {
         sqlx::query(&format!(
-            r#"INSERT INTO "{}"."{}" (searchable_field, category) VALUES ('data_{}', 'cat_{}')"#,
-            profile_name, table_name, i, i % 3
+            r#"INSERT INTO "{}"."{}" ("{}", "{}") VALUES ('data_{}', 'cat_{}')"#,
+            profile_name, table_name, physical_columns[0], physical_columns[1], i, i % 3
         ))
         .execute(&mut *tx)
         .await

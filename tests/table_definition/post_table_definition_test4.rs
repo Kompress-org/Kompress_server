@@ -83,7 +83,7 @@ async fn test_sql_reserved_keywords_as_identifiers_are_allowed(#[future] pool: P
             });
 
         assert!(response.success);
-        assert!(response.sql.contains(&format!("\"{}\" TEXT", keyword)));
+        assert!(response.sql.contains("\"1\" TEXT"));
 
         assert_table_structure_is_correct(&pool, "default", &table_name, &[(keyword, "text")]).await;
     }

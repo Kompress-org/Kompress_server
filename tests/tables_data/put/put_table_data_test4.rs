@@ -327,12 +327,22 @@ async fn test_update_bigint_successful_roundtrip_values(
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
         assert!(result.is_ok(), "Should have succeeded for legitimate i64 update value {}: {}", value, description);
+        let physical_columns = db_columns_for(
+            &context.pool,
+            &context.profile_name,
+            &context.bigint_only_table,
+            &["value1", "extreme_value"],
+        )
+        .await;
 
         // Verify it was stored correctly
         if let Ok(response) = result {
             let query = format!(
-                r#"SELECT value1, extreme_value FROM "{}"."{}" WHERE id = $1"#,
-                context.profile_name, context.bigint_only_table
+                r#"SELECT "{}" AS value1, "{}" AS extreme_value FROM "{}"."{}" WHERE id = $1"#,
+                physical_columns[0],
+                physical_columns[1],
+                context.profile_name,
+                context.bigint_only_table
             );
             let row = sqlx::query(&query)
                 .bind(record_id)
@@ -524,10 +534,12 @@ async fn test_update_concurrent_mixed_integer_updates(
         let task_result = result.expect("Task should not panic");
         assert!(task_result.is_ok(), "Concurrent integer update {} should succeed", i);
     }
+    let name_column =
+        db_column_for(&context.pool, &context.profile_name, &context.mixed_integer_table, "name").await;
     // Verify all records were updated correctly
     let query = format!(
-        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE name LIKE 'Concurrent update test%'"#,
-        context.profile_name, context.mixed_integer_table
+        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE "{}" LIKE 'Concurrent update test%'"#,
+        context.profile_name, context.mixed_integer_table, name_column
     );
     let count: i64 = sqlx::query_scalar(&query)
         .fetch_one(&context.pool)
@@ -572,11 +584,13 @@ async fn test_update_ultra_high_precision_decimals(
             .await
             .unwrap();
         assert!(response.success);
+        let field_column =
+            db_column_for(&context.pool, &context.profile_name, &context.table_name, field).await;
 
         // Verify ultra high precision was preserved
         let query = format!(
-            r#"SELECT {} FROM "{}"."{}" WHERE id = $1"#,
-            field, context.profile_name, context.table_name
+            r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+            field_column, context.profile_name, context.table_name
         );
         let stored_value: rust_decimal::Decimal = sqlx::query_scalar(&query)
             .bind(record_id)
@@ -621,11 +635,13 @@ async fn test_update_decimal_edge_case_rounding(
             .await
             .unwrap();
         assert!(response.success);
+        let field_column =
+            db_column_for(&context.pool, &context.profile_name, &context.table_name, field).await;
 
         // Verify edge case rounding was applied correctly
         let query = format!(
-            r#"SELECT {} FROM "{}"."{}" WHERE id = $1"#,
-            field, context.profile_name, context.table_name
+            r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+            field_column, context.profile_name, context.table_name
         );
         let stored_value: rust_decimal::Decimal = sqlx::query_scalar(&query)
             .bind(record_id)
@@ -703,11 +719,13 @@ async fn test_update_rapid_integer_updates_stress(
 
     // Should complete in reasonable time (adjust threshold as needed)
     assert!(duration.as_secs() < 15, "Stress test took too long: {:?}", duration);
+    let test_name_column =
+        db_column_for(&context.pool, &context.profile_name, &context.stress_table, "test_name").await;
 
     // Verify all records were updated correctly
     let query = format!(
-        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE test_name LIKE 'Stress update test%'"#,
-        context.profile_name, context.stress_table
+        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE "{}" LIKE 'Stress update test%'"#,
+        context.profile_name, context.stress_table, test_name_column
     );
 
     let count: i64 = sqlx::query_scalar(&query)
@@ -778,11 +796,13 @@ async fn test_update_concurrent_stress_mixed_data_types(
         let task_result = result.expect("Task should not panic");
         assert!(task_result.is_ok(), "Concurrent stress update {} should succeed", i);
     }
+    let test_name_column =
+        db_column_for(&context.pool, &context.profile_name, &context.stress_table, "test_name").await;
 
     // Verify all records were updated
     let query = format!(
-        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE test_name LIKE 'Concurrent stress%'"#,
-        context.profile_name, context.stress_table
+        r#"SELECT COUNT(*) FROM "{}"."{}" WHERE "{}" LIKE 'Concurrent stress%'"#,
+        context.profile_name, context.stress_table, test_name_column
     );
 
     let count: i64 = sqlx::query_scalar(&query)
@@ -853,11 +873,32 @@ async fn test_update_complex_mixed_data_type_combinations(
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
         assert!(result.is_ok(), "Complex combination should succeed: {}", description);
+        let physical_columns = db_columns_for(
+            &context.pool,
+            &context.profile_name,
+            &context.mixed_integer_table,
+            &[
+                "small_int",
+                "big_int",
+                "another_int",
+                "another_bigint",
+                "nullable_int",
+                "nullable_bigint",
+            ],
+        )
+        .await;
 
         // Verify the complex combination was stored correctly
         let query = format!(
-            r#"SELECT small_int, big_int, another_int, another_bigint, nullable_int, nullable_bigint FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.mixed_integer_table
+            r#"SELECT "{}" AS small_int, "{}" AS big_int, "{}" AS another_int, "{}" AS another_bigint, "{}" AS nullable_int, "{}" AS nullable_bigint FROM "{}"."{}" WHERE id = $1"#,
+            physical_columns[0],
+            physical_columns[1],
+            physical_columns[2],
+            physical_columns[3],
+            physical_columns[4],
+            physical_columns[5],
+            context.profile_name,
+            context.mixed_integer_table
         );
         let row = sqlx::query(&query)
             .bind(record_id)

@@ -1,5 +1,5 @@
 // tests/tables_data/handlers/get_table_data_count_test.rs
-use crate::common::setup_test_db;
+use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
 use chrono::Utc;
 use common::proto::komp_ac::table_definition::TableLink;
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
@@ -98,20 +98,21 @@ async fn cleanup_test_environment(pool: &PgPool, schema_id: i64, profile_name: &
 async fn test_returns_correct_count(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
+    let firma_column = resolve_db_column_name(&pool, &profile_name, &table_name, "firma").await;
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (firma) VALUES ('Test 1')"#,
-        profile_name, table_name
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Test 1')"#,
+        profile_name, table_name, firma_column
     ))
     .execute(&mut *tx)
     .await
     .unwrap();
 
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (firma) VALUES ('Test 2')"#,
-        profile_name, table_name
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Test 2')"#,
+        profile_name, table_name, firma_column
     ))
     .execute(&mut *tx)
     .await
@@ -134,20 +135,21 @@ async fn test_returns_correct_count(#[future] pool: PgPool) {
 async fn test_excludes_deleted_records(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
+    let firma_column = resolve_db_column_name(&pool, &profile_name, &table_name, "firma").await;
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (firma, deleted) VALUES ('Active', false)"#,
-        profile_name, table_name
+        r#"INSERT INTO "{}"."{}" ("{}", deleted) VALUES ('Active', false)"#,
+        profile_name, table_name, firma_column
     ))
     .execute(&mut *tx)
     .await
     .unwrap();
 
     sqlx::query(&format!(
-        r#"INSERT INTO "{}"."{}" (firma, deleted) VALUES ('Deleted', true)"#,
-        profile_name, table_name
+        r#"INSERT INTO "{}"."{}" ("{}", deleted) VALUES ('Deleted', true)"#,
+        profile_name, table_name, firma_column
     ))
     .execute(&mut *tx)
     .await

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex}; // Corrected import
 
 // Common imports from other modules
-use crate::common::setup_test_db;
+use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest, TableLink,
 };
@@ -62,6 +62,24 @@ async fn delete_table_data(
 ) -> Result<DeleteTableDataResponse, tonic::Status> {
     let indexer_tx = create_test_indexer_channel().await;
     delete_table_data_handler(db_pool, request, &indexer_tx).await
+}
+
+async fn db_column_for(
+    pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
+    display_name: &str,
+) -> String {
+    resolve_db_column_name(pool, profile_name, table_name, display_name).await
+}
+
+async fn db_columns_for(
+    pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
+    display_names: &[&str],
+) -> Vec<String> {
+    resolve_db_column_names(pool, profile_name, table_name, display_names).await
 }
 
 // ========= Fixtures =========

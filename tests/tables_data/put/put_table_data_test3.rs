@@ -418,11 +418,13 @@ async fn test_update_valid_foreign_key_reference(
 
     let result = put_table_data(&context.pool, update_request, &context.indexer_tx).await;
     assert!(result.is_ok(), "Update with valid foreign key should succeed");
+    let name_column =
+        db_column_for(&context.pool, &context.profile_name, &context.product_table, "name").await;
 
     // Verify the foreign key was updated
     let query = format!(
-        r#"SELECT name, "{}_id" FROM "{}"."{}" WHERE id = $1"#,
-        context.category_table, context.profile_name, context.product_table
+        r#"SELECT "{}" AS name, "{}_id" FROM "{}"."{}" WHERE id = $1"#,
+        name_column, context.category_table, context.profile_name, context.product_table
     );
     let row = sqlx::query(&query)
         .bind(product_response.inserted_id)
@@ -543,11 +545,13 @@ async fn test_update_optional_foreign_key_to_null(
 
     let result = put_table_data(&context.pool, update_request, &context.indexer_tx).await;
     assert!(result.is_ok(), "Update optional foreign key to null should succeed");
+    let notes_column =
+        db_column_for(&context.pool, &context.profile_name, &context.order_table, "notes").await;
 
     // Verify the optional foreign key is now null
     let query = format!(
-        r#"SELECT notes, "{}_id" FROM "{}"."{}" WHERE id = $1"#,
-        context.category_table, context.profile_name, context.order_table
+        r#"SELECT "{}" AS notes, "{}_id" FROM "{}"."{}" WHERE id = $1"#,
+        notes_column, context.category_table, context.profile_name, context.order_table
     );
     let row = sqlx::query(&query)
         .bind(order_response.inserted_id)
@@ -598,11 +602,13 @@ async fn test_update_decimal_precision_comprehensive(
             .await
             .unwrap();
         assert!(response.success);
+        let field_column =
+            db_column_for(&context.pool, &context.profile_name, &context.table_name, field).await;
 
         // Verify precision was preserved
         let query = format!(
-            r#"SELECT {} FROM "{}"."{}" WHERE id = $1"#,
-            field, context.profile_name, context.table_name
+            r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+            field_column, context.profile_name, context.table_name
         );
         let stored_value: rust_decimal::Decimal = sqlx::query_scalar(&query)
             .bind(record_id)
@@ -644,11 +650,13 @@ async fn test_update_decimal_rounding_behavior(
             .await
             .unwrap();
         assert!(response.success);
+        let field_column =
+            db_column_for(&context.pool, &context.profile_name, &context.table_name, field).await;
 
         // Verify rounding was applied correctly
         let query = format!(
-            r#"SELECT {} FROM "{}"."{}" WHERE id = $1"#,
-            field, context.profile_name, context.table_name
+            r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+            field_column, context.profile_name, context.table_name
         );
         let stored_value: rust_decimal::Decimal = sqlx::query_scalar(&query)
             .bind(record_id)
@@ -734,11 +742,21 @@ async fn test_update_integer_boundary_values_comprehensive(
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
         assert!(result.is_ok(), "Failed for i32 value {}: {}", value, description);
+        let physical_columns = db_columns_for(
+            &context.pool,
+            &context.profile_name,
+            &context.integer_only_table,
+            &["value1", "value2"],
+        )
+        .await;
 
         // Verify correct storage
         let query = format!(
-            r#"SELECT value1, value2 FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.integer_only_table
+            r#"SELECT "{}" AS value1, "{}" AS value2 FROM "{}"."{}" WHERE id = $1"#,
+            physical_columns[0],
+            physical_columns[1],
+            context.profile_name,
+            context.integer_only_table
         );
         let row = sqlx::query(&query)
             .bind(record_id)
@@ -785,11 +803,21 @@ async fn test_update_bigint_boundary_values_comprehensive(
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
         assert!(result.is_ok(), "Failed for i64 value {}: {}", value, description);
+        let physical_columns = db_columns_for(
+            &context.pool,
+            &context.profile_name,
+            &context.bigint_only_table,
+            &["value1", "value2"],
+        )
+        .await;
 
         // Verify correct storage
         let query = format!(
-            r#"SELECT value1, value2 FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.bigint_only_table
+            r#"SELECT "{}" AS value1, "{}" AS value2 FROM "{}"."{}" WHERE id = $1"#,
+            physical_columns[0],
+            physical_columns[1],
+            context.profile_name,
+            context.bigint_only_table
         );
         let row = sqlx::query(&query)
             .bind(record_id)
@@ -916,11 +944,23 @@ async fn test_update_mixed_integer_types_same_record(
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
         assert!(result.is_ok(), "Failed for mixed integer update test: {}", description);
+        let physical_columns = db_columns_for(
+            &context.pool,
+            &context.profile_name,
+            &context.mixed_integer_table,
+            &["small_int", "big_int", "another_int", "another_bigint"],
+        )
+        .await;
 
         // Verify correct storage with correct types
         let query = format!(
-            r#"SELECT small_int, big_int, another_int, another_bigint FROM "{}"."{}" WHERE id = $1"#,
-            context.profile_name, context.mixed_integer_table
+            r#"SELECT "{}" AS small_int, "{}" AS big_int, "{}" AS another_int, "{}" AS another_bigint FROM "{}"."{}" WHERE id = $1"#,
+            physical_columns[0],
+            physical_columns[1],
+            physical_columns[2],
+            physical_columns[3],
+            context.profile_name,
+            context.mixed_integer_table
         );
         let row = sqlx::query(&query)
             .bind(record_id)
@@ -971,11 +1011,34 @@ async fn test_update_mixed_null_and_valid_data_comprehensive(
 
     let response = put_table_data(&context.pool, request, &context.indexer_tx).await.unwrap();
     assert!(response.success);
+    let physical_columns = db_columns_for(
+        &context.pool,
+        &context.profile_name,
+        &context.table_name,
+        &[
+            "my_text",
+            "my_bool",
+            "my_timestamp",
+            "my_bigint",
+            "my_money",
+            "my_decimal",
+            "my_real_bigint",
+        ],
+    )
+    .await;
 
     // Verify mixed null and valid data was stored correctly
     let query = format!(
-        r#"SELECT my_text, my_bool, my_timestamp, my_bigint, my_money, my_decimal, my_real_bigint FROM "{}"."{}" WHERE id = $1"#,
-        context.profile_name, context.table_name
+        r#"SELECT "{}" AS my_text, "{}" AS my_bool, "{}" AS my_timestamp, "{}" AS my_bigint, "{}" AS my_money, "{}" AS my_decimal, "{}" AS my_real_bigint FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0],
+        physical_columns[1],
+        physical_columns[2],
+        physical_columns[3],
+        physical_columns[4],
+        physical_columns[5],
+        physical_columns[6],
+        context.profile_name,
+        context.table_name
     );
     let row = sqlx::query(&query)
         .bind(record_id)

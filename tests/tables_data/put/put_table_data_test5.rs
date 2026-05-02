@@ -238,12 +238,15 @@ async fn test_update_with_various_valid_timestamp_formats(
             "Update should succeed for valid timestamp format: {}",
             timestamp_str
         );
+        let my_timestamp_column =
+            db_column_for(&context.pool, &context.profile_name, &context.table_name, "my_timestamp")
+                .await;
 
         // Verify the value was stored correctly
         let stored_timestamp: chrono::DateTime<chrono::Utc> =
             sqlx::query_scalar(&format!(
-                r#"SELECT my_timestamp FROM "{}"."{}" WHERE id = $1"#,
-                context.profile_name, context.table_name
+                r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+                my_timestamp_column, context.profile_name, context.table_name
             ))
             .bind(record_id)
             .fetch_one(&context.pool)
