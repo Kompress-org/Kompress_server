@@ -9,7 +9,7 @@ use server::table_definition::handlers::post_table_definition::post_table_defini
 use server::table_definition::handlers::rename_column_alias::rename_column_alias;
 use sqlx::PgPool;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tonic::{Code, Request};
+use tonic::Code;
 
 fn unique_profile_name(prefix: &str) -> String {
     format!(
@@ -93,14 +93,13 @@ async fn get_column_alias_rename_history_returns_entries_and_supports_table_filt
 
     let response = get_column_alias_rename_history(
         &pool,
-        Request::new(GetColumnAliasRenameHistoryRequest {
+        GetColumnAliasRenameHistoryRequest {
             profile_name: format!(" {} ", profile_name),
-            table_definition_id: 0,
-        }),
+            table_definition_id: None,
+        },
     )
     .await
-    .expect("history request should succeed")
-    .into_inner();
+    .expect("history request should succeed");
 
     assert_eq!(response.profile_name, profile_name);
     assert_eq!(response.entries.len(), 3);
@@ -117,14 +116,13 @@ async fn get_column_alias_rename_history_returns_entries_and_supports_table_filt
 
     let filtered = get_column_alias_rename_history(
         &pool,
-        Request::new(GetColumnAliasRenameHistoryRequest {
+        GetColumnAliasRenameHistoryRequest {
             profile_name: response.profile_name,
-            table_definition_id: orders_table_id,
-        }),
+            table_definition_id: Some(orders_table_id),
+        },
     )
     .await
-    .expect("filtered history request should succeed")
-    .into_inner();
+    .expect("filtered history request should succeed");
 
     assert_eq!(filtered.entries.len(), 2);
     assert!(
@@ -155,14 +153,13 @@ async fn get_column_alias_rename_history_returns_rows_after_table_and_profile_ar
 
     let response = get_column_alias_rename_history(
         &pool,
-        Request::new(GetColumnAliasRenameHistoryRequest {
+        GetColumnAliasRenameHistoryRequest {
             profile_name,
-            table_definition_id: table_id,
-        }),
+            table_definition_id: Some(table_id),
+        },
     )
     .await
-    .expect("history request after delete should succeed")
-    .into_inner();
+    .expect("history request after delete should succeed");
 
     assert_eq!(response.entries.len(), 1);
     assert_eq!(response.entries[0].table_definition_id, table_id);
@@ -176,10 +173,10 @@ async fn get_column_alias_rename_history_rejects_invalid_inputs() {
 
     let blank_err = get_column_alias_rename_history(
         &pool,
-        Request::new(GetColumnAliasRenameHistoryRequest {
+        GetColumnAliasRenameHistoryRequest {
             profile_name: "   ".to_string(),
-            table_definition_id: 0,
-        }),
+            table_definition_id: None,
+        },
     )
     .await
     .expect_err("blank profile should fail");
@@ -189,10 +186,10 @@ async fn get_column_alias_rename_history_rejects_invalid_inputs() {
 
     let negative_err = get_column_alias_rename_history(
         &pool,
-        Request::new(GetColumnAliasRenameHistoryRequest {
+        GetColumnAliasRenameHistoryRequest {
             profile_name: "valid_profile".to_string(),
-            table_definition_id: -1,
-        }),
+            table_definition_id: Some(-1),
+        },
     )
     .await
     .expect_err("negative table_definition_id should fail");
@@ -200,6 +197,6 @@ async fn get_column_alias_rename_history_rejects_invalid_inputs() {
     assert_eq!(negative_err.code(), Code::InvalidArgument);
     assert_eq!(
         negative_err.message(),
-        "table_definition_id cannot be negative"
+        "table_definition_id must be positive when provided"
     );
 }

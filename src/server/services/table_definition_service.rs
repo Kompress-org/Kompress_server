@@ -55,8 +55,13 @@ impl TableDefinition for TableDefinitionService {
         &self,
         request: Request<GetColumnAliasRenameHistoryRequest>,
     ) -> Result<Response<GetColumnAliasRenameHistoryResponse>, Status> {
-        get_column_alias_rename_history::get_column_alias_rename_history(&self.db_pool, request)
-            .await
+        let response =
+            get_column_alias_rename_history::get_column_alias_rename_history(
+                &self.db_pool,
+                request.into_inner(),
+            )
+            .await?;
+        Ok(Response::new(response))
     }
 
     async fn rename_column_alias(

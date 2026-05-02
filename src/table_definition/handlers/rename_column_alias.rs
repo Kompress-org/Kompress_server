@@ -6,8 +6,16 @@ use common::proto::komp_ac::table_definition::{
     ColumnDefinition, RenameColumnAliasRequest, RenameColumnAliasResponse,
 };
 use regex::Regex;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use tonic::Status;
+
+#[derive(FromRow)]
+struct ScriptRewriteCandidate {
+    id: i64,
+    script: String,
+    table_definitions_id: i64,
+    source_table_name: String,
+}
 
 pub async fn rename_column_alias(
     db_pool: &PgPool,
@@ -217,45 +225,49 @@ async fn rewrite_affected_scripts(
     old_column_name: &str,
     new_column_name: &str,
 ) -> Result<(), Status> {
-    let scripts = sqlx::query(
+    let scripts: Vec<ScriptRewriteCandidate> = sqlx::query_as(
         r#"
-        SELECT ts.id, ts.script, ts.table_definitions_id, td.table_name AS source_table_name
+        SELECT DISTINCT
+            ts.id,
+            ts.script,
+            ts.table_definitions_id,
+            td.table_name AS source_table_name
         FROM table_scripts ts
         JOIN table_definitions td ON td.id = ts.table_definitions_id
+        LEFT JOIN script_dependencies sd ON sd.script_id = ts.id
         WHERE ts.schema_id = $1
+          AND (
+              ts.table_definitions_id = $2
+              OR (
+                  sd.target_table_id = $2
+                  AND sd.dependency_type IN ('column_access', 'indexed_access')
+                  AND sd.context_info ->> 'column' = $3
+              )
+          )
         ORDER BY ts.id
         "#,
     )
     .bind(schema_id)
+    .bind(renamed_table_id)
+    .bind(old_column_name)
     .fetch_all(&mut **tx)
     .await
     .map_err(|e| Status::internal(format!("Failed to load scripts for rewrite: {}", e)))?;
 
     let analyzer = DependencyAnalyzer::new(schema_id);
 
-    for row in scripts {
-        let script_id: i64 = row
-            .try_get("id")
-            .map_err(|e| Status::internal(format!("Failed to read script id: {}", e)))?;
-        let script: String = row
-            .try_get("script")
-            .map_err(|e| Status::internal(format!("Failed to read script: {}", e)))?;
-        let source_table_id: i64 = row.try_get("table_definitions_id").map_err(|e| {
-            Status::internal(format!("Failed to read script table definition id: {}", e))
-        })?;
-        let source_table_name: String = row
-            .try_get("source_table_name")
-            .map_err(|e| Status::internal(format!("Failed to read source table name: {}", e)))?;
-
+    for script_record in scripts {
+        let script_id = script_record.id;
+        let source_table_id = script_record.table_definitions_id;
         let rewritten = rewrite_script_alias_references(
-            &script,
+            &script_record.script,
             renamed_table_name,
             old_column_name,
             new_column_name,
             source_table_id == renamed_table_id,
         );
 
-        if rewritten == script {
+        if rewritten == script_record.script {
             continue;
         }
 
@@ -273,7 +285,7 @@ async fn rewrite_affected_scripts(
         .map_err(|e| Status::internal(format!("Failed to update rewritten script: {}", e)))?;
 
         let dependencies = analyzer
-            .analyze_script_dependencies(&rewritten, &source_table_name)
+            .analyze_script_dependencies(&rewritten, &script_record.source_table_name)
             .map_err(Status::from)?;
 
         analyzer

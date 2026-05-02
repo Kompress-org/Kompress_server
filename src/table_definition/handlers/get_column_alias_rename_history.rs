@@ -4,7 +4,7 @@ use common::proto::komp_ac::table_definition::{
     GetColumnAliasRenameHistoryResponse,
 };
 use sqlx::{FromRow, PgPool};
-use tonic::{Request, Response, Status};
+use tonic::Status;
 
 #[derive(FromRow)]
 struct ColumnAliasRenameHistoryRow {
@@ -19,48 +19,26 @@ struct ColumnAliasRenameHistoryRow {
 
 pub async fn get_column_alias_rename_history(
     db_pool: &PgPool,
-    request: Request<GetColumnAliasRenameHistoryRequest>,
-) -> Result<Response<GetColumnAliasRenameHistoryResponse>, Status> {
-    let request = request.into_inner();
+    request: GetColumnAliasRenameHistoryRequest,
+) -> Result<GetColumnAliasRenameHistoryResponse, Status> {
     let profile_name = request.profile_name.trim().to_string();
 
     if profile_name.is_empty() {
         return Err(Status::invalid_argument("profile_name is required"));
     }
 
-    if request.table_definition_id < 0 {
-        return Err(Status::invalid_argument(
-            "table_definition_id cannot be negative",
-        ));
-    }
+    let records = match request.table_definition_id {
+        None => fetch_history_for_profile(db_pool, &profile_name).await?,
+        Some(table_definition_id) => {
+            if table_definition_id <= 0 {
+                return Err(Status::invalid_argument(
+                    "table_definition_id must be positive when provided",
+                ));
+            }
 
-    let records: Vec<ColumnAliasRenameHistoryRow> = if request.table_definition_id == 0 {
-        sqlx::query_as(
-            r#"
-            SELECT id, profile_name, table_definition_id, table_name, old_column_name, new_column_name, created_at
-            FROM column_alias_rename_history
-            WHERE profile_name = $1
-            ORDER BY created_at DESC, id DESC
-            "#,
-        )
-        .bind(&profile_name)
-        .fetch_all(db_pool)
-        .await
-    } else {
-        sqlx::query_as(
-            r#"
-            SELECT id, profile_name, table_definition_id, table_name, old_column_name, new_column_name, created_at
-            FROM column_alias_rename_history
-            WHERE profile_name = $1 AND table_definition_id = $2
-            ORDER BY created_at DESC, id DESC
-            "#,
-        )
-        .bind(&profile_name)
-        .bind(request.table_definition_id)
-        .fetch_all(db_pool)
-        .await
-    }
-    .map_err(|e| Status::internal(format!("Failed to fetch column alias rename history: {}", e)))?;
+            fetch_history_for_table(db_pool, &profile_name, table_definition_id).await?
+        }
+    };
 
     let entries = records
         .into_iter()
@@ -75,8 +53,46 @@ pub async fn get_column_alias_rename_history(
         })
         .collect();
 
-    Ok(Response::new(GetColumnAliasRenameHistoryResponse {
+    Ok(GetColumnAliasRenameHistoryResponse {
         profile_name,
         entries,
-    }))
+    })
+}
+
+async fn fetch_history_for_profile(
+    db_pool: &PgPool,
+    profile_name: &str,
+) -> Result<Vec<ColumnAliasRenameHistoryRow>, Status> {
+    sqlx::query_as(
+        r#"
+        SELECT id, profile_name, table_definition_id, table_name, old_column_name, new_column_name, created_at
+        FROM column_alias_rename_history
+        WHERE profile_name = $1
+        ORDER BY created_at DESC, id DESC
+        "#,
+    )
+    .bind(profile_name)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|e| Status::internal(format!("Failed to fetch column alias rename history: {}", e)))
+}
+
+async fn fetch_history_for_table(
+    db_pool: &PgPool,
+    profile_name: &str,
+    table_definition_id: i64,
+) -> Result<Vec<ColumnAliasRenameHistoryRow>, Status> {
+    sqlx::query_as(
+        r#"
+        SELECT id, profile_name, table_definition_id, table_name, old_column_name, new_column_name, created_at
+        FROM column_alias_rename_history
+        WHERE profile_name = $1 AND table_definition_id = $2
+        ORDER BY created_at DESC, id DESC
+        "#,
+    )
+    .bind(profile_name)
+    .bind(table_definition_id)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|e| Status::internal(format!("Failed to fetch column alias rename history: {}", e)))
 }
