@@ -1,12 +1,13 @@
 // src/server/services/table_definition_service.rs
 use crate::table_definition::handlers::{
-    delete_table, get_profile_details, get_profile_tree, post_table_definition,
-    rename_column_alias,
+    delete_table, get_column_alias_rename_history, get_profile_details, get_profile_tree,
+    post_table_definition, rename_column_alias,
 };
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
         table_definition_server::TableDefinition, DeleteTableRequest, DeleteTableResponse,
+        GetColumnAliasRenameHistoryRequest, GetColumnAliasRenameHistoryResponse,
         GetProfileDetailsRequest, GetProfileDetailsResponse, PostTableDefinitionRequest,
         ProfileTreeResponse, RenameColumnAliasRequest, RenameColumnAliasResponse,
         TableDefinitionResponse,
@@ -48,6 +49,14 @@ impl TableDefinition for TableDefinitionService {
         request: Request<GetProfileDetailsRequest>,
     ) -> Result<Response<GetProfileDetailsResponse>, Status> {
         get_profile_details::get_profile_details(&self.db_pool, request).await
+    }
+
+    async fn get_column_alias_rename_history(
+        &self,
+        request: Request<GetColumnAliasRenameHistoryRequest>,
+    ) -> Result<Response<GetColumnAliasRenameHistoryResponse>, Status> {
+        get_column_alias_rename_history::get_column_alias_rename_history(&self.db_pool, request)
+            .await
     }
 
     async fn rename_column_alias(

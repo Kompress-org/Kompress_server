@@ -190,6 +190,16 @@ async fn execute_rename_column_alias(
     )
     .await?;
 
+    record_column_alias_rename_history(
+        tx,
+        &profile_name,
+        table_def.id,
+        &table_name,
+        &old_column_name,
+        &new_column_name,
+    )
+    .await?;
+
     Ok(RenameColumnAliasResponse {
         success: true,
         message: format!(
@@ -271,6 +281,38 @@ async fn rewrite_affected_scripts(
             .await
             .map_err(Status::from)?;
     }
+
+    Ok(())
+}
+
+async fn record_column_alias_rename_history(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_definition_id: i64,
+    table_name: &str,
+    old_column_name: &str,
+    new_column_name: &str,
+) -> Result<(), Status> {
+    sqlx::query!(
+        r#"
+        INSERT INTO column_alias_rename_history (
+            profile_name,
+            table_definition_id,
+            table_name,
+            old_column_name,
+            new_column_name
+        )
+        VALUES ($1, $2, $3, $4, $5)
+        "#,
+        profile_name,
+        table_definition_id,
+        table_name,
+        old_column_name,
+        new_column_name
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| Status::internal(format!("Failed to record column alias rename history: {}", e)))?;
 
     Ok(())
 }
