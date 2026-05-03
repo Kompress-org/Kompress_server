@@ -4,7 +4,7 @@ use crate::indexer::IndexCommand;
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
-use crate::auth::logic::jwt::{self, Claims};
+use crate::auth::logic::jwt::Claims;
 use crate::tables_data::handlers::{
     delete_table_data, get_table_data, get_table_data_by_position, get_table_data_count,
     post_table_data, put_table_data,
@@ -28,16 +28,7 @@ fn authorize_accountant<T>(request: &Request<T>) -> Result<(), Status> {
     let claims = request
         .extensions()
         .get::<Claims>()
-        .cloned()
-        .or_else(|| {
-            request
-                .metadata()
-                .get("authorization")
-                .and_then(|value| value.to_str().ok())
-                .and_then(|value| value.strip_prefix("Bearer "))
-                .and_then(|token| jwt::validate_token(token).ok())
-        })
-        .ok_or(Status::unauthenticated("Missing authorization header"))?;
+        .ok_or(Status::unauthenticated("Missing authentication claims"))?;
 
     if claims.role != "accountant" {
         return Err(Status::permission_denied(
@@ -153,6 +144,6 @@ mod tests {
         let error = authorize_accountant(&request).expect_err("missing claims should be rejected");
 
         assert_eq!(error.code(), Code::Unauthenticated);
-        assert_eq!(error.message(), "Missing authorization header");
+        assert_eq!(error.message(), "Missing authentication claims");
     }
 }
