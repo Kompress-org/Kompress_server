@@ -1,6 +1,7 @@
 // src/table_definition/handlers/post_table_definition.rs
 
 use crate::table_definition::models::map_field_type;
+use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_definition::{
     PostTableDefinitionRequest, TableDefinitionResponse,
@@ -348,9 +349,9 @@ async fn execute_table_definition(
     }
 
     for column in &sql_columns {
-        let default_cfg = serde_json::json!({
-            "character_limits": { "min": 0, "max": 0, "warn_at": null, "count_mode": "CHARS" }
-        });
+        let default_cfg = serialize_field_validation(&empty_field_validation(
+            column.display_name.clone(),
+        ))?;
 
         sqlx::query!(
            r#"INSERT INTO table_validation_rules (table_def_id, data_key, config)

@@ -1,12 +1,17 @@
 // src/table_validation/get/service.rs
-
 use crate::table_validation::post::repo;
+use crate::table_validation::config::{
+    deserialize_field_validation, has_meaningful_validation, serialize_field_validation,
+    validate_and_normalize_field_validation, validate_field_keys_exist,
+};
 use common::proto::komp_ac::table_validation::{
-    table_validation_service_server::TableValidationService, FieldValidation,
-    GetTableValidationRequest, TableValidationResponse, UpdateFieldValidationRequest,
+    table_validation_service_server::TableValidationService, GetTableValidationRequest,
+    ReplaceTableValidationRequest,
+    ReplaceTableValidationResponse, TableValidationResponse, UpdateFieldValidationRequest,
     UpdateFieldValidationResponse,
 };
 use sqlx::PgPool;
+use std::collections::HashSet;
 use tonic::{Request, Response, Status}; // repo still lives in post
 
 pub struct TableValidationSvc {
@@ -31,16 +36,10 @@ impl TableValidationService for TableValidationSvc {
 
         let mut fields_out = Vec::new();
         for r in rules {
-            match serde_json::from_value::<FieldValidation>(r.config) {
+            match deserialize_field_validation(r.data_key.clone(), r.config) {
                 Ok(mut fv) => {
                     fv.data_key = r.data_key;
-
-                    let has_meaningful_limits = fv
-                        .limits
-                        .as_ref()
-                        .is_some_and(|l| l.min > 0 || l.max > 0 || l.warn_at.is_some());
-                    let has_mask = fv.mask.is_some();
-                    if !has_meaningful_limits && !has_mask {
+                    if !has_meaningful_validation(&fv) {
                         continue;
                     }
 
@@ -69,8 +68,15 @@ impl TableValidationService for TableValidationSvc {
             .map_err(|_| Status::not_found("Table definition not found"))?;
 
         if let Some(validation) = req.validation {
-            let json_value = serde_json::to_value(&validation)
-                .map_err(|e| Status::internal(format!("serialize error: {e}")))?;
+            let validation = validate_and_normalize_field_validation(
+                &self.db,
+                table_def_id,
+                &req.data_key,
+                validation,
+            )
+            .await?;
+
+            let json_value = serialize_field_validation(&validation)?;
 
             sqlx::query!(
                 r#"
@@ -101,5 +107,91 @@ impl TableValidationService for TableValidationSvc {
         } else {
             Err(Status::invalid_argument("No validation provided"))
         }
+    }
+
+    async fn replace_table_validation(
+        &self,
+        req: Request<ReplaceTableValidationRequest>,
+    ) -> Result<Response<ReplaceTableValidationResponse>, Status> {
+        let req = req.into_inner();
+
+        let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
+            .await
+            .map_err(|_| Status::not_found("Table definition not found"))?;
+
+        let mut seen = HashSet::new();
+        let mut keys = Vec::with_capacity(req.fields.len());
+        for field in &req.fields {
+            if field.data_key.trim().is_empty() {
+                return Err(Status::invalid_argument(
+                    "Each field in ReplaceTableValidation must provide dataKey",
+                ));
+            }
+
+            if !seen.insert(field.data_key.clone()) {
+                return Err(Status::invalid_argument(format!(
+                    "Duplicate validation definition for column '{}'",
+                    field.data_key
+                )));
+            }
+
+            keys.push(field.data_key.clone());
+        }
+
+        validate_field_keys_exist(&self.db, table_def_id, keys).await?;
+
+        let mut normalized_fields = Vec::with_capacity(req.fields.len());
+        for field in req.fields {
+            let data_key = field.data_key.clone();
+            normalized_fields.push(
+                validate_and_normalize_field_validation(&self.db, table_def_id, &data_key, field)
+                    .await?,
+            );
+        }
+
+        let mut tx = self
+            .db
+            .begin()
+            .await
+            .map_err(|e| Status::internal(format!("DB error: {e}")))?;
+
+        sqlx::query!(
+            "DELETE FROM table_validation_rules WHERE table_def_id = $1",
+            table_def_id
+        )
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| Status::internal(format!("DB error: {e}")))?;
+
+        for field in &normalized_fields {
+            let json_value = serialize_field_validation(field)?;
+
+            sqlx::query!(
+                r#"
+                INSERT INTO table_validation_rules (
+                    table_def_id, data_key, config, updated_at
+                )
+                VALUES ($1, $2, $3, now())
+                "#,
+                table_def_id,
+                field.data_key,
+                json_value
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| Status::internal(format!("DB error: {e}")))?;
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| Status::internal(format!("DB error: {e}")))?;
+
+        Ok(Response::new(ReplaceTableValidationResponse {
+            success: true,
+            message: format!(
+                "Validation rules replaced for {}.{}",
+                req.profile_name, req.table_name
+            ),
+        }))
     }
 }
