@@ -103,13 +103,7 @@ pub async fn post_table_data(
     let mut string_data_for_scripts = HashMap::new();
     for (key, proto_value) in &request.data {
         let str_val = match &proto_value.kind {
-            Some(Kind::StringValue(s)) => {
-                let trimmed = s.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                trimmed.to_string()
-            }
+            Some(Kind::StringValue(s)) => s.to_string(),
             Some(Kind::NumberValue(n)) => n.to_string(),
             Some(Kind::BoolValue(b)) => b.to_string(),
             Some(Kind::NullValue(_)) | None => continue,
@@ -253,27 +247,16 @@ pub async fn post_table_data(
         match sql_type {
             "TEXT" => {
                 if let Kind::StringValue(value) = kind {
-                    let trimmed_value = value.trim();
-
-                    if trimmed_value.is_empty() {
-                        params.add(None::<String>).map_err(|e| {
-                            Status::internal(format!(
-                                "Failed to add null parameter for {}: {}",
-                                col, e
-                            ))
-                        })?;
-                    } else {
-                        // Apply business rule validation (e.g., phone number length)
-                        if col == "telefon" && trimmed_value.len() > 15 {
-                            return Err(Status::internal(format!("Value too long for {}", col)));
-                        }
-                        params.add(trimmed_value).map_err(|e| {
-                            Status::invalid_argument(format!(
-                                "Failed to add text parameter for {}: {}",
-                                col, e
-                            ))
-                        })?;
+                    // Apply business rule validation (e.g., phone number length)
+                    if col == "telefon" && value.len() > 15 {
+                        return Err(Status::internal(format!("Value too long for {}", col)));
                     }
+                    params.add(value).map_err(|e| {
+                        Status::invalid_argument(format!(
+                            "Failed to add text parameter for {}: {}",
+                            col, e
+                        ))
+                    })?;
                 } else {
                     return Err(Status::invalid_argument(format!(
                         "Expected string for column '{}'",
@@ -379,19 +362,12 @@ pub async fn post_table_data(
             s if s.starts_with("NUMERIC") => {
                 // Decimal values must be provided as strings for precise parsing
                 let decimal_val = match kind {
-                    Kind::StringValue(s) => {
-                        let trimmed = s.trim();
-                        if trimmed.is_empty() {
-                            None // Treat empty string as NULL
-                        } else {
-                            Some(Decimal::from_str(trimmed).map_err(|_| {
-                                Status::invalid_argument(format!(
-                                    "Invalid decimal string format for column '{}': {}",
-                                    col, s
-                                ))
-                            })?)
-                        }
-                    }
+                    Kind::StringValue(s) => Some(Decimal::from_str(s).map_err(|_| {
+                        Status::invalid_argument(format!(
+                            "Invalid decimal string format for column '{}': {}",
+                            col, s
+                        ))
+                    })?),
                     // Reject other types to ensure precise decimal handling
                     _ => {
                         return Err(Status::invalid_argument(format!(

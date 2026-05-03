@@ -6,15 +6,14 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use tonic::{Request, Response, Status};
 
+use crate::table_definition::handlers::post_table_definition::validate_exact_identifier;
+
 pub async fn get_profile_details(
     db_pool: &PgPool,
     request: Request<GetProfileDetailsRequest>,
 ) -> Result<Response<GetProfileDetailsResponse>, Status> {
-    let profile_name = request.into_inner().profile_name.trim().to_string();
-
-    if profile_name.is_empty() {
-        return Err(Status::invalid_argument("profile_name is required"));
-    }
+    let request = request.into_inner();
+    let profile_name = validate_exact_identifier(&request.profile_name, "profile_name")?;
 
     let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
         .fetch_optional(db_pool)

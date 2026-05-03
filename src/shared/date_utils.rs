@@ -24,10 +24,9 @@ pub fn parse_date_with_multiple_formats(date_str: &str) -> Option<NaiveDate> {
         }
     }
 
-    // If none of the formats worked, try to handle potential whitespace issues
-    let trimmed = date_str.trim();
-    if trimmed != date_str {
-        return parse_date_with_multiple_formats(trimmed);
+    // Reject values that only parse after trimming.
+    if date_str != date_str.trim() {
+        return None;
     }
 
     None

@@ -6,6 +6,8 @@ use common::proto::komp_ac::table_definition::{
 use sqlx::{FromRow, PgPool};
 use tonic::Status;
 
+use crate::table_definition::handlers::post_table_definition::validate_exact_identifier;
+
 #[derive(FromRow)]
 struct ColumnAliasRenameHistoryRow {
     id: i64,
@@ -21,11 +23,7 @@ pub async fn get_column_alias_rename_history(
     db_pool: &PgPool,
     request: GetColumnAliasRenameHistoryRequest,
 ) -> Result<GetColumnAliasRenameHistoryResponse, Status> {
-    let profile_name = request.profile_name.trim().to_string();
-
-    if profile_name.is_empty() {
-        return Err(Status::invalid_argument("profile_name is required"));
-    }
+    let profile_name = validate_exact_identifier(&request.profile_name, "profile_name")?;
 
     let records = match request.table_definition_id {
         None => fetch_history_for_profile(db_pool, &profile_name).await?,
