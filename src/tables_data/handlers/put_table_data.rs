@@ -17,6 +17,7 @@ use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::steel::server::execution::{self, Value};
 use crate::table_definition::models::map_field_type;
+use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
 use tokio::sync::mpsc;
 use tracing::error;
 
@@ -78,6 +79,7 @@ pub async fn put_table_data(
         })?;
         columns.push((col_name, sql_type));
     }
+    let column_types: HashMap<String, String> = columns.iter().cloned().collect();
 
     let fk_columns = sqlx::query!(
         r#"SELECT ltd.table_name
@@ -104,6 +106,9 @@ pub async fn put_table_data(
             return Err(Status::invalid_argument(format!("Invalid column: {}", key)));
         }
     }
+
+    let validations = load_runtime_validations(db_pool, table_def.id).await?;
+    validate_put_input(&validations, &column_types, &request.data)?;
 
     let scripts = sqlx::query!(
         "SELECT id, target_column, script FROM table_scripts WHERE table_definitions_id = $1",
