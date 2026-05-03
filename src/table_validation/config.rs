@@ -32,7 +32,6 @@ pub fn empty_field_validation(data_key: String) -> FieldValidation {
         allowed_values: None,
         external_validation_enabled: false,
         formatter: None,
-        server_script: None,
         mask: None,
         required: false,
     }
@@ -76,10 +75,6 @@ pub fn has_meaningful_validation(validation: &FieldValidation) -> bool {
             .formatter
             .as_ref()
             .is_some_and(|formatter| !formatter.r#type.trim().is_empty())
-        || validation
-            .server_script
-            .as_ref()
-            .is_some_and(|script| !script.script.trim().is_empty())
 }
 
 /// Validate a field-validation document against the table definition and
@@ -192,7 +187,9 @@ fn normalize_field_validation(validation: &mut FieldValidation) {
 
     if let Some(formatter) = validation.formatter.as_mut() {
         formatter.r#type = formatter.r#type.trim().to_string();
-        formatter.options.retain(|option| !option.key.trim().is_empty());
+        formatter
+            .options
+            .retain(|option| !option.key.trim().is_empty());
 
         if let Some(description) = formatter.description.as_mut() {
             *description = description.trim().to_string();
@@ -203,28 +200,6 @@ fn normalize_field_validation(validation: &mut FieldValidation) {
 
         if formatter.r#type.is_empty() {
             validation.formatter = None;
-        }
-    }
-
-    if let Some(server_script) = validation.server_script.as_mut() {
-        server_script.script = server_script.script.trim().to_string();
-
-        if let Some(description) = server_script.description.as_mut() {
-            *description = description.trim().to_string();
-            if description.is_empty() {
-                server_script.description = None;
-            }
-        }
-
-        if let Some(error_message) = server_script.error_message.as_mut() {
-            *error_message = error_message.trim().to_string();
-            if error_message.is_empty() {
-                server_script.error_message = None;
-            }
-        }
-
-        if server_script.script.is_empty() {
-            validation.server_script = None;
         }
     }
 }
@@ -256,11 +231,6 @@ fn validate_field_validation(validation: &FieldValidation) -> Result<(), Status>
     if let Some(formatter) = &validation.formatter {
         validate_formatter(formatter)?;
     }
-
-    if let Some(server_script) = &validation.server_script {
-        validate_server_script(server_script)?;
-    }
-
     Ok(())
 }
 
@@ -281,10 +251,8 @@ fn validate_character_limits(
         }
     }
 
-    let count_mode =
-        CountMode::try_from(limits.count_mode).map_err(|_| Status::invalid_argument(
-            "Character limits countMode is invalid",
-        ))?;
+    let count_mode = CountMode::try_from(limits.count_mode)
+        .map_err(|_| Status::invalid_argument("Character limits countMode is invalid"))?;
     if count_mode == CountMode::Unspecified {
         return Ok(());
     }
@@ -316,9 +284,9 @@ fn validate_pattern_rules(
 fn validate_pattern_position(
     position: &common::proto::komp_ac::table_validation::PatternPosition,
 ) -> Result<(), Status> {
-    match PatternPositionKind::try_from(position.kind).map_err(|_| {
-        Status::invalid_argument("Pattern position kind is invalid")
-    })? {
+    match PatternPositionKind::try_from(position.kind)
+        .map_err(|_| Status::invalid_argument("Pattern position kind is invalid"))?
+    {
         PatternPositionKind::Unspecified => Err(Status::invalid_argument(
             "Pattern position kind must be specified",
         )),
@@ -346,9 +314,9 @@ fn validate_pattern_position(
 fn validate_character_constraint(
     constraint: &common::proto::komp_ac::table_validation::CharacterConstraint,
 ) -> Result<(), Status> {
-    match CharacterConstraintKind::try_from(constraint.kind).map_err(|_| {
-        Status::invalid_argument("Character constraint kind is invalid")
-    })? {
+    match CharacterConstraintKind::try_from(constraint.kind)
+        .map_err(|_| Status::invalid_argument("Character constraint kind is invalid"))?
+    {
         CharacterConstraintKind::Unspecified => Err(Status::invalid_argument(
             "Character constraint kind must be specified",
         )),
@@ -377,9 +345,7 @@ fn validate_character_constraint(
         }
         CharacterConstraintKind::CharacterConstraintRegex => {
             let pattern = constraint.regex.as_deref().ok_or_else(|| {
-                Status::invalid_argument(
-                    "Character constraint regex must provide a regex pattern",
-                )
+                Status::invalid_argument("Character constraint regex must provide a regex pattern")
             })?;
 
             if pattern.trim().is_empty() {
@@ -389,10 +355,7 @@ fn validate_character_constraint(
             }
 
             Regex::new(pattern).map_err(|e| {
-                Status::invalid_argument(format!(
-                    "Character constraint regex is invalid: {}",
-                    e
-                ))
+                Status::invalid_argument(format!("Character constraint regex is invalid: {}", e))
             })?;
 
             Ok(())
@@ -455,24 +418,6 @@ fn validate_formatter(
     Ok(())
 }
 
-fn validate_server_script(
-    server_script: &common::proto::komp_ac::table_validation::ServerValidationScript,
-) -> Result<(), Status> {
-    if server_script.script.trim().is_empty() {
-        return Err(Status::invalid_argument(
-            "Server validation script cannot be empty",
-        ));
-    }
-
-    if !server_script.script.trim_start().starts_with('(') {
-        return Err(Status::invalid_argument(
-            "Server validation script must start with '('",
-        ));
-    }
-
-    Ok(())
-}
-
 fn validate_single_character(value: Option<&str>, error_message: &str) -> Result<(), Status> {
     if single_character(value.unwrap_or_default()).is_some() {
         Ok(())
@@ -507,7 +452,10 @@ async fn validate_data_key_exists(
     )))
 }
 
-async fn load_table_column_names(db_pool: &PgPool, table_def_id: i64) -> Result<HashSet<String>, Status> {
+async fn load_table_column_names(
+    db_pool: &PgPool,
+    table_def_id: i64,
+) -> Result<HashSet<String>, Status> {
     let table_def = sqlx::query!(
         "SELECT columns FROM table_definitions WHERE id = $1",
         table_def_id
