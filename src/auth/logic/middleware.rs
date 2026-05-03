@@ -2,6 +2,7 @@
 use crate::auth::logic::jwt;
 use tonic::{service::Interceptor, Status};
 
+#[derive(Clone, Copy, Debug, Default)]
 pub struct AuthInterceptor;
 
 impl Interceptor for AuthInterceptor {
