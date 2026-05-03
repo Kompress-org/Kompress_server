@@ -1,3 +1,20 @@
+//! Canonical server-side validation-config helpers.
+//!
+//! This module defines the rules for:
+//! - creating an empty field-validation document
+//! - deserializing stored JSONB into the typed `FieldValidation` model
+//! - normalizing incoming configs before persistence
+//! - validating that the config is structurally sound
+//!
+//! Why this exists:
+//! - `table_validation_rules.config` is stored as JSONB, but it is not meant to
+//!   be arbitrary JSON. It must round-trip through the shared protobuf-backed
+//!   `FieldValidation` schema.
+//! - Clients such as canvas need one server-owned definition of what a field's
+//!   validation and presentation metadata are.
+//! - The server must reject malformed configs early, rather than storing
+//!   ambiguous shapes and forcing clients to guess.
+
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_validation::{
     CharacterConstraintKind, CountMode, FieldValidation, PatternPositionKind,
@@ -21,6 +38,10 @@ pub fn empty_field_validation(data_key: String) -> FieldValidation {
     }
 }
 
+/// Deserialize the stored JSONB config into the canonical typed model.
+///
+/// No legacy fallback is performed here. Stored config must match the current
+/// `FieldValidation` schema exactly.
 pub fn deserialize_field_validation(
     data_key: String,
     config: serde_json::Value,
@@ -30,6 +51,8 @@ pub fn deserialize_field_validation(
     Ok(validation)
 }
 
+/// Decide whether a field-validation document contains any meaningful config
+/// that should be returned to clients.
 pub fn has_meaningful_validation(validation: &FieldValidation) -> bool {
     validation.required
         || validation.external_validation_enabled
@@ -59,6 +82,8 @@ pub fn has_meaningful_validation(validation: &FieldValidation) -> bool {
             .is_some_and(|script| !script.script.trim().is_empty())
 }
 
+/// Validate a field-validation document against the table definition and
+/// normalize it into canonical storage form.
 pub async fn validate_and_normalize_field_validation(
     db_pool: &PgPool,
     table_def_id: i64,
@@ -76,6 +101,7 @@ pub async fn validate_and_normalize_field_validation(
     Ok(validation)
 }
 
+/// Validate that all field keys in a batch exist as user-defined columns on the table.
 pub async fn validate_field_keys_exist(
     db_pool: &PgPool,
     table_def_id: i64,
@@ -95,6 +121,7 @@ pub async fn validate_field_keys_exist(
     Ok(())
 }
 
+/// Serialize a validated canonical field-validation document for JSONB storage.
 pub fn serialize_field_validation(
     validation: &FieldValidation,
 ) -> Result<serde_json::Value, Status> {
@@ -102,6 +129,13 @@ pub fn serialize_field_validation(
         .map_err(|e| Status::internal(format!("Failed to serialize validation config: {}", e)))
 }
 
+/// Normalize optional sections so the stored JSON shape stays canonical.
+///
+/// Examples:
+/// - empty descriptions become `None`
+/// - zero-value limits become `None`
+/// - empty allowed-values lists become `None`
+/// - blank formatter types remove the formatter block
 fn normalize_field_validation(validation: &mut FieldValidation) {
     if let Some(limits) = validation.limits.as_mut() {
         if limits.count_mode == CountMode::Unspecified as i32 {
@@ -195,6 +229,7 @@ fn normalize_field_validation(validation: &mut FieldValidation) {
     }
 }
 
+/// Structural validation of the canonical field-validation document.
 fn validate_field_validation(validation: &FieldValidation) -> Result<(), Status> {
     if validation.data_key.trim().is_empty() {
         return Err(Status::invalid_argument(
