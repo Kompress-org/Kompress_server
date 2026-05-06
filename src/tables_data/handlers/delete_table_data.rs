@@ -1,6 +1,6 @@
 // src/tables_data/handlers/delete_table_data.rs
-use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::indexer::{IndexCommand, IndexCommandData};
+use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
 use sqlx::PgPool;
 use tokio::sync::mpsc;

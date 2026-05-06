@@ -105,7 +105,10 @@ pub(crate) fn validate_exact_identifier(s: &str, identifier_type: &str) -> Resul
     Ok(s.to_string())
 }
 
-pub(crate) fn validate_table_identifier(table_name: &str, identifier_type: &str) -> Result<String, Status> {
+pub(crate) fn validate_table_identifier(
+    table_name: &str,
+    identifier_type: &str,
+) -> Result<String, Status> {
     let table_name = validate_exact_identifier(table_name, identifier_type)?;
 
     if is_invalid_table_name(&table_name) {
@@ -270,7 +273,9 @@ async fn execute_table_definition(
         .map_err(|e| Status::internal(format!("Linked table lookup failed: {}", e)))?;
 
         let linked_id = linked_table
-            .ok_or_else(|| Status::not_found(format!("Linked table {} not found", linked_table_name)))?
+            .ok_or_else(|| {
+                Status::not_found(format!("Linked table {} not found", linked_table_name))
+            })?
             .id;
 
         resolved_links.push((linked_id, required));
@@ -349,12 +354,11 @@ async fn execute_table_definition(
     }
 
     for column in &sql_columns {
-        let default_cfg = serialize_field_validation(&empty_field_validation(
-            column.display_name.clone(),
-        ))?;
+        let default_cfg =
+            serialize_field_validation(&empty_field_validation(column.display_name.clone()))?;
 
         sqlx::query!(
-           r#"INSERT INTO table_validation_rules (table_def_id, data_key, config)
+            r#"INSERT INTO table_validation_rules (table_def_id, data_key, config)
            VALUES ($1, $2, $3)
            ON CONFLICT (table_def_id, data_key) DO NOTHING"#,
             table_def.id,

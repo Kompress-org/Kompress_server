@@ -119,8 +119,13 @@ async fn regular_record(
 
     // Insert a record with all fields
     let qualified_table = format!("\"{}\".\"{}\"", schema_name, table_name);
-    let physical_columns =
-        resolve_db_column_names(&pool, &schema_name, &table_name, &["name", "age", "email", "is_active"]).await;
+    let physical_columns = resolve_db_column_names(
+        &pool,
+        &schema_name,
+        &table_name,
+        &["name", "age", "email", "is_active"],
+    )
+    .await;
     let query = format!(
         r#"INSERT INTO {} ("{}", "{}", "{}", "{}")
         VALUES ($1, $2, $3, $4)
@@ -198,8 +203,13 @@ async fn assert_response_matches(
     response: &HashMap<String, String>,
 ) {
     let qualified_table = format!("\"{}\".\"{}\"", schema_name, table_name);
-    let physical_columns =
-        resolve_db_column_names(pool, schema_name, table_name, &["name", "age", "email", "is_active"]).await;
+    let physical_columns = resolve_db_column_names(
+        pool,
+        schema_name,
+        table_name,
+        &["name", "age", "email", "is_active"],
+    )
+    .await;
     let columns = format!(
         r#"id, deleted, "{}" AS name, "{}" AS age, "{}" AS email, "{}" AS is_active"#,
         physical_columns[0], physical_columns[1], physical_columns[2], physical_columns[3]
@@ -377,14 +387,13 @@ async fn test_get_special_characters(#[future] table_definition: (PgPool, String
     let (pool, schema_name, table_name, _) = table_definition.await;
 
     let qualified_table = format!("\"{}\".\"{}\"", schema_name, table_name);
-    let physical_columns = resolve_db_column_names(&pool, &schema_name, &table_name, &["name", "email"]).await;
+    let physical_columns =
+        resolve_db_column_names(&pool, &schema_name, &table_name, &["name", "email"]).await;
     let query = format!(
         r#"INSERT INTO {} ("{}", "{}")
         VALUES ($1, $2)
         RETURNING id"#,
-        qualified_table,
-        physical_columns[0],
-        physical_columns[1]
+        qualified_table, physical_columns[0], physical_columns[1]
     );
 
     let record = sqlx::query(&query)
@@ -424,8 +433,7 @@ async fn test_get_max_length_fields(#[future] table_definition: (PgPool, String,
         r#"INSERT INTO {} ("{}")
         VALUES ($1)
         RETURNING id"#,
-        qualified_table,
-        name_column
+        qualified_table, name_column
     );
 
     let record = sqlx::query(&query)

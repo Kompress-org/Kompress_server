@@ -65,14 +65,11 @@ async fn execute_rename_column_alias(
     old_column_name: String,
     new_column_name: String,
 ) -> Result<RenameColumnAliasResponse, Status> {
-    let schema = sqlx::query!(
-        "SELECT id FROM schemas WHERE name = $1",
-        &profile_name
-    )
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|e| Status::internal(format!("Profile lookup failed: {}", e)))?
-    .ok_or_else(|| Status::not_found("Profile not found"))?;
+    let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", &profile_name)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Profile lookup failed: {}", e)))?
+        .ok_or_else(|| Status::not_found("Profile not found"))?;
 
     let table_def = sqlx::query!(
         r#"
@@ -142,7 +139,8 @@ async fn execute_rename_column_alias(
     .await
     .map_err(|e| {
         if let Some(db_err) = e.as_database_error() {
-            if db_err.constraint() == Some("table_definition_columns_table_definition_id_display_name_key")
+            if db_err.constraint()
+                == Some("table_definition_columns_table_definition_id_display_name_key")
             {
                 return Status::already_exists(format!(
                     "Column '{}' already exists in table '{}'",
@@ -324,7 +322,12 @@ async fn record_column_alias_rename_history(
     )
     .execute(&mut **tx)
     .await
-    .map_err(|e| Status::internal(format!("Failed to record column alias rename history: {}", e)))?;
+    .map_err(|e| {
+        Status::internal(format!(
+            "Failed to record column alias rename history: {}",
+            e
+        ))
+    })?;
 
     Ok(())
 }
@@ -336,10 +339,11 @@ fn rewrite_script_alias_references(
     new_column_name: &str,
     is_current_table: bool,
 ) -> String {
-    let steel_get_column_re = match Regex::new(r#"\(\s*steel_get_column\s+"([^"]+)"\s+"([^"]+)"\s*\)"#) {
-        Ok(regex) => regex,
-        Err(_) => return script.to_string(),
-    };
+    let steel_get_column_re =
+        match Regex::new(r#"\(\s*steel_get_column\s+"([^"]+)"\s+"([^"]+)"\s*\)"#) {
+            Ok(regex) => regex,
+            Err(_) => return script.to_string(),
+        };
     let steel_get_column_with_index_re = match Regex::new(
         r#"\(\s*steel_get_column_with_index\s+"([^"]+)"\s+(\d+)\s+"([^"]+)"\s*\)"#,
     ) {
@@ -356,7 +360,10 @@ fn rewrite_script_alias_references(
         let column_name = caps.get(2).map(|m| m.as_str()).unwrap_or("");
 
         if table_name == renamed_table_name && column_name == old_column_name {
-            format!(r#"(steel_get_column "{}" "{}")"#, table_name, new_column_name)
+            format!(
+                r#"(steel_get_column "{}" "{}")"#,
+                table_name, new_column_name
+            )
         } else {
             caps[0].to_string()
         }

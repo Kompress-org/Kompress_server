@@ -1,10 +1,10 @@
 // src/table_validation/get/service.rs
-use crate::table_validation::post::repo;
 use crate::table_validation::config::{
     deserialize_field_validation, has_meaningful_validation, merge_reusable_validations,
     serialize_field_validation, validate_and_normalize_field_validation,
     validate_and_normalize_reusable_validation, validate_field_keys_exist,
 };
+use crate::table_validation::post::repo;
 use common::proto::komp_ac::table_validation::{
     table_validation_service_server::TableValidationService, ApplyValidationSetRequest,
     ApplyValidationSetResponse, DeleteValidationRuleRequest, DeleteValidationRuleResponse,
@@ -430,7 +430,10 @@ impl TableValidationService for TableValidationSvc {
 fn normalize_name(value: &str, label: &str) -> Result<String, Status> {
     let name = value.trim().to_string();
     if name.is_empty() {
-        return Err(Status::invalid_argument(format!("{} cannot be empty", label)));
+        return Err(Status::invalid_argument(format!(
+            "{} cannot be empty",
+            label
+        )));
     }
 
     Ok(name)
@@ -483,10 +486,7 @@ fn resolve_rule_names(
         .iter()
         .map(|rule_name| {
             available_rules.get(rule_name).cloned().ok_or_else(|| {
-                Status::invalid_argument(format!(
-                    "Validation rule '{}' does not exist",
-                    rule_name
-                ))
+                Status::invalid_argument(format!("Validation rule '{}' does not exist", rule_name))
             })
         })
         .collect()
@@ -517,7 +517,10 @@ fn reusable_validations_from_configs(
 
 fn deserialize_reusable_validation(config: serde_json::Value) -> Result<FieldValidation, Status> {
     let mut validation = serde_json::from_value::<FieldValidation>(config).map_err(|e| {
-        Status::internal(format!("Stored reusable validation config is invalid: {}", e))
+        Status::internal(format!(
+            "Stored reusable validation config is invalid: {}",
+            e
+        ))
     })?;
     validation.data_key.clear();
     Ok(validation)

@@ -5,11 +5,11 @@ use crate::shared::column_mapping::{
 };
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::table_definition::handlers::post_table_definition::validate_identifier_format;
-use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::search2::{
     search2_response::Hit, search2_server::Search2, ColumnFilter, FilterType, Search2Request,
     Search2Response,
 };
+use common::proto::komp_ac::table_definition::ColumnDefinition;
 use sqlx::PgPool;
 use sqlx::Row;
 use tonic::{Request, Response, Status};
@@ -26,9 +26,10 @@ impl Search2 for Search2Service {
     ) -> Result<Response<Search2Response>, Status> {
         let req = request.into_inner();
 
-        let (sql, bind_values, count_sql, column_mappings) = build_search_query(&self.db_pool, &req)
-            .await
-            .map_err(|e| Status::invalid_argument(format!("Query build error: {}", e)))?;
+        let (sql, bind_values, count_sql, column_mappings) =
+            build_search_query(&self.db_pool, &req)
+                .await
+                .map_err(|e| Status::invalid_argument(format!("Query build error: {}", e)))?;
 
         let rows = execute_query(&self.db_pool, &sql, &bind_values, &column_mappings)
             .await

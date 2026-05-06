@@ -3,8 +3,8 @@
 use rand::distr::Alphanumeric;
 use rand::Rng;
 use sqlx::{postgres::PgPoolOptions, Connection, Executor, PgConnection, PgPool, Row};
-use std::env;
 use std::collections::HashMap;
+use std::env;
 
 fn get_database_url() -> String {
     dotenvy::from_filename(".env_test").ok();

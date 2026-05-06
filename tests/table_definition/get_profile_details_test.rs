@@ -180,9 +180,7 @@ async fn get_profile_details_fails_on_corrupted_columns_metadata() {
 
     let err = get_profile_details(
         &pool,
-        Request::new(GetProfileDetailsRequest {
-            profile_name,
-        }),
+        Request::new(GetProfileDetailsRequest { profile_name }),
     )
     .await
     .expect_err("expected corrupted metadata to fail");

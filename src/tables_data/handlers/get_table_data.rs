@@ -1,7 +1,7 @@
 // src/tables_data/handlers/get_table_data.rs
 
-use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::shared::column_mapping::{load_table_column_mappings, ordered_display_names};
+use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, GetTableDataResponse};
 use sqlx::{PgPool, Row};
@@ -72,7 +72,10 @@ pub async fn get_table_data(
     let columns_clause = all_column_names
         .iter()
         .map(|name| {
-            if let Some(mapping) = column_mappings.iter().find(|mapping| mapping.display_name == *name) {
+            if let Some(mapping) = column_mappings
+                .iter()
+                .find(|mapping| mapping.display_name == *name)
+            {
                 format!(
                     "COALESCE(\"{}\"::TEXT, '') AS \"{}\"",
                     mapping.physical_name, mapping.display_name

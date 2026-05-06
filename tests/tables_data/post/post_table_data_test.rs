@@ -208,13 +208,7 @@ async fn db_column_for(
     table_name: &str,
     display_name: &str,
 ) -> String {
-    resolve_db_column_name(
-        pool,
-        profile_name,
-        table_name,
-        display_name,
-    )
-    .await
+    resolve_db_column_name(pool, profile_name, table_name, display_name).await
 }
 
 async fn db_columns_for(
@@ -223,13 +217,7 @@ async fn db_columns_for(
     table_name: &str,
     display_names: &[&str],
 ) -> Vec<String> {
-    resolve_db_column_names(
-        pool,
-        profile_name,
-        table_name,
-        display_names,
-    )
-    .await
+    resolve_db_column_names(pool, profile_name, table_name, display_names).await
 }
 
 async fn db_column(context: &TestContext, display_name: &str) -> String {
@@ -290,20 +278,62 @@ async fn assert_table_response(
         assert_eq!(db_value.as_deref().unwrap_or(""), expected_value);
     };
 
-    check_field(physical_columns[1].as_str(), expected.get("kz").unwrap_or(&String::new()));
-    check_field(physical_columns[2].as_str(), expected.get("drc").unwrap_or(&String::new()));
-    check_field(physical_columns[3].as_str(), expected.get("ulica").unwrap_or(&String::new()));
-    check_field(physical_columns[4].as_str(), expected.get("psc").unwrap_or(&String::new()));
-    check_field(physical_columns[5].as_str(), expected.get("mesto").unwrap_or(&String::new()));
-    check_field(physical_columns[6].as_str(), expected.get("stat").unwrap_or(&String::new()));
-    check_field(physical_columns[7].as_str(), expected.get("banka").unwrap_or(&String::new()));
-    check_field(physical_columns[8].as_str(), expected.get("ucet").unwrap_or(&String::new()));
-    check_field(physical_columns[9].as_str(), expected.get("skladm").unwrap_or(&String::new()));
-    check_field(physical_columns[10].as_str(), expected.get("ico").unwrap_or(&String::new()));
-    check_field(physical_columns[11].as_str(), expected.get("kontakt").unwrap_or(&String::new()));
-    check_field(physical_columns[12].as_str(), expected.get("telefon").unwrap_or(&String::new()));
-    check_field(physical_columns[13].as_str(), expected.get("skladu").unwrap_or(&String::new()));
-    check_field(physical_columns[14].as_str(), expected.get("fax").unwrap_or(&String::new()));
+    check_field(
+        physical_columns[1].as_str(),
+        expected.get("kz").unwrap_or(&String::new()),
+    );
+    check_field(
+        physical_columns[2].as_str(),
+        expected.get("drc").unwrap_or(&String::new()),
+    );
+    check_field(
+        physical_columns[3].as_str(),
+        expected.get("ulica").unwrap_or(&String::new()),
+    );
+    check_field(
+        physical_columns[4].as_str(),
+        expected.get("psc").unwrap_or(&String::new()),
+    );
+    check_field(
+        physical_columns[5].as_str(),
+        expected.get("mesto").unwrap_or(&String::new()),
+    );
+    check_field(
+        physical_columns[6].as_str(),
+        expected.get("stat").unwrap_or(&String::new()),
+    );
+    check_field(
+        physical_columns[7].as_str(),
+        expected.get("banka").unwrap_or(&String::new()),
+    );
+    check_field(
+        physical_columns[8].as_str(),
+        expected.get("ucet").unwrap_or(&String::new()),
+    );
+    check_field(
+        physical_columns[9].as_str(),
+        expected.get("skladm").unwrap_or(&String::new()),
+    );
+    check_field(
+        physical_columns[10].as_str(),
+        expected.get("ico").unwrap_or(&String::new()),
+    );
+    check_field(
+        physical_columns[11].as_str(),
+        expected.get("kontakt").unwrap_or(&String::new()),
+    );
+    check_field(
+        physical_columns[12].as_str(),
+        expected.get("telefon").unwrap_or(&String::new()),
+    );
+    check_field(
+        physical_columns[13].as_str(),
+        expected.get("skladu").unwrap_or(&String::new()),
+    );
+    check_field(
+        physical_columns[14].as_str(),
+        expected.get("fax").unwrap_or(&String::new()),
+    );
 
     // Handle timestamp conversion
     let created_at: Option<chrono::DateTime<Utc>> = row.get("created_at");

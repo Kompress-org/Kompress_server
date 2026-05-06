@@ -176,7 +176,9 @@ pub fn serialize_field_validation(
         .map_err(|e| Status::internal(format!("Failed to serialize validation config: {}", e)))
 }
 
-fn field_validation_to_settings(validation: &FieldValidation) -> Result<ValidationSettings, Status> {
+fn field_validation_to_settings(
+    validation: &FieldValidation,
+) -> Result<ValidationSettings, Status> {
     Ok(ValidationSettings {
         required: validation.required,
         character_limits: validation
@@ -189,27 +191,31 @@ fn field_validation_to_settings(validation: &FieldValidation) -> Result<Validati
             .as_ref()
             .map(proto_pattern_to_core)
             .transpose()?,
-        allowed_values: validation
-            .allowed_values
-            .as_ref()
-            .map(|allowed| {
-                CoreAllowedValues::new(allowed.values.clone())
-                    .allow_empty(allowed.allow_empty)
-                    .case_insensitive(allowed.case_insensitive)
-            }),
-        display_mask: validation.mask.as_ref().map(proto_mask_to_core).transpose()?,
-        formatter: validation.formatter.as_ref().map(|formatter| CoreFormatterSettings {
-            formatter_type: formatter.r#type.clone(),
-            options: formatter
-                .options
-                .iter()
-                .map(|option| CoreFormatterOption {
-                    key: option.key.clone(),
-                    value: option.value.clone(),
-                })
-                .collect(),
-            description: formatter.description.clone(),
+        allowed_values: validation.allowed_values.as_ref().map(|allowed| {
+            CoreAllowedValues::new(allowed.values.clone())
+                .allow_empty(allowed.allow_empty)
+                .case_insensitive(allowed.case_insensitive)
         }),
+        display_mask: validation
+            .mask
+            .as_ref()
+            .map(proto_mask_to_core)
+            .transpose()?,
+        formatter: validation
+            .formatter
+            .as_ref()
+            .map(|formatter| CoreFormatterSettings {
+                formatter_type: formatter.r#type.clone(),
+                options: formatter
+                    .options
+                    .iter()
+                    .map(|option| CoreFormatterOption {
+                        key: option.key.clone(),
+                        value: option.value.clone(),
+                    })
+                    .collect(),
+                description: formatter.description.clone(),
+            }),
         external_validation_enabled: validation.external_validation_enabled,
     })
 }
@@ -258,13 +264,15 @@ fn proto_limits_to_core(limits: &pb::CharacterLimits) -> Result<CoreCharacterLim
         core = core.with_warning_threshold(warn_at as usize);
     }
 
-    core = core.with_count_mode(match CountMode::try_from(limits.count_mode)
-        .map_err(|_| Status::invalid_argument("Character limits countMode is invalid"))?
-    {
-        CountMode::Unspecified | CountMode::Chars => CoreCountMode::Characters,
-        CountMode::Bytes => CoreCountMode::Bytes,
-        CountMode::DisplayWidth => CoreCountMode::DisplayWidth,
-    });
+    core = core.with_count_mode(
+        match CountMode::try_from(limits.count_mode)
+            .map_err(|_| Status::invalid_argument("Character limits countMode is invalid"))?
+        {
+            CountMode::Unspecified | CountMode::Chars => CoreCountMode::Characters,
+            CountMode::Bytes => CoreCountMode::Bytes,
+            CountMode::DisplayWidth => CoreCountMode::DisplayWidth,
+        },
+    );
 
     Ok(core)
 }
@@ -319,27 +327,33 @@ fn core_pattern_to_proto(pattern: PatternSettings) -> Result<pb::PatternRules, S
 }
 
 fn proto_position_to_core(position: &pb::PatternPosition) -> Result<PositionRange, Status> {
-    Ok(match PatternPositionKind::try_from(position.kind)
-        .map_err(|_| Status::invalid_argument("Pattern position kind is invalid"))?
-    {
-        PatternPositionKind::Unspecified => {
-            return Err(Status::invalid_argument(
-                "Pattern position kind must be specified",
-            ))
-        }
-        PatternPositionKind::PatternPositionSingle => PositionRange::Single(position.single as usize),
-        PatternPositionKind::PatternPositionRange => {
-            PositionRange::Range(position.start as usize, position.end as usize)
-        }
-        PatternPositionKind::PatternPositionFrom => PositionRange::From(position.start as usize),
-        PatternPositionKind::PatternPositionMultiple => PositionRange::Multiple(
-            position
-                .positions
-                .iter()
-                .map(|position| *position as usize)
-                .collect(),
-        ),
-    })
+    Ok(
+        match PatternPositionKind::try_from(position.kind)
+            .map_err(|_| Status::invalid_argument("Pattern position kind is invalid"))?
+        {
+            PatternPositionKind::Unspecified => {
+                return Err(Status::invalid_argument(
+                    "Pattern position kind must be specified",
+                ))
+            }
+            PatternPositionKind::PatternPositionSingle => {
+                PositionRange::Single(position.single as usize)
+            }
+            PatternPositionKind::PatternPositionRange => {
+                PositionRange::Range(position.start as usize, position.end as usize)
+            }
+            PatternPositionKind::PatternPositionFrom => {
+                PositionRange::From(position.start as usize)
+            }
+            PatternPositionKind::PatternPositionMultiple => PositionRange::Multiple(
+                position
+                    .positions
+                    .iter()
+                    .map(|position| *position as usize)
+                    .collect(),
+            ),
+        },
+    )
 }
 
 fn core_position_to_proto(position: PositionRange) -> Result<pb::PatternPosition, Status> {
@@ -370,7 +384,10 @@ fn core_position_to_proto(position: PositionRange) -> Result<pb::PatternPosition
             single: 0,
             start: 0,
             end: 0,
-            positions: positions.into_iter().map(|position| position as u32).collect(),
+            positions: positions
+                .into_iter()
+                .map(|position| position as u32)
+                .collect(),
         },
     })
 }
@@ -417,7 +434,9 @@ fn proto_constraint_to_core(
     })
 }
 
-fn core_constraint_to_proto(filter: CharacterFilterSettings) -> Result<pb::CharacterConstraint, Status> {
+fn core_constraint_to_proto(
+    filter: CharacterFilterSettings,
+) -> Result<pb::CharacterConstraint, Status> {
     Ok(match filter {
         CharacterFilterSettings::Alphabetic => pb::CharacterConstraint {
             kind: CharacterConstraintKind::CharacterConstraintAlphabetic as i32,
@@ -467,7 +486,9 @@ fn proto_mask_to_core(mask: &pb::DisplayMask) -> Result<CoreDisplayMask, Status>
 
     if let Some(template_char) = mask.template_char.as_deref() {
         core = core.with_template(single_character(template_char).ok_or_else(|| {
-            Status::invalid_argument("Display mask template_char must contain exactly one character")
+            Status::invalid_argument(
+                "Display mask template_char must contain exactly one character",
+            )
         })?);
     }
 

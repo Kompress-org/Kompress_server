@@ -134,7 +134,10 @@ mod tests {
         let error = authorize_accountant(&request).expect_err("non-accountant should be rejected");
 
         assert_eq!(error.code(), Code::PermissionDenied);
-        assert_eq!(error.message(), "Only accountant role can modify table data");
+        assert_eq!(
+            error.message(),
+            "Only accountant role can modify table data"
+        );
     }
 
     #[test]

@@ -49,9 +49,7 @@ fn string_to_proto_value(s: &str) -> Value {
 async fn create_test_indexer_channel() -> mpsc::Sender<IndexCommand> {
     let (tx, mut rx) = mpsc::channel(100);
 
-    tokio::spawn(async move {
-        while rx.recv().await.is_some() {}
-    });
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
 
     tx
 }

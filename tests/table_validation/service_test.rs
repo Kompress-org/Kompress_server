@@ -1,19 +1,17 @@
 use crate::common::setup_test_db;
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::table_validation::{
-    ApplyValidationSetRequest,
-    table_validation_service_server::TableValidationService, AllowedValues, CharacterConstraint,
-    CharacterConstraintKind, CharacterLimits, FieldValidation, GetTableValidationRequest,
-    ListValidationSetsRequest,
-    PatternPosition, PatternPositionKind, PatternRule, PatternRules,
-    ReplaceTableValidationRequest, UpdateFieldValidationRequest,
-    UpsertValidationRuleRequest, UpsertValidationSetRequest, ValidationRuleDefinition,
-    ValidationSetDefinition,
+    table_validation_service_server::TableValidationService, AllowedValues,
+    ApplyValidationSetRequest, CharacterConstraint, CharacterConstraintKind, CharacterLimits,
+    FieldValidation, GetTableValidationRequest, ListValidationSetsRequest, PatternPosition,
+    PatternPositionKind, PatternRule, PatternRules, ReplaceTableValidationRequest,
+    UpdateFieldValidationRequest, UpsertValidationRuleRequest, UpsertValidationSetRequest,
+    ValidationRuleDefinition, ValidationSetDefinition,
 };
 use server::table_definition::handlers::post_table_definition;
 use server::table_validation::get::service::TableValidationSvc;
-use std::time::{SystemTime, UNIX_EPOCH};
 use sqlx::PgPool;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::{Code, Request};
 
 struct ValidationTestContext {
@@ -424,13 +422,5 @@ async fn validation_set_applies_resolved_rules_to_field() {
     assert_eq!(field.data_key, "code");
     assert!(field.required);
     assert_eq!(field.limits.as_ref().expect("limits").min, 10);
-    assert_eq!(
-        field
-            .pattern
-            .as_ref()
-            .expect("pattern")
-            .rules
-            .len(),
-        1
-    );
+    assert_eq!(field.pattern.as_ref().expect("pattern").rules.len(), 1);
 }

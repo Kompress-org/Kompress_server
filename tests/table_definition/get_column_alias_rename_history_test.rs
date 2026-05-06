@@ -89,7 +89,14 @@ async fn get_column_alias_rename_history_returns_entries_and_supports_table_filt
 
     rename_alias(&pool, &profile_name, "orders", "amount", "total_amount").await;
     rename_alias(&pool, &profile_name, "invoices", "amount", "net_amount").await;
-    rename_alias(&pool, &profile_name, "orders", "total_amount", "gross_amount").await;
+    rename_alias(
+        &pool,
+        &profile_name,
+        "orders",
+        "total_amount",
+        "gross_amount",
+    )
+    .await;
 
     let response = get_column_alias_rename_history(
         &pool,
@@ -125,12 +132,10 @@ async fn get_column_alias_rename_history_returns_entries_and_supports_table_filt
     .expect("filtered history request should succeed");
 
     assert_eq!(filtered.entries.len(), 2);
-    assert!(
-        filtered
-            .entries
-            .iter()
-            .all(|entry| entry.table_definition_id == orders_table_id)
-    );
+    assert!(filtered
+        .entries
+        .iter()
+        .all(|entry| entry.table_definition_id == orders_table_id));
 }
 
 #[tokio::test]

@@ -55,12 +55,11 @@ impl TableDefinition for TableDefinitionService {
         &self,
         request: Request<GetColumnAliasRenameHistoryRequest>,
     ) -> Result<Response<GetColumnAliasRenameHistoryResponse>, Status> {
-        let response =
-            get_column_alias_rename_history::get_column_alias_rename_history(
-                &self.db_pool,
-                request.into_inner(),
-            )
-            .await?;
+        let response = get_column_alias_rename_history::get_column_alias_rename_history(
+            &self.db_pool,
+            request.into_inner(),
+        )
+        .await?;
         Ok(Response::new(response))
     }
 
