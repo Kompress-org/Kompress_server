@@ -16,6 +16,7 @@
 //!   ambiguous shapes and forcing clients to guess.
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::komp_ac::table_validation as pb;
 use common::proto::komp_ac::table_validation::{
     CharacterConstraintKind, CountMode, FieldValidation, PatternPositionKind,
 };
@@ -23,6 +24,13 @@ use regex::Regex;
 use sqlx::PgPool;
 use std::collections::HashSet;
 use tonic::Status;
+use validation_core::{
+    AllowedValues as CoreAllowedValues, CharacterFilterSettings,
+    CharacterLimits as CoreCharacterLimits, CountMode as CoreCountMode,
+    DisplayMask as CoreDisplayMask, FormatterOption as CoreFormatterOption,
+    FormatterSettings as CoreFormatterSettings, PatternSettings, PositionFilterSettings,
+    PositionRange, ValidationSettings,
+};
 
 pub fn empty_field_validation(data_key: String) -> FieldValidation {
     FieldValidation {
@@ -116,12 +124,367 @@ pub async fn validate_field_keys_exist(
     Ok(())
 }
 
+pub fn validate_and_normalize_reusable_validation(
+    validation: FieldValidation,
+) -> Result<FieldValidation, Status> {
+    let mut validation = validation;
+    validation.data_key.clear();
+
+    normalize_field_validation(&mut validation);
+
+    let mut validation_for_check = validation.clone();
+    validation_for_check.data_key = "__validation_rule__".to_string();
+    validate_field_validation(&validation_for_check)?;
+
+    Ok(validation)
+}
+
+pub fn merge_reusable_validations(
+    data_key: &str,
+    validations: Vec<FieldValidation>,
+) -> Result<FieldValidation, Status> {
+    let settings = validations
+        .iter()
+        .map(field_validation_to_settings)
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let merged = ValidationSettings::merge_rules(settings.iter()).map_err(|e| {
+        Status::invalid_argument(format!("Validation set contains conflicting rules: {}", e))
+    })?;
+
+    let validation_data_key = if data_key.trim().is_empty() {
+        "__validation_set__"
+    } else {
+        data_key
+    };
+
+    let mut validation = settings_to_field_validation(validation_data_key.to_string(), merged)?;
+    normalize_field_validation(&mut validation);
+    validate_field_validation(&validation)?;
+    if data_key.trim().is_empty() {
+        validation.data_key.clear();
+    }
+
+    Ok(validation)
+}
+
 /// Serialize a validated canonical field-validation document for JSONB storage.
 pub fn serialize_field_validation(
     validation: &FieldValidation,
 ) -> Result<serde_json::Value, Status> {
     serde_json::to_value(validation)
         .map_err(|e| Status::internal(format!("Failed to serialize validation config: {}", e)))
+}
+
+fn field_validation_to_settings(validation: &FieldValidation) -> Result<ValidationSettings, Status> {
+    Ok(ValidationSettings {
+        required: validation.required,
+        character_limits: validation
+            .limits
+            .as_ref()
+            .map(proto_limits_to_core)
+            .transpose()?,
+        pattern: validation
+            .pattern
+            .as_ref()
+            .map(proto_pattern_to_core)
+            .transpose()?,
+        allowed_values: validation
+            .allowed_values
+            .as_ref()
+            .map(|allowed| {
+                CoreAllowedValues::new(allowed.values.clone())
+                    .allow_empty(allowed.allow_empty)
+                    .case_insensitive(allowed.case_insensitive)
+            }),
+        display_mask: validation.mask.as_ref().map(proto_mask_to_core).transpose()?,
+        formatter: validation.formatter.as_ref().map(|formatter| CoreFormatterSettings {
+            formatter_type: formatter.r#type.clone(),
+            options: formatter
+                .options
+                .iter()
+                .map(|option| CoreFormatterOption {
+                    key: option.key.clone(),
+                    value: option.value.clone(),
+                })
+                .collect(),
+            description: formatter.description.clone(),
+        }),
+        external_validation_enabled: validation.external_validation_enabled,
+    })
+}
+
+fn settings_to_field_validation(
+    data_key: String,
+    settings: ValidationSettings,
+) -> Result<FieldValidation, Status> {
+    Ok(FieldValidation {
+        data_key,
+        limits: settings.character_limits.map(core_limits_to_proto),
+        pattern: settings.pattern.map(core_pattern_to_proto).transpose()?,
+        allowed_values: settings.allowed_values.map(|allowed| pb::AllowedValues {
+            values: allowed.values,
+            allow_empty: allowed.allow_empty,
+            case_insensitive: allowed.case_insensitive,
+        }),
+        external_validation_enabled: settings.external_validation_enabled,
+        formatter: settings.formatter.map(|formatter| pb::CustomFormatter {
+            r#type: formatter.formatter_type,
+            options: formatter
+                .options
+                .into_iter()
+                .map(|option| pb::FormatterOption {
+                    key: option.key,
+                    value: option.value,
+                })
+                .collect(),
+            description: formatter.description,
+        }),
+        mask: settings.display_mask.map(core_mask_to_proto),
+        required: settings.required,
+    })
+}
+
+fn proto_limits_to_core(limits: &pb::CharacterLimits) -> Result<CoreCharacterLimits, Status> {
+    let mut core = match (limits.min, limits.max, limits.warn_at) {
+        (0, 0, Some(warn_at)) => CoreCharacterLimits::new_warning(warn_at as usize),
+        (0, 0, None) => CoreCharacterLimits::new(0),
+        (0, max, _) => CoreCharacterLimits::new(max as usize),
+        (min, 0, _) => CoreCharacterLimits::new_min(min as usize),
+        (min, max, _) => CoreCharacterLimits::new_range(min as usize, max as usize),
+    };
+
+    if let Some(warn_at) = limits.warn_at {
+        core = core.with_warning_threshold(warn_at as usize);
+    }
+
+    core = core.with_count_mode(match CountMode::try_from(limits.count_mode)
+        .map_err(|_| Status::invalid_argument("Character limits countMode is invalid"))?
+    {
+        CountMode::Unspecified | CountMode::Chars => CoreCountMode::Characters,
+        CountMode::Bytes => CoreCountMode::Bytes,
+        CountMode::DisplayWidth => CoreCountMode::DisplayWidth,
+    });
+
+    Ok(core)
+}
+
+fn core_limits_to_proto(limits: CoreCharacterLimits) -> pb::CharacterLimits {
+    pb::CharacterLimits {
+        min: limits.min_length().unwrap_or_default() as u32,
+        max: limits.max_length().unwrap_or_default() as u32,
+        warn_at: limits.warning_threshold().map(|warn_at| warn_at as u32),
+        count_mode: match limits.count_mode() {
+            CoreCountMode::Characters => CountMode::Chars as i32,
+            CoreCountMode::DisplayWidth => CountMode::DisplayWidth as i32,
+            CoreCountMode::Bytes => CountMode::Bytes as i32,
+        },
+    }
+}
+
+fn proto_pattern_to_core(pattern: &pb::PatternRules) -> Result<PatternSettings, Status> {
+    let mut filters = Vec::with_capacity(pattern.rules.len());
+
+    for rule in &pattern.rules {
+        filters.push(PositionFilterSettings {
+            positions: proto_position_to_core(rule.position.as_ref().ok_or_else(|| {
+                Status::invalid_argument("Pattern rule is missing position definition")
+            })?)?,
+            filter: proto_constraint_to_core(rule.constraint.as_ref().ok_or_else(|| {
+                Status::invalid_argument("Pattern rule is missing character constraint")
+            })?)?,
+        });
+    }
+
+    Ok(PatternSettings {
+        filters,
+        description: pattern.description.clone(),
+    })
+}
+
+fn core_pattern_to_proto(pattern: PatternSettings) -> Result<pb::PatternRules, Status> {
+    Ok(pb::PatternRules {
+        rules: pattern
+            .filters
+            .into_iter()
+            .map(|filter| {
+                Ok(pb::PatternRule {
+                    position: Some(core_position_to_proto(filter.positions)?),
+                    constraint: Some(core_constraint_to_proto(filter.filter)?),
+                })
+            })
+            .collect::<Result<Vec<_>, Status>>()?,
+        description: pattern.description,
+    })
+}
+
+fn proto_position_to_core(position: &pb::PatternPosition) -> Result<PositionRange, Status> {
+    Ok(match PatternPositionKind::try_from(position.kind)
+        .map_err(|_| Status::invalid_argument("Pattern position kind is invalid"))?
+    {
+        PatternPositionKind::Unspecified => {
+            return Err(Status::invalid_argument(
+                "Pattern position kind must be specified",
+            ))
+        }
+        PatternPositionKind::PatternPositionSingle => PositionRange::Single(position.single as usize),
+        PatternPositionKind::PatternPositionRange => {
+            PositionRange::Range(position.start as usize, position.end as usize)
+        }
+        PatternPositionKind::PatternPositionFrom => PositionRange::From(position.start as usize),
+        PatternPositionKind::PatternPositionMultiple => PositionRange::Multiple(
+            position
+                .positions
+                .iter()
+                .map(|position| *position as usize)
+                .collect(),
+        ),
+    })
+}
+
+fn core_position_to_proto(position: PositionRange) -> Result<pb::PatternPosition, Status> {
+    Ok(match position {
+        PositionRange::Single(single) => pb::PatternPosition {
+            kind: PatternPositionKind::PatternPositionSingle as i32,
+            single: single as u32,
+            start: 0,
+            end: 0,
+            positions: Vec::new(),
+        },
+        PositionRange::Range(start, end) => pb::PatternPosition {
+            kind: PatternPositionKind::PatternPositionRange as i32,
+            single: 0,
+            start: start as u32,
+            end: end as u32,
+            positions: Vec::new(),
+        },
+        PositionRange::From(start) => pb::PatternPosition {
+            kind: PatternPositionKind::PatternPositionFrom as i32,
+            single: 0,
+            start: start as u32,
+            end: 0,
+            positions: Vec::new(),
+        },
+        PositionRange::Multiple(positions) => pb::PatternPosition {
+            kind: PatternPositionKind::PatternPositionMultiple as i32,
+            single: 0,
+            start: 0,
+            end: 0,
+            positions: positions.into_iter().map(|position| position as u32).collect(),
+        },
+    })
+}
+
+fn proto_constraint_to_core(
+    constraint: &pb::CharacterConstraint,
+) -> Result<CharacterFilterSettings, Status> {
+    Ok(match CharacterConstraintKind::try_from(constraint.kind)
+        .map_err(|_| Status::invalid_argument("Character constraint kind is invalid"))?
+    {
+        CharacterConstraintKind::Unspecified => {
+            return Err(Status::invalid_argument(
+                "Character constraint kind must be specified",
+            ))
+        }
+        CharacterConstraintKind::CharacterConstraintAlphabetic => CharacterFilterSettings::Alphabetic,
+        CharacterConstraintKind::CharacterConstraintNumeric => CharacterFilterSettings::Numeric,
+        CharacterConstraintKind::CharacterConstraintAlphanumeric => {
+            CharacterFilterSettings::Alphanumeric
+        }
+        CharacterConstraintKind::CharacterConstraintExact => CharacterFilterSettings::Exact(
+            single_character(constraint.exact.as_deref().unwrap_or_default()).ok_or_else(|| {
+                Status::invalid_argument(
+                    "Character constraint exact must contain exactly one character",
+                )
+            })?,
+        ),
+        CharacterConstraintKind::CharacterConstraintOneOf => CharacterFilterSettings::OneOf(
+            constraint
+                .one_of
+                .iter()
+                .map(|value| {
+                    single_character(value).ok_or_else(|| {
+                        Status::invalid_argument(
+                            "Character constraint oneOf values must each contain exactly one character",
+                        )
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        CharacterConstraintKind::CharacterConstraintRegex => CharacterFilterSettings::Regex(
+            constraint.regex.clone().unwrap_or_default(),
+        ),
+    })
+}
+
+fn core_constraint_to_proto(filter: CharacterFilterSettings) -> Result<pb::CharacterConstraint, Status> {
+    Ok(match filter {
+        CharacterFilterSettings::Alphabetic => pb::CharacterConstraint {
+            kind: CharacterConstraintKind::CharacterConstraintAlphabetic as i32,
+            exact: None,
+            one_of: Vec::new(),
+            regex: None,
+        },
+        CharacterFilterSettings::Numeric => pb::CharacterConstraint {
+            kind: CharacterConstraintKind::CharacterConstraintNumeric as i32,
+            exact: None,
+            one_of: Vec::new(),
+            regex: None,
+        },
+        CharacterFilterSettings::Alphanumeric => pb::CharacterConstraint {
+            kind: CharacterConstraintKind::CharacterConstraintAlphanumeric as i32,
+            exact: None,
+            one_of: Vec::new(),
+            regex: None,
+        },
+        CharacterFilterSettings::Exact(ch) => pb::CharacterConstraint {
+            kind: CharacterConstraintKind::CharacterConstraintExact as i32,
+            exact: Some(ch.to_string()),
+            one_of: Vec::new(),
+            regex: None,
+        },
+        CharacterFilterSettings::OneOf(chars) => pb::CharacterConstraint {
+            kind: CharacterConstraintKind::CharacterConstraintOneOf as i32,
+            exact: None,
+            one_of: chars.into_iter().map(|ch| ch.to_string()).collect(),
+            regex: None,
+        },
+        CharacterFilterSettings::Regex(regex) => pb::CharacterConstraint {
+            kind: CharacterConstraintKind::CharacterConstraintRegex as i32,
+            exact: None,
+            one_of: Vec::new(),
+            regex: Some(regex),
+        },
+    })
+}
+
+fn proto_mask_to_core(mask: &pb::DisplayMask) -> Result<CoreDisplayMask, Status> {
+    let input_char = single_character(&mask.input_char).ok_or_else(|| {
+        Status::invalid_argument("Display mask input_char must contain exactly one character")
+    })?;
+
+    let mut core = CoreDisplayMask::new(mask.pattern.clone(), input_char);
+
+    if let Some(template_char) = mask.template_char.as_deref() {
+        core = core.with_template(single_character(template_char).ok_or_else(|| {
+            Status::invalid_argument("Display mask template_char must contain exactly one character")
+        })?);
+    }
+
+    Ok(core)
+}
+
+fn core_mask_to_proto(mask: CoreDisplayMask) -> pb::DisplayMask {
+    let template_char = match mask.display_mode() {
+        validation_core::MaskDisplayMode::Dynamic => None,
+        validation_core::MaskDisplayMode::Template { placeholder } => Some(placeholder.to_string()),
+    };
+
+    pb::DisplayMask {
+        pattern: mask.pattern().to_string(),
+        input_char: mask.input_char().to_string(),
+        template_char,
+    }
 }
 
 /// Normalize optional sections so the stored JSON shape stays canonical.

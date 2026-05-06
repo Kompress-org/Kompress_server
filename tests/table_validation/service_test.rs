@@ -1,10 +1,14 @@
 use crate::common::setup_test_db;
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::table_validation::{
+    ApplyValidationSetRequest,
     table_validation_service_server::TableValidationService, AllowedValues, CharacterConstraint,
     CharacterConstraintKind, CharacterLimits, FieldValidation, GetTableValidationRequest,
+    ListValidationSetsRequest,
     PatternPosition, PatternPositionKind, PatternRule, PatternRules,
     ReplaceTableValidationRequest, UpdateFieldValidationRequest,
+    UpsertValidationRuleRequest, UpsertValidationSetRequest, ValidationRuleDefinition,
+    ValidationSetDefinition,
 };
 use server::table_definition::handlers::post_table_definition;
 use server::table_validation::get::service::TableValidationSvc;
@@ -281,4 +285,152 @@ async fn update_field_validation_rejects_unknown_column() {
 
     assert_eq!(error.code(), Code::InvalidArgument);
     assert!(error.message().contains("missing_column"));
+}
+
+#[tokio::test]
+async fn validation_set_applies_resolved_rules_to_field() {
+    let ctx = setup_validation_table().await;
+    let svc = TableValidationSvc {
+        db: ctx.pool.clone(),
+    };
+
+    TableValidationService::upsert_validation_rule(
+        &svc,
+        Request::new(UpsertValidationRuleRequest {
+            profile_name: ctx.profile_name.clone(),
+            rule: Some(ValidationRuleDefinition {
+                name: "phone-length".into(),
+                description: None,
+                validation: Some(FieldValidation {
+                    data_key: "ignored".into(),
+                    limits: Some(CharacterLimits {
+                        min: 10,
+                        max: 10,
+                        warn_at: None,
+                        count_mode: 0,
+                    }),
+                    pattern: None,
+                    allowed_values: None,
+                    external_validation_enabled: false,
+                    formatter: None,
+                    mask: None,
+                    required: true,
+                }),
+            }),
+        }),
+    )
+    .await
+    .expect("length rule should save");
+
+    TableValidationService::upsert_validation_rule(
+        &svc,
+        Request::new(UpsertValidationRuleRequest {
+            profile_name: ctx.profile_name.clone(),
+            rule: Some(ValidationRuleDefinition {
+                name: "digits-only".into(),
+                description: None,
+                validation: Some(FieldValidation {
+                    data_key: "ignored".into(),
+                    limits: None,
+                    pattern: Some(PatternRules {
+                        rules: vec![PatternRule {
+                            position: Some(PatternPosition {
+                                kind: PatternPositionKind::PatternPositionFrom as i32,
+                                single: 0,
+                                start: 0,
+                                end: 0,
+                                positions: vec![],
+                            }),
+                            constraint: Some(CharacterConstraint {
+                                kind: CharacterConstraintKind::CharacterConstraintNumeric as i32,
+                                exact: None,
+                                one_of: vec![],
+                                regex: None,
+                            }),
+                        }],
+                        description: None,
+                    }),
+                    allowed_values: None,
+                    external_validation_enabled: false,
+                    formatter: None,
+                    mask: None,
+                    required: false,
+                }),
+            }),
+        }),
+    )
+    .await
+    .expect("digits rule should save");
+
+    TableValidationService::upsert_validation_set(
+        &svc,
+        Request::new(UpsertValidationSetRequest {
+            profile_name: ctx.profile_name.clone(),
+            set: Some(ValidationSetDefinition {
+                name: "phone".into(),
+                description: Some("Phone number".into()),
+                rule_names: vec!["phone-length".into(), "digits-only".into()],
+                resolved_validation: None,
+            }),
+        }),
+    )
+    .await
+    .expect("set should save");
+
+    let sets = TableValidationService::list_validation_sets(
+        &svc,
+        Request::new(ListValidationSetsRequest {
+            profile_name: ctx.profile_name.clone(),
+        }),
+    )
+    .await
+    .expect("sets should list")
+    .into_inner();
+
+    assert_eq!(sets.sets.len(), 1);
+    let resolved = sets.sets[0]
+        .resolved_validation
+        .as_ref()
+        .expect("set should include resolved validation");
+    assert!(resolved.required);
+    assert!(resolved.limits.is_some());
+    assert!(resolved.pattern.is_some());
+
+    TableValidationService::apply_validation_set(
+        &svc,
+        Request::new(ApplyValidationSetRequest {
+            profile_name: ctx.profile_name.clone(),
+            table_name: ctx.table_name.clone(),
+            data_key: "code".into(),
+            set_name: "phone".into(),
+        }),
+    )
+    .await
+    .expect("set should apply");
+
+    let response = TableValidationService::get_table_validation(
+        &svc,
+        Request::new(GetTableValidationRequest {
+            profile_name: ctx.profile_name.clone(),
+            table_name: ctx.table_name.clone(),
+        }),
+    )
+    .await
+    .expect("get should succeed")
+    .into_inner();
+
+    assert_eq!(response.fields.len(), 1);
+    let field = &response.fields[0];
+    assert_eq!(field.data_key, "code");
+    assert!(field.required);
+    assert_eq!(field.limits.as_ref().expect("limits").min, 10);
+    assert_eq!(
+        field
+            .pattern
+            .as_ref()
+            .expect("pattern")
+            .rules
+            .len(),
+        1
+    );
 }
