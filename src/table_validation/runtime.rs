@@ -17,7 +17,7 @@ use regex::Regex;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
-use unicode_width::UnicodeWidthStr;
+use validation_core::{count_text as count_core_text, CountMode as CoreCountMode};
 
 #[derive(Debug)]
 struct CompiledMask {
@@ -203,11 +203,13 @@ fn count_text(text: &str, count_mode: i32) -> Result<usize, Status> {
     let count_mode = CountMode::try_from(count_mode)
         .map_err(|_| Status::invalid_argument("Invalid validation count mode"))?;
 
-    Ok(match count_mode {
-        CountMode::Unspecified | CountMode::Chars => text.chars().count(),
-        CountMode::Bytes => text.len(),
-        CountMode::DisplayWidth => text.width(),
-    })
+    let core_mode = match count_mode {
+        CountMode::Unspecified | CountMode::Chars => CoreCountMode::Characters,
+        CountMode::Bytes => CoreCountMode::Bytes,
+        CountMode::DisplayWidth => CoreCountMode::DisplayWidth,
+    };
+
+    Ok(count_core_text(text, core_mode))
 }
 
 fn compile_mask(
