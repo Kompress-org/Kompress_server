@@ -3,11 +3,13 @@ use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefini
 use common::proto::komp_ac::table_validation::{
     table_validation_service_server::TableValidationService, AllowedValues,
     ApplyValidationSetRequest, CharacterConstraint, CharacterConstraintKind, CharacterLimits,
-    FieldValidation, GetTableValidationRequest, ListValidationSetsRequest, PatternPosition,
-    PatternPositionKind, PatternRule, PatternRules, ReplaceTableValidationRequest,
+    FieldValidation, GetTableValidationRequest, ListValidationRulesRequest,
+    ListValidationSetsRequest, PatternPosition, PatternPositionKind, PatternRule, PatternRules,
+    ReplaceTableValidationRequest,
     UpdateFieldValidationRequest, UpsertValidationRuleRequest, UpsertValidationSetRequest,
-    ValidationRuleDefinition, ValidationSetDefinition,
+    ValidationRuleDefinition, ValidationSetDefinition, ValidationSetRuleItem,
 };
+use common::proto::komp_ac::table_validation::validation_set_rule_item::Source as ValidationSetRuleItemSource;
 use server::table_definition::handlers::post_table_definition;
 use server::table_validation::get::service::TableValidationSvc;
 use sqlx::PgPool;
@@ -297,6 +299,7 @@ async fn validation_set_applies_resolved_rules_to_field() {
         Request::new(UpsertValidationRuleRequest {
             profile_name: ctx.profile_name.clone(),
             rule: Some(ValidationRuleDefinition {
+                id: None,
                 name: "phone-length".into(),
                 description: None,
                 validation: Some(FieldValidation {
@@ -325,6 +328,7 @@ async fn validation_set_applies_resolved_rules_to_field() {
         Request::new(UpsertValidationRuleRequest {
             profile_name: ctx.profile_name.clone(),
             rule: Some(ValidationRuleDefinition {
+                id: None,
                 name: "digits-only".into(),
                 description: None,
                 validation: Some(FieldValidation {
@@ -368,6 +372,7 @@ async fn validation_set_applies_resolved_rules_to_field() {
                 name: "phone".into(),
                 description: Some("Phone number".into()),
                 rule_names: vec!["phone-length".into(), "digits-only".into()],
+                rule_items: vec![],
                 resolved_validation: None,
             }),
         }),
@@ -423,4 +428,339 @@ async fn validation_set_applies_resolved_rules_to_field() {
     assert!(field.required);
     assert_eq!(field.limits.as_ref().expect("limits").min, 10);
     assert_eq!(field.pattern.as_ref().expect("pattern").rules.len(), 1);
+}
+
+#[tokio::test]
+async fn inline_validation_set_applies_without_listing_inline_rule_globally() {
+    let ctx = setup_validation_table().await;
+    let svc = TableValidationSvc {
+        db: ctx.pool.clone(),
+    };
+    let set_name = format!("inline-only-{}", ctx.table_name);
+    let inline_name = format!("inline-length-{}", ctx.table_name);
+
+    TableValidationService::upsert_validation_set(
+        &svc,
+        Request::new(UpsertValidationSetRequest {
+            profile_name: ctx.profile_name.clone(),
+            set: Some(ValidationSetDefinition {
+                name: set_name.clone(),
+                description: None,
+                rule_names: vec![],
+                rule_items: vec![ValidationSetRuleItem {
+                    position: 0,
+                    name: Some(inline_name.clone()),
+                    description: Some("Private length".into()),
+                    source: Some(ValidationSetRuleItemSource::InlineValidation(
+                        limits_validation(3, 3),
+                    )),
+                }],
+                resolved_validation: None,
+            }),
+        }),
+    )
+    .await
+    .expect("inline set should save");
+
+    let rules = TableValidationService::list_validation_rules(
+        &svc,
+        Request::new(ListValidationRulesRequest {
+            profile_name: ctx.profile_name.clone(),
+        }),
+    )
+    .await
+    .expect("global rules should list")
+    .into_inner();
+
+    assert!(!rules.rules.iter().any(|rule| rule.name == inline_name));
+
+    let sets = TableValidationService::list_validation_sets(
+        &svc,
+        Request::new(ListValidationSetsRequest {
+            profile_name: ctx.profile_name.clone(),
+        }),
+    )
+    .await
+    .expect("sets should list")
+    .into_inner();
+    let set = sets
+        .sets
+        .iter()
+        .find(|set| set.name == set_name)
+        .expect("inline set should be listed");
+
+    assert!(set.rule_names.is_empty());
+    assert_eq!(set.rule_items.len(), 1);
+    assert_eq!(
+        set.resolved_validation
+            .as_ref()
+            .expect("resolved validation")
+            .limits
+            .as_ref()
+            .expect("limits")
+            .min,
+        3
+    );
+
+    TableValidationService::apply_validation_set(
+        &svc,
+        Request::new(ApplyValidationSetRequest {
+            profile_name: ctx.profile_name.clone(),
+            table_name: ctx.table_name.clone(),
+            data_key: "code".into(),
+            set_name,
+        }),
+    )
+    .await
+    .expect("inline set should apply");
+
+    let response = TableValidationService::get_table_validation(
+        &svc,
+        Request::new(GetTableValidationRequest {
+            profile_name: ctx.profile_name.clone(),
+            table_name: ctx.table_name.clone(),
+        }),
+    )
+    .await
+    .expect("get should succeed")
+    .into_inner();
+
+    assert_eq!(
+        response.fields[0].limits.as_ref().expect("limits").max,
+        3
+    );
+}
+
+#[tokio::test]
+async fn mixed_validation_set_resolves_global_updates_and_private_inline_updates() {
+    let ctx = setup_validation_table().await;
+    let svc = TableValidationSvc {
+        db: ctx.pool.clone(),
+    };
+    let global_name = format!("required-{}", ctx.table_name);
+    let mixed_set = format!("mixed-{}", ctx.table_name);
+    let private_set = format!("private-{}", ctx.table_name);
+
+    upsert_required_rule(&svc, &ctx.profile_name, &global_name, false).await;
+
+    upsert_inline_limits_set(&svc, &ctx.profile_name, &private_set, 2).await;
+    upsert_mixed_set(&svc, &ctx.profile_name, &mixed_set, &global_name, 4).await;
+
+    let applied = TableValidationService::apply_validation_set(
+        &svc,
+        Request::new(ApplyValidationSetRequest {
+            profile_name: ctx.profile_name.clone(),
+            table_name: ctx.table_name.clone(),
+            data_key: "code".into(),
+            set_name: mixed_set.clone(),
+        }),
+    )
+    .await
+    .expect("mixed set should apply")
+    .into_inner()
+    .validation
+    .expect("applied validation should be returned");
+
+    assert!(applied.required);
+    assert_eq!(applied.limits.as_ref().expect("limits").min, 4);
+    assert!(!applied.external_validation_enabled);
+
+    upsert_required_rule(&svc, &ctx.profile_name, &global_name, true).await;
+
+    let applied_after_global_update = TableValidationService::apply_validation_set(
+        &svc,
+        Request::new(ApplyValidationSetRequest {
+            profile_name: ctx.profile_name.clone(),
+            table_name: ctx.table_name.clone(),
+            data_key: "status".into(),
+            set_name: mixed_set.clone(),
+        }),
+    )
+    .await
+    .expect("mixed set should use updated global rule")
+    .into_inner()
+    .validation
+    .expect("applied validation should be returned");
+
+    assert!(applied_after_global_update.required);
+    assert!(applied_after_global_update.external_validation_enabled);
+    assert_eq!(
+        applied_after_global_update
+            .limits
+            .as_ref()
+            .expect("limits")
+            .min,
+        4
+    );
+
+    upsert_mixed_set(&svc, &ctx.profile_name, &mixed_set, &global_name, 6).await;
+
+    let mixed_after_inline_update = TableValidationService::apply_validation_set(
+        &svc,
+        Request::new(ApplyValidationSetRequest {
+            profile_name: ctx.profile_name.clone(),
+            table_name: ctx.table_name.clone(),
+            data_key: "code".into(),
+            set_name: mixed_set,
+        }),
+    )
+    .await
+    .expect("mixed set should apply updated inline rule")
+    .into_inner()
+    .validation
+    .expect("applied validation should be returned");
+
+    assert_eq!(
+        mixed_after_inline_update
+            .limits
+            .as_ref()
+            .expect("limits")
+            .min,
+        6
+    );
+
+    let private_after_other_set_update = TableValidationService::apply_validation_set(
+        &svc,
+        Request::new(ApplyValidationSetRequest {
+            profile_name: ctx.profile_name.clone(),
+            table_name: ctx.table_name.clone(),
+            data_key: "status".into(),
+            set_name: private_set,
+        }),
+    )
+    .await
+    .expect("private set should keep its own inline rule")
+    .into_inner()
+    .validation
+    .expect("applied validation should be returned");
+
+    assert_eq!(
+        private_after_other_set_update
+            .limits
+            .as_ref()
+            .expect("limits")
+            .min,
+        2
+    );
+    assert!(!private_after_other_set_update.required);
+}
+
+fn limits_validation(min: u32, max: u32) -> FieldValidation {
+    FieldValidation {
+        data_key: "ignored".into(),
+        limits: Some(CharacterLimits {
+            min,
+            max,
+            warn_at: None,
+            count_mode: 0,
+        }),
+        pattern: None,
+        allowed_values: None,
+        external_validation_enabled: false,
+        formatter: None,
+        mask: None,
+        required: false,
+    }
+}
+
+async fn upsert_required_rule(
+    svc: &TableValidationSvc,
+    profile_name: &str,
+    rule_name: &str,
+    external_validation_enabled: bool,
+) {
+    TableValidationService::upsert_validation_rule(
+        svc,
+        Request::new(UpsertValidationRuleRequest {
+            profile_name: profile_name.to_string(),
+            rule: Some(ValidationRuleDefinition {
+                id: None,
+                name: rule_name.to_string(),
+                description: None,
+                validation: Some(FieldValidation {
+                    data_key: "ignored".into(),
+                    limits: None,
+                    pattern: None,
+                    allowed_values: None,
+                    external_validation_enabled,
+                    formatter: None,
+                    mask: None,
+                    required: true,
+                }),
+            }),
+        }),
+    )
+    .await
+    .expect("required global rule should save");
+}
+
+async fn upsert_inline_limits_set(
+    svc: &TableValidationSvc,
+    profile_name: &str,
+    set_name: &str,
+    min: u32,
+) {
+    TableValidationService::upsert_validation_set(
+        svc,
+        Request::new(UpsertValidationSetRequest {
+            profile_name: profile_name.to_string(),
+            set: Some(ValidationSetDefinition {
+                name: set_name.to_string(),
+                description: None,
+                rule_names: vec![],
+                rule_items: vec![ValidationSetRuleItem {
+                    position: 0,
+                    name: Some("private-length".into()),
+                    description: None,
+                    source: Some(ValidationSetRuleItemSource::InlineValidation(
+                        limits_validation(min, min),
+                    )),
+                }],
+                resolved_validation: None,
+            }),
+        }),
+    )
+    .await
+    .expect("inline set should save");
+}
+
+async fn upsert_mixed_set(
+    svc: &TableValidationSvc,
+    profile_name: &str,
+    set_name: &str,
+    global_rule_name: &str,
+    min: u32,
+) {
+    TableValidationService::upsert_validation_set(
+        svc,
+        Request::new(UpsertValidationSetRequest {
+            profile_name: profile_name.to_string(),
+            set: Some(ValidationSetDefinition {
+                name: set_name.to_string(),
+                description: None,
+                rule_names: vec![],
+                rule_items: vec![
+                    ValidationSetRuleItem {
+                        position: 0,
+                        name: Some(global_rule_name.to_string()),
+                        description: None,
+                        source: Some(ValidationSetRuleItemSource::GlobalRuleName(
+                            global_rule_name.to_string(),
+                        )),
+                    },
+                    ValidationSetRuleItem {
+                        position: 1,
+                        name: Some("mixed-private-length".into()),
+                        description: None,
+                        source: Some(ValidationSetRuleItemSource::InlineValidation(
+                            limits_validation(min, min),
+                        )),
+                    },
+                ],
+                resolved_validation: None,
+            }),
+        }),
+    )
+    .await
+    .expect("mixed set should save");
 }

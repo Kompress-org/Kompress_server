@@ -10,16 +10,42 @@ pub struct ValidationRuleRow {
 }
 
 pub struct ReusableValidationRuleRow {
+    pub id: i64,
     pub name: String,
     pub description: Option<String>,
     pub config: Value,
 }
 
+pub enum ValidationSetItemInput {
+    GlobalRuleName(String),
+    GlobalRuleId(i64),
+    InlineRule {
+        name: Option<String>,
+        description: Option<String>,
+        config: Value,
+    },
+}
+
+pub enum ValidationSetItemRow {
+    GlobalRule {
+        id: i64,
+        name: String,
+        description: Option<String>,
+        config: Value,
+        position: i32,
+    },
+    InlineRule {
+        name: Option<String>,
+        description: Option<String>,
+        config: Value,
+        position: i32,
+    },
+}
+
 pub struct ValidationSetRow {
     pub name: String,
     pub description: Option<String>,
-    pub rule_names: Vec<String>,
-    pub configs: Vec<Value>,
+    pub items: Vec<ValidationSetItemRow>,
 }
 
 pub async fn get_table_def_id(db: &PgPool, profile_name: &str, table_name: &str) -> Result<i64> {
@@ -104,7 +130,7 @@ pub async fn list_reusable_rules(
 ) -> Result<Vec<ReusableValidationRuleRow>> {
     let rows = sqlx::query(
         r#"
-        SELECT name, description, config
+        SELECT id, name, description, config
         FROM validation_rule_definitions
         WHERE schema_id = $1
         ORDER BY name
@@ -117,6 +143,7 @@ pub async fn list_reusable_rules(
     Ok(rows
         .into_iter()
         .map(|row| ReusableValidationRuleRow {
+            id: row.get("id"),
             name: row.get("name"),
             description: row.get("description"),
             config: row.get("config"),
@@ -144,7 +171,7 @@ pub async fn upsert_validation_set(
     schema_id: i64,
     name: &str,
     description: Option<&str>,
-    rule_names: &[String],
+    items: &[ValidationSetItemInput],
 ) -> Result<()> {
     let mut tx = db.begin().await?;
 
@@ -173,34 +200,86 @@ pub async fn upsert_validation_set(
         .execute(&mut *tx)
         .await?;
 
-    for (position, rule_name) in rule_names.iter().enumerate() {
-        let rule_id: i64 = sqlx::query(
-            r#"
-            SELECT id
-            FROM validation_rule_definitions
-            WHERE schema_id = $1 AND name = $2
-            "#,
-        )
-        .bind(schema_id)
-        .bind(rule_name)
-        .fetch_one(&mut *tx)
-        .await?
-        .get("id");
+    for (position, item) in items.iter().enumerate() {
+        match item {
+            ValidationSetItemInput::GlobalRuleName(rule_name) => {
+                let rule_id: i64 = sqlx::query(
+                    r#"
+                    SELECT id
+                    FROM validation_rule_definitions
+                    WHERE schema_id = $1 AND name = $2
+                    "#,
+                )
+                .bind(schema_id)
+                .bind(rule_name)
+                .fetch_one(&mut *tx)
+                .await?
+                .get("id");
 
-        sqlx::query(
-            r#"
-            INSERT INTO validation_set_rules (set_id, rule_id, position)
-            VALUES ($1, $2, $3)
-            "#,
-        )
-        .bind(set_id)
-        .bind(rule_id)
-        .bind(position as i32)
-        .execute(&mut *tx)
-        .await?;
+                insert_global_set_item(&mut tx, set_id, rule_id, position as i32).await?;
+            }
+            ValidationSetItemInput::GlobalRuleId(rule_id) => {
+                let rule_id: i64 = sqlx::query(
+                    r#"
+                    SELECT id
+                    FROM validation_rule_definitions
+                    WHERE schema_id = $1 AND id = $2
+                    "#,
+                )
+                .bind(schema_id)
+                .bind(rule_id)
+                .fetch_one(&mut *tx)
+                .await?
+                .get("id");
+
+                insert_global_set_item(&mut tx, set_id, rule_id, position as i32).await?;
+            }
+            ValidationSetItemInput::InlineRule {
+                name,
+                description,
+                config,
+            } => {
+                sqlx::query(
+                    r#"
+                    INSERT INTO validation_set_rules (
+                        set_id, item_kind, position, inline_name, inline_description, inline_config
+                    )
+                    VALUES ($1, 'inline_rule', $2, $3, $4, $5)
+                    "#,
+                )
+                .bind(set_id)
+                .bind(position as i32)
+                .bind(name)
+                .bind(description)
+                .bind(config)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
     }
 
     tx.commit().await?;
+    Ok(())
+}
+
+async fn insert_global_set_item(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    set_id: i64,
+    rule_id: i64,
+    position: i32,
+) -> Result<()> {
+    sqlx::query(
+        r#"
+        INSERT INTO validation_set_rules (set_id, item_kind, rule_id, position)
+        VALUES ($1, 'global_rule', $2, $3)
+        "#,
+    )
+    .bind(set_id)
+    .bind(rule_id)
+    .bind(position)
+    .execute(&mut **tx)
+    .await?;
+
     Ok(())
 }
 
@@ -210,33 +289,28 @@ pub async fn list_validation_sets(db: &PgPool, schema_id: i64) -> Result<Vec<Val
         SELECT
             vs.name,
             vs.description,
-            COALESCE(array_agg(vrd.name ORDER BY vsr.position) FILTER (WHERE vrd.id IS NOT NULL), '{}') AS rule_names,
-            COALESCE(jsonb_agg(vrd.config ORDER BY vsr.position) FILTER (WHERE vrd.id IS NOT NULL), '[]'::jsonb) AS configs
+            vsr.position,
+            vsr.item_kind,
+            vrd.id AS global_rule_id,
+            vrd.name AS global_rule_name,
+            vrd.description AS global_rule_description,
+            vrd.config AS global_config,
+            vsr.inline_name,
+            vsr.inline_description,
+            vsr.inline_config
         FROM validation_sets vs
         LEFT JOIN validation_set_rules vsr ON vsr.set_id = vs.id
-        LEFT JOIN validation_rule_definitions vrd ON vrd.id = vsr.rule_id
+        LEFT JOIN validation_rule_definitions vrd
+            ON vrd.id = vsr.rule_id AND vrd.schema_id = vs.schema_id
         WHERE vs.schema_id = $1
-        GROUP BY vs.id, vs.name, vs.description
-        ORDER BY vs.name
+        ORDER BY vs.name, vsr.position
         "#,
     )
     .bind(schema_id)
     .fetch_all(db)
     .await?;
 
-    rows.into_iter()
-        .map(|row| {
-            let configs_json: Value = row.get("configs");
-            let configs = serde_json::from_value(configs_json)?;
-
-            Ok(ValidationSetRow {
-                name: row.get("name"),
-                description: row.get("description"),
-                rule_names: row.get("rule_names"),
-                configs,
-            })
-        })
-        .collect()
+    validation_set_rows_from_flat_rows(rows)
 }
 
 pub async fn get_validation_set(
@@ -244,37 +318,35 @@ pub async fn get_validation_set(
     schema_id: i64,
     name: &str,
 ) -> Result<Option<ValidationSetRow>> {
-    let row = sqlx::query(
+    let rows = sqlx::query(
         r#"
         SELECT
             vs.name,
             vs.description,
-            COALESCE(array_agg(vrd.name ORDER BY vsr.position) FILTER (WHERE vrd.id IS NOT NULL), '{}') AS rule_names,
-            COALESCE(jsonb_agg(vrd.config ORDER BY vsr.position) FILTER (WHERE vrd.id IS NOT NULL), '[]'::jsonb) AS configs
+            vsr.position,
+            vsr.item_kind,
+            vrd.id AS global_rule_id,
+            vrd.name AS global_rule_name,
+            vrd.description AS global_rule_description,
+            vrd.config AS global_config,
+            vsr.inline_name,
+            vsr.inline_description,
+            vsr.inline_config
         FROM validation_sets vs
         LEFT JOIN validation_set_rules vsr ON vsr.set_id = vs.id
-        LEFT JOIN validation_rule_definitions vrd ON vrd.id = vsr.rule_id
+        LEFT JOIN validation_rule_definitions vrd
+            ON vrd.id = vsr.rule_id AND vrd.schema_id = vs.schema_id
         WHERE vs.schema_id = $1 AND vs.name = $2
-        GROUP BY vs.id, vs.name, vs.description
+        ORDER BY vsr.position
         "#,
     )
     .bind(schema_id)
     .bind(name)
-    .fetch_optional(db)
+    .fetch_all(db)
     .await?;
 
-    row.map(|row| {
-        let configs_json: Value = row.get("configs");
-        let configs = serde_json::from_value(configs_json)?;
-
-        Ok(ValidationSetRow {
-            name: row.get("name"),
-            description: row.get("description"),
-            rule_names: row.get("rule_names"),
-            configs,
-        })
-    })
-    .transpose()
+    let mut sets = validation_set_rows_from_flat_rows(rows)?;
+    Ok(sets.pop())
 }
 
 pub async fn delete_validation_set(db: &PgPool, schema_id: i64, name: &str) -> Result<u64> {
@@ -290,4 +362,69 @@ pub async fn delete_validation_set(db: &PgPool, schema_id: i64, name: &str) -> R
     .await?;
 
     Ok(result.rows_affected())
+}
+
+fn validation_set_rows_from_flat_rows(rows: Vec<sqlx::postgres::PgRow>) -> Result<Vec<ValidationSetRow>> {
+    let mut sets = Vec::new();
+
+    for row in rows {
+        let name: String = row.get("name");
+        let description: Option<String> = row.get("description");
+
+        if sets
+            .last()
+            .is_none_or(|set: &ValidationSetRow| set.name != name)
+        {
+            sets.push(ValidationSetRow {
+                name: name.clone(),
+                description,
+                items: Vec::new(),
+            });
+        }
+
+        let position: Option<i32> = row.get("position");
+        let Some(position) = position else {
+            continue;
+        };
+
+        let item_kind: String = row.get("item_kind");
+        let item = match item_kind.as_str() {
+            "global_rule" => ValidationSetItemRow::GlobalRule {
+                id: row.get::<Option<i64>, _>("global_rule_id").ok_or_else(|| {
+                    anyhow::anyhow!("Validation set references a missing global rule")
+                })?,
+                name: row
+                    .get::<Option<String>, _>("global_rule_name")
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Validation set references a missing global rule")
+                    })?,
+                description: row.get("global_rule_description"),
+                config: row.get::<Option<Value>, _>("global_config").ok_or_else(|| {
+                    anyhow::anyhow!("Validation set references a missing global rule")
+                })?,
+                position,
+            },
+            "inline_rule" => ValidationSetItemRow::InlineRule {
+                name: row.get("inline_name"),
+                description: row.get("inline_description"),
+                config: row.get::<Option<Value>, _>("inline_config").ok_or_else(|| {
+                    anyhow::anyhow!("Validation set inline rule is missing config")
+                })?,
+                position,
+            },
+            _ => {
+                return Err(anyhow::anyhow!(
+                    "Validation set contains unknown item kind '{}'",
+                    item_kind
+                ));
+            }
+        };
+
+        let set = sets
+            .last_mut()
+            .expect("set row should have been initialized before item push");
+        set.items.push(item);
+    }
+
+    Ok(sets)
 }

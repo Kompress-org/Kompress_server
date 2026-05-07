@@ -14,8 +14,9 @@ use common::proto::komp_ac::table_validation::{
     ReplaceTableValidationResponse, TableValidationResponse, UpdateFieldValidationRequest,
     UpdateFieldValidationResponse, UpsertValidationRuleRequest, UpsertValidationRuleResponse,
     UpsertValidationSetRequest, UpsertValidationSetResponse, ValidationRuleDefinition,
-    ValidationSetDefinition,
+    ValidationSetDefinition, ValidationSetRuleItem,
 };
+use common::proto::komp_ac::table_validation::validation_set_rule_item::Source as ValidationSetRuleItemSource;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tonic::{Request, Response, Status}; // repo still lives in post
@@ -252,6 +253,7 @@ impl TableValidationService for TableValidationSvc {
         let mut rules = Vec::with_capacity(rows.len());
         for row in rows {
             rules.push(ValidationRuleDefinition {
+                id: Some(row.id),
                 name: row.name,
                 description: row.description,
                 validation: Some(deserialize_reusable_validation(row.config)?),
@@ -298,18 +300,19 @@ impl TableValidationService for TableValidationSvc {
             .set
             .ok_or_else(|| Status::invalid_argument("No validation set provided"))?;
         let name = normalize_name(&set.name, "Validation set name")?;
-        let rule_names = normalize_rule_names(set.rule_names)?;
+        let items = normalize_set_items(set.rule_items, set.rule_names)?;
 
-        let available_rules = load_rule_map(&self.db, schema_id).await?;
-        let validations = resolve_rule_names(&available_rules, &rule_names)?;
+        let available_rules = load_rule_maps(&self.db, schema_id).await?;
+        let validations = resolve_set_item_validations(&available_rules, &items)?;
         merge_reusable_validations("", validations)?;
+        let items = serialize_set_items(&items)?;
 
         repo::upsert_validation_set(
             &self.db,
             schema_id,
             &name,
             set.description.as_deref(),
-            &rule_names,
+            &items,
         )
         .await
         .map_err(|e| Status::internal(format!("DB error: {e}")))?;
@@ -386,7 +389,7 @@ impl TableValidationService for TableValidationSvc {
 
         let validation = merge_reusable_validations(
             &req.data_key,
-            reusable_validations_from_configs(set.configs)?,
+            reusable_validations_from_set_items(&set.items)?,
         )?;
         let validation = validate_and_normalize_field_validation(
             &self.db,
@@ -462,32 +465,160 @@ fn normalize_rule_names(rule_names: Vec<String>) -> Result<Vec<String>, Status> 
     Ok(normalized)
 }
 
-async fn load_rule_map(
+fn normalize_set_items(
+    rule_items: Vec<ValidationSetRuleItem>,
+    rule_names: Vec<String>,
+) -> Result<Vec<ValidationSetItemDraft>, Status> {
+    if rule_items.is_empty() {
+        return normalize_rule_names(rule_names).map(|rule_names| {
+            rule_names
+                .into_iter()
+                .map(ValidationSetItemDraft::GlobalRuleName)
+                .collect()
+        });
+    }
+
+    let mut items = Vec::with_capacity(rule_items.len());
+    let mut seen_global_names = HashSet::new();
+    let mut seen_global_ids = HashSet::new();
+
+    for item in rule_items {
+        let source = item
+            .source
+            .ok_or_else(|| Status::invalid_argument("Validation set item must provide source"))?;
+
+        match source {
+            ValidationSetRuleItemSource::GlobalRuleName(rule_name) => {
+                let rule_name = normalize_name(&rule_name, "Validation rule name")?;
+                if !seen_global_names.insert(rule_name.clone()) {
+                    return Err(Status::invalid_argument(format!(
+                        "Validation set contains duplicate rule '{}'",
+                        rule_name
+                    )));
+                }
+                items.push(ValidationSetItemDraft::GlobalRuleName(rule_name));
+            }
+            ValidationSetRuleItemSource::GlobalRuleId(rule_id) => {
+                if rule_id <= 0 {
+                    return Err(Status::invalid_argument(
+                        "Validation rule id must be greater than zero",
+                    ));
+                }
+                if !seen_global_ids.insert(rule_id) {
+                    return Err(Status::invalid_argument(format!(
+                        "Validation set contains duplicate rule id '{}'",
+                        rule_id
+                    )));
+                }
+                items.push(ValidationSetItemDraft::GlobalRuleId(rule_id));
+            }
+            ValidationSetRuleItemSource::InlineValidation(validation) => {
+                let validation = validate_and_normalize_reusable_validation(validation)?;
+                items.push(ValidationSetItemDraft::InlineRule {
+                    name: normalize_optional_text(item.name),
+                    description: item.description,
+                    validation,
+                });
+            }
+        }
+    }
+
+    Ok(items)
+}
+
+fn normalize_optional_text(value: Option<String>) -> Option<String> {
+    value
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+struct RuleMaps {
+    by_name: HashMap<String, FieldValidation>,
+    by_id: HashMap<i64, FieldValidation>,
+}
+
+fn serialize_set_items(
+    items: &[ValidationSetItemDraft],
+) -> Result<Vec<repo::ValidationSetItemInput>, Status> {
+    items
+        .iter()
+        .map(|item| match item {
+            ValidationSetItemDraft::GlobalRuleName(rule_name) => {
+                Ok(repo::ValidationSetItemInput::GlobalRuleName(rule_name.clone()))
+            }
+            ValidationSetItemDraft::GlobalRuleId(rule_id) => {
+                Ok(repo::ValidationSetItemInput::GlobalRuleId(*rule_id))
+            }
+            ValidationSetItemDraft::InlineRule {
+                name,
+                description,
+                validation,
+            } => Ok(repo::ValidationSetItemInput::InlineRule {
+                name: name.clone(),
+                description: description.clone(),
+                config: serialize_field_validation(validation)?,
+            }),
+        })
+        .collect()
+}
+
+enum ValidationSetItemDraft {
+    GlobalRuleName(String),
+    GlobalRuleId(i64),
+    InlineRule {
+        name: Option<String>,
+        description: Option<String>,
+        validation: FieldValidation,
+    },
+}
+
+async fn load_rule_maps(
     db: &PgPool,
     schema_id: i64,
-) -> Result<HashMap<String, FieldValidation>, Status> {
+) -> Result<RuleMaps, Status> {
     let rows = repo::list_reusable_rules(db, schema_id)
         .await
         .map_err(|e| Status::internal(format!("Failed to fetch validation rules: {e}")))?;
 
-    let mut rules = HashMap::with_capacity(rows.len());
+    let mut by_name = HashMap::with_capacity(rows.len());
+    let mut by_id = HashMap::with_capacity(rows.len());
     for row in rows {
-        rules.insert(row.name, deserialize_reusable_validation(row.config)?);
+        let validation = deserialize_reusable_validation(row.config)?;
+        by_id.insert(row.id, validation.clone());
+        by_name.insert(row.name, validation);
     }
 
-    Ok(rules)
+    Ok(RuleMaps { by_name, by_id })
 }
 
-fn resolve_rule_names(
-    available_rules: &HashMap<String, FieldValidation>,
-    rule_names: &[String],
+fn resolve_set_item_validations(
+    available_rules: &RuleMaps,
+    items: &[ValidationSetItemDraft],
 ) -> Result<Vec<FieldValidation>, Status> {
-    rule_names
+    items
         .iter()
-        .map(|rule_name| {
-            available_rules.get(rule_name).cloned().ok_or_else(|| {
-                Status::invalid_argument(format!("Validation rule '{}' does not exist", rule_name))
-            })
+        .map(|item| match item {
+            ValidationSetItemDraft::GlobalRuleName(rule_name) => available_rules
+                .by_name
+                .get(rule_name)
+                .cloned()
+                .ok_or_else(|| {
+                    Status::invalid_argument(format!(
+                        "Validation rule '{}' does not exist",
+                        rule_name
+                    ))
+                }),
+            ValidationSetItemDraft::GlobalRuleId(rule_id) => available_rules
+                .by_id
+                .get(rule_id)
+                .cloned()
+                .ok_or_else(|| {
+                    Status::invalid_argument(format!(
+                        "Validation rule id '{}' does not exist",
+                        rule_id
+                    ))
+                }),
+            ValidationSetItemDraft::InlineRule { validation, .. } => Ok(validation.clone()),
         })
         .collect()
 }
@@ -495,23 +626,66 @@ fn resolve_rule_names(
 fn validation_set_definition_from_row(
     row: repo::ValidationSetRow,
 ) -> Result<ValidationSetDefinition, Status> {
-    let validations = reusable_validations_from_configs(row.configs)?;
+    let validations = reusable_validations_from_set_items(&row.items)?;
     let resolved = merge_reusable_validations("", validations)?;
+    let mut rule_names = Vec::new();
+    let mut rule_items = Vec::with_capacity(row.items.len());
+
+    for item in row.items {
+        match item {
+            repo::ValidationSetItemRow::GlobalRule {
+                id: _,
+                name,
+                description,
+                config: _,
+                position,
+            } => {
+                rule_names.push(name.clone());
+                rule_items.push(ValidationSetRuleItem {
+                    position,
+                    name: Some(name.clone()),
+                    description,
+                    source: Some(ValidationSetRuleItemSource::GlobalRuleName(name)),
+                });
+            }
+            repo::ValidationSetItemRow::InlineRule {
+                name,
+                description,
+                config,
+                position,
+            } => {
+                rule_items.push(ValidationSetRuleItem {
+                    position,
+                    name,
+                    description,
+                    source: Some(ValidationSetRuleItemSource::InlineValidation(
+                        deserialize_reusable_validation(config)?,
+                    )),
+                });
+            }
+        }
+    }
 
     Ok(ValidationSetDefinition {
         name: row.name,
         description: row.description,
-        rule_names: row.rule_names,
+        rule_names,
+        rule_items,
         resolved_validation: Some(resolved),
     })
 }
 
-fn reusable_validations_from_configs(
-    configs: Vec<serde_json::Value>,
+fn reusable_validations_from_set_items(
+    items: &[repo::ValidationSetItemRow],
 ) -> Result<Vec<FieldValidation>, Status> {
-    configs
-        .into_iter()
-        .map(deserialize_reusable_validation)
+    items
+        .iter()
+        .map(|item| match item {
+            repo::ValidationSetItemRow::GlobalRule { config, .. }
+            | repo::ValidationSetItemRow::InlineRule { config, .. } => {
+                deserialize_reusable_validation(config.clone())
+            }
+        })
         .collect()
 }
 
