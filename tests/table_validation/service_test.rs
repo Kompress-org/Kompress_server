@@ -371,8 +371,24 @@ async fn validation_set_applies_resolved_rules_to_field() {
             set: Some(ValidationSetDefinition {
                 name: "phone".into(),
                 description: Some("Phone number".into()),
-                rule_names: vec!["phone-length".into(), "digits-only".into()],
-                rule_items: vec![],
+                rule_items: vec![
+                    ValidationSetRuleItem {
+                        position: 0,
+                        name: Some("phone-length".into()),
+                        description: None,
+                        source: Some(ValidationSetRuleItemSource::GlobalRuleName(
+                            "phone-length".into(),
+                        )),
+                    },
+                    ValidationSetRuleItem {
+                        position: 1,
+                        name: Some("digits-only".into()),
+                        description: None,
+                        source: Some(ValidationSetRuleItemSource::GlobalRuleName(
+                            "digits-only".into(),
+                        )),
+                    },
+                ],
                 resolved_validation: None,
             }),
         }),
@@ -446,7 +462,6 @@ async fn inline_validation_set_applies_without_listing_inline_rule_globally() {
             set: Some(ValidationSetDefinition {
                 name: set_name.clone(),
                 description: None,
-                rule_names: vec![],
                 rule_items: vec![ValidationSetRuleItem {
                     position: 0,
                     name: Some(inline_name.clone()),
@@ -489,7 +504,6 @@ async fn inline_validation_set_applies_without_listing_inline_rule_globally() {
         .find(|set| set.name == set_name)
         .expect("inline set should be listed");
 
-    assert!(set.rule_names.is_empty());
     assert_eq!(set.rule_items.len(), 1);
     assert_eq!(
         set.resolved_validation
@@ -707,7 +721,6 @@ async fn upsert_inline_limits_set(
             set: Some(ValidationSetDefinition {
                 name: set_name.to_string(),
                 description: None,
-                rule_names: vec![],
                 rule_items: vec![ValidationSetRuleItem {
                     position: 0,
                     name: Some("private-length".into()),
@@ -738,7 +751,6 @@ async fn upsert_mixed_set(
             set: Some(ValidationSetDefinition {
                 name: set_name.to_string(),
                 description: None,
-                rule_names: vec![],
                 rule_items: vec![
                     ValidationSetRuleItem {
                         position: 0,

@@ -300,7 +300,7 @@ impl TableValidationService for TableValidationSvc {
             .set
             .ok_or_else(|| Status::invalid_argument("No validation set provided"))?;
         let name = normalize_name(&set.name, "Validation set name")?;
-        let items = normalize_set_items(set.rule_items, set.rule_names)?;
+        let items = normalize_set_items(set.rule_items)?;
 
         let available_rules = load_rule_maps(&self.db, schema_id).await?;
         let validations = resolve_set_item_validations(&available_rules, &items)?;
@@ -442,40 +442,13 @@ fn normalize_name(value: &str, label: &str) -> Result<String, Status> {
     Ok(name)
 }
 
-fn normalize_rule_names(rule_names: Vec<String>) -> Result<Vec<String>, Status> {
-    if rule_names.is_empty() {
-        return Err(Status::invalid_argument(
-            "Validation set must contain at least one rule",
-        ));
-    }
-
-    let mut seen = HashSet::new();
-    let mut normalized = Vec::with_capacity(rule_names.len());
-    for rule_name in rule_names {
-        let rule_name = normalize_name(&rule_name, "Validation rule name")?;
-        if !seen.insert(rule_name.clone()) {
-            return Err(Status::invalid_argument(format!(
-                "Validation set contains duplicate rule '{}'",
-                rule_name
-            )));
-        }
-        normalized.push(rule_name);
-    }
-
-    Ok(normalized)
-}
-
 fn normalize_set_items(
     rule_items: Vec<ValidationSetRuleItem>,
-    rule_names: Vec<String>,
 ) -> Result<Vec<ValidationSetItemDraft>, Status> {
     if rule_items.is_empty() {
-        return normalize_rule_names(rule_names).map(|rule_names| {
-            rule_names
-                .into_iter()
-                .map(ValidationSetItemDraft::GlobalRuleName)
-                .collect()
-        });
+        return Err(Status::invalid_argument(
+            "Validation set must contain at least one item",
+        ));
     }
 
     let mut items = Vec::with_capacity(rule_items.len());
@@ -628,7 +601,6 @@ fn validation_set_definition_from_row(
 ) -> Result<ValidationSetDefinition, Status> {
     let validations = reusable_validations_from_set_items(&row.items)?;
     let resolved = merge_reusable_validations("", validations)?;
-    let mut rule_names = Vec::new();
     let mut rule_items = Vec::with_capacity(row.items.len());
 
     for item in row.items {
@@ -640,7 +612,6 @@ fn validation_set_definition_from_row(
                 config: _,
                 position,
             } => {
-                rule_names.push(name.clone());
                 rule_items.push(ValidationSetRuleItem {
                     position,
                     name: Some(name.clone()),
@@ -669,7 +640,6 @@ fn validation_set_definition_from_row(
     Ok(ValidationSetDefinition {
         name: row.name,
         description: row.description,
-        rule_names,
         rule_items,
         resolved_validation: Some(resolved),
     })
