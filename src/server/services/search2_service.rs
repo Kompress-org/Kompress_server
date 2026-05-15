@@ -62,9 +62,10 @@ async fn build_search_query(
     db_pool: &PgPool,
     request: &Search2Request,
 ) -> Result<(String, Vec<String>, String, Vec<TableColumnMapping>), String> {
-    // Since Search2Request doesn't have profile_name, use "default"
-    // You can add profile_name to the proto later if needed
-    let profile_name = "default";
+    let profile_name = request.profile_name.trim();
+    if profile_name.is_empty() {
+        return Err("profile_name is required".to_string());
+    }
 
     let qualified_table = qualify_table_name_for_data(db_pool, profile_name, &request.table_name)
         .await

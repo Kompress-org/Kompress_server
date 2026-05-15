@@ -81,6 +81,7 @@ async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::
     document.add_u64(fields.pg_id, data.row_id as u64);
     document.add_text(fields.table_name, &data.table_name);
     document.add_text(fields.row_key, &row_key);
+    document.add_text(fields.all_text, aggregate_text(&object));
     document.add_object(fields.data_word, object.clone());
     document.add_object(fields.data_ngram, object.clone());
     document.add_object(fields.data_exact, object);
@@ -163,4 +164,15 @@ fn projected_to_object(projected: &Value) -> BTreeMap<String, OwnedValue> {
     }
 
     object
+}
+
+fn aggregate_text(object: &BTreeMap<String, OwnedValue>) -> String {
+    object
+        .values()
+        .filter_map(|value| match value {
+            OwnedValue::Str(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
