@@ -281,10 +281,6 @@ impl TableValidationService for TableValidationSvc {
         req: Request<UpsertValidationSetRequest>,
     ) -> Result<Response<UpsertValidationSetResponse>, Status> {
         let req = req.into_inner();
-        let schema_id = repo::get_schema_id(&self.db, &req.profile_name)
-            .await
-            .map_err(|_| Status::not_found("Profile not found"))?;
-
         let set = req
             .set
             .ok_or_else(|| Status::invalid_argument("No validation set provided"))?;
@@ -298,7 +294,6 @@ impl TableValidationService for TableValidationSvc {
 
         repo::upsert_validation_set(
             &self.db,
-            schema_id,
             &name,
             set.description.as_deref(),
             &items,
@@ -316,12 +311,9 @@ impl TableValidationService for TableValidationSvc {
         &self,
         req: Request<ListValidationSetsRequest>,
     ) -> Result<Response<ListValidationSetsResponse>, Status> {
-        let req = req.into_inner();
-        let schema_id = repo::get_schema_id(&self.db, &req.profile_name)
-            .await
-            .map_err(|_| Status::not_found("Profile not found"))?;
+        let _req = req.into_inner();
 
-        let rows = repo::list_validation_sets(&self.db, schema_id)
+        let rows = repo::list_validation_sets(&self.db)
             .await
             .map_err(|e| Status::internal(format!("Failed to fetch validation sets: {e}")))?;
 
@@ -338,12 +330,9 @@ impl TableValidationService for TableValidationSvc {
         req: Request<DeleteValidationSetRequest>,
     ) -> Result<Response<DeleteValidationSetResponse>, Status> {
         let req = req.into_inner();
-        let schema_id = repo::get_schema_id(&self.db, &req.profile_name)
-            .await
-            .map_err(|_| Status::not_found("Profile not found"))?;
         let name = normalize_name(&req.name, "Validation set name")?;
 
-        let deleted = repo::delete_validation_set(&self.db, schema_id, &name)
+        let deleted = repo::delete_validation_set(&self.db, &name)
             .await
             .map_err(|e| Status::internal(format!("DB error: {e}")))?;
 
@@ -363,15 +352,12 @@ impl TableValidationService for TableValidationSvc {
     ) -> Result<Response<ApplyValidationSetResponse>, Status> {
         let req = req.into_inner();
 
-        let schema_id = repo::get_schema_id(&self.db, &req.profile_name)
-            .await
-            .map_err(|_| Status::not_found("Profile not found"))?;
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
             .await
             .map_err(|_| Status::not_found("Table definition not found"))?;
         let set_name = normalize_name(&req.set_name, "Validation set name")?;
 
-        let set = repo::get_validation_set(&self.db, schema_id, &set_name)
+        let set = repo::get_validation_set(&self.db, &set_name)
             .await
             .map_err(|e| Status::internal(format!("Failed to fetch validation set: {e}")))?
             .ok_or_else(|| Status::not_found("Validation set not found"))?;

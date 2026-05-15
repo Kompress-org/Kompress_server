@@ -161,7 +161,6 @@ pub async fn delete_reusable_rule(db: &PgPool, name: &str) -> Result<u64> {
 
 pub async fn upsert_validation_set(
     db: &PgPool,
-    schema_id: i64,
     name: &str,
     description: Option<&str>,
     items: &[ValidationSetItemInput],
@@ -173,15 +172,14 @@ pub async fn upsert_validation_set(
         INSERT INTO validation_sets (
             schema_id, name, description, updated_at
         )
-        VALUES ($1, $2, $3, now())
-        ON CONFLICT (schema_id, name)
+        VALUES (NULL, $1, $2, now())
+        ON CONFLICT (name) WHERE schema_id IS NULL
         DO UPDATE SET
             description = EXCLUDED.description,
             updated_at = now()
         RETURNING id
         "#,
     )
-    .bind(schema_id)
     .bind(name)
     .bind(description)
     .fetch_one(&mut *tx)
@@ -274,7 +272,7 @@ async fn insert_global_set_item(
     Ok(())
 }
 
-pub async fn list_validation_sets(db: &PgPool, schema_id: i64) -> Result<Vec<ValidationSetRow>> {
+pub async fn list_validation_sets(db: &PgPool) -> Result<Vec<ValidationSetRow>> {
     let rows = sqlx::query(
         r#"
         SELECT
@@ -292,11 +290,10 @@ pub async fn list_validation_sets(db: &PgPool, schema_id: i64) -> Result<Vec<Val
         FROM validation_sets vs
         LEFT JOIN validation_set_rules vsr ON vsr.set_id = vs.id
         LEFT JOIN validation_rule_definitions vrd ON vrd.id = vsr.rule_id
-        WHERE vs.schema_id = $1
+        WHERE vs.schema_id IS NULL
         ORDER BY vs.name, vsr.position
         "#,
     )
-    .bind(schema_id)
     .fetch_all(db)
     .await?;
 
@@ -305,7 +302,6 @@ pub async fn list_validation_sets(db: &PgPool, schema_id: i64) -> Result<Vec<Val
 
 pub async fn get_validation_set(
     db: &PgPool,
-    schema_id: i64,
     name: &str,
 ) -> Result<Option<ValidationSetRow>> {
     let rows = sqlx::query(
@@ -325,11 +321,10 @@ pub async fn get_validation_set(
         FROM validation_sets vs
         LEFT JOIN validation_set_rules vsr ON vsr.set_id = vs.id
         LEFT JOIN validation_rule_definitions vrd ON vrd.id = vsr.rule_id
-        WHERE vs.schema_id = $1 AND vs.name = $2
+        WHERE vs.schema_id IS NULL AND vs.name = $1
         ORDER BY vsr.position
         "#,
     )
-    .bind(schema_id)
     .bind(name)
     .fetch_all(db)
     .await?;
@@ -338,14 +333,13 @@ pub async fn get_validation_set(
     Ok(sets.pop())
 }
 
-pub async fn delete_validation_set(db: &PgPool, schema_id: i64, name: &str) -> Result<u64> {
+pub async fn delete_validation_set(db: &PgPool, name: &str) -> Result<u64> {
     let result = sqlx::query(
         r#"
         DELETE FROM validation_sets
-        WHERE schema_id = $1 AND name = $2
+        WHERE schema_id IS NULL AND name = $1
         "#,
     )
-    .bind(schema_id)
     .bind(name)
     .execute(db)
     .await?;
