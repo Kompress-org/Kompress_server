@@ -1,6 +1,6 @@
 CREATE TABLE validation_rule_definitions (
     id BIGSERIAL PRIMARY KEY,
-    schema_id BIGINT NOT NULL
+    schema_id BIGINT
         REFERENCES schemas(id)
         ON DELETE CASCADE,
     name TEXT NOT NULL,
@@ -37,6 +37,10 @@ CREATE TABLE validation_set_rules (
 
 CREATE INDEX idx_validation_rule_definitions_schema
     ON validation_rule_definitions (schema_id);
+
+CREATE UNIQUE INDEX validation_rule_definitions_global_name_key
+    ON validation_rule_definitions (name)
+    WHERE schema_id IS NULL;
 
 CREATE INDEX idx_validation_sets_schema
     ON validation_sets (schema_id);

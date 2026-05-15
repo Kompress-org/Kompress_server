@@ -207,10 +207,6 @@ impl TableValidationService for TableValidationSvc {
         req: Request<UpsertValidationRuleRequest>,
     ) -> Result<Response<UpsertValidationRuleResponse>, Status> {
         let req = req.into_inner();
-        let schema_id = repo::get_schema_id(&self.db, &req.profile_name)
-            .await
-            .map_err(|_| Status::not_found("Profile not found"))?;
-
         let rule = req
             .rule
             .ok_or_else(|| Status::invalid_argument("No validation rule provided"))?;
@@ -223,7 +219,6 @@ impl TableValidationService for TableValidationSvc {
 
         repo::upsert_reusable_rule(
             &self.db,
-            schema_id,
             &name,
             rule.description.as_deref(),
             json_value,
@@ -241,12 +236,9 @@ impl TableValidationService for TableValidationSvc {
         &self,
         req: Request<ListValidationRulesRequest>,
     ) -> Result<Response<ListValidationRulesResponse>, Status> {
-        let req = req.into_inner();
-        let schema_id = repo::get_schema_id(&self.db, &req.profile_name)
-            .await
-            .map_err(|_| Status::not_found("Profile not found"))?;
+        let _req = req.into_inner();
 
-        let rows = repo::list_reusable_rules(&self.db, schema_id)
+        let rows = repo::list_reusable_rules(&self.db)
             .await
             .map_err(|e| Status::internal(format!("Failed to fetch validation rules: {e}")))?;
 
@@ -268,12 +260,9 @@ impl TableValidationService for TableValidationSvc {
         req: Request<DeleteValidationRuleRequest>,
     ) -> Result<Response<DeleteValidationRuleResponse>, Status> {
         let req = req.into_inner();
-        let schema_id = repo::get_schema_id(&self.db, &req.profile_name)
-            .await
-            .map_err(|_| Status::not_found("Profile not found"))?;
         let name = normalize_name(&req.name, "Validation rule name")?;
 
-        let deleted = repo::delete_reusable_rule(&self.db, schema_id, &name)
+        let deleted = repo::delete_reusable_rule(&self.db, &name)
             .await
             .map_err(|e| Status::internal(format!("DB error: {e}")))?;
 
@@ -302,7 +291,7 @@ impl TableValidationService for TableValidationSvc {
         let name = normalize_name(&set.name, "Validation set name")?;
         let items = normalize_set_items(set.rule_items)?;
 
-        let available_rules = load_rule_maps(&self.db, schema_id).await?;
+        let available_rules = load_rule_maps(&self.db).await?;
         let validations = resolve_set_item_validations(&available_rules, &items)?;
         merge_reusable_validations("", validations)?;
         let items = serialize_set_items(&items)?;
@@ -545,11 +534,8 @@ enum ValidationSetItemDraft {
     },
 }
 
-async fn load_rule_maps(
-    db: &PgPool,
-    schema_id: i64,
-) -> Result<RuleMaps, Status> {
-    let rows = repo::list_reusable_rules(db, schema_id)
+async fn load_rule_maps(db: &PgPool) -> Result<RuleMaps, Status> {
+    let rows = repo::list_reusable_rules(db)
         .await
         .map_err(|e| Status::internal(format!("Failed to fetch validation rules: {e}")))?;
 

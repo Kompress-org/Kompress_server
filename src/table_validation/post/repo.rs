@@ -96,7 +96,6 @@ pub async fn get_validations(db: &PgPool, table_def_id: i64) -> Result<Vec<Valid
 
 pub async fn upsert_reusable_rule(
     db: &PgPool,
-    schema_id: i64,
     name: &str,
     description: Option<&str>,
     config: Value,
@@ -106,15 +105,14 @@ pub async fn upsert_reusable_rule(
         INSERT INTO validation_rule_definitions (
             schema_id, name, description, config, updated_at
         )
-        VALUES ($1, $2, $3, $4, now())
-        ON CONFLICT (schema_id, name)
+        VALUES (NULL, $1, $2, $3, now())
+        ON CONFLICT (name) WHERE schema_id IS NULL
         DO UPDATE SET
             description = EXCLUDED.description,
             config = EXCLUDED.config,
             updated_at = now()
         "#,
     )
-    .bind(schema_id)
     .bind(name)
     .bind(description)
     .bind(config)
@@ -124,19 +122,15 @@ pub async fn upsert_reusable_rule(
     Ok(())
 }
 
-pub async fn list_reusable_rules(
-    db: &PgPool,
-    schema_id: i64,
-) -> Result<Vec<ReusableValidationRuleRow>> {
+pub async fn list_reusable_rules(db: &PgPool) -> Result<Vec<ReusableValidationRuleRow>> {
     let rows = sqlx::query(
         r#"
         SELECT id, name, description, config
         FROM validation_rule_definitions
-        WHERE schema_id = $1
+        WHERE schema_id IS NULL
         ORDER BY name
         "#,
     )
-    .bind(schema_id)
     .fetch_all(db)
     .await?;
 
@@ -151,14 +145,13 @@ pub async fn list_reusable_rules(
         .collect())
 }
 
-pub async fn delete_reusable_rule(db: &PgPool, schema_id: i64, name: &str) -> Result<u64> {
+pub async fn delete_reusable_rule(db: &PgPool, name: &str) -> Result<u64> {
     let result = sqlx::query(
         r#"
         DELETE FROM validation_rule_definitions
-        WHERE schema_id = $1 AND name = $2
+        WHERE schema_id IS NULL AND name = $1
         "#,
     )
-    .bind(schema_id)
     .bind(name)
     .execute(db)
     .await?;
@@ -207,10 +200,9 @@ pub async fn upsert_validation_set(
                     r#"
                     SELECT id
                     FROM validation_rule_definitions
-                    WHERE schema_id = $1 AND name = $2
+                    WHERE schema_id IS NULL AND name = $1
                     "#,
                 )
-                .bind(schema_id)
                 .bind(rule_name)
                 .fetch_one(&mut *tx)
                 .await?
@@ -223,10 +215,9 @@ pub async fn upsert_validation_set(
                     r#"
                     SELECT id
                     FROM validation_rule_definitions
-                    WHERE schema_id = $1 AND id = $2
+                    WHERE schema_id IS NULL AND id = $1
                     "#,
                 )
-                .bind(schema_id)
                 .bind(rule_id)
                 .fetch_one(&mut *tx)
                 .await?
@@ -300,8 +291,7 @@ pub async fn list_validation_sets(db: &PgPool, schema_id: i64) -> Result<Vec<Val
             vsr.inline_config
         FROM validation_sets vs
         LEFT JOIN validation_set_rules vsr ON vsr.set_id = vs.id
-        LEFT JOIN validation_rule_definitions vrd
-            ON vrd.id = vsr.rule_id AND vrd.schema_id = vs.schema_id
+        LEFT JOIN validation_rule_definitions vrd ON vrd.id = vsr.rule_id
         WHERE vs.schema_id = $1
         ORDER BY vs.name, vsr.position
         "#,
@@ -334,8 +324,7 @@ pub async fn get_validation_set(
             vsr.inline_config
         FROM validation_sets vs
         LEFT JOIN validation_set_rules vsr ON vsr.set_id = vs.id
-        LEFT JOIN validation_rule_definitions vrd
-            ON vrd.id = vsr.rule_id AND vrd.schema_id = vs.schema_id
+        LEFT JOIN validation_rule_definitions vrd ON vrd.id = vsr.rule_id
         WHERE vs.schema_id = $1 AND vs.name = $2
         ORDER BY vsr.position
         "#,
