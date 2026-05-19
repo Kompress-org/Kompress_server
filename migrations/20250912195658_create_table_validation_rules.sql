@@ -7,6 +7,7 @@ CREATE TABLE table_validation_rules (
         ON DELETE CASCADE,
     data_key TEXT NOT NULL,
     config JSONB NOT NULL,
+    locked BOOLEAN NOT NULL DEFAULT FALSE,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (table_def_id, data_key)
 );

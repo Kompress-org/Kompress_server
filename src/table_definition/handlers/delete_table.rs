@@ -1,4 +1,8 @@
 // src/table_definition/handlers/delete_table.rs
+use crate::shared::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
+use crate::table_definition::handlers::post_table_definition::{
+    is_reserved_schema, validate_exact_identifier, validate_table_identifier,
+};
 use common::proto::komp_ac::table_definition::{DeleteTableRequest, DeleteTableResponse};
 use sqlx::PgPool;
 use tonic::Status;
@@ -7,6 +11,14 @@ pub async fn delete_table(
     db_pool: &PgPool,
     request: DeleteTableRequest,
 ) -> Result<DeleteTableResponse, Status> {
+    let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
+    if is_reserved_schema(&profile_name) {
+        return Err(Status::invalid_argument(
+            "Profile name is reserved and cannot be used",
+        ));
+    }
+    let table_name = validate_table_identifier(&request.table_name, "Table name")?;
+
     let mut transaction = db_pool
         .begin()
         .await
@@ -15,7 +27,7 @@ pub async fn delete_table(
     // Get schema and validate existence
     let schema = sqlx::query!(
         "SELECT id, name FROM schemas WHERE name = $1",
-        request.profile_name
+        profile_name
     )
     .fetch_optional(&mut *transaction)
     .await
@@ -31,7 +43,7 @@ pub async fn delete_table(
         "SELECT id FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2",
         schema_id,
-        request.table_name
+        table_name
     )
     .fetch_optional(&mut *transaction)
     .await
@@ -42,11 +54,18 @@ pub async fn delete_table(
         None => return Err(Status::not_found("Table not found in profile")),
     };
 
+    reject_if_table_has_rows(
+        table_has_rows_in_tx(&mut transaction, &schema_name, &table_name).await?,
+        "Deleting tables",
+        &schema_name,
+        &table_name,
+    )?;
+
     // Drop the actual PostgreSQL table with CASCADE (schema-qualified)
     // SQL INJECTION safe, this has sanitized both schema name and table name, no need for further checking
     let drop_table_sql = format!(
         r#"DROP TABLE IF EXISTS "{}"."{}" CASCADE"#,
-        schema_name, request.table_name
+        schema_name, table_name
     );
     sqlx::query(&drop_table_sql)
         .execute(&mut *transaction)
@@ -91,7 +110,7 @@ pub async fn delete_table(
         success: true,
         message: format!(
             "Table '{}' and its definition were successfully removed",
-            request.table_name
+            table_name
         ),
     })
 }

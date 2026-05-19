@@ -42,6 +42,7 @@ pub fn empty_field_validation(data_key: String) -> FieldValidation {
         formatter: None,
         mask: None,
         required: false,
+        locked: false,
     }
 }
 
@@ -62,6 +63,7 @@ pub fn deserialize_field_validation(
 /// that should be returned to clients.
 pub fn has_meaningful_validation(validation: &FieldValidation) -> bool {
     validation.required
+        || validation.locked
         || validation.external_validation_enabled
         || validation
             .limits
@@ -248,6 +250,7 @@ fn settings_to_field_validation(
         }),
         mask: settings.display_mask.map(core_mask_to_proto),
         required: settings.required,
+        locked: false,
     })
 }
 

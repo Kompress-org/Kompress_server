@@ -12,6 +12,7 @@ use steel_decimal::SteelDecimal;
 use tonic::Status;
 
 use crate::table_script::handlers::dependency_analyzer::DependencyAnalyzer;
+use crate::shared::table_data_state::table_column_has_data_in_tx;
 
 const SYSTEM_COLUMNS: &[&str] = &["id", "deleted", "created_at"];
 
@@ -711,8 +712,12 @@ pub async fn post_table_script(
 
     // Fetch the table definition
     let table_def = sqlx::query!(
-        r#"SELECT id, table_name, columns, schema_id
-         FROM table_definitions WHERE id = $1"#,
+        r#"
+        SELECT td.id, td.table_name, td.columns, td.schema_id, s.name AS schema_name
+        FROM table_definitions td
+        JOIN schemas s ON s.id = td.schema_id
+        WHERE td.id = $1
+        "#,
         request.table_definition_id
     )
     .fetch_optional(&mut *tx)
@@ -727,6 +732,39 @@ pub async fn post_table_script(
         &table_def.columns,
     )
     .map_err(Status::invalid_argument)?;
+
+    let target_physical_column = sqlx::query_scalar::<_, Option<String>>(
+        r#"
+        SELECT physical_name
+        FROM table_definition_columns
+        WHERE table_definition_id = $1 AND display_name = $2
+        "#,
+    )
+    .bind(table_def.id)
+    .bind(&request.target_column)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| Status::internal(format!("Failed to fetch target column mapping: {}", e)))?
+    .ok_or_else(|| {
+        Status::internal(format!(
+            "Column mapping for '{}' not found",
+            request.target_column
+        ))
+    })?;
+
+    if table_column_has_data_in_tx(
+        &mut tx,
+        &table_def.schema_name,
+        &table_def.table_name,
+        &target_physical_column,
+    )
+    .await?
+    {
+        return Err(Status::failed_precondition(format!(
+            "Changing table logic for column '{}' is not allowed because it already contains data",
+            request.target_column
+        )));
+    }
 
     validate_no_target_column_self_reference(
         &request.script,

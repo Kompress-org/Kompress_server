@@ -114,6 +114,7 @@ async fn update_field_validation_persists_and_get_returns_canonical_config() {
                 formatter: None,
                 mask: None,
                 required: true,
+                locked: false,
             }),
         }),
     )
@@ -186,6 +187,7 @@ async fn replace_table_validation_removes_omitted_fields() {
                     formatter: None,
                     mask: None,
                     required: false,
+                    locked: false,
                 }),
             }),
         )
@@ -224,6 +226,7 @@ async fn replace_table_validation_removes_omitted_fields() {
                 formatter: None,
                 mask: None,
                 required: false,
+                locked: false,
             }],
         }),
     )
@@ -277,6 +280,7 @@ async fn update_field_validation_rejects_unknown_column() {
                 formatter: None,
                 mask: None,
                 required: false,
+                locked: false,
             }),
         }),
     )
@@ -316,6 +320,7 @@ async fn validation_set_applies_resolved_rules_to_field() {
                     formatter: None,
                     mask: None,
                     required: true,
+                    locked: false,
                 }),
             }),
         }),
@@ -357,6 +362,7 @@ async fn validation_set_applies_resolved_rules_to_field() {
                     formatter: None,
                     mask: None,
                     required: false,
+                    locked: false,
                 }),
             }),
         }),
@@ -674,6 +680,7 @@ fn limits_validation(min: u32, max: u32) -> FieldValidation {
         formatter: None,
         mask: None,
         required: false,
+        locked: false,
     }
 }
 
@@ -700,6 +707,7 @@ async fn upsert_required_rule(
                     formatter: None,
                     mask: None,
                     required: true,
+                    locked: false,
                 }),
             }),
         }),

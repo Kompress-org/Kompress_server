@@ -1,16 +1,16 @@
 // src/server/services/table_definition_service.rs
 use crate::table_definition::handlers::{
-    delete_table, get_column_alias_rename_history, get_profile_details, get_profile_tree,
-    post_table_definition, rename_column_alias,
+    add_table_columns, delete_table, get_column_alias_rename_history, get_profile_details,
+    get_profile_tree, post_table_definition, rename_column_alias,
 };
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
-        table_definition_server::TableDefinition, DeleteTableRequest, DeleteTableResponse,
-        GetColumnAliasRenameHistoryRequest, GetColumnAliasRenameHistoryResponse,
-        GetProfileDetailsRequest, GetProfileDetailsResponse, PostTableDefinitionRequest,
-        ProfileTreeResponse, RenameColumnAliasRequest, RenameColumnAliasResponse,
-        TableDefinitionResponse,
+        table_definition_server::TableDefinition, AddTableColumnsRequest, DeleteTableRequest,
+        DeleteTableResponse, GetColumnAliasRenameHistoryRequest,
+        GetColumnAliasRenameHistoryResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
+        PostTableDefinitionRequest, ProfileTreeResponse, RenameColumnAliasRequest,
+        RenameColumnAliasResponse, TableDefinitionResponse,
     },
 };
 use sqlx::PgPool;
@@ -34,6 +34,14 @@ impl TableDefinition for TableDefinitionService {
         request: Request<PostTableDefinitionRequest>,
     ) -> Result<Response<TableDefinitionResponse>, Status> {
         let response = post_table_definition(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn add_table_columns(
+        &self,
+        request: Request<AddTableColumnsRequest>,
+    ) -> Result<Response<TableDefinitionResponse>, Status> {
+        let response = add_table_columns(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

@@ -1,4 +1,5 @@
 // server/src/table_definition/handlers.rs
+pub mod add_table_columns;
 pub mod delete_table;
 pub mod get_column_alias_rename_history;
 pub mod get_profile_details;
@@ -6,6 +7,7 @@ pub mod get_profile_tree;
 pub mod post_table_definition;
 pub mod rename_column_alias;
 
+pub use add_table_columns::add_table_columns;
 pub use delete_table::delete_table;
 pub use get_column_alias_rename_history::get_column_alias_rename_history;
 pub use get_profile_details::get_profile_details;

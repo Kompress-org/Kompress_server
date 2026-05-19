@@ -10,11 +10,12 @@ use common::proto::komp_ac::table_validation::{
     ApplyValidationSetResponse, DeleteValidationRuleRequest, DeleteValidationRuleResponse,
     DeleteValidationSetRequest, DeleteValidationSetResponse, FieldValidation,
     GetTableValidationRequest, ListValidationRulesRequest, ListValidationRulesResponse,
-    ListValidationSetsRequest, ListValidationSetsResponse, ReplaceTableValidationRequest,
-    ReplaceTableValidationResponse, TableValidationResponse, UpdateFieldValidationRequest,
-    UpdateFieldValidationResponse, UpsertValidationRuleRequest, UpsertValidationRuleResponse,
-    UpsertValidationSetRequest, UpsertValidationSetResponse, ValidationRuleDefinition,
-    ValidationSetDefinition, ValidationSetRuleItem,
+    ListValidationSetsRequest, ListValidationSetsResponse, LockFieldValidationRequest,
+    LockFieldValidationResponse, ReplaceTableValidationRequest, ReplaceTableValidationResponse,
+    TableValidationResponse, UpdateFieldValidationRequest, UpdateFieldValidationResponse,
+    UpsertValidationRuleRequest, UpsertValidationRuleResponse, UpsertValidationSetRequest,
+    UpsertValidationSetResponse, ValidationRuleDefinition, ValidationSetDefinition,
+    ValidationSetRuleItem,
 };
 use common::proto::komp_ac::table_validation::validation_set_rule_item::Source as ValidationSetRuleItemSource;
 use sqlx::PgPool;
@@ -46,6 +47,7 @@ impl TableValidationService for TableValidationSvc {
             match deserialize_field_validation(r.data_key.clone(), r.config) {
                 Ok(mut fv) => {
                     fv.data_key = r.data_key;
+                    fv.locked = r.locked;
                     if !has_meaningful_validation(&fv) {
                         continue;
                     }
@@ -75,6 +77,16 @@ impl TableValidationService for TableValidationSvc {
             .map_err(|_| Status::not_found("Table definition not found"))?;
 
         if let Some(validation) = req.validation {
+            if repo::is_field_validation_locked(&self.db, table_def_id, &req.data_key)
+                .await
+                .map_err(|e| Status::internal(format!("DB error: {e}")))?
+            {
+                return Err(Status::failed_precondition(format!(
+                    "Validation for column '{}' is locked and cannot be changed",
+                    req.data_key
+                )));
+            }
+
             let validation = validate_and_normalize_field_validation(
                 &self.db,
                 table_def_id,
@@ -85,21 +97,23 @@ impl TableValidationService for TableValidationSvc {
 
             let json_value = serialize_field_validation(&validation)?;
 
-            sqlx::query!(
+            sqlx::query(
                 r#"
                 INSERT INTO table_validation_rules (
-                    table_def_id, data_key, config, updated_at
+                    table_def_id, data_key, config, locked, updated_at
                 )
-                VALUES ($1, $2, $3, now())
+                VALUES ($1, $2, $3, $4, now())
                 ON CONFLICT (table_def_id, data_key)
                 DO UPDATE SET
                     config = EXCLUDED.config,
+                    locked = table_validation_rules.locked OR EXCLUDED.locked,
                     updated_at = now()
-                "#,
-                table_def_id,
-                req.data_key,
-                json_value
+                "#
             )
+            .bind(table_def_id)
+            .bind(&req.data_key)
+            .bind(json_value)
+            .bind(validation.locked)
             .execute(&self.db)
             .await
             .map_err(|e| Status::internal(format!("DB error: {e}")))?;
@@ -125,6 +139,15 @@ impl TableValidationService for TableValidationSvc {
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
             .await
             .map_err(|_| Status::not_found("Table definition not found"))?;
+
+        if repo::has_locked_field_validations(&self.db, table_def_id)
+            .await
+            .map_err(|e| Status::internal(format!("DB error: {e}")))?
+        {
+            return Err(Status::failed_precondition(
+                "Table validation contains locked fields and cannot be replaced",
+            ));
+        }
 
         let mut seen = HashSet::new();
         let mut keys = Vec::with_capacity(req.fields.len());
@@ -173,17 +196,18 @@ impl TableValidationService for TableValidationSvc {
         for field in &normalized_fields {
             let json_value = serialize_field_validation(field)?;
 
-            sqlx::query!(
+            sqlx::query(
                 r#"
                 INSERT INTO table_validation_rules (
-                    table_def_id, data_key, config, updated_at
+                    table_def_id, data_key, config, locked, updated_at
                 )
-                VALUES ($1, $2, $3, now())
-                "#,
-                table_def_id,
-                field.data_key,
-                json_value
+                VALUES ($1, $2, $3, $4, now())
+                "#
             )
+            .bind(table_def_id)
+            .bind(&field.data_key)
+            .bind(json_value)
+            .bind(field.locked)
             .execute(&mut *tx)
             .await
             .map_err(|e| Status::internal(format!("DB error: {e}")))?;
@@ -357,6 +381,16 @@ impl TableValidationService for TableValidationSvc {
             .map_err(|_| Status::not_found("Table definition not found"))?;
         let set_name = normalize_name(&req.set_name, "Validation set name")?;
 
+        if repo::is_field_validation_locked(&self.db, table_def_id, &req.data_key)
+            .await
+            .map_err(|e| Status::internal(format!("DB error: {e}")))?
+        {
+            return Err(Status::failed_precondition(format!(
+                "Validation for column '{}' is locked and cannot be changed",
+                req.data_key
+            )));
+        }
+
         let set = repo::get_validation_set(&self.db, &set_name)
             .await
             .map_err(|e| Status::internal(format!("Failed to fetch validation set: {e}")))?
@@ -375,7 +409,7 @@ impl TableValidationService for TableValidationSvc {
         .await?;
         let json_value = serialize_field_validation(&validation)?;
 
-        sqlx::query!(
+        sqlx::query(
             r#"
             INSERT INTO table_validation_rules (
                 table_def_id, data_key, config, updated_at
@@ -385,11 +419,11 @@ impl TableValidationService for TableValidationSvc {
             DO UPDATE SET
                 config = EXCLUDED.config,
                 updated_at = now()
-            "#,
-            table_def_id,
-            req.data_key,
-            json_value
+            "#
         )
+        .bind(table_def_id)
+        .bind(&req.data_key)
+        .bind(json_value)
         .execute(&self.db)
         .await
         .map_err(|e| Status::internal(format!("DB error: {e}")))?;
@@ -402,6 +436,56 @@ impl TableValidationService for TableValidationSvc {
             ),
             validation: Some(validation),
         }))
+    }
+
+    async fn lock_field_validation(
+        &self,
+        req: Request<LockFieldValidationRequest>,
+    ) -> Result<Response<LockFieldValidationResponse>, Status> {
+        let req = req.into_inner();
+
+        let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
+            .await
+            .map_err(|_| Status::not_found("Table definition not found"))?;
+
+        validate_field_keys_exist(&self.db, table_def_id, [req.data_key.clone()]).await?;
+
+        let mut validation = empty_locked_validation(req.data_key.clone());
+        validation = validate_and_normalize_field_validation(
+            &self.db,
+            table_def_id,
+            &req.data_key,
+            validation,
+        )
+        .await?;
+        validation.locked = true;
+        let json_value = serialize_field_validation(&validation)?;
+
+        repo::lock_field_validation(&self.db, table_def_id, &req.data_key, json_value)
+            .await
+            .map_err(|e| Status::internal(format!("DB error: {e}")))?;
+
+        Ok(Response::new(LockFieldValidationResponse {
+            success: true,
+            message: format!(
+                "Validation locked for {}.{} column {}",
+                req.profile_name, req.table_name, req.data_key
+            ),
+        }))
+    }
+}
+
+fn empty_locked_validation(data_key: String) -> FieldValidation {
+    FieldValidation {
+        data_key,
+        limits: None,
+        pattern: None,
+        allowed_values: None,
+        external_validation_enabled: false,
+        formatter: None,
+        mask: None,
+        required: false,
+        locked: true,
     }
 }
 

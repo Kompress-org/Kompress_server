@@ -7,6 +7,7 @@ use sqlx::{PgPool, Row};
 pub struct ValidationRuleRow {
     pub data_key: String,
     pub config: Value,
+    pub locked: bool,
 }
 
 pub struct ReusableValidationRuleRow {
@@ -74,24 +75,91 @@ pub async fn get_schema_id(db: &PgPool, profile_name: &str) -> Result<i64> {
 }
 
 pub async fn get_validations(db: &PgPool, table_def_id: i64) -> Result<Vec<ValidationRuleRow>> {
-    let rows = sqlx::query!(
+    let rows = sqlx::query(
         r#"
-        SELECT data_key, config
+        SELECT data_key, config, locked
         FROM table_validation_rules
         WHERE table_def_id = $1
         "#,
-        table_def_id
     )
+    .bind(table_def_id)
     .fetch_all(db)
     .await?;
 
     Ok(rows
         .into_iter()
         .map(|r| ValidationRuleRow {
-            data_key: r.data_key,
-            config: r.config,
+            data_key: r.get("data_key"),
+            config: r.get("config"),
+            locked: r.get("locked"),
         })
         .collect())
+}
+
+pub async fn is_field_validation_locked(
+    db: &PgPool,
+    table_def_id: i64,
+    data_key: &str,
+) -> Result<bool> {
+    let locked = sqlx::query_scalar::<_, Option<bool>>(
+        r#"
+        SELECT locked
+        FROM table_validation_rules
+        WHERE table_def_id = $1 AND data_key = $2
+        "#,
+    )
+    .bind(table_def_id)
+    .bind(data_key)
+    .fetch_optional(db)
+    .await?
+    .flatten()
+    .unwrap_or(false);
+
+    Ok(locked)
+}
+
+pub async fn has_locked_field_validations(db: &PgPool, table_def_id: i64) -> Result<bool> {
+    let has_locked = sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT EXISTS (
+            SELECT 1
+            FROM table_validation_rules
+            WHERE table_def_id = $1 AND locked = TRUE
+        )
+        "#,
+    )
+    .bind(table_def_id)
+    .fetch_one(db)
+    .await?;
+
+    Ok(has_locked)
+}
+
+pub async fn lock_field_validation(
+    db: &PgPool,
+    table_def_id: i64,
+    data_key: &str,
+    config: Value,
+) -> Result<()> {
+    sqlx::query(
+        r#"
+        INSERT INTO table_validation_rules (
+            table_def_id, data_key, config, locked, updated_at
+        )
+        VALUES ($1, $2, $3, TRUE, now())
+        ON CONFLICT (table_def_id, data_key)
+        DO UPDATE SET
+            locked = TRUE,
+            updated_at = now()
+        "#,
+    )
+    .bind(table_def_id)
+    .bind(data_key)
+    .bind(config)
+    .execute(db)
+    .await?;
+
+    Ok(())
 }
 
 pub async fn upsert_reusable_rule(

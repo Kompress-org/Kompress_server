@@ -1,6 +1,7 @@
 use crate::table_definition::handlers::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
+use crate::shared::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
 use crate::table_script::handlers::DependencyAnalyzer;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, RenameColumnAliasRequest, RenameColumnAliasResponse,
@@ -85,6 +86,13 @@ async fn execute_rename_column_alias(
     .map_err(|e| Status::internal(format!("Table lookup failed: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
+    reject_if_table_has_rows(
+        table_has_rows_in_tx(tx, &profile_name, &table_name).await?,
+        "Renaming columns",
+        &profile_name,
+        &table_name,
+    )?;
+
     let mut columns: Vec<ColumnDefinition> = serde_json::from_value(table_def.columns.clone())
         .map_err(|e| Status::internal(format!("Failed to parse table columns: {}", e)))?;
 
@@ -93,6 +101,28 @@ async fn execute_rename_column_alias(
         return Err(Status::not_found(format!(
             "Column '{}' not found in table '{}'",
             old_column_name, table_name
+        )));
+    }
+
+    let validation_locked = sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT COALESCE((
+            SELECT locked
+            FROM table_validation_rules
+            WHERE table_def_id = $1 AND data_key = $2
+        ), FALSE)
+        "#,
+    )
+    .bind(table_def.id)
+    .bind(&old_column_name)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| Status::internal(format!("Failed to check validation lock: {}", e)))?;
+
+    if validation_locked {
+        return Err(Status::failed_precondition(format!(
+            "Validation for column '{}' is locked and the column cannot be renamed",
+            old_column_name
         )));
     }
 
