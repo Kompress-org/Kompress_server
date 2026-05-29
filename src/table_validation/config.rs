@@ -27,9 +27,8 @@ use tonic::Status;
 use validation_core::{
     AllowedValues as CoreAllowedValues, CharacterFilterSettings,
     CharacterLimits as CoreCharacterLimits, CountMode as CoreCountMode,
-    DisplayMask as CoreDisplayMask, FormatterOption as CoreFormatterOption,
-    FormatterSettings as CoreFormatterSettings, PatternSettings, PositionFilterSettings,
-    PositionRange, ValidationSettings,
+    DisplayMask as CoreDisplayMask, PatternSettings, PositionFilterSettings, PositionRange,
+    ValidationSettings,
 };
 
 pub fn empty_field_validation(data_key: String) -> FieldValidation {
@@ -39,7 +38,6 @@ pub fn empty_field_validation(data_key: String) -> FieldValidation {
         pattern: None,
         allowed_values: None,
         external_validation_enabled: false,
-        formatter: None,
         mask: None,
         required: false,
         locked: false,
@@ -81,10 +79,6 @@ pub fn has_meaningful_validation(validation: &FieldValidation) -> bool {
             .allowed_values
             .as_ref()
             .is_some_and(|allowed| !allowed.values.is_empty())
-        || validation
-            .formatter
-            .as_ref()
-            .is_some_and(|formatter| !formatter.r#type.trim().is_empty())
 }
 
 /// Validate a field-validation document against the table definition and
@@ -203,21 +197,6 @@ fn field_validation_to_settings(
             .as_ref()
             .map(proto_mask_to_core)
             .transpose()?,
-        formatter: validation
-            .formatter
-            .as_ref()
-            .map(|formatter| CoreFormatterSettings {
-                formatter_type: formatter.r#type.clone(),
-                options: formatter
-                    .options
-                    .iter()
-                    .map(|option| CoreFormatterOption {
-                        key: option.key.clone(),
-                        value: option.value.clone(),
-                    })
-                    .collect(),
-                description: formatter.description.clone(),
-            }),
         external_validation_enabled: validation.external_validation_enabled,
     })
 }
@@ -236,18 +215,6 @@ fn settings_to_field_validation(
             case_insensitive: allowed.case_insensitive,
         }),
         external_validation_enabled: settings.external_validation_enabled,
-        formatter: settings.formatter.map(|formatter| pb::CustomFormatter {
-            r#type: formatter.formatter_type,
-            options: formatter
-                .options
-                .into_iter()
-                .map(|option| pb::FormatterOption {
-                    key: option.key,
-                    value: option.value,
-                })
-                .collect(),
-            description: formatter.description,
-        }),
         mask: settings.display_mask.map(core_mask_to_proto),
         required: settings.required,
         locked: false,
@@ -517,7 +484,6 @@ fn core_mask_to_proto(mask: CoreDisplayMask) -> pb::DisplayMask {
 /// - empty descriptions become `None`
 /// - zero-value limits become `None`
 /// - empty allowed-values lists become `None`
-/// - blank formatter types remove the formatter block
 fn normalize_field_validation(validation: &mut FieldValidation) {
     if let Some(limits) = validation.limits.as_mut() {
         if limits.count_mode == CountMode::Unspecified as i32 {
@@ -571,24 +537,6 @@ fn normalize_field_validation(validation: &mut FieldValidation) {
             validation.allowed_values = None;
         }
     }
-
-    if let Some(formatter) = validation.formatter.as_mut() {
-        formatter.r#type = formatter.r#type.trim().to_string();
-        formatter
-            .options
-            .retain(|option| !option.key.trim().is_empty());
-
-        if let Some(description) = formatter.description.as_mut() {
-            *description = description.trim().to_string();
-            if description.is_empty() {
-                formatter.description = None;
-            }
-        }
-
-        if formatter.r#type.is_empty() {
-            validation.formatter = None;
-        }
-    }
 }
 
 /// Structural validation of the canonical field-validation document.
@@ -615,9 +563,6 @@ fn validate_field_validation(validation: &FieldValidation) -> Result<(), Status>
         validate_allowed_values(allowed_values)?;
     }
 
-    if let Some(formatter) = &validation.formatter {
-        validate_formatter(formatter)?;
-    }
     Ok(())
 }
 
@@ -780,26 +725,6 @@ fn validate_allowed_values(
         return Err(Status::invalid_argument(
             "AllowedValues must contain at least one value",
         ));
-    }
-
-    Ok(())
-}
-
-fn validate_formatter(
-    formatter: &common::proto::komp_ac::table_validation::CustomFormatter,
-) -> Result<(), Status> {
-    if formatter.r#type.trim().is_empty() {
-        return Err(Status::invalid_argument(
-            "CustomFormatter.type cannot be empty",
-        ));
-    }
-
-    for option in &formatter.options {
-        if option.key.trim().is_empty() {
-            return Err(Status::invalid_argument(
-                "CustomFormatter option key cannot be empty",
-            ));
-        }
     }
 
     Ok(())

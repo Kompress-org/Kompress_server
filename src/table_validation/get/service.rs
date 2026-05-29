@@ -482,7 +482,6 @@ fn empty_locked_validation(data_key: String) -> FieldValidation {
         pattern: None,
         allowed_values: None,
         external_validation_enabled: false,
-        formatter: None,
         mask: None,
         required: false,
         locked: true,

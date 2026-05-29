@@ -7,7 +7,7 @@ license = "AGPL-3.0-or-later"
 [dependencies]
 common = { path = "../common" }
 search = { path = "../search" }
-validation-core = { path = "../validation-core" }
+validation-core = { path = "../tui-canvas-validation-core", package = "tui-canvas-validation-core" }
 
 anyhow = { workspace = true }
 tantivy = { workspace = true }
