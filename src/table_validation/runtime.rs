@@ -241,9 +241,9 @@ fn validate_masked_raw_value(
     raw_value: &str,
     compiled_mask: &CompiledMask,
 ) -> Result<(), Status> {
-    if raw_value.chars().count() != compiled_mask.raw_slot_count {
+    if raw_value.chars().count() > compiled_mask.raw_slot_count {
         return Err(Status::invalid_argument(format!(
-            "Validation failed for column '{}': expected {} raw characters derived from the mask",
+            "Validation failed for column '{}': value exceeds mask capacity of {} raw characters",
             field_name, compiled_mask.raw_slot_count
         )));
     }
@@ -386,4 +386,25 @@ fn single_character(value: &str) -> Option<char> {
         return None;
     }
     Some(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use common::proto::komp_ac::table_validation::DisplayMask;
+
+    #[test]
+    fn masked_raw_values_may_be_partial() {
+        let mask = DisplayMask {
+            pattern: "n-n-n".to_string(),
+            input_char: "n".to_string(),
+            template_char: None,
+        };
+        let compiled_mask = compile_mask(&mask).expect("compiled mask");
+
+        assert!(validate_masked_raw_value("code", "12", &compiled_mask).is_ok());
+        assert!(validate_masked_raw_value("code", "123", &compiled_mask).is_ok());
+        assert!(validate_masked_raw_value("code", "1234", &compiled_mask).is_err());
+        assert!(validate_masked_raw_value("code", "1-2", &compiled_mask).is_err());
+    }
 }
