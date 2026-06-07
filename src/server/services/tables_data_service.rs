@@ -7,13 +7,14 @@ use tonic::{Request, Response, Status};
 use crate::auth::logic::jwt::Claims;
 use crate::tables_data::handlers::{
     delete_table_data, get_table_data, get_table_data_by_position, get_table_data_count,
-    post_table_data, put_table_data,
+    post_table_data, post_table_data_bulk, put_table_data,
 };
 use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
 use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, DeleteTableDataResponse, GetTableDataByPositionRequest,
-    GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse, PostTableDataRequest,
+    GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse,
+    PostTableDataBulkRequest, PostTableDataBulkResponse, PostTableDataRequest,
     PostTableDataResponse, PutTableDataRequest, PutTableDataResponse,
 };
 use sqlx::PgPool;
@@ -48,6 +49,16 @@ impl TablesData for TablesDataService {
         authorize_accountant(&request)?;
         let request = request.into_inner();
         let response = post_table_data(&self.db_pool, request, &self.indexer_tx).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn post_table_data_bulk(
+        &self,
+        request: Request<PostTableDataBulkRequest>,
+    ) -> Result<Response<PostTableDataBulkResponse>, Status> {
+        authorize_accountant(&request)?;
+        let request = request.into_inner();
+        let response = post_table_data_bulk(&self.db_pool, request, &self.indexer_tx).await?;
         Ok(Response::new(response))
     }
 

@@ -1,4 +1,5 @@
 use tonic::transport::Server;
+use tonic::service::interceptor::InterceptedService;
 use tonic_reflection::server::Builder as ReflectionBuilder;
 
 use crate::auth::logic::middleware::AuthInterceptor;
@@ -25,6 +26,8 @@ use common::proto::komp_ac::{
     tables_data::tables_data_server::TablesDataServer,
 };
 use search::{SearcherServer, SearcherService};
+
+const TABLES_DATA_MAX_DECODING_MESSAGE_SIZE: usize = 128 * 1024 * 1024;
 
 pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
     // Initialize JWT for authentication
@@ -69,8 +72,9 @@ pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error:
         }))
         .add_service(TableDefinitionServer::new(table_definition_service))
         .add_service(TableValidationServiceServer::new(table_validation_service))
-        .add_service(TablesDataServer::with_interceptor(
-            tables_data_service,
+        .add_service(InterceptedService::new(
+            TablesDataServer::new(tables_data_service)
+                .max_decoding_message_size(TABLES_DATA_MAX_DECODING_MESSAGE_SIZE),
             AuthInterceptor,
         ))
         .add_service(TableScriptServer::new(table_script_service))

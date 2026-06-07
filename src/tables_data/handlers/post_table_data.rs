@@ -3,7 +3,10 @@
 use crate::table_definition::models::map_field_type;
 use chrono::{DateTime, Utc};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
+use common::proto::komp_ac::tables_data::{
+    PostTableDataBulkRequest, PostTableDataBulkResponse, PostTableDataRequest,
+    PostTableDataResponse,
+};
 use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use sqlx::postgres::PgArguments;
@@ -20,6 +23,8 @@ use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use tokio::sync::mpsc;
 use tracing::error;
+
+const MAX_BULK_POST_TABLE_DATA_ROWS: usize = 10_000;
 
 /// Inserts new record into a table with validation through associated scripts.
 ///
@@ -467,5 +472,59 @@ pub async fn post_table_data(
         success: true,
         message: "Data inserted successfully".into(),
         inserted_id,
+    })
+}
+
+pub async fn post_table_data_bulk(
+    db_pool: &PgPool,
+    request: PostTableDataBulkRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+) -> Result<PostTableDataBulkResponse, Status> {
+    let row_count = request.rows.len();
+
+    if row_count == 0 {
+        return Err(Status::invalid_argument(
+            "Bulk insert requires at least one row",
+        ));
+    }
+
+    if row_count > MAX_BULK_POST_TABLE_DATA_ROWS {
+        return Err(Status::invalid_argument(format!(
+            "Bulk insert supports at most {} rows per request, got {}",
+            MAX_BULK_POST_TABLE_DATA_ROWS, row_count
+        )));
+    }
+
+    let profile_name = request.profile_name;
+    let table_name = request.table_name;
+    let mut responses = Vec::with_capacity(row_count);
+
+    for (row_index, row) in request.rows.into_iter().enumerate() {
+        let row_request = PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: table_name.clone(),
+            data: row.data,
+        };
+
+        match post_table_data(db_pool, row_request, indexer_tx).await {
+            Ok(response) => responses.push(response),
+            Err(status) => {
+                return Err(Status::new(
+                    status.code(),
+                    format!(
+                        "Bulk insert failed at row {} after inserting {} rows: {}",
+                        row_index,
+                        responses.len(),
+                        status.message()
+                    ),
+                ));
+            }
+        }
+    }
+
+    Ok(PostTableDataBulkResponse {
+        success: true,
+        message: format!("{} rows inserted successfully", row_count),
+        responses,
     })
 }
