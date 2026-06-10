@@ -1,7 +1,7 @@
 // src/table_script/handlers/dependency_utils.rs
 // Utility functions for dependency analysis and debugging
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::collections::HashMap;
 
@@ -186,8 +186,8 @@ pub async fn get_table_processing_order(
     // Topological sort using Kahn's algorithm
     let mut queue: Vec<i64> = in_degree
         .iter()
-        .filter(|(_, &degree)| degree == 0)
-        .map(|(&id, _)| id)
+        .filter(|(_, degree)| **degree == 0)
+        .map(|(id, _)| *id)
         .collect();
 
     let mut result = Vec::new();
