@@ -11,29 +11,29 @@ validation-core = { path = "../tui-canvas/tui-canvas-validation-core", package =
 
 anyhow = { workspace = true }
 tantivy = { workspace = true }
-prost = "0.13.5"
+prost = "0.14.4"
 prost-types = { workspace = true }
 chrono = { version = "0.4.45", features = ["serde"] }
 dotenvy = "0.15.7"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
-sqlx = { version = "0.8.6", features = ["chrono", "postgres", "runtime-tokio", "runtime-tokio-native-tls", "rust_decimal", "time", "uuid"] }
+sqlx = { version = "0.9.0", features = ["chrono", "postgres", "runtime-tokio", "rust_decimal", "time", "uuid"] }
 tokio = { version = "1.52.3", features = ["full", "macros"] }
-tonic = "0.13.1"
-tonic-reflection = "0.13.1"
+tonic = "0.14.6"
+tonic-reflection = "0.14.6"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["ansi", "env-filter", "fmt"] }
 time = { version = "0.3.47", features = ["local-offset"] }
 
-steel-derive = "0.6.0"
-steel-core = { version = "0.7.0", features = ["anyhow", "dylibs", "sync"] }
+steel-derive = "0.8.2"
+steel-core = { version = "0.8.2", features = ["anyhow", "dylibs", "sync"] }
 
 dashmap = "6.2.1"
 lazy_static = "1.5.0"
-bcrypt = "0.17.1"
+bcrypt = "0.19.1"
 validator = { version = "0.20.0", features = ["derive"] }
 uuid = { version = "1.23.3", features = ["serde", "v4"] }
-jsonwebtoken = "9.3.1"
+jsonwebtoken = "10.4.0"
 rust-stemmers = "1.2.0"
 
 rust_decimal = { workspace = true }
@@ -53,8 +53,8 @@ path = "src/lib.rs"
 
 [dev-dependencies]
 tokio = { version = "1.52", features = ["full", "test-util"] }
-rstest = "0.25.0"
+rstest = "0.26.1"
 lazy_static = "1.5.0"
-rand = "0.9.4"
+rand = "0.10.1"
 futures = "0.3.32"
 tokio-test = "0.4.5"
