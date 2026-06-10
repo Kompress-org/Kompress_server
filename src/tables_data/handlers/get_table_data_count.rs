@@ -68,7 +68,7 @@ pub async fn get_table_data_count(
         qualified_table
     );
 
-    let count_result = sqlx::query_scalar::<_, i64>(&query_sql)
+    let count_result = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query_sql))
         .fetch_one(db_pool)
         .await;
 

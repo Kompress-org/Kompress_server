@@ -177,10 +177,10 @@ impl SteelContext {
                 let physical_column = self.get_physical_column_name(table, column).await?;
 
                 // TODO SQL INJECTION cant figure it out now, user cant make mistake
-                let raw_value = sqlx::query_scalar::<_, String>(&format!(
+                let raw_value = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
                     "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1",
                     physical_column, self.schema_name, table
-                ))
+                )))
                 .bind(fk_value.parse::<i64>().map_err(|_| {
                     FunctionError::DatabaseError("Invalid foreign key format".into())
                 })?)
@@ -216,10 +216,10 @@ impl SteelContext {
                     let physical_column = self.get_physical_column_name(table, column).await?;
 
                     // TODO SQL INJECTION cant figure it out now, user cant make mistake
-                    let raw_value = sqlx::query_scalar::<_, String>(&format!(
+                    let raw_value = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
                         "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1",
                         physical_column, self.schema_name, table
-                    ))
+                    )))
                     .bind(index)
                     .fetch_one(&*self.db_pool)
                     .await
@@ -283,7 +283,7 @@ impl SteelContext {
         let result = tokio::task::block_in_place(|| {
             let handle = tokio::runtime::Handle::current();
             handle.block_on(async {
-                let rows = sqlx::query(query)
+                let rows = sqlx::query(sqlx::AssertSqlSafe(query))
                     .fetch_all(&*pool)
                     .await
                     .map_err(|e| SteelVal::StringV(e.to_string().into()))?;

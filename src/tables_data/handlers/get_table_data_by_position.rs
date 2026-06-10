@@ -46,14 +46,14 @@ pub async fn get_table_data_by_position(
     // Qualify table name with schema
     let qualified_table = qualify_table_name_for_data(db_pool, &profile_name, &table_name).await?;
 
-    let id_result = sqlx::query_scalar(&format!(
+    let id_result = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT id FROM {}
             WHERE deleted = FALSE
             ORDER BY id ASC
             OFFSET $1
             LIMIT 1"#,
         qualified_table
-    ))
+    )))
     .bind(request.position - 1)
     .fetch_optional(db_pool)
     .await;

@@ -226,7 +226,7 @@ async fn execute_query(
     bind_values: &[String],
     column_mappings: &[TableColumnMapping],
 ) -> Result<Vec<QueryRow>, sqlx::Error> {
-    let mut query = sqlx::query(sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
 
     for value in bind_values {
         query = query.bind(value);
@@ -254,7 +254,7 @@ async fn execute_count_query(
     sql: &str,
     bind_values: &[String],
 ) -> Result<i32, sqlx::Error> {
-    let mut query = sqlx::query(sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
 
     for value in bind_values {
         query = query.bind(value);

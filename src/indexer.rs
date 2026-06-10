@@ -51,7 +51,7 @@ async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::
         "SELECT to_jsonb(t) AS data FROM {} t WHERE id = $1",
         qualified_table
     );
-    let row = sqlx::query(&query_str)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query_str))
         .bind(data.row_id)
         .fetch_one(pool)
         .await?;

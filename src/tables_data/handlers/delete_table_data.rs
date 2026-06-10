@@ -53,7 +53,7 @@ pub async fn delete_table_data(
         qualified_table
     );
 
-    let result = sqlx::query(&query)
+    let result = sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(request.record_id)
         .execute(db_pool)
         .await;

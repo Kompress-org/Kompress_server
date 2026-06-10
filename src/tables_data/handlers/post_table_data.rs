@@ -427,7 +427,7 @@ pub async fn post_table_data(
         placeholders.join(", ")
     );
 
-    let result = sqlx::query_scalar_with::<_, i64, _>(&sql, params)
+    let result = sqlx::query_scalar_with::<_, i64, _>(sqlx::AssertSqlSafe(sql), params)
         .fetch_one(db_pool)
         .await;
 

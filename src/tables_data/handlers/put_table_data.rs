@@ -193,7 +193,7 @@ pub async fn put_table_data(
         columns_clause, qualified_table
     );
 
-    let current_row = sqlx::query(&select_sql)
+    let current_row = sqlx::query(sqlx::AssertSqlSafe(select_sql))
         .bind(record_id)
         .fetch_optional(db_pool)
         .await
@@ -619,7 +619,7 @@ pub async fn put_table_data(
         .add(record_id)
         .map_err(|e| Status::internal(format!("Failed to add record_id parameter: {}", e)))?;
 
-    let result = sqlx::query_scalar_with::<_, i64, _>(&sql, params)
+    let result = sqlx::query_scalar_with::<_, i64, _>(sqlx::AssertSqlSafe(sql), params)
         .fetch_optional(db_pool)
         .await;
 

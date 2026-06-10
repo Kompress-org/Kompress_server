@@ -211,7 +211,7 @@ async fn execute_add_columns(
         &prepared.table_name,
         &additions,
     );
-    sqlx::query(&alter_sql)
+    sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
         .execute(&mut **tx)
         .await
         .map_err(|e| Status::internal(format!("Column addition failed: {}", e)))?;
@@ -279,7 +279,7 @@ async fn execute_add_columns(
     )?;
 
     for sql in &index_sql {
-        sqlx::query(sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .execute(&mut **tx)
             .await
             .map_err(|e| Status::internal(format!("Index creation failed: {}", e)))?;

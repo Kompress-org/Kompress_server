@@ -7,7 +7,7 @@ pub async fn table_has_rows(
     table_name: &str,
 ) -> Result<bool, Status> {
     let query = table_has_rows_sql(profile_name, table_name);
-    sqlx::query_scalar::<_, bool>(&query)
+    sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(query))
         .fetch_one(db_pool)
         .await
         .map_err(|e| Status::internal(format!("Failed to check table data state: {}", e)))
@@ -19,7 +19,7 @@ pub async fn table_has_rows_in_tx(
     table_name: &str,
 ) -> Result<bool, Status> {
     let query = table_has_rows_sql(profile_name, table_name);
-    sqlx::query_scalar::<_, bool>(&query)
+    sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(query))
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| Status::internal(format!("Failed to check table data state: {}", e)))
@@ -36,7 +36,7 @@ pub async fn table_column_has_data_in_tx(
         profile_name, table_name, physical_column_name
     );
 
-    sqlx::query_scalar::<_, bool>(&query)
+    sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(query))
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| Status::internal(format!("Failed to check column data state: {}", e)))

@@ -67,7 +67,7 @@ pub async fn delete_table(
         r#"DROP TABLE IF EXISTS "{}"."{}" CASCADE"#,
         schema_name, table_name
     );
-    sqlx::query(&drop_table_sql)
+    sqlx::query(sqlx::AssertSqlSafe(drop_table_sql))
         .execute(&mut *transaction)
         .await
         .map_err(|e| Status::internal(format!("Table drop failed: {}", e)))?;
@@ -89,7 +89,7 @@ pub async fn delete_table(
     if remaining == 0 {
         // Drop the PostgreSQL schema if empty
         let drop_schema_sql = format!(r#"DROP SCHEMA IF EXISTS "{}" CASCADE"#, schema_name);
-        sqlx::query(&drop_schema_sql)
+        sqlx::query(sqlx::AssertSqlSafe(drop_schema_sql))
             .execute(&mut *transaction)
             .await
             .map_err(|e| Status::internal(format!("Schema drop failed: {}", e)))?;

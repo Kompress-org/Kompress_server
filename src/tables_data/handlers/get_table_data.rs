@@ -93,7 +93,10 @@ pub async fn get_table_data(
         columns_clause, qualified_table
     );
 
-    let row_result = sqlx::query(&sql).bind(record_id).fetch_one(db_pool).await;
+    let row_result = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(record_id)
+        .fetch_one(db_pool)
+        .await;
 
     let row = match row_result {
         Ok(row) => row,

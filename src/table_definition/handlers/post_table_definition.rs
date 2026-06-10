@@ -390,18 +390,18 @@ async fn execute_table_definition(
     }
 
     let create_schema_sql = format!("CREATE SCHEMA IF NOT EXISTS \"{}\"", profile_name);
-    sqlx::query(&create_schema_sql)
+    sqlx::query(sqlx::AssertSqlSafe(create_schema_sql))
         .execute(&mut **tx)
         .await
         .map_err(|e| Status::internal(format!("Schema creation failed: {}", e)))?;
 
-    sqlx::query(&create_sql)
+    sqlx::query(sqlx::AssertSqlSafe(create_sql.as_str()))
         .execute(&mut **tx)
         .await
         .map_err(|e| Status::internal(format!("Table creation failed: {}", e)))?;
 
     for sql in &index_sql {
-        sqlx::query(sql)
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .execute(&mut **tx)
             .await
             .map_err(|e| Status::internal(format!("Index creation failed: {}", e)))?;
