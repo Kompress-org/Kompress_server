@@ -7,7 +7,7 @@ license = "AGPL-3.0-or-later"
 [dependencies]
 common = { path = "../common" }
 search = { path = "../search" }
-validation-core = { path = "../tui-canvas/tui-canvas-validation-core", package = "tui-canvas-validation-core" }
+validation-core = { version = "0.8.2", package = "tui-canvas-validation-core" }
 
 anyhow = { workspace = true }
 tantivy = { workspace = true }
@@ -33,7 +33,7 @@ lazy_static = "1.5.0"
 bcrypt = "0.19.1"
 validator = { version = "0.20.0", features = ["derive"] }
 uuid = { version = "1.23.3", features = ["serde", "v4"] }
-jsonwebtoken = "10.4.0"
+jsonwebtoken = { version = "10.4.0", features = ["rust_crypto"] }
 rust-stemmers = "1.2.0"
 
 rust_decimal = { workspace = true }
