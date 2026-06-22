@@ -13,9 +13,9 @@ use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
 use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, DeleteTableDataResponse, GetTableDataByPositionRequest,
-    GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse,
-    PostTableDataBulkRequest, PostTableDataBulkResponse, PostTableDataRequest,
-    PostTableDataResponse, PutTableDataRequest, PutTableDataResponse,
+    GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse, PostTableDataBulkRequest,
+    PostTableDataBulkResponse, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
+    PutTableDataResponse,
 };
 use sqlx::PgPool;
 
@@ -40,6 +40,21 @@ fn authorize_accountant<T>(request: &Request<T>) -> Result<(), Status> {
     Ok(())
 }
 
+fn authorize_admin<T>(request: &Request<T>) -> Result<(), Status> {
+    let claims = request
+        .extensions()
+        .get::<Claims>()
+        .ok_or(Status::unauthenticated("Missing authentication claims"))?;
+
+    if claims.role != "admin" {
+        return Err(Status::permission_denied(
+            "Only admin role can perform bulk table data operations",
+        ));
+    }
+
+    Ok(())
+}
+
 #[tonic::async_trait]
 impl TablesData for TablesDataService {
     async fn post_table_data(
@@ -52,11 +67,12 @@ impl TablesData for TablesDataService {
         Ok(Response::new(response))
     }
 
+    // BULK api is for admin only from the import page of client
     async fn post_table_data_bulk(
         &self,
         request: Request<PostTableDataBulkRequest>,
     ) -> Result<Response<PostTableDataBulkResponse>, Status> {
-        authorize_accountant(&request)?;
+        authorize_admin(&request)?;
         let request = request.into_inner();
         let response = post_table_data_bulk(&self.db_pool, request, &self.indexer_tx).await?;
         Ok(Response::new(response))
@@ -112,7 +128,7 @@ impl TablesData for TablesDataService {
 
 #[cfg(test)]
 mod tests {
-    use super::authorize_accountant;
+    use super::{authorize_accountant, authorize_admin};
     use crate::auth::logic::jwt::Claims;
     use time::OffsetDateTime;
     use tonic::{Code, Request};
@@ -156,6 +172,40 @@ mod tests {
         let request = Request::new(());
 
         let error = authorize_accountant(&request).expect_err("missing claims should be rejected");
+
+        assert_eq!(error.code(), Code::Unauthenticated);
+        assert_eq!(error.message(), "Missing authentication claims");
+    }
+
+    #[test]
+    fn authorize_admin_allows_admin_role() {
+        let mut request = Request::new(());
+        request.extensions_mut().insert(make_claims("admin"));
+
+        let result = authorize_admin(&request);
+
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn authorize_admin_rejects_non_admin_role() {
+        let mut request = Request::new(());
+        request.extensions_mut().insert(make_claims("accountant"));
+
+        let error = authorize_admin(&request).expect_err("non-admin should be rejected");
+
+        assert_eq!(error.code(), Code::PermissionDenied);
+        assert_eq!(
+            error.message(),
+            "Only admin role can perform bulk table data operations"
+        );
+    }
+
+    #[test]
+    fn authorize_admin_requires_authorization_header() {
+        let request = Request::new(());
+
+        let error = authorize_admin(&request).expect_err("missing claims should be rejected");
 
         assert_eq!(error.code(), Code::Unauthenticated);
         assert_eq!(error.message(), "Missing authentication claims");
