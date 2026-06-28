@@ -13,12 +13,14 @@ use crate::server::services::{
     TablesDataService,
     TableScriptService,
     AuthServiceImpl,
+    BackupServiceImpl,
     Search2Service,
 };
 use crate::table_validation::get::service::TableValidationSvc;
 use common::proto::komp_ac::FILE_DESCRIPTOR_SET;
 use common::proto::komp_ac::{
     auth::auth_service_server::AuthServiceServer, search2::search2_server::Search2Server,
+    backup::backup_service_server::BackupServiceServer,
     table_definition::table_definition_server::TableDefinitionServer,
     table_script::table_script_server::TableScriptServer,
     table_structure::table_structure_service_server::TableStructureServiceServer,
@@ -61,6 +63,7 @@ pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error:
     let auth_service = AuthServiceImpl {
         db_pool: db_pool.clone(),
     };
+    let backup_service = BackupServiceImpl::new();
     let search_service = SearcherService::new(db_pool.clone());
     let search2_service = Search2Service {
         db_pool: db_pool.clone(),
@@ -79,6 +82,10 @@ pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error:
         ))
         .add_service(TableScriptServer::new(table_script_service))
         .add_service(AuthServiceServer::new(auth_service))
+        .add_service(InterceptedService::new(
+            BackupServiceServer::new(backup_service),
+            AuthInterceptor,
+        ))
         .add_service(SearcherServer::new(search_service))
         .add_service(Search2Server::new(search2_service))
         .add_service(reflection_service)

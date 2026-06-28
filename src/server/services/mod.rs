@@ -1,6 +1,7 @@
 // src/server/services/mod.rs
 
 pub mod auth_service;
+pub mod backup_service;
 pub mod search2_service;
 pub mod table_definition_service;
 pub mod table_script_service;
@@ -9,6 +10,7 @@ pub mod table_validation_service;
 pub mod tables_data_service;
 
 pub use auth_service::AuthServiceImpl;
+pub use backup_service::BackupServiceImpl;
 pub use search2_service::*;
 pub use table_definition_service::TableDefinitionService;
 pub use table_script_service::TableScriptService;

@@ -1,0 +1,3 @@
+archive_mode = on
+archive_command = 'pgbackrest --config=/etc/pgbackrest/pgbackrest.conf --stanza=komp_ac archive-push %p'
+archive_timeout = 60s

@@ -1,6 +1,49 @@
 # Makefile
 
+PGBACKREST ?= pgbackrest
+PGBACKREST_CONFIG ?= /etc/pgbackrest/pgbackrest.conf
+PGBACKREST_STANZA ?= komp_ac
+PGBACKREST_ARGS := --config="$(PGBACKREST_CONFIG)" --stanza="$(PGBACKREST_STANZA)"
+
 test: reset_db run_tests
+
+backup: backup-incr
+
+backup-stanza-create:
+	@$(PGBACKREST) $(PGBACKREST_ARGS) stanza-create
+
+backup-full:
+	@$(PGBACKREST) $(PGBACKREST_ARGS) --type=full backup
+
+backup-diff:
+	@$(PGBACKREST) $(PGBACKREST_ARGS) --type=diff backup
+
+backup-incr:
+	@$(PGBACKREST) $(PGBACKREST_ARGS) --type=incr backup
+
+backup-check:
+	@$(PGBACKREST) $(PGBACKREST_ARGS) check
+
+backup-info:
+	@$(PGBACKREST) $(PGBACKREST_ARGS) info
+
+restore-latest:
+ifneq ($(CONFIRM_RESTORE),YES)
+	$(error restore-latest requires CONFIRM_RESTORE=YES)
+endif
+	@$(PGBACKREST) $(PGBACKREST_ARGS) restore
+
+restore-target:
+ifneq ($(CONFIRM_RESTORE),YES)
+	$(error restore-target requires CONFIRM_RESTORE=YES)
+endif
+ifeq ($(TYPE),)
+	$(error restore-target requires TYPE, for example TYPE=time)
+endif
+ifeq ($(TARGET),)
+	$(error restore-target requires TARGET)
+endif
+	@$(PGBACKREST) $(PGBACKREST_ARGS) --type="$(TYPE)" --target="$(TARGET)" restore
 
 reset_db:
 	@echo "Resetting test database..."
@@ -10,4 +53,4 @@ run_tests:
 	@echo "Running tests..."
 	@cargo test --test mod -- --test-threads=1
 
-.PHONY: test 
+.PHONY: test backup backup-stanza-create backup-full backup-diff backup-incr backup-check backup-info restore-latest restore-target
