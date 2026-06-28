@@ -5,6 +5,7 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use sqlx::PgPool;
 use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use steel::rvals::SteelVal;
 use steel::steel_vm::engine::Engine;
@@ -19,6 +20,16 @@ static COLUMN_PATTERN: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r#"\(\s*steel_get_column\s+"([^"]+)"\s+"([^"]+)"\s*\)"#)
         .expect("COLUMN_PATTERN regex is invalid - this is a programmer error")
 });
+
+/// Returns an engine with all non-request-specific functions pre-registered.
+fn get_base_engine() -> Result<Engine, ExecutionError> {
+    catch_unwind(AssertUnwindSafe(|| {
+        let mut engine = Engine::new();
+        register_decimal_math_functions(&mut engine);
+        engine
+    }))
+    .map_err(|_| ExecutionError::RuntimeError("Failed to initialize Steel engine".to_string()))
+}
 
 #[derive(Debug)]
 pub enum Value {
@@ -176,7 +187,8 @@ pub async fn execute_script(
     current_table: String,
     row_data: HashMap<String, String>,
 ) -> Result<Value, ExecutionError> {
-    let mut vm = Engine::new();
+    // Build a Steel engine with decimal math functions registered.
+    let mut vm = get_base_engine()?;
 
     // Upgrade to with_index based on FK presence in the posted data
     let script = auto_promote_with_index(&script, &current_table, &row_data);
@@ -193,7 +205,6 @@ pub async fn execute_script(
     let context = Arc::new(context);
 
     register_steel_functions(&mut vm, context.clone());
-    register_decimal_math_functions(&mut vm);
 
     let mut define_script = String::new();
     for (key, value) in &context.row_data {
@@ -293,4 +304,135 @@ fn process_string_results(results: Vec<SteelVal>) -> Result<Value, ExecutionErro
     }
 
     Ok(Value::Strings(strings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn single_string_result(results: Vec<SteelVal>) -> String {
+        match results.as_slice() {
+            [SteelVal::StringV(value)] => value.to_string(),
+            other => panic!("expected one string result, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn base_engine_does_not_reuse_request_state() {
+        let mut first = get_base_engine().expect("base engine should initialize");
+        first.register_fn("request-marker", || "first".to_string());
+        FunctionRegistry::register_variables(&mut first, HashMap::from([
+            ("row_value".to_string(), "first-row".to_string()),
+        ]));
+        first
+            .compile_and_run_raw_program(r#"(define request_defined "first-defined")"#)
+            .expect("request-local define should run");
+
+        assert_eq!(
+            single_string_result(
+                first
+                    .compile_and_run_raw_program(r#"(request-marker)"#)
+                    .expect("request-specific function should run")
+            ),
+            "first"
+        );
+        assert_eq!(
+            single_string_result(
+                first
+                    .compile_and_run_raw_program(r#"(get-var "row_value")"#)
+                    .expect("request variables should be available")
+            ),
+            "first-row"
+        );
+        assert_eq!(
+            single_string_result(
+                first
+                    .compile_and_run_raw_program(r#"request_defined"#)
+                    .expect("request define should be available")
+            ),
+            "first-defined"
+        );
+
+        let mut second =
+            get_base_engine().expect("base engine should initialize after first request");
+
+        assert!(
+            second
+                .compile_and_run_raw_program(r#"(request-marker)"#)
+                .is_err(),
+            "request-specific functions must not leak into the next base engine"
+        );
+        assert!(
+            second
+                .compile_and_run_raw_program(r#"(get-var "row_value")"#)
+                .is_err(),
+            "request variables must not leak into the next base engine"
+        );
+        assert!(
+            second.compile_and_run_raw_program(r#"request_defined"#).is_err(),
+            "request definitions must not leak into the next base engine"
+        );
+
+        second.register_fn("request-marker", || "second".to_string());
+        FunctionRegistry::register_variables(&mut second, HashMap::from([
+            ("row_value".to_string(), "second-row".to_string()),
+        ]));
+
+        assert_eq!(
+            single_string_result(
+                second
+                    .compile_and_run_raw_program(r#"(request-marker)"#)
+                    .expect("second request-specific function should run")
+            ),
+            "second"
+        );
+        assert_eq!(
+            single_string_result(
+                second
+                    .compile_and_run_raw_program(r#"(get-var "row_value")"#)
+                    .expect("second request variables should be available")
+            ),
+            "second-row"
+        );
+    }
+
+    #[test]
+    fn reusing_one_engine_keeps_previous_script_state() {
+        let mut engine = get_base_engine().expect("base engine should initialize");
+
+        engine
+            .compile_and_run_raw_program(r#"(define request_defined "first-defined")"#)
+            .expect("first script should define request-local state");
+
+        assert_eq!(
+            single_string_result(
+                engine
+                    .compile_and_run_raw_program(r#"request_defined"#)
+                    .expect("first script state should be visible immediately")
+            ),
+            "first-defined"
+        );
+
+        assert_eq!(
+            single_string_result(
+                engine
+                    .compile_and_run_raw_program(r#"request_defined"#)
+                    .expect("second script can still see state from first script")
+            ),
+            "first-defined"
+        );
+
+        engine
+            .compile_and_run_raw_program(r#"(set! request_defined "second-defined")"#)
+            .expect("second script can mutate state from first script");
+
+        assert_eq!(
+            single_string_result(
+                engine
+                    .compile_and_run_raw_program(r#"request_defined"#)
+                    .expect("later scripts see mutated state")
+            ),
+            "second-defined"
+        );
+    }
 }
