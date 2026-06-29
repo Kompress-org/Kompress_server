@@ -810,17 +810,14 @@ async fn test_invalid_decimal_string_formats(#[future] data_type_test_context: D
         };
 
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
-        
-        if invalid_decimal.trim().is_empty() {
-            // Empty strings should be treated as NULL and succeed
-            assert!(result.is_ok(), "Empty string should be treated as NULL for: {}", invalid_decimal);
-        } else {
-            // Invalid decimal strings should fail
-            assert!(result.is_err(), "Should fail for invalid decimal: {}", invalid_decimal);
-            if let Err(err) = result {
-                assert_eq!(err.code(), tonic::Code::InvalidArgument);
-                assert!(err.message().contains("Invalid decimal string format"));
-            }
+
+        // Empty/whitespace decimals are no longer coerced to NULL; every value
+        // here is an invalid decimal and must be rejected. To store NULL the
+        // caller sends an explicit null value instead.
+        assert!(result.is_err(), "Should fail for invalid decimal: {:?}", invalid_decimal);
+        if let Err(err) = result {
+            assert_eq!(err.code(), tonic::Code::InvalidArgument);
+            assert!(err.message().contains("Invalid decimal string format"));
         }
     }
 }

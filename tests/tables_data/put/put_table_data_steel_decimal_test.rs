@@ -151,7 +151,9 @@ async fn create_initial_record(
         }
         ("test_put_errors", "error_test") => {
             // For error test: we don't want to trigger the script during creation
-            // So we'll create without scripts first, then add scripts later
+            // so we create without scripts first, then add scripts later. The
+            // target column 'total' is left NULL so the "column already has data"
+            // guard allows attaching the script afterwards.
             data.insert(
                 "price".to_string(),
                 ProtoValue {
@@ -162,12 +164,6 @@ async fn create_initial_record(
                 "quantity".to_string(),
                 ProtoValue {
                     kind: Some(Kind::NumberValue(1.0)),
-                },
-            );
-            data.insert(
-                "total".to_string(),
-                ProtoValue {
-                    kind: Some(Kind::StringValue("10.00".to_string())),
                 },
             );
             data.insert(

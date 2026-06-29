@@ -130,7 +130,7 @@ async fn insert_test_records_for_retrieval(context: &DataTypeRetrievalContext) -
     sparse_data.insert("text_field".into(), proto_string("Sparse Record"));
     sparse_data.insert("bool_field".into(), proto_null());
     sparse_data.insert("int_field".into(), proto_null());
-    sparse_data.insert("decimal_field".into(), proto_string(""));  // Empty string becomes NULL
+    sparse_data.insert("decimal_field".into(), proto_null());  // NULL decimal (empty string is now rejected)
 
     let sparse_request = PostTableDataRequest {
         profile_name: context.schema_name.clone(),

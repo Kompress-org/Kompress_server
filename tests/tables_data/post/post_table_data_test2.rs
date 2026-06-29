@@ -150,12 +150,14 @@ async fn test_empty_strings_become_null(#[future] test_context: TestContext) {
             .await
             .unwrap();
 
-        let trimmed = input.trim();
-        if trimmed.is_empty() {
-            assert!(stored_ulica.is_none(), "Empty/whitespace string should be NULL for: {}", test_name);
-        } else {
-            assert_eq!(stored_ulica.unwrap(), trimmed, "String should be trimmed for: {}", test_name);
-        }
+        // The backend no longer trims or coerces empty/whitespace to NULL;
+        // string input is persisted verbatim.
+        assert_eq!(
+            stored_ulica.as_deref(),
+            Some(input),
+            "Value should be stored verbatim for: {}",
+            test_name
+        );
     }
 }
 

@@ -998,7 +998,7 @@ async fn test_update_empty_strings_become_null(#[future] test_context: TestConte
         ("   ", "whitespace_only"),
         ("\t\n", "tabs_newlines"),
         ("\r\n  \t", "mixed_whitespace"),
-        ("  Normal Value  ", "padded_value"),
+        ("  Padded  ", "padded_value"), // kept <= 15 chars for telefon's length rule
         ("Keep This", "normal_value"),
     ];
 
@@ -1046,14 +1046,9 @@ async fn test_update_empty_strings_become_null(#[future] test_context: TestConte
         let stored_ulica: Option<String> = row.get("ulica");
         let stored_telefon: Option<String> = row.get("telefon");
 
-        let trimmed = input.trim();
-        if trimmed.is_empty() {
-            assert!(stored_ulica.is_none(), "Empty/whitespace string should be NULL for ulica in: {}", test_name);
-            assert!(stored_telefon.is_none(), "Empty/whitespace string should be NULL for telefon in: {}", test_name);
-        } else {
-            assert_eq!(stored_ulica.unwrap(), trimmed, "String should be trimmed for ulica in: {}", test_name);
-            assert_eq!(stored_telefon.unwrap(), trimmed, "String should be trimmed for telefon in: {}", test_name);
-        }
+        // Values are stored verbatim now: no trimming and no empty/whitespace -> NULL.
+        assert_eq!(stored_ulica.as_deref(), Some(input), "ulica should be stored verbatim in: {}", test_name);
+        assert_eq!(stored_telefon.as_deref(), Some(input), "telefon should be stored verbatim in: {}", test_name);
     }
 }
 
@@ -1072,7 +1067,7 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
         ]),
     ).await;
 
-    // First update: set fields to empty strings (should become NULL)
+    // First update: set fields to empty/whitespace strings (stored verbatim now)
     let mut update_to_empty = HashMap::new();
     update_to_empty.insert("ulica".to_string(), string_to_proto_value("   ")); // Whitespace only
     update_to_empty.insert("telefon".to_string(), string_to_proto_value("")); // Empty string
@@ -1103,8 +1098,8 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
     let ulica1: Option<String> = row.get("ulica");
     let telefon1: Option<String> = row.get("telefon");
 
-    assert!(ulica1.is_none(), "ulica should be NULL after empty string update");
-    assert!(telefon1.is_none(), "telefon should be NULL after empty string update");
+    assert_eq!(ulica1.as_deref(), Some("   "), "ulica should be stored verbatim after whitespace update");
+    assert_eq!(telefon1.as_deref(), Some(""), "telefon should be stored verbatim after empty string update");
 
     // Second update: set fields back to actual values
     let mut update_to_values = HashMap::new();
@@ -1220,14 +1215,9 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
 
             match expected_value.kind.as_ref().unwrap() {
                 Kind::StringValue(s) => {
-                    let trimmed = s.trim();
-                    if trimmed.is_empty() {
-                        assert!(db_value.is_none(),
-                            "Field {} should be NULL after empty string in {}", field_name, step_description);
-                    } else {
-                        assert_eq!(db_value.unwrap(), trimmed,
-                            "Field {} should have trimmed value in {}", field_name, step_description);
-                    }
+                    // String input is stored verbatim now (no trim, no empty -> NULL).
+                    assert_eq!(db_value.as_deref(), Some(s.as_str()),
+                        "Field {} should be stored verbatim in {}", field_name, step_description);
                 },
                 Kind::NullValue(_) => {
                     assert!(db_value.is_none(),

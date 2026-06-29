@@ -257,8 +257,9 @@ async fn test_update_table_data_whitespace_trimming(#[future] test_context: Test
     .unwrap();
     let firma: String = row.get("firma");
     let telefon: Option<String> = row.get("telefon");
-    assert_eq!(firma, "Trimmed Co.");
-    assert_eq!(telefon.unwrap(), "12345");
+    // Surrounding whitespace is no longer trimmed; values are stored verbatim.
+    assert_eq!(firma, "  Trimmed Co.  ");
+    assert_eq!(telefon.unwrap(), "  12345  ");
 }
 
 #[rstest]
@@ -274,7 +275,8 @@ async fn test_update_field_to_null_with_empty_string(#[future] test_context: Tes
 
     // Act
     let mut update_data = HashMap::new();
-    update_data.insert("telefon".to_string(), string_to_proto_value("   ")); // Update to empty
+    // Whitespace-only input is stored verbatim now (no empty/whitespace -> NULL).
+    update_data.insert("telefon".to_string(), string_to_proto_value("   "));
     let request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
@@ -295,7 +297,7 @@ async fn test_update_field_to_null_with_empty_string(#[future] test_context: Tes
     .fetch_one(&context.pool)
     .await
     .unwrap();
-    assert!(telefon.is_none());
+    assert_eq!(telefon.as_deref(), Some("   "));
 }
 
 #[rstest]

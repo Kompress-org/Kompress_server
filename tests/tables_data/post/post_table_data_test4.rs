@@ -188,7 +188,8 @@ async fn test_insert_null_and_empty_string_for_decimal(
     let context = decimal_test_context.await;
     let mut data = HashMap::new();
     data.insert("product_name".into(), proto_string("Monitor"));
-    data.insert("price".into(), proto_string("   ")); // Empty string should be NULL
+    // Empty/whitespace decimals are now rejected, so NULL must be sent explicitly.
+    data.insert("price".into(), proto_null());
     data.insert("rate".into(), proto_null()); // Explicit NULL
 
     let request = PostTableDataRequest {

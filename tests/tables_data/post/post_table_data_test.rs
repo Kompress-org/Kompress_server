@@ -367,8 +367,10 @@ async fn test_create_table_data_whitespace_trimming(
 ) {
     let context = test_context.await;
     let mut request = valid_request;
+    // Surrounding whitespace is no longer trimmed by the backend; values are
+    // stored verbatim. (telefon kept <= 15 chars to stay within its length rule.)
     request.insert("firma".into(), "  Test Company  ".into());
-    request.insert("telefon".into(), "  +421123456789  ".into());
+    request.insert("telefon".into(), "  12345  ".into());
 
     let response = post_table_data(
         &context.pool,
@@ -393,8 +395,8 @@ async fn test_create_table_data_whitespace_trimming(
     let firma: String = row.get("firma");
     let telefon: Option<String> = row.get("telefon");
 
-    assert_eq!(firma, "Test Company");
-    assert_eq!(telefon.unwrap(), "+421123456789");
+    assert_eq!(firma, "  Test Company  ");
+    assert_eq!(telefon.unwrap(), "  12345  ");
 }
 
 #[rstest]
@@ -405,6 +407,8 @@ async fn test_create_table_data_empty_optional_fields(
 ) {
     let context = test_context.await;
     let mut request = valid_request;
+    // Whitespace-only input is stored verbatim now (no empty/whitespace -> NULL
+    // normalization). To store NULL the caller must send an explicit null value.
     request.insert("telefon".into(), "   ".into());
 
     let response = post_table_data(
@@ -427,7 +431,7 @@ async fn test_create_table_data_empty_optional_fields(
         .await
         .unwrap();
 
-    assert!(telefon.is_none());
+    assert_eq!(telefon.as_deref(), Some("   "));
 }
 
 #[rstest]
@@ -549,7 +553,9 @@ async fn test_create_table_data_optional_fields_null_vs_empty(
         .await
         .unwrap();
 
-    assert!(telefon.is_none());
+    // Empty string is preserved as an empty string (distinct from an explicit
+    // null, which stores NULL); the backend no longer coerces "" to NULL.
+    assert_eq!(telefon.as_deref(), Some(""));
 }
 
 #[rstest]
