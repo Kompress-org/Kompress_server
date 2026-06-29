@@ -50,26 +50,26 @@ async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
-    let parent_id: i64 = sqlx::query_scalar(&format!(
+    let parent_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Parent 1') RETURNING id"#,
         profile_name, parent_table, parent_name_column
-    ))
+    )))
     .fetch_one(&mut *tx)
     .await
     .unwrap();
 
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" (parent_table_id, "{}") VALUES ({}, 'Child 1')"#,
         profile_name, child_table, child_description_column, parent_id
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
 
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" (parent_table_id, "{}") VALUES ({}, 'Child 2')"#,
         profile_name, child_table, child_description_column, parent_id
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
@@ -163,31 +163,31 @@ async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
 
-    let user_id: i64 = sqlx::query_scalar(&format!(
+    let user_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('User1') RETURNING id"#,
         profile_name, "users", name_column
-    )).fetch_one(&mut *tx).await.unwrap();
+    ))).fetch_one(&mut *tx).await.unwrap();
 
-    let category_id: i64 = sqlx::query_scalar(&format!(
+    let category_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Tech') RETURNING id"#,
         profile_name, "categories", category_name_column
-    )).fetch_one(&mut *tx).await.unwrap();
+    ))).fetch_one(&mut *tx).await.unwrap();
 
-    let tag_id: i64 = sqlx::query_scalar(&format!(
+    let tag_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Important') RETURNING id"#,
         profile_name, "tags", tag_name_column
-    )).fetch_one(&mut *tx).await.unwrap();
+    ))).fetch_one(&mut *tx).await.unwrap();
 
     // Insert posts with foreign keys
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}", users_id, categories_id, tags_id) VALUES ('Post 1', {}, {}, {})"#,
         profile_name, "posts", post_title_column, user_id, category_id, tag_id
-    )).execute(&mut *tx).await.unwrap();
+    ))).execute(&mut *tx).await.unwrap();
 
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}", users_id, categories_id) VALUES ('Post 2', {}, {})"#,
         profile_name, "posts", post_title_column, user_id, category_id
-    )).execute(&mut *tx).await.unwrap();
+    ))).execute(&mut *tx).await.unwrap();
 
     tx.commit().await.unwrap();
 
@@ -255,17 +255,17 @@ async fn test_required_vs_optional_foreign_keys(#[future] pool: PgPool) {
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
 
-    let company_id: i64 = sqlx::query_scalar(&format!(
+    let company_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('TechCorp') RETURNING id"#,
         profile_name, "companies", company_name_column
-    )).fetch_one(&mut *tx).await.unwrap();
+    ))).fetch_one(&mut *tx).await.unwrap();
 
     // Insert employees with required foreign key
     for i in 1..=5 {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{}"."{}" ("{}", companies_id) VALUES ('Employee {}', {})"#,
             profile_name, "employees", employee_name_column, i, company_id
-        )).execute(&mut *tx).await.unwrap();
+        ))).execute(&mut *tx).await.unwrap();
     }
 
     tx.commit().await.unwrap();
@@ -333,14 +333,14 @@ async fn test_performance_stress_large_dataset(#[future] pool: PgPool) {
             r#"INSERT INTO "{}"."{}" ("{}", "{}") VALUES {}"#,
             profile_name, table_name, physical_columns[0], physical_columns[1], values.join(", ")
         );
-        sqlx::query(&sql).execute(&mut *tx).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str())).execute(&mut *tx).await.unwrap();
     }
 
     // Mark some as deleted
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "{}"."{}" SET deleted = true WHERE "{}" <= 1000"#,
         profile_name, table_name, physical_columns[1]
-    )).execute(&mut *tx).await.unwrap();
+    ))).execute(&mut *tx).await.unwrap();
 
     tx.commit().await.unwrap();
 
@@ -395,10 +395,10 @@ async fn test_maximum_identifier_lengths(#[future] pool: PgPool) {
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('test')"#,
         max_profile_name, max_table_name, db_column_name
-    )).execute(&mut *tx).await.unwrap();
+    ))).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
 
     // Test count
@@ -470,25 +470,25 @@ async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
     let c_data_column = resolve_db_column_name(&pool, &profile_name, tables[2], "data").await;
     let d_data_column = resolve_db_column_name(&pool, &profile_name, tables[3], "data").await;
 
-    let a_id: i64 = sqlx::query_scalar(&format!(
+    let a_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Root') RETURNING id"#,
         profile_name, tables[0], a_name_column
-    )).fetch_one(&mut *tx).await.unwrap();
+    ))).fetch_one(&mut *tx).await.unwrap();
 
-    let b_id: i64 = sqlx::query_scalar(&format!(
+    let b_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}", table_a_id) VALUES ('Level B', {}) RETURNING id"#,
         profile_name, tables[1], b_data_column, a_id
-    )).fetch_one(&mut *tx).await.unwrap();
+    ))).fetch_one(&mut *tx).await.unwrap();
 
-    let c_id: i64 = sqlx::query_scalar(&format!(
+    let c_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}", table_b_id) VALUES ('Level C', {}) RETURNING id"#,
         profile_name, tables[2], c_data_column, b_id
-    )).fetch_one(&mut *tx).await.unwrap();
+    ))).fetch_one(&mut *tx).await.unwrap();
 
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}", table_c_id) VALUES ('Level D', {})"#,
         profile_name, tables[3], d_data_column, c_id
-    )).execute(&mut *tx).await.unwrap();
+    ))).execute(&mut *tx).await.unwrap();
 
     tx.commit().await.unwrap();
 
@@ -536,10 +536,10 @@ async fn test_concurrent_insert_and_count(#[future] pool: PgPool) {
     // Insert initial data
     let mut tx = pool.begin().await.unwrap();
     for i in 1..=100 {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{}"."{}" ("{}") VALUES ({})"#,
             profile_name, table_name, value_column, i
-        )).execute(&mut *tx).await.unwrap();
+        ))).execute(&mut *tx).await.unwrap();
     }
     tx.commit().await.unwrap();
 
@@ -578,10 +578,10 @@ async fn test_concurrent_insert_and_count(#[future] pool: PgPool) {
         let handle = tokio::spawn(async move {
             for j in 1..=20 {
                 let value = (i * 100) + j + 1000; // Ensure unique values
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     r#"INSERT INTO "{}"."{}" ("{}") VALUES ({})"#,
                     profile_name_clone, table_name_clone, value_column, value
-                )).execute(&pool_clone).await.unwrap();
+                ))).execute(&pool_clone).await.unwrap();
                 tokio::time::sleep(tokio::time::Duration::from_millis(5)).await;
             }
         });
@@ -638,17 +638,17 @@ async fn test_edge_case_all_records_deleted(#[future] pool: PgPool) {
     // Insert and then delete all records
     let mut tx = pool.begin().await.unwrap();
     for i in 1..=50 {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Record {}')"#,
             profile_name, table_name, data_column, i
-        )).execute(&mut *tx).await.unwrap();
+        ))).execute(&mut *tx).await.unwrap();
     }
 
     // Mark all as deleted
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "{}"."{}" SET deleted = true"#,
         profile_name, table_name
-    )).execute(&mut *tx).await.unwrap();
+    ))).execute(&mut *tx).await.unwrap();
 
     tx.commit().await.unwrap();
 
@@ -700,18 +700,18 @@ async fn test_cross_schema_isolation(#[future] pool: PgPool) {
 
     // Schema 1: 10 records
     for i in 1..=10 {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Schema1 Record {}')"#,
             profile1, table_name, profile1_data_column, i
-        )).execute(&mut *tx).await.unwrap();
+        ))).execute(&mut *tx).await.unwrap();
     }
 
     // Schema 2: 25 records
     for i in 1..=25 {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Schema2 Record {}')"#,
             profile2, table_name, profile2_data_column, i
-        )).execute(&mut *tx).await.unwrap();
+        ))).execute(&mut *tx).await.unwrap();
     }
 
     tx.commit().await.unwrap();

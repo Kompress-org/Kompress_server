@@ -133,7 +133,7 @@ async fn test_integer_boundary_values_comprehensive(#[future] integer_robustness
             context.profile_name,
             context.integer_only_table
         );
-        let row = sqlx::query(&query)
+        let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
             .bind(response.inserted_id)
             .fetch_one(&context.pool)
             .await
@@ -195,7 +195,7 @@ async fn test_bigint_boundary_values_comprehensive(#[future] integer_robustness_
             context.profile_name,
             context.bigint_only_table
         );
-        let row = sqlx::query(&query)
+        let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
             .bind(response.inserted_id)
             .fetch_one(&context.pool)
             .await
@@ -344,7 +344,7 @@ async fn test_bigint_successful_roundtrip_values(#[future] integer_robustness_co
                 r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
                 value1_column, context.profile_name, context.bigint_only_table
             );
-            let stored_value: i64 = sqlx::query_scalar(&query)
+            let stored_value: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
                 .bind(response.inserted_id)
                 .fetch_one(&context.pool)
                 .await
@@ -405,7 +405,7 @@ async fn test_mixed_integer_types_in_same_table(#[future] integer_robustness_con
             context.profile_name,
             context.mixed_integer_table
         );
-        let row = sqlx::query(&query)
+        let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
             .bind(response.inserted_id)
             .fetch_one(&context.pool)
             .await
@@ -528,7 +528,7 @@ async fn test_null_integer_handling_comprehensive(#[future] integer_robustness_c
         context.profile_name,
         context.mixed_integer_table
     );
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
         .await

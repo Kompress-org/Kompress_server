@@ -344,7 +344,7 @@ async fn test_update_bigint_successful_roundtrip_values(
                 context.profile_name,
                 context.bigint_only_table
             );
-            let row = sqlx::query(&query)
+            let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
                 .bind(record_id)
                 .fetch_one(&context.pool)
                 .await
@@ -541,7 +541,7 @@ async fn test_update_concurrent_mixed_integer_updates(
         r#"SELECT COUNT(*) FROM "{}"."{}" WHERE "{}" LIKE 'Concurrent update test%'"#,
         context.profile_name, context.mixed_integer_table, name_column
     );
-    let count: i64 = sqlx::query_scalar(&query)
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
         .fetch_one(&context.pool)
         .await
         .unwrap();
@@ -592,7 +592,7 @@ async fn test_update_ultra_high_precision_decimals(
             r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
             field_column, context.profile_name, context.table_name
         );
-        let stored_value: rust_decimal::Decimal = sqlx::query_scalar(&query)
+        let stored_value: rust_decimal::Decimal = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
             .bind(record_id)
             .fetch_one(&context.pool)
             .await
@@ -643,7 +643,7 @@ async fn test_update_decimal_edge_case_rounding(
             r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
             field_column, context.profile_name, context.table_name
         );
-        let stored_value: rust_decimal::Decimal = sqlx::query_scalar(&query)
+        let stored_value: rust_decimal::Decimal = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
             .bind(record_id)
             .fetch_one(&context.pool)
             .await
@@ -728,7 +728,7 @@ async fn test_update_rapid_integer_updates_stress(
         context.profile_name, context.stress_table, test_name_column
     );
 
-    let count: i64 = sqlx::query_scalar(&query)
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
         .fetch_one(&context.pool)
         .await
         .unwrap();
@@ -805,7 +805,7 @@ async fn test_update_concurrent_stress_mixed_data_types(
         context.profile_name, context.stress_table, test_name_column
     );
 
-    let count: i64 = sqlx::query_scalar(&query)
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
         .fetch_one(&context.pool)
         .await
         .unwrap();
@@ -900,7 +900,7 @@ async fn test_update_complex_mixed_data_type_combinations(
             context.profile_name,
             context.mixed_integer_table
         );
-        let row = sqlx::query(&query)
+        let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
             .bind(record_id)
             .fetch_one(&context.pool)
             .await

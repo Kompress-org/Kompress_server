@@ -10,6 +10,7 @@ use futures::future::join_all;
 use prost_types::value::Kind;
 use prost_types::Value;
 use rand::distr::Alphanumeric;
+use rand::RngExt;
 use rand::Rng;
 use rstest::{fixture, rstest};
 use server::table_definition::handlers::post_table_definition;
@@ -51,7 +52,7 @@ async fn schema(#[future] pool: PgPool) -> (PgPool, String, i64) {
 
     // Create the actual PostgreSQL schema
     let create_schema_sql = format!("CREATE SCHEMA IF NOT EXISTS \"{}\"", schema_name);
-    sqlx::query(&create_schema_sql)
+    sqlx::query(sqlx::AssertSqlSafe(create_schema_sql.as_str()))
         .execute(&pool)
         .await
         .unwrap();
@@ -137,7 +138,7 @@ async fn regular_record(
         physical_columns[3]
     );
 
-    let record = sqlx::query(&query)
+    let record = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind("John Doe")
         .bind(30)
         .bind("john@example.com")
@@ -164,7 +165,7 @@ async fn null_fields_record(
         qualified_table
     );
 
-    let record = sqlx::query(&query).fetch_one(&pool).await.unwrap();
+    let record = sqlx::query(sqlx::AssertSqlSafe(query.as_str())).fetch_one(&pool).await.unwrap();
 
     let id: i64 = record.get("id");
     (pool, schema_name, table_name, id)
@@ -185,7 +186,7 @@ async fn deleted_record(
         qualified_table
     );
 
-    let record = sqlx::query(&query)
+    let record = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(true)
         .fetch_one(&pool)
         .await
@@ -219,7 +220,7 @@ async fn assert_response_matches(
         columns, qualified_table
     );
 
-    let row = sqlx::query(&query).bind(id).fetch_one(pool).await.unwrap();
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str())).bind(id).fetch_one(pool).await.unwrap();
 
     assert_eq!(row.get::<i64, _>("id").to_string(), response["id"]);
     assert_eq!(
@@ -249,10 +250,10 @@ async fn assert_response_matches(
 
 async fn cleanup_test_data(pool: &PgPool, schema_name: &str, table_name: &str) {
     let qualified_table = format!("\"{}\".\"{}\"", schema_name, table_name);
-    let _ = sqlx::query(&format!(
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"DROP TABLE IF EXISTS {} CASCADE"#,
         qualified_table
-    ))
+    )))
     .execute(pool)
     .await;
 
@@ -263,10 +264,10 @@ async fn cleanup_test_data(pool: &PgPool, schema_name: &str, table_name: &str) {
     .execute(pool)
     .await;
 
-    let _ = sqlx::query(&format!(
+    let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"DROP SCHEMA IF EXISTS "{}" CASCADE"#,
         schema_name
-    ))
+    )))
     .execute(pool)
     .await;
 
@@ -396,7 +397,7 @@ async fn test_get_special_characters(#[future] table_definition: (PgPool, String
         qualified_table, physical_columns[0], physical_columns[1]
     );
 
-    let record = sqlx::query(&query)
+    let record = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind("Náměstí ČR")
         .bind("čšěř@example.com")
         .fetch_one(&pool)
@@ -436,7 +437,7 @@ async fn test_get_max_length_fields(#[future] table_definition: (PgPool, String,
         qualified_table, name_column
     );
 
-    let record = sqlx::query(&query)
+    let record = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(&long_name)
         .fetch_one(&pool)
         .await

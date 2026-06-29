@@ -57,7 +57,7 @@ async fn discover_steel_decimal_output(
 
     // See how PostgreSQL formats this value when cast to the target column type
     let stored_value =
-        sqlx::query_scalar::<_, String>(&format!("SELECT ($1::{})::TEXT", column_type))
+        sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!("SELECT ($1::{})::TEXT", column_type)))
             .bind(&steel_value)
             .fetch_one(pool)
             .await

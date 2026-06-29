@@ -244,10 +244,10 @@ async fn test_update_with_various_valid_timestamp_formats(
 
         // Verify the value was stored correctly
         let stored_timestamp: chrono::DateTime<chrono::Utc> =
-            sqlx::query_scalar(&format!(
+            sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
                 my_timestamp_column, context.profile_name, context.table_name
-            ))
+            )))
             .bind(record_id)
             .fetch_one(&context.pool)
             .await

@@ -71,7 +71,7 @@ async fn test_unicode_special_characters_comprehensive(#[future] test_context: T
             firma_column, context.profile_name, context.table_name
         );
 
-        let stored_firma: Option<String> = sqlx::query_scalar::<_, Option<String>>(&query)
+        let stored_firma: Option<String> = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(query.as_str()))
             .bind(response.inserted_id)
             .fetch_one(&context.pool)
             .await
@@ -144,7 +144,7 @@ async fn test_empty_strings_become_null(#[future] test_context: TestContext) {
             ulica_column, context.profile_name, context.table_name
         );
 
-        let stored_ulica: Option<String> = sqlx::query_scalar::<_, Option<String>>(&query)
+        let stored_ulica: Option<String> = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(query.as_str()))
             .bind(response.inserted_id)
             .fetch_one(&context.pool)
             .await
@@ -196,7 +196,7 @@ async fn test_concurrent_inserts_same_table(#[future] test_context: TestContext)
         context.profile_name, context.table_name, firma_column
     );
 
-    let count: i64 = sqlx::query_scalar::<_, i64>(&query)
+    let count: i64 = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query.as_str()))
         .fetch_one(&context.pool)
         .await
         .unwrap();
@@ -273,7 +273,7 @@ async fn test_rapid_sequential_inserts(#[future] test_context: TestContext) {
         context.profile_name, context.table_name, firma_column
     );
 
-    let count: i64 = sqlx::query_scalar::<_, i64>(&query)
+    let count: i64 = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query.as_str()))
         .fetch_one(&context.pool)
         .await
         .unwrap();
@@ -315,7 +315,7 @@ async fn test_sql_injection_protection(#[future] test_context: TestContext) {
             physical_columns[0], context.profile_name, context.table_name
         );
 
-        let stored_firma: String = sqlx::query_scalar::<_, String>(&query)
+        let stored_firma: String = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(query.as_str()))
             .bind(response.inserted_id)
             .fetch_one(&context.pool)
             .await
@@ -330,7 +330,7 @@ async fn test_sql_injection_protection(#[future] test_context: TestContext) {
         context.profile_name, context.table_name, physical_columns[1]
     );
 
-    let count: i64 = sqlx::query_scalar::<_, i64>(&query)
+    let count: i64 = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query.as_str()))
         .fetch_one(&context.pool)
         .await
         .unwrap();
@@ -365,7 +365,7 @@ async fn test_large_text_fields(#[future] test_context: TestContext) {
             firma_column, context.profile_name, context.table_name
         );
 
-        let stored_firma: String = sqlx::query_scalar::<_, String>(&query)
+        let stored_firma: String = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(query.as_str()))
             .bind(response.inserted_id)
             .fetch_one(&context.pool)
             .await
@@ -433,7 +433,7 @@ async fn test_indexer_failure_resilience(#[future] test_context: TestContext) {
         context.profile_name, context.table_name, kz_column
     );
 
-    let count: i64 = sqlx::query_scalar::<_, i64>(&query)
+    let count: i64 = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(query.as_str()))
         .fetch_one(&context.pool)
         .await
         .unwrap();

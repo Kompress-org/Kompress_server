@@ -131,7 +131,7 @@ async fn test_delete_only_affects_target_record(
             "INSERT INTO \"{}\".\"{}\" (deleted) VALUES (false) RETURNING id",
             profile_name, table_name
         );
-        let row = sqlx::query(&query).fetch_one(&pool).await.unwrap();
+        let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str())).fetch_one(&pool).await.unwrap();
         let id: i64 = row.get("id");
         record_ids.push(id);
     }
@@ -153,7 +153,7 @@ async fn test_delete_only_affects_target_record(
             "SELECT deleted FROM \"{}\".\"{}\" WHERE id = $1",
             profile_name, table_name
         );
-        let row = sqlx::query(&query).bind(id).fetch_one(&pool).await.unwrap();
+        let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str())).bind(id).fetch_one(&pool).await.unwrap();
         let is_deleted: bool = row.get("deleted");
         
         if id == target_id {
@@ -189,7 +189,7 @@ async fn test_delete_preserves_all_other_fields(
         "SELECT id, \"{}\" AS name, deleted, created_at FROM \"{}\".\"{}\" WHERE id = $1",
         name_column, context.profile_name, context.category_table
     );
-    let before_row = sqlx::query(&before_query)
+    let before_row = sqlx::query(sqlx::AssertSqlSafe(before_query.as_str()))
         .bind(category_id)
         .fetch_one(&context.pool)
         .await
@@ -214,7 +214,7 @@ async fn test_delete_preserves_all_other_fields(
         "SELECT id, \"{}\" AS name, deleted, created_at FROM \"{}\".\"{}\" WHERE id = $1",
         name_column, context.profile_name, context.category_table
     );
-    let after_row = sqlx::query(&after_query)
+    let after_row = sqlx::query(sqlx::AssertSqlSafe(after_query.as_str()))
         .bind(category_id)
         .fetch_one(&context.pool)
         .await
@@ -247,7 +247,7 @@ async fn test_delete_count_verification(
             "INSERT INTO \"{}\".\"{}\" (deleted) VALUES (false) RETURNING id",
             profile_name, table_name
         );
-        let row = sqlx::query(&query).fetch_one(&pool).await.unwrap();
+        let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str())).fetch_one(&pool).await.unwrap();
         let id: i64 = row.get("id");
         record_ids.push(id);
     }
@@ -257,7 +257,7 @@ async fn test_delete_count_verification(
         "SELECT COUNT(*) as total, COUNT(*) FILTER (WHERE deleted = false) as active FROM \"{}\".\"{}\"",
         profile_name, table_name
     );
-    let count_row = sqlx::query(&count_query).fetch_one(&pool).await.unwrap();
+    let count_row = sqlx::query(sqlx::AssertSqlSafe(count_query.as_str())).fetch_one(&pool).await.unwrap();
     let initial_total: i64 = count_row.get("total");
     let initial_active: i64 = count_row.get("active");
     
@@ -271,7 +271,7 @@ async fn test_delete_count_verification(
     assert!(response.success);
     
     // Assert: Verify counts after deletion
-    let final_count_row = sqlx::query(&count_query).fetch_one(&pool).await.unwrap();
+    let final_count_row = sqlx::query(sqlx::AssertSqlSafe(count_query.as_str())).fetch_one(&pool).await.unwrap();
     let final_total: i64 = final_count_row.get("total");
     let final_active: i64 = final_count_row.get("active");
     
@@ -327,7 +327,7 @@ async fn test_delete_then_post_same_data(
         "SELECT COUNT(*) as total FROM \"{}\".\"{}\" WHERE \"{}\" = 'Reusable Name'",
         context.profile_name, context.category_table, name_column
     );
-    let count: i64 = sqlx::query_scalar(&count_query).fetch_one(&context.pool).await.unwrap();
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count_query.as_str())).fetch_one(&context.pool).await.unwrap();
     assert_eq!(count, 2, "Should have 2 records with same name (one deleted, one active)");
 }
 
@@ -369,7 +369,7 @@ async fn test_multiple_deletes_then_recreate_pattern(
             "SELECT deleted FROM \"{}\".\"{}\" WHERE id = $1",
             context.profile_name, context.category_table
         );
-        let is_deleted: bool = sqlx::query_scalar(&query)
+        let is_deleted: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
             .bind(id)
             .fetch_one(&context.pool)
             .await
@@ -466,7 +466,7 @@ async fn test_rapid_sequential_deletes(
         "SELECT COUNT(*) FILTER (WHERE deleted = true) as deleted_count FROM \"{}\".\"{}\"",
         context.profile_name, context.category_table
     );
-    let deleted_count: i64 = sqlx::query_scalar(&count_query).fetch_one(&context.pool).await.unwrap();
+    let deleted_count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(count_query.as_str())).fetch_one(&context.pool).await.unwrap();
     assert_eq!(deleted_count as usize, record_ids.len(), "All records should be marked as deleted");
 }
 
@@ -561,7 +561,7 @@ async fn test_delete_maintains_foreign_key_constraints(
         "SELECT \"{}_id\" FROM \"{}\".\"{}\" WHERE id = $1",
         context.category_table, context.profile_name, context.product_table
     );
-    let fk_value: i64 = sqlx::query_scalar(&fk_query)
+    let fk_value: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(fk_query.as_str()))
         .bind(product_res.inserted_id)
         .fetch_one(&context.pool)
         .await

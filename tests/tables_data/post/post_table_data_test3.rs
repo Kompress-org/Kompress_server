@@ -183,7 +183,7 @@ async fn test_correct_data_types_success(#[future] data_type_test_context: DataT
         context.profile_name,
         context.table_name
     );
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
         .await
@@ -450,7 +450,7 @@ async fn test_null_values_for_all_types(#[future] data_type_test_context: DataTy
         context.table_name
     );
 
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
         .await
@@ -666,7 +666,7 @@ async fn test_multiple_foreign_keys_scenario(#[future] foreign_key_test_context:
         quantity_column, product_id_col, category_id_col, context.profile_name, context.order_table
     );
 
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(result.unwrap().inserted_id)
         .fetch_one(&context.pool)
         .await
@@ -744,7 +744,7 @@ async fn test_boolean_edge_cases(#[future] data_type_test_context: DataTypeTestC
             my_bool_column, context.profile_name, context.table_name
         );
 
-        let stored_bool: bool = sqlx::query_scalar::<_, bool>(&query)
+        let stored_bool: bool = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(query.as_str()))
             .bind(response.inserted_id)
             .fetch_one(&context.pool)
             .await
@@ -863,7 +863,7 @@ async fn test_mixed_null_and_valid_data(#[future] data_type_test_context: DataTy
         context.profile_name,
         context.table_name
     );
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
         .await

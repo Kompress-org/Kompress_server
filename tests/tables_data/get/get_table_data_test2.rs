@@ -886,7 +886,7 @@ async fn test_retrieve_deleted_record() {
 
     // Manually mark the record as deleted
     let qualified_table = format!("\"{}\".\"{}\"", schema_name, table_name);
-    sqlx::query(&format!("UPDATE {} SET deleted = true WHERE id = $1", qualified_table))
+    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {} SET deleted = true WHERE id = $1", qualified_table)))
         .bind(insert_response.inserted_id)
         .execute(&pool)
         .await

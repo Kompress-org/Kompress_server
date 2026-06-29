@@ -26,10 +26,10 @@ async fn test_schema_with_special_characters(#[future] pool: PgPool) {
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Test Data')"#,
         profile_name, table_name, name_column
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
@@ -82,20 +82,20 @@ async fn test_large_dataset_count(#[future] pool: PgPool) {
     // Insert 1000 records
     let mut tx = pool.begin().await.unwrap();
     for i in 1..=1000 {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{}"."{}" ("{}") VALUES ({})"#,
             profile_name, table_name, value_column, i
-        ))
+        )))
         .execute(&mut *tx)
         .await
         .unwrap();
     }
 
     // Mark some as deleted
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "{}"."{}" SET deleted = true WHERE "{}" <= 100"#,
         profile_name, table_name, value_column
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
@@ -147,34 +147,34 @@ async fn test_mixed_deleted_states(#[future] pool: PgPool) {
 
     // Insert various combinations
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}", deleted) VALUES ('active', false)"#,
         profile_name, table_name, status_column
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
 
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}", deleted) VALUES ('active', true)"#,
         profile_name, table_name, status_column
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
 
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}", deleted) VALUES ('inactive', false)"#,
         profile_name, table_name, status_column
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
 
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}", deleted) VALUES ('inactive', true)"#,
         profile_name, table_name, status_column
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
@@ -225,10 +225,10 @@ async fn test_case_sensitivity_in_names(#[future] pool: PgPool) {
     let data_column = resolve_db_column_name(&pool, profile_name, table_name, "data").await;
 
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('test data')"#,
         profile_name, table_name, data_column
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
@@ -290,10 +290,10 @@ async fn test_concurrent_count_requests(#[future] pool: PgPool) {
     // Insert initial data
     let mut tx = pool.begin().await.unwrap();
     for i in 1..=50 {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{}"."{}" ("{}") VALUES ({})"#,
             profile_name, table_name, counter_column, i
-        ))
+        )))
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -360,10 +360,10 @@ async fn test_table_without_physical_existence(#[future] pool: PgPool) {
 
     // Manually drop the physical table while keeping the definition
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"DROP TABLE "{}"."{}" CASCADE"#,
         profile_name, table_name
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
@@ -433,7 +433,7 @@ async fn test_numeric_column_types_count(#[future] pool: PgPool) {
     .await;
 
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}", "{}", "{}", "{}")
            VALUES (9223372036854775807, 2147483647, 99999999.99, NOW())"#,
         profile_name,
@@ -442,12 +442,12 @@ async fn test_numeric_column_types_count(#[future] pool: PgPool) {
         physical_columns[1],
         physical_columns[2],
         physical_columns[3]
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
 
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}", "{}", "{}", "{}", deleted)
            VALUES (1, 1, 1.00, NOW(), true)"#,
         profile_name,
@@ -456,7 +456,7 @@ async fn test_numeric_column_types_count(#[future] pool: PgPool) {
         physical_columns[1],
         physical_columns[2],
         physical_columns[3]
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
@@ -518,10 +518,10 @@ async fn test_indexed_columns_count(#[future] pool: PgPool) {
 
     let mut tx = pool.begin().await.unwrap();
     for i in 1..=20 {
-        sqlx::query(&format!(
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO "{}"."{}" ("{}", "{}") VALUES ('data_{}', 'cat_{}')"#,
             profile_name, table_name, physical_columns[0], physical_columns[1], i, i % 3
-        ))
+        )))
         .execute(&mut *tx)
         .await
         .unwrap();

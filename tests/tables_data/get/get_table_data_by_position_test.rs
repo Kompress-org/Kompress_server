@@ -59,10 +59,10 @@ async fn cleanup_test_environment(pool: &PgPool, schema_id: i64, profile_name: &
     let mut tx = pool.begin().await.unwrap();
 
     // Cleanup order matters!
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"DROP SCHEMA IF EXISTS "{}" CASCADE"#,
         profile_name
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
@@ -92,18 +92,18 @@ async fn test_retrieves_correct_record_by_position(#[future] pool: PgPool) {
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
-    let id1: i64 = sqlx::query_scalar(&format!(
+    let id1: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Test 1') RETURNING id"#,
         profile_name, table_name, firma_column
-    ))
+    )))
     .fetch_one(&mut *tx)
     .await
     .unwrap();
 
-    let id2: i64 = sqlx::query_scalar(&format!(
+    let id2: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Test 2') RETURNING id"#,
         profile_name, table_name, firma_column
-    ))
+    )))
     .fetch_one(&mut *tx)
     .await
     .unwrap();
@@ -139,35 +139,35 @@ async fn test_excludes_deleted_records(#[future] pool: PgPool) {
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
-    let id1: i64 = sqlx::query_scalar(&format!(
+    let id1: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Test 1') RETURNING id"#,
         profile_name, table_name, firma_column
-    ))
+    )))
     .fetch_one(&mut *tx)
     .await
     .unwrap();
 
     // Insert and delete a record
-    let deleted_id: i64 = sqlx::query_scalar(&format!(
+    let deleted_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Deleted') RETURNING id"#,
         profile_name, table_name, firma_column
-    ))
+    )))
     .fetch_one(&mut *tx)
     .await
     .unwrap();
 
-    let id2: i64 = sqlx::query_scalar(&format!(
+    let id2: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Test 2') RETURNING id"#,
         profile_name, table_name, firma_column
-    ))
+    )))
     .fetch_one(&mut *tx)
     .await
     .unwrap();
 
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE "{}"."{}" SET deleted = true WHERE id = $1"#,
         profile_name, table_name
-    ))
+    )))
     .bind(deleted_id)
     .execute(&mut *tx)
     .await
@@ -234,10 +234,10 @@ async fn test_position_out_of_bounds(#[future] pool: PgPool) {
 
     // Insert one record
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Test 1')"#,
         profile_name, table_name, firma_column
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();

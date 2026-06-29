@@ -15,6 +15,7 @@ use server::tables_data::handlers::post_table_data;
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
 use futures;
 use rand::distr::Alphanumeric;
+use rand::RngExt;
 use rand::Rng;
 use rust_decimal_macros::dec;
 use server::indexer::IndexCommand;
@@ -201,10 +202,10 @@ async fn test_update_table_data_success(#[future] test_context: TestContext) {
     assert!(response.success);
     assert_eq!(response.updated_id, record_id);
 
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT "{}" AS firma, "{}" AS ulica FROM "{}"."{}" WHERE id = $1"#,
         physical_columns[0], physical_columns[1], context.profile_name, context.table_name
-    ))
+    )))
     .bind(record_id)
     .fetch_one(&context.pool)
     .await
@@ -246,10 +247,10 @@ async fn test_update_table_data_whitespace_trimming(#[future] test_context: Test
     let physical_columns = db_columns(&context, &["firma", "telefon"]).await;
 
     // Assert
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT "{}" AS firma, "{}" AS telefon FROM "{}"."{}" WHERE id = $1"#,
         physical_columns[0], physical_columns[1], context.profile_name, context.table_name
-    ))
+    )))
     .bind(record_id)
     .fetch_one(&context.pool)
     .await
@@ -286,10 +287,10 @@ async fn test_update_field_to_null_with_empty_string(#[future] test_context: Tes
     let telefon_column = db_column(&context, "telefon").await;
 
     // Assert
-    let telefon: Option<String> = sqlx::query_scalar(&format!(
+    let telefon: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
         telefon_column, context.profile_name, context.table_name
-    ))
+    )))
     .bind(record_id)
     .fetch_one(&context.pool)
     .await
@@ -328,10 +329,10 @@ async fn test_update_telefon_length_limit_error(#[future] test_context: TestCont
     let telefon_column = db_column(&context, "telefon").await;
 
     // Verify original data is untouched
-    let telefon: String = sqlx::query_scalar(&format!(
+    let telefon: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
         telefon_column, context.profile_name, context.table_name
-    ))
+    )))
     .bind(record_id)
     .fetch_one(&context.pool)
     .await
@@ -399,10 +400,10 @@ async fn test_update_with_empty_data_request(#[future] test_context: TestContext
     let firma_column = db_column(&context, "firma").await;
 
     // Verify original data is untouched
-    let firma: String = sqlx::query_scalar(&format!(
+    let firma: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
         firma_column, context.profile_name, context.table_name
-    ))
+    )))
     .bind(record_id)
     .fetch_one(&context.pool)
     .await
@@ -440,10 +441,10 @@ async fn test_update_sql_injection_protection(#[future] test_context: TestContex
     let firma_column = db_column(&context, "firma").await;
 
     // Assert
-    let firma: String = sqlx::query_scalar(&format!(
+    let firma: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
         firma_column, context.profile_name, context.table_name
-    ))
+    )))
     .bind(record_id)
     .fetch_one(&context.pool)
     .await
@@ -526,10 +527,10 @@ async fn test_concurrent_updates_different_records(#[future] test_context: TestC
     }
     let mesto_column = db_column(&context, "mesto").await;
 
-    let count: i64 = sqlx::query_scalar(&format!(
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*) FROM "{}"."{}" WHERE "{}" LIKE 'City-%'"#,
         context.profile_name, context.table_name, mesto_column
-    ))
+    )))
     .fetch_one(&context.pool)
     .await
     .unwrap();
@@ -579,10 +580,10 @@ async fn test_update_boolean_system_column_validation(#[future] test_context: Te
 
     // Assert: The operation must succeed
     assert!(result.is_ok());
-    let deleted: bool = sqlx::query_scalar(&format!(
+    let deleted: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT deleted FROM "{}"."{}" WHERE id = $1"#,
         context.profile_name, context.table_name
-    ))
+    )))
     .bind(record_id)
     .fetch_one(&context.pool)
     .await

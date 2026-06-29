@@ -211,7 +211,7 @@ async fn test_update_unicode_special_characters_comprehensive(
             r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
             firma_column, context.profile_name, context.table_name
         );
-        let stored_firma: String = sqlx::query_scalar(&query)
+        let stored_firma: String = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
             .bind(record_id)
             .fetch_one(&context.pool)
             .await
@@ -303,7 +303,7 @@ async fn test_update_large_text_fields(#[future] test_context: TestContext) {
             r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
             firma_column, context.profile_name, context.table_name
         );
-        let stored_firma: String = sqlx::query_scalar(&query)
+        let stored_firma: String = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
             .bind(record_id)
             .fetch_one(&context.pool)
             .await
@@ -362,7 +362,7 @@ async fn test_update_correct_data_types_success(
         context.profile_name,
         context.table_name
     );
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(record_id)
         .fetch_one(&context.pool)
         .await
@@ -504,7 +504,7 @@ async fn test_update_valid_decimal_string(
         context.profile_name,
         context.table_name
     );
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(record_id)
         .fetch_one(&context.pool)
         .await
@@ -699,7 +699,7 @@ async fn test_update_rapid_sequential_operations(#[future] test_context: TestCon
         context.profile_name, context.table_name, firma_column
     );
 
-    let count: i64 = sqlx::query_scalar(&query)
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
         .fetch_one(&context.pool)
         .await
         .unwrap();
@@ -814,7 +814,7 @@ async fn test_update_null_values_for_all_types(
         context.table_name
     );
 
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(record_id)
         .fetch_one(&context.pool)
         .await
@@ -977,7 +977,7 @@ async fn test_update_indexer_failure_resilience(#[future] test_context: TestCont
         context.profile_name, context.table_name, physical_columns[0], physical_columns[1]
     );
 
-    let count: i64 = sqlx::query_scalar(&query)
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
         .fetch_one(&context.pool)
         .await
         .unwrap();
@@ -1037,7 +1037,7 @@ async fn test_update_empty_strings_become_null(#[future] test_context: TestConte
             physical_columns[0], physical_columns[1], context.profile_name, context.table_name
         );
 
-        let row = sqlx::query(&query)
+        let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
             .bind(record_id)
             .fetch_one(&context.pool)
             .await
@@ -1094,7 +1094,7 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
         physical_columns[0], physical_columns[1], context.profile_name, context.table_name
     );
 
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(record_id)
         .fetch_one(&context.pool)
         .await
@@ -1122,7 +1122,7 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
     assert!(response2.success);
 
     // Verify fields now have the new values
-    let row2 = sqlx::query(&query)
+    let row2 = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(record_id)
         .fetch_one(&context.pool)
         .await
@@ -1208,7 +1208,7 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
             context.table_name
         );
 
-        let row = sqlx::query(&query)
+        let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
             .bind(record_id)
             .fetch_one(&context.pool)
             .await
@@ -1324,7 +1324,7 @@ async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: Test
         physical_columns[0], physical_columns[1], context.profile_name, context.table_name
     );
 
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(record_id)
         .fetch_one(&context.pool)
         .await

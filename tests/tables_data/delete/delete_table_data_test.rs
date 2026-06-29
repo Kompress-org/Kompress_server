@@ -4,6 +4,7 @@ use chrono::Utc;
 use futures::future::join_all;
 use prost_types::{value::Kind, Value};
 use rand::distr::Alphanumeric;
+use rand::RngExt;
 use rand::Rng;
 use rstest::{fixture, rstest};
 use sqlx::{PgPool, Row};
@@ -274,7 +275,7 @@ async fn test_delete_table_data_success(#[future] existing_record: (PgPool, Stri
         "SELECT deleted FROM \"{}\".\"{}\" WHERE id = $1",
         profile_name, table_name
     );
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(record_id)
         .fetch_one(&pool)
         .await

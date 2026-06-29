@@ -426,7 +426,7 @@ async fn test_update_valid_foreign_key_reference(
         r#"SELECT "{}" AS name, "{}_id" FROM "{}"."{}" WHERE id = $1"#,
         name_column, context.category_table, context.profile_name, context.product_table
     );
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(product_response.inserted_id)
         .fetch_one(&context.pool)
         .await
@@ -553,7 +553,7 @@ async fn test_update_optional_foreign_key_to_null(
         r#"SELECT "{}" AS notes, "{}_id" FROM "{}"."{}" WHERE id = $1"#,
         notes_column, context.category_table, context.profile_name, context.order_table
     );
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(order_response.inserted_id)
         .fetch_one(&context.pool)
         .await
@@ -610,7 +610,7 @@ async fn test_update_decimal_precision_comprehensive(
             r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
             field_column, context.profile_name, context.table_name
         );
-        let stored_value: rust_decimal::Decimal = sqlx::query_scalar(&query)
+        let stored_value: rust_decimal::Decimal = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
             .bind(record_id)
             .fetch_one(&context.pool)
             .await
@@ -658,7 +658,7 @@ async fn test_update_decimal_rounding_behavior(
             r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
             field_column, context.profile_name, context.table_name
         );
-        let stored_value: rust_decimal::Decimal = sqlx::query_scalar(&query)
+        let stored_value: rust_decimal::Decimal = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
             .bind(record_id)
             .fetch_one(&context.pool)
             .await
@@ -758,7 +758,7 @@ async fn test_update_integer_boundary_values_comprehensive(
             context.profile_name,
             context.integer_only_table
         );
-        let row = sqlx::query(&query)
+        let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
             .bind(record_id)
             .fetch_one(&context.pool)
             .await
@@ -819,7 +819,7 @@ async fn test_update_bigint_boundary_values_comprehensive(
             context.profile_name,
             context.bigint_only_table
         );
-        let row = sqlx::query(&query)
+        let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
             .bind(record_id)
             .fetch_one(&context.pool)
             .await
@@ -962,7 +962,7 @@ async fn test_update_mixed_integer_types_same_record(
             context.profile_name,
             context.mixed_integer_table
         );
-        let row = sqlx::query(&query)
+        let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
             .bind(record_id)
             .fetch_one(&context.pool)
             .await
@@ -1040,7 +1040,7 @@ async fn test_update_mixed_null_and_valid_data_comprehensive(
         context.profile_name,
         context.table_name
     );
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(record_id)
         .fetch_one(&context.pool)
         .await

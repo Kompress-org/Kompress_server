@@ -12,6 +12,7 @@ use tonic::Code;
 // Add these two new use statements for the isolation logic
 use dotenvy;
 use rand::distr::Alphanumeric;
+use rand::RngExt;
 use rand::Rng;
 use std::env;
 use std::path::Path;
@@ -36,7 +37,7 @@ async fn setup_isolated_gen_schema_db() -> PgPool {
 
     // Create the test schema
     root_conn
-        .execute(format!("CREATE SCHEMA \"{}\"", unique_schema_name).as_str())
+        .execute(sqlx::AssertSqlSafe(format!("CREATE SCHEMA \"{}\"", unique_schema_name)))
         .await
         .unwrap();
 
@@ -63,13 +64,12 @@ async fn setup_isolated_gen_schema_db() -> PgPool {
             let schema = unique_schema_name.clone();
             Box::pin(async move {
                 // Set search path to include test schema, default, A, B, and public
-                conn.execute(
+                conn.execute(sqlx::AssertSqlSafe(
                     format!(
                         "SET search_path = '{}', 'default', 'A', 'B', 'public'",
                         schema
                     )
-                    .as_str(),
-                )
+                ))
                 .await?;
                 Ok(())
             })

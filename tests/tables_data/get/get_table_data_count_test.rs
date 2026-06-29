@@ -60,10 +60,10 @@ async fn cleanup_test_environment(pool: &PgPool, schema_id: i64, profile_name: &
     let mut tx = pool.begin().await.unwrap();
 
     // Cleanup order matters!
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"DROP SCHEMA IF EXISTS "{}" CASCADE"#,
         profile_name
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
@@ -102,18 +102,18 @@ async fn test_returns_correct_count(#[future] pool: PgPool) {
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Test 1')"#,
         profile_name, table_name, firma_column
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
 
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Test 2')"#,
         profile_name, table_name, firma_column
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
@@ -139,18 +139,18 @@ async fn test_excludes_deleted_records(#[future] pool: PgPool) {
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}", deleted) VALUES ('Active', false)"#,
         profile_name, table_name, firma_column
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();
 
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}", deleted) VALUES ('Deleted', true)"#,
         profile_name, table_name, firma_column
-    ))
+    )))
     .execute(&mut *tx)
     .await
     .unwrap();

@@ -9,6 +9,7 @@ use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataRes
 use prost_types::value::Kind;
 use prost_types::Value;
 use rand::distr::Alphanumeric;
+use rand::RngExt;
 use rand::Rng;
 use rstest::{fixture, rstest};
 use server::indexer::IndexCommand;
@@ -259,7 +260,7 @@ async fn assert_table_response(
         context.profile_name, context.table_name
     );
 
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
         .await
@@ -383,7 +384,7 @@ async fn test_create_table_data_whitespace_trimming(
         physical_columns[0], physical_columns[1], context.profile_name, context.table_name
     );
 
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
         .await
@@ -420,7 +421,7 @@ async fn test_create_table_data_empty_optional_fields(
         telefon_column, context.profile_name, context.table_name
     );
 
-    let telefon: Option<String> = sqlx::query_scalar(&query)
+    let telefon: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
         .await
@@ -491,7 +492,7 @@ async fn test_create_table_data_special_characters(
         ulica_column, context.profile_name, context.table_name
     );
 
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
         .await
@@ -542,7 +543,7 @@ async fn test_create_table_data_optional_fields_null_vs_empty(
         telefon_column, context.profile_name, context.table_name
     );
 
-    let telefon: Option<String> = sqlx::query_scalar(&query)
+    let telefon: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
         .await
@@ -576,7 +577,7 @@ async fn test_create_table_data_field_length_limits(
         physical_columns[0], physical_columns[1], context.profile_name, context.table_name
     );
 
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
         .await
@@ -625,7 +626,7 @@ async fn test_create_table_data_with_null_values(#[future] test_context: TestCon
         context.table_name
     );
 
-    let row = sqlx::query(&query)
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(response.inserted_id)
         .fetch_one(&context.pool)
         .await
