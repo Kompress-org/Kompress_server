@@ -101,7 +101,7 @@ async fn get_column_alias_rename_history_returns_entries_and_supports_table_filt
     let response = get_column_alias_rename_history(
         &pool,
         GetColumnAliasRenameHistoryRequest {
-            profile_name: format!(" {} ", profile_name),
+            profile_name: profile_name.clone(),
             table_definition_id: None,
         },
     )
@@ -187,7 +187,10 @@ async fn get_column_alias_rename_history_rejects_invalid_inputs() {
     .expect_err("blank profile should fail");
 
     assert_eq!(blank_err.code(), Code::InvalidArgument);
-    assert_eq!(blank_err.message(), "profile_name is required");
+    assert_eq!(
+        blank_err.message(),
+        "profile_name cannot have leading or trailing whitespace"
+    );
 
     let negative_err = get_column_alias_rename_history(
         &pool,

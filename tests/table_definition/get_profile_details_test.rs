@@ -87,7 +87,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
     let response = get_profile_details(
         &pool,
         Request::new(GetProfileDetailsRequest {
-            profile_name: format!(" {} ", profile_name),
+            profile_name: profile_name.clone(),
         }),
     )
     .await
@@ -160,7 +160,10 @@ async fn get_profile_details_rejects_blank_profile_name() {
     .expect_err("expected blank profile to fail");
 
     assert_eq!(err.code(), Code::InvalidArgument);
-    assert_eq!(err.message(), "profile_name is required");
+    assert_eq!(
+        err.message(),
+        "profile_name cannot have leading or trailing whitespace"
+    );
 }
 
 #[tokio::test]
