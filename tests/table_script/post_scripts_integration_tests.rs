@@ -10,17 +10,34 @@ use sqlx::PgPool;
 pub struct TableScriptTestHelper {
     pub pool: PgPool,
     pub schema_id: i64,
+    pub schema_name: String,
 }
 
 impl TableScriptTestHelper {
     pub async fn new() -> Self {
         let pool = setup_isolated_db().await;
-        let schema_id = sqlx::query_scalar!("SELECT id FROM schemas WHERE name = 'default'")
+
+        // Use this test's own isolated schema as the profile, so the physical
+        // tables created for script execution don't collide across tests.
+        let schema_name: String = sqlx::query_scalar("SELECT current_schema()")
             .fetch_one(&pool)
             .await
-            .expect("Failed to get default schema ID");
+            .expect("Failed to resolve current schema");
+        let schema_id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO schemas (name) VALUES ($1)
+               ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+               RETURNING id"#,
+        )
+        .bind(&schema_name)
+        .fetch_one(&pool)
+        .await
+        .expect("Failed to register test schema");
 
-        Self { pool, schema_id }
+        Self {
+            pool,
+            schema_id,
+            schema_name,
+        }
     }
 
     pub async fn create_table_with_types(
@@ -28,20 +45,76 @@ impl TableScriptTestHelper {
         table_name: &str,
         column_definitions: Vec<ColumnDefinition>,
     ) -> i64 {
-        let columns_json = serde_json::to_value(column_definitions).unwrap();
-        let indexes_json = serde_json::json!([]);
+        let schema_name: String = sqlx::query_scalar("SELECT current_schema()")
+            .fetch_one(&self.pool)
+            .await
+            .expect("Failed to resolve current schema");
 
-        sqlx::query_scalar!(
-            r#"INSERT INTO table_definitions (schema_id, table_name, columns, indexes)
-               VALUES ($1, $2, $3, $4) RETURNING id"#,
-            self.schema_id,
-            table_name,
-            columns_json,
-            indexes_json
+        // Register this isolated schema as a profile and use its id.
+        let schema_id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO schemas (name) VALUES ($1)
+               ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+               RETURNING id"#,
         )
+        .bind(&schema_name)
         .fetch_one(&self.pool)
         .await
-        .expect("Failed to create test table")
+        .expect("Failed to register test schema");
+
+        let columns_json = serde_json::to_value(&column_definitions).unwrap();
+        let indexes_json = serde_json::json!([]);
+
+        let table_id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO table_definitions (schema_id, table_name, columns, indexes)
+               VALUES ($1, $2, $3, $4) RETURNING id"#,
+        )
+        .bind(schema_id)
+        .bind(table_name)
+        .bind(&columns_json)
+        .bind(&indexes_json)
+        .fetch_one(&self.pool)
+        .await
+        .expect("Failed to create test table");
+
+        // Mirror production's mapping: physical_name is the 1-based ordinal.
+        let mut physical_column_defs = Vec::new();
+        for (idx, column) in column_definitions.iter().enumerate() {
+            let ordinal = (idx + 1) as i32;
+            let physical_name = (idx + 1).to_string();
+            sqlx::query(
+                r#"INSERT INTO table_definition_columns
+                   (table_definition_id, ordinal, physical_name, display_name, field_type)
+                   VALUES ($1, $2, $3, $4, $5)"#,
+            )
+            .bind(table_id)
+            .bind(ordinal)
+            .bind(&physical_name)
+            .bind(&column.name)
+            .bind(&column.field_type)
+            .execute(&self.pool)
+            .await
+            .expect("Failed to insert column mapping");
+            physical_column_defs.push(format!("\"{}\" {}", physical_name, column.field_type));
+        }
+
+        // Physical table the column-data guard probes (system columns + user columns).
+        let create_sql = format!(
+            r#"CREATE TABLE IF NOT EXISTS "{}"."{}" (
+                id BIGSERIAL PRIMARY KEY,
+                deleted BOOLEAN NOT NULL DEFAULT FALSE,
+                {},
+                created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+            )"#,
+            schema_name,
+            table_name,
+            physical_column_defs.join(",\n                "),
+        );
+        sqlx::query(sqlx::AssertSqlSafe(create_sql))
+            .execute(&self.pool)
+            .await
+            .expect("Failed to create physical test table");
+
+        table_id
     }
 
     pub async fn create_script(
@@ -812,7 +885,7 @@ mod steel_decimal_integration_tests {
             "STRINGS",
             pool.clone(),
             helper.schema_id,
-            "default".to_string(),
+            helper.schema_name.clone(),
             "test_execution_table".to_string(),
             row_data.clone(),
         )
@@ -905,7 +978,7 @@ mod steel_decimal_integration_tests {
             "STRINGS",
             pool.clone(),
             helper.schema_id,
-            "default".to_string(),
+            helper.schema_name.clone(),
             "precision_test_table".to_string(),
             row_data,
         )
