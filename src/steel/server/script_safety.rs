@@ -11,11 +11,11 @@ struct Parser {
 }
 
 impl Parser {
-    fn new(script: &str) -> Self {
-        Self {
-            tokens: tokenize(script),
+    fn new(script: &str) -> Result<Self, String> {
+        Ok(Self {
+            tokens: tokenize(script)?,
             position: 0,
-        }
+        })
     }
 
     fn parse(&mut self) -> Result<Vec<SExpr>, String> {
@@ -58,13 +58,14 @@ impl Parser {
     }
 }
 
-fn tokenize(script: &str) -> Vec<String> {
+fn tokenize(script: &str) -> Result<Vec<String>, String> {
     let mut tokens = Vec::new();
     let mut current_token = String::new();
     let mut in_string = false;
     let mut escape_next = false;
+    let mut chars = script.chars().peekable();
 
-    for ch in script.chars() {
+    while let Some(ch) = chars.next() {
         if escape_next {
             current_token.push(ch);
             escape_next = false;
@@ -75,6 +76,73 @@ fn tokenize(script: &str) -> Vec<String> {
             '\\' if in_string => {
                 escape_next = true;
                 current_token.push(ch);
+            }
+            '#' if !in_string && chars.peek() == Some(&'\\') => {
+                if !current_token.is_empty() {
+                    tokens.push(current_token.clone());
+                    current_token.clear();
+                }
+
+                current_token.push(ch);
+                if let Some(backslash) = chars.next() {
+                    current_token.push(backslash);
+                }
+
+                if let Some(ch) = chars.next() {
+                    current_token.push(ch);
+
+                    if ch.is_alphabetic() {
+                        while let Some(next) = chars.peek() {
+                            if next.is_whitespace() || *next == '(' || *next == ')' {
+                                break;
+                            }
+                            if let Some(next) = chars.next() {
+                                current_token.push(next);
+                            }
+                        }
+                    }
+                }
+
+                tokens.push(current_token.clone());
+                current_token.clear();
+            }
+            '#' if !in_string && chars.peek() == Some(&'|') => {
+                if !current_token.is_empty() {
+                    tokens.push(current_token.clone());
+                    current_token.clear();
+                }
+
+                chars.next();
+                let mut depth = 1;
+                while let Some(comment_ch) = chars.next() {
+                    if comment_ch == '#' && chars.peek() == Some(&'|') {
+                        chars.next();
+                        depth += 1;
+                    } else if comment_ch == '|' && chars.peek() == Some(&'#') {
+                        chars.next();
+                        depth -= 1;
+
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                }
+
+                if depth != 0 {
+                    return Err("Unterminated block comment".to_string());
+                }
+            }
+            ';' if !in_string => {
+                if !current_token.is_empty() {
+                    tokens.push(current_token.clone());
+                    current_token.clear();
+                }
+
+                for ch in chars.by_ref() {
+                    if ch == '\n' {
+                        break;
+                    }
+                }
             }
             '"' => {
                 current_token.push(ch);
@@ -105,7 +173,7 @@ fn tokenize(script: &str) -> Vec<String> {
         tokens.push(current_token);
     }
 
-    tokens
+    Ok(tokens)
 }
 
 const FORBIDDEN_FORMS: &[&str] = &[
@@ -129,7 +197,8 @@ const FORBIDDEN_FORMS: &[&str] = &[
 ];
 
 pub(crate) fn validate_script_is_read_only(script: &str) -> Result<(), String> {
-    let mut parser = Parser::new(script);
+    let mut parser = Parser::new(script)
+        .map_err(|e| format!("Script parsing failed: {}", e))?;
     let expressions = parser
         .parse()
         .map_err(|e| format!("Script parsing failed: {}", e))?;
@@ -182,6 +251,34 @@ mod tests {
     }
 
     #[test]
+    fn allows_forbidden_words_inside_line_comments() {
+        assert!(validate_script_is_read_only(
+            r#"; (define leaked "value")
+(decimal-add "1" "2")"#
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn allows_forbidden_words_inside_block_comments() {
+        assert!(validate_script_is_read_only(
+            r#"#| (define leaked "value")
+                #| (set! nested "value") |#
+              |#
+(decimal-add "1" "2")"#
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn rejects_unterminated_block_comment() {
+        let error = validate_script_is_read_only(r#"#| (define hidden "value")"#)
+            .expect_err("unterminated block comments should be rejected");
+
+        assert!(error.contains("Unterminated block comment"));
+    }
+
+    #[test]
     fn rejects_top_level_define() {
         let error = validate_script_is_read_only(r#"(define leaked "value")"#)
             .expect_err("define must be rejected");
@@ -205,5 +302,33 @@ mod tests {
         .expect_err("define must be rejected even when nested");
 
         assert!(error.contains("define"));
+    }
+
+    #[test]
+    fn rejects_define_after_double_quote_char_literal() {
+        let error = validate_script_is_read_only("#\\\"(define smuggled_binding 1)")
+            .expect_err("define after a char literal must be inspected");
+
+        assert!(error.contains("define"));
+    }
+
+    // Additional smuggling vectors against the hardened tokenizer: each tries to
+    // hide a `(define ...)` from the validator using Steel reader syntax that
+    // the hand-rolled tokenizer might mishandle. All must still be rejected.
+    #[test]
+    fn rejects_define_after_various_char_literals() {
+        for smuggle in [
+            r#"#\a(define x 1)"#,          // named-ish char then define
+            r#"#\((define x 1)"#,          // char literal '(' — paren must not desync
+            r#"#\)(define x 1)"#,          // char literal ')'
+            r#"#\space(define x 1)"#,      // multi-char named literal
+            "#\\\"(define x 1)#\\\"",      // define fenced between two #\" chars
+            r#"(list #\a (define x 1))"#,  // char literal mid-list before define
+        ] {
+            assert!(
+                validate_script_is_read_only(smuggle).is_err(),
+                "validator must not be fooled by: {smuggle}"
+            );
+        }
     }
 }

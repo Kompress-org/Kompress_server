@@ -38,6 +38,15 @@ pub async fn post_table_data(
     request: PostTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<PostTableDataResponse, Status> {
+    post_table_data_with_script_engine(db_pool, request, indexer_tx, None).await
+}
+
+async fn post_table_data_with_script_engine(
+    db_pool: &PgPool,
+    request: PostTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    mut script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
+) -> Result<PostTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
 
@@ -148,16 +157,30 @@ pub async fn post_table_data(
         })?;
 
         // Execute script to calculate expected value
-        let script_result = execution::execute_script(
-            script_record.script,
-            "STRINGS",
-            Arc::new(db_pool.clone()),
-            schema_id,
-            profile_name.clone(),
-            table_name.clone(),
-            string_data_for_scripts.clone(),
-        )
-        .await
+        let script_result = if let Some(engine_caches) = script_engine_caches.as_deref_mut() {
+            execution::execute_script_with_engine_cache(
+                engine_caches,
+                script_record.script,
+                "STRINGS",
+                Arc::new(db_pool.clone()),
+                schema_id,
+                profile_name.clone(),
+                table_name.clone(),
+                string_data_for_scripts.clone(),
+            )
+            .await
+        } else {
+            execution::execute_script(
+                script_record.script,
+                "STRINGS",
+                Arc::new(db_pool.clone()),
+                schema_id,
+                profile_name.clone(),
+                table_name.clone(),
+                string_data_for_scripts.clone(),
+            )
+            .await
+        }
         .map_err(|e| {
             Status::invalid_argument(format!(
                 "Script execution failed for '{}': {}",
@@ -498,6 +521,7 @@ pub async fn post_table_data_bulk(
     let profile_name = request.profile_name;
     let table_name = request.table_name;
     let mut responses = Vec::with_capacity(row_count);
+    let mut script_engine_caches = execution::ScriptEngineCacheSet::new();
 
     for (row_index, row) in request.rows.into_iter().enumerate() {
         let row_request = PostTableDataRequest {
@@ -506,7 +530,14 @@ pub async fn post_table_data_bulk(
             data: row.data,
         };
 
-        match post_table_data(db_pool, row_request, indexer_tx).await {
+        match post_table_data_with_script_engine(
+            db_pool,
+            row_request,
+            indexer_tx,
+            Some(&mut script_engine_caches),
+        )
+        .await
+        {
             Ok(response) => responses.push(response),
             Err(status) => {
                 return Err(Status::new(

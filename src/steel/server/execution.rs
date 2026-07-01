@@ -12,7 +12,7 @@ use std::sync::Arc;
 use steel::rvals::SteelVal;
 use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
-use steel_decimal::registry::FunctionRegistry;
+use steel_decimal::{set_execution_precision, FunctionRegistry};
 use thiserror::Error;
 use tracing::{debug, error, warn};
 
@@ -26,28 +26,17 @@ static COLUMN_PATTERN: Lazy<Regex> = Lazy::new(|| {
 thread_local! {
     /// The request context the currently-running script may read from.
     ///
-    /// The base engine's column/variable functions are registered once and read
-    /// this thread-local instead of capturing a per-request `Arc<SteelContext>`.
+    /// The engine's column/variable functions read this thread-local instead of
+    /// capturing a per-request `Arc<SteelContext>`.
     /// It is set for the duration of a single script run by `ContextGuard` and
     /// cleared (restored) when the guard drops, so nothing bleeds across
     /// requests sharing a worker thread.
     static STEEL_CONTEXT: RefCell<Option<Arc<SteelContext>>> = const { RefCell::new(None) };
-
-    /// A pristine, fully-built base engine, kept per worker thread.
-    ///
-    /// Building an `Engine` re-bootstraps the Steel kernel (the expensive part).
-    /// We pay that once per thread and then hand out cheap copies via `clone`.
-    ///
-    /// IMPORTANT: this engine must never be mutated after construction. All
-    /// request-specific data flows through `STEEL_CONTEXT`; the per-request
-    /// clone is only ever read (no `define`, no `register_fn`, no `set!`), which
-    /// is what makes the plain (state-sharing) `Engine::clone` safe to use here.
-    static BASE_ENGINE: Engine = build_base_engine();
 }
 
-/// Builds the immutable base engine: decimal math plus the context-backed
-/// column and variable functions. Called once per thread.
-fn build_base_engine() -> Engine {
+/// Builds a script engine: decimal math plus the context-backed column and
+/// variable functions.
+fn build_script_engine() -> Engine {
     let mut engine = Engine::new();
     register_decimal_math_functions(&mut engine);
     register_context_functions(&mut engine);
@@ -55,11 +44,61 @@ fn build_base_engine() -> Engine {
     engine
 }
 
-/// Returns a fresh engine for a single script run: a cheap clone of the
-/// per-thread base. Safe because the clone is never mutated — see `BASE_ENGINE`.
-fn get_base_engine() -> Result<Engine, ExecutionError> {
-    catch_unwind(AssertUnwindSafe(|| BASE_ENGINE.with(|base| base.clone())))
+/// Returns a fresh engine for a single script run.
+///
+/// `Engine::clone` shares global Steel state, so user scripts must not run on a
+/// clone of a cached base engine. Rebuilding avoids cross-request contamination
+/// if a script ever mutates its engine despite validation.
+fn get_fresh_engine() -> Result<Engine, ExecutionError> {
+    catch_unwind(AssertUnwindSafe(build_script_engine))
         .map_err(|_| ExecutionError::RuntimeError("Failed to initialize Steel engine".to_string()))
+}
+
+/// Disposable engine cache for one trusted batch/chunk.
+///
+/// Clones of a Steel engine share global state, so this must not be global or
+/// thread-local. It is intended for admin bulk imports where startup cost matters
+/// and the cache is dropped after the request finishes.
+pub(crate) struct ScriptEngineCache {
+    base: Engine,
+}
+
+impl ScriptEngineCache {
+    pub(crate) fn new() -> Result<Self, ExecutionError> {
+        get_fresh_engine().map(|base| Self { base })
+    }
+
+    fn clone_engine(&self) -> Result<Engine, ExecutionError> {
+        catch_unwind(AssertUnwindSafe(|| self.base.clone())).map_err(|_| {
+            ExecutionError::RuntimeError("Failed to clone Steel engine".to_string())
+        })
+    }
+}
+
+pub(crate) struct ScriptEngineCacheSet {
+    caches: HashMap<String, ScriptEngineCache>,
+}
+
+impl ScriptEngineCacheSet {
+    pub(crate) fn new() -> Self {
+        Self {
+            caches: HashMap::new(),
+        }
+    }
+
+    fn clone_engine_for_script(&mut self, script: &str) -> Result<Engine, ExecutionError> {
+        if !self.caches.contains_key(script) {
+            self.caches
+                .insert(script.to_string(), ScriptEngineCache::new()?);
+        }
+
+        self.caches
+            .get(script)
+            .ok_or_else(|| {
+                ExecutionError::RuntimeError("Failed to initialize Steel engine cache".to_string())
+            })?
+            .clone_engine()
+    }
 }
 
 /// Returns the context the currently-running script may read from, bumping the
@@ -88,6 +127,26 @@ impl Drop for ContextGuard {
     fn drop(&mut self) {
         let previous = self.previous.take();
         STEEL_CONTEXT.with(|c| *c.borrow_mut() = previous);
+    }
+}
+
+/// Clears steel-decimal's thread-local precision for one script run.
+///
+/// Table scripts may call `(set-precision ...)`, and that setting lives in a
+/// thread-local owned by steel-decimal. Clear it before and after execution so a
+/// worker thread never carries decimal rounding policy between requests.
+struct PrecisionGuard;
+
+impl PrecisionGuard {
+    fn enter() -> Self {
+        set_execution_precision(None);
+        Self
+    }
+}
+
+impl Drop for PrecisionGuard {
+    fn drop(&mut self) {
+        set_execution_precision(None);
     }
 }
 
@@ -251,12 +310,63 @@ pub async fn execute_script(
         ExecutionError::RuntimeError(format!("Unsafe Steel script rejected: {}", e))
     })?;
 
-    // A fresh, isolated clone of the per-thread base engine. The base already
-    // has every function (decimal math, column access, variables) registered;
-    // we never mutate the clone, so no per-request `define`/`register_fn` is
-    // needed and nothing can bleed between requests.
-    let mut vm = get_base_engine()?;
+    // A fresh, isolated engine with every function (decimal math, column
+    // access, variables) registered. It is intentionally not cloned from a
+    // cached engine because Steel clones share global state.
+    let vm = get_fresh_engine()?;
 
+    execute_validated_script(
+        vm,
+        script,
+        target_type,
+        db_pool,
+        schema_id,
+        schema_name,
+        current_table,
+        row_data,
+    )
+    .await
+}
+
+pub(crate) async fn execute_script_with_engine_cache(
+    engine_caches: &mut ScriptEngineCacheSet,
+    script: String,
+    target_type: &str,
+    db_pool: Arc<PgPool>,
+    schema_id: i64,
+    schema_name: String,
+    current_table: String,
+    row_data: HashMap<String, String>,
+) -> Result<Value, ExecutionError> {
+    validate_script_is_read_only(&script).map_err(|e| {
+        ExecutionError::RuntimeError(format!("Unsafe Steel script rejected: {}", e))
+    })?;
+
+    let vm = engine_caches.clone_engine_for_script(&script)?;
+
+    execute_validated_script(
+        vm,
+        script,
+        target_type,
+        db_pool,
+        schema_id,
+        schema_name,
+        current_table,
+        row_data,
+    )
+    .await
+}
+
+async fn execute_validated_script(
+    mut vm: Engine,
+    script: String,
+    target_type: &str,
+    db_pool: Arc<PgPool>,
+    schema_id: i64,
+    schema_name: String,
+    current_table: String,
+    row_data: HashMap<String, String>,
+) -> Result<Value, ExecutionError> {
     // Upgrade to with_index based on FK presence in the posted data
     let script = auto_promote_with_index(&script, &current_table, &row_data);
 
@@ -270,6 +380,8 @@ pub async fn execute_script(
     .await?;
 
     let context = Arc::new(context);
+
+    let _precision_guard = PrecisionGuard::enter();
 
     // Expose this request's context to the base-registered functions for the
     // duration of the run. The guard clears it again on drop.
@@ -290,11 +402,11 @@ pub async fn execute_script(
     }
 }
 
-/// Registers the column/SQL access functions on the base engine. They read the
+/// Registers the column/SQL access functions on an engine. They read the
 /// request context from `STEEL_CONTEXT` rather than capturing it, so they can be
-/// registered once on the immutable base.
+/// registered without per-request data.
 fn register_context_functions(vm: &mut Engine) {
-    debug!("Registering context-backed Steel functions on base engine");
+    debug!("Registering context-backed Steel functions");
 
     vm.register_fn(
         "steel_get_column",
@@ -338,9 +450,9 @@ fn register_context_functions(vm: &mut Engine) {
     );
 }
 
-/// Registers `get-var` / `has-var?` on the base engine, reading row data from
-/// the active `STEEL_CONTEXT`. Replaces the per-request
-/// `FunctionRegistry::register_variables` and the injected `(define …)` lines.
+/// Registers `get-var` / `has-var?`, reading row data from the active
+/// `STEEL_CONTEXT`. Replaces the per-request `FunctionRegistry::register_variables`
+/// and the injected `(define …)` lines.
 fn register_context_variables(vm: &mut Engine) {
     vm.register_fn("get-var", |name: String| -> Result<String, String> {
         let context = current_context()?;
@@ -414,19 +526,19 @@ mod tests {
     }
 
     #[test]
-    fn decimal_math_runs_on_a_bare_clone() {
-        let mut vm = get_base_engine().expect("base engine should initialize");
+    fn decimal_math_runs_on_a_bare_engine() {
+        let mut vm = get_fresh_engine().expect("engine should initialize");
         let result = vm
             .compile_and_run_raw_program(r#"(decimal-add "1.5" "2.5")"#)
-            .expect("decimal math should run on a clone with no request context");
-        // The exact formatting isn't the point - the base clone simply has the
+            .expect("decimal math should run with no request context");
+        // The exact formatting isn't the point - the engine simply has the
         // math functions available without any per-request registration.
         assert_eq!(result.len(), 1);
     }
 
     #[tokio::test]
     async fn get_var_is_scoped_to_the_active_context() {
-        let mut vm = get_base_engine().expect("base engine should initialize");
+        let mut vm = get_fresh_engine().expect("engine should initialize");
 
         // No context active -> get-var must fail rather than read stale data.
         assert!(
@@ -473,9 +585,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sequential_requests_do_not_leak_between_clones() {
-        // Mirrors the server loop: clone the base, run under a guard, drop, repeat.
-        let mut first = get_base_engine().expect("base engine should initialize");
+    async fn sequential_requests_do_not_leak_between_engines() {
+        let mut first = get_fresh_engine().expect("engine should initialize");
         {
             let _guard = ContextGuard::enter(dummy_context(HashMap::from([(
                 "value".to_string(),
@@ -491,7 +602,7 @@ mod tests {
             );
         }
 
-        let mut second = get_base_engine().expect("base engine should initialize");
+        let mut second = get_fresh_engine().expect("engine should initialize");
         {
             let _guard = ContextGuard::enter(dummy_context(HashMap::from([(
                 "value".to_string(),
@@ -509,8 +620,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_only_decimal_scripts_are_scoped_between_base_clones() {
-        let mut first = get_base_engine().expect("base engine should initialize");
+    async fn read_only_decimal_scripts_are_scoped_between_engines() {
+        let mut first = get_fresh_engine().expect("engine should initialize");
         let first_result = {
             validate_script_is_read_only(r#"(decimal-add (get-var "left") (get-var "right"))"#)
                 .expect("normal decimal script should be accepted");
@@ -528,7 +639,7 @@ mod tests {
             )
         };
 
-        let mut second = get_base_engine().expect("base engine should initialize");
+        let mut second = get_fresh_engine().expect("engine should initialize");
         let second_result = {
             let _guard = ContextGuard::enter(dummy_context(HashMap::from([
                 ("left".to_string(), "10".to_string()),
@@ -605,6 +716,102 @@ mod tests {
         assert!(
             current_context().is_err(),
             "context must be cleared once the outermost guard drops"
+        );
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    fn run(vm: &mut Engine, src: &str) -> Result<Vec<SteelVal>, String> {
+        vm.compile_and_run_raw_program(src.to_string())
+            .map_err(|e| e.to_string())
+    }
+
+    fn first_string(results: Vec<SteelVal>) -> String {
+        match results.into_iter().next() {
+            Some(SteelVal::StringV(s)) => s.to_string(),
+            other => panic!("expected a leading string result, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn precision_is_cleared_between_script_runs_on_the_same_thread() {
+        validate_script_is_read_only(r#"(set-precision 2)"#)
+            .expect("precision control is allowed inside a single script");
+
+        let mut request_a = get_fresh_engine().expect("engine A");
+        {
+            let _guard = PrecisionGuard::enter();
+            let _ = run(&mut request_a, r#"(set-precision 2)"#).expect("request A runs");
+        }
+
+        let mut request_b = get_fresh_engine().expect("engine B");
+        let b_result = {
+            let _guard = PrecisionGuard::enter();
+            first_string(
+                run(&mut request_b, r#"(decimal-div "10" "3")"#).expect("request B runs"),
+            )
+        };
+
+        assert_ne!(
+            b_result, "3.33",
+            "request A's precision must not corrupt request B's rounding"
+        );
+    }
+
+    #[test]
+    fn define_on_one_engine_is_not_visible_to_the_next_engine() {
+        let mut poisoner = get_fresh_engine().expect("engine (poisoner)");
+        run(&mut poisoner, "(define poison_marker 12345)").expect("define should run");
+
+        let mut victim = get_fresh_engine().expect("engine (victim)");
+        assert!(
+            run(&mut victim, "poison_marker").is_err(),
+            "user-defined globals must not leak into later engines"
+        );
+    }
+
+    #[test]
+    fn disposable_engine_cache_does_not_leak_to_fresh_engines() {
+        {
+            let cache = ScriptEngineCache::new().expect("engine cache");
+            let mut poisoner = cache.clone_engine().expect("cached engine clone");
+            run(&mut poisoner, "(define cached_poison_marker 12345)").expect("define should run");
+        }
+
+        let mut fresh = get_fresh_engine().expect("fresh engine");
+        assert!(
+            run(&mut fresh, "cached_poison_marker").is_err(),
+            "cached engine state must die with the disposable cache"
+        );
+    }
+
+    #[test]
+    fn engine_cache_set_is_scoped_by_script_text() {
+        let mut caches = ScriptEngineCacheSet::new();
+
+        let mut first_for_script_a = caches
+            .clone_engine_for_script("(decimal-add \"1\" \"1\")")
+            .expect("script A engine");
+        run(&mut first_for_script_a, "(define script_a_marker 12345)")
+            .expect("define should run");
+
+        let mut second_for_script_a = caches
+            .clone_engine_for_script("(decimal-add \"1\" \"1\")")
+            .expect("script A engine");
+        assert!(
+            run(&mut second_for_script_a, "script_a_marker").is_ok(),
+            "same script should reuse the same disposable engine cache"
+        );
+
+        let mut script_b = caches
+            .clone_engine_for_script("(decimal-add \"2\" \"2\")")
+            .expect("script B engine");
+        assert!(
+            run(&mut script_b, "script_a_marker").is_err(),
+            "different scripts must not share cached Steel globals"
         );
     }
 }
