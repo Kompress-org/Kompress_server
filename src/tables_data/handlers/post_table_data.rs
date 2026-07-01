@@ -14,6 +14,7 @@ use sqlx::{Arguments, PgPool};
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Instant;
 use tonic::Status;
 
 use crate::steel::server::execution::{self, Value};
@@ -22,9 +23,48 @@ use crate::table_validation::runtime::{load_runtime_validations, validate_post_i
 use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use tokio::sync::mpsc;
-use tracing::error;
+use tracing::{error, info, warn};
 
 const MAX_BULK_POST_TABLE_DATA_ROWS: usize = 10_000;
+const BULK_POST_PROGRESS_LOG_ROWS: usize = 1_000;
+const BULK_POST_SLOW_ROW_LOG_MS: u128 = 250;
+
+#[derive(Clone, Copy, Default)]
+struct BulkPostPerformanceMetrics {
+    schema_lookup_ms: u128,
+    table_lookup_ms: u128,
+    column_mapping_ms: u128,
+    foreign_key_lookup_ms: u128,
+    validation_load_ms: u128,
+    validation_run_ms: u128,
+    script_fetch_ms: u128,
+    script_exec_ms: u128,
+    insert_ms: u128,
+    index_queue_ms: u128,
+}
+
+impl BulkPostPerformanceMetrics {
+    fn diff(self, previous: Self) -> Self {
+        Self {
+            schema_lookup_ms: self.schema_lookup_ms.saturating_sub(previous.schema_lookup_ms),
+            table_lookup_ms: self.table_lookup_ms.saturating_sub(previous.table_lookup_ms),
+            column_mapping_ms: self.column_mapping_ms.saturating_sub(previous.column_mapping_ms),
+            foreign_key_lookup_ms: self
+                .foreign_key_lookup_ms
+                .saturating_sub(previous.foreign_key_lookup_ms),
+            validation_load_ms: self
+                .validation_load_ms
+                .saturating_sub(previous.validation_load_ms),
+            validation_run_ms: self
+                .validation_run_ms
+                .saturating_sub(previous.validation_run_ms),
+            script_fetch_ms: self.script_fetch_ms.saturating_sub(previous.script_fetch_ms),
+            script_exec_ms: self.script_exec_ms.saturating_sub(previous.script_exec_ms),
+            insert_ms: self.insert_ms.saturating_sub(previous.insert_ms),
+            index_queue_ms: self.index_queue_ms.saturating_sub(previous.index_queue_ms),
+        }
+    }
+}
 
 /// Inserts new record into a table with validation through associated scripts.
 ///
@@ -38,7 +78,7 @@ pub async fn post_table_data(
     request: PostTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<PostTableDataResponse, Status> {
-    post_table_data_with_script_engine(db_pool, request, indexer_tx, None).await
+    post_table_data_with_script_engine(db_pool, request, indexer_tx, None, None).await
 }
 
 async fn post_table_data_with_script_engine(
@@ -46,20 +86,26 @@ async fn post_table_data_with_script_engine(
     request: PostTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     mut script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
+    mut bulk_metrics: Option<&mut BulkPostPerformanceMetrics>,
 ) -> Result<PostTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
 
     // Fetch schema and table metadata
+    let phase_start = Instant::now();
     let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
         .fetch_optional(db_pool)
         .await
         .map_err(|e| Status::internal(format!("Profile lookup error: {}", e)))?;
+    if let Some(metrics) = bulk_metrics.as_deref_mut() {
+        metrics.schema_lookup_ms += phase_start.elapsed().as_millis();
+    }
 
     let schema_id = schema
         .ok_or_else(|| Status::not_found("Profile not found"))?
         .id;
 
+    let phase_start = Instant::now();
     let table_def = sqlx::query!(
         r#"SELECT id, columns FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2"#,
@@ -69,15 +115,22 @@ async fn post_table_data_with_script_engine(
     .fetch_optional(db_pool)
     .await
     .map_err(|e| Status::internal(format!("Table lookup error: {}", e)))?;
+    if let Some(metrics) = bulk_metrics.as_deref_mut() {
+        metrics.table_lookup_ms += phase_start.elapsed().as_millis();
+    }
 
     let table_def = table_def.ok_or_else(|| Status::not_found("Table not found"))?;
 
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
+    let phase_start = Instant::now();
     let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
         .await
         .map_err(|e| Status::internal(format!("Column mapping lookup error: {}", e)))?;
+    if let Some(metrics) = bulk_metrics.as_deref_mut() {
+        metrics.column_mapping_ms += phase_start.elapsed().as_millis();
+    }
     let display_to_physical = display_to_physical_map(&column_mappings);
 
     let mut columns = Vec::new();
@@ -90,6 +143,7 @@ async fn post_table_data_with_script_engine(
     }
     let column_types: HashMap<String, String> = columns.iter().cloned().collect();
 
+    let phase_start = Instant::now();
     let fk_columns = sqlx::query!(
         r#"SELECT ltd.table_name
         FROM table_definition_links tdl
@@ -100,6 +154,9 @@ async fn post_table_data_with_script_engine(
     .fetch_all(db_pool)
     .await
     .map_err(|e| Status::internal(format!("Foreign key lookup error: {}", e)))?;
+    if let Some(metrics) = bulk_metrics.as_deref_mut() {
+        metrics.foreign_key_lookup_ms += phase_start.elapsed().as_millis();
+    }
 
     let mut system_columns = vec!["deleted".to_string()];
     for fk in fk_columns {
@@ -116,8 +173,16 @@ async fn post_table_data_with_script_engine(
         }
     }
 
+    let phase_start = Instant::now();
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
+    if let Some(metrics) = bulk_metrics.as_deref_mut() {
+        metrics.validation_load_ms += phase_start.elapsed().as_millis();
+    }
+    let phase_start = Instant::now();
     validate_post_input(&validations, &column_types, &request.data)?;
+    if let Some(metrics) = bulk_metrics.as_deref_mut() {
+        metrics.validation_run_ms += phase_start.elapsed().as_millis();
+    }
 
     let mut string_data_for_scripts = HashMap::new();
     for (key, proto_value) in &request.data {
@@ -137,6 +202,7 @@ async fn post_table_data_with_script_engine(
     }
 
     // Execute validation scripts for computed columns
+    let phase_start = Instant::now();
     let scripts = sqlx::query!(
         "SELECT target_column, script FROM table_scripts WHERE table_definitions_id = $1",
         table_def.id
@@ -144,6 +210,9 @@ async fn post_table_data_with_script_engine(
     .fetch_all(db_pool)
     .await
     .map_err(|e| Status::internal(format!("Failed to fetch scripts: {}", e)))?;
+    if let Some(metrics) = bulk_metrics.as_deref_mut() {
+        metrics.script_fetch_ms += phase_start.elapsed().as_millis();
+    }
 
     for script_record in scripts {
         let target_column = script_record.target_column;
@@ -157,6 +226,7 @@ async fn post_table_data_with_script_engine(
         })?;
 
         // Execute script to calculate expected value
+        let phase_start = Instant::now();
         let script_result = if let Some(engine_caches) = script_engine_caches.as_deref_mut() {
             execution::execute_script_with_engine_cache(
                 engine_caches,
@@ -187,6 +257,9 @@ async fn post_table_data_with_script_engine(
                 target_column, e
             ))
         })?;
+        if let Some(metrics) = bulk_metrics.as_deref_mut() {
+            metrics.script_exec_ms += phase_start.elapsed().as_millis();
+        }
 
         let Value::Strings(mut script_output) = script_result;
 
@@ -435,12 +508,16 @@ async fn post_table_data_with_script_engine(
     }
 
     // Execute the INSERT query
+    let phase_start = Instant::now();
     let qualified_table = crate::shared::schema_qualifier::qualify_table_name_for_data(
         db_pool,
         &profile_name,
         &table_name,
     )
     .await?;
+    if let Some(metrics) = bulk_metrics.as_deref_mut() {
+        metrics.table_lookup_ms += phase_start.elapsed().as_millis();
+    }
 
     // SQL INJECTION chatgpt said its safe I didnt verify
     let sql = format!(
@@ -450,9 +527,13 @@ async fn post_table_data_with_script_engine(
         placeholders.join(", ")
     );
 
+    let phase_start = Instant::now();
     let result = sqlx::query_scalar_with::<_, i64, _>(sqlx::AssertSqlSafe(sql), params)
         .fetch_one(db_pool)
         .await;
+    if let Some(metrics) = bulk_metrics.as_deref_mut() {
+        metrics.insert_ms += phase_start.elapsed().as_millis();
+    }
 
     let inserted_id = match result {
         Ok(id) => id,
@@ -484,11 +565,15 @@ async fn post_table_data_with_script_engine(
         row_id: inserted_id,
     });
 
+    let phase_start = Instant::now();
     if let Err(e) = indexer_tx.send(command).await {
         error!(
             "CRITICAL: DB insert for table '{}' (id: {}) succeeded but failed to queue for indexing: {}. Search index is now inconsistent.",
             table_name, inserted_id, e
         );
+    }
+    if let Some(metrics) = bulk_metrics.as_deref_mut() {
+        metrics.index_queue_ms += phase_start.elapsed().as_millis();
     }
 
     Ok(PostTableDataResponse {
@@ -504,6 +589,7 @@ pub async fn post_table_data_bulk(
     indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<PostTableDataBulkResponse, Status> {
     let row_count = request.rows.len();
+    let bulk_start = Instant::now();
 
     if row_count == 0 {
         return Err(Status::invalid_argument(
@@ -520,10 +606,22 @@ pub async fn post_table_data_bulk(
 
     let profile_name = request.profile_name;
     let table_name = request.table_name;
+    info!(
+        profile_name = %profile_name,
+        table_name = %table_name,
+        row_count,
+        "Bulk table data insert started"
+    );
+
     let mut responses = Vec::with_capacity(row_count);
     let mut script_engine_caches = execution::ScriptEngineCacheSet::new();
+    let mut perf_metrics = BulkPostPerformanceMetrics::default();
+    let mut slowest_row_ms = 0;
+    let mut slowest_row_index = 0;
 
     for (row_index, row) in request.rows.into_iter().enumerate() {
+        let row_start = Instant::now();
+        let row_metrics_start = perf_metrics;
         let row_request = PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),
@@ -535,11 +633,93 @@ pub async fn post_table_data_bulk(
             row_request,
             indexer_tx,
             Some(&mut script_engine_caches),
+            Some(&mut perf_metrics),
         )
         .await
         {
-            Ok(response) => responses.push(response),
+            Ok(response) => {
+                let row_elapsed_ms = row_start.elapsed().as_millis();
+                let row_metrics = perf_metrics.diff(row_metrics_start);
+                if row_elapsed_ms > slowest_row_ms {
+                    slowest_row_ms = row_elapsed_ms;
+                    slowest_row_index = row_index;
+                }
+                if row_elapsed_ms >= BULK_POST_SLOW_ROW_LOG_MS {
+                    warn!(
+                        profile_name = %profile_name,
+                        table_name = %table_name,
+                        row_index,
+                        elapsed_ms = row_elapsed_ms,
+                        schema_lookup_ms = row_metrics.schema_lookup_ms,
+                        table_lookup_ms = row_metrics.table_lookup_ms,
+                        column_mapping_ms = row_metrics.column_mapping_ms,
+                        foreign_key_lookup_ms = row_metrics.foreign_key_lookup_ms,
+                        validation_load_ms = row_metrics.validation_load_ms,
+                        validation_run_ms = row_metrics.validation_run_ms,
+                        script_fetch_ms = row_metrics.script_fetch_ms,
+                        script_exec_ms = row_metrics.script_exec_ms,
+                        insert_ms = row_metrics.insert_ms,
+                        index_queue_ms = row_metrics.index_queue_ms,
+                        "Bulk table data insert row was slow"
+                    );
+                }
+
+                responses.push(response);
+
+                if responses.len() % BULK_POST_PROGRESS_LOG_ROWS == 0
+                    || responses.len() == row_count
+                {
+                    let elapsed = bulk_start.elapsed();
+                    let elapsed_secs = elapsed.as_secs_f64();
+                    let rows_per_second = if elapsed_secs > 0.0 {
+                        responses.len() as f64 / elapsed_secs
+                    } else {
+                        responses.len() as f64
+                    };
+                    info!(
+                        profile_name = %profile_name,
+                        table_name = %table_name,
+                        inserted_rows = responses.len(),
+                        total_rows = row_count,
+                        elapsed_ms = elapsed.as_millis(),
+                        rows_per_second,
+                        slowest_row_index,
+                        slowest_row_ms,
+                        schema_lookup_ms = perf_metrics.schema_lookup_ms,
+                        table_lookup_ms = perf_metrics.table_lookup_ms,
+                        column_mapping_ms = perf_metrics.column_mapping_ms,
+                        foreign_key_lookup_ms = perf_metrics.foreign_key_lookup_ms,
+                        validation_load_ms = perf_metrics.validation_load_ms,
+                        validation_run_ms = perf_metrics.validation_run_ms,
+                        script_fetch_ms = perf_metrics.script_fetch_ms,
+                        script_exec_ms = perf_metrics.script_exec_ms,
+                        insert_ms = perf_metrics.insert_ms,
+                        index_queue_ms = perf_metrics.index_queue_ms,
+                        "Bulk table data insert progress"
+                    );
+                }
+            }
             Err(status) => {
+                warn!(
+                    profile_name = %profile_name,
+                    table_name = %table_name,
+                    failed_row_index = row_index,
+                    inserted_rows = responses.len(),
+                    total_rows = row_count,
+                    elapsed_ms = bulk_start.elapsed().as_millis(),
+                    schema_lookup_ms = perf_metrics.schema_lookup_ms,
+                    table_lookup_ms = perf_metrics.table_lookup_ms,
+                    column_mapping_ms = perf_metrics.column_mapping_ms,
+                    foreign_key_lookup_ms = perf_metrics.foreign_key_lookup_ms,
+                    validation_load_ms = perf_metrics.validation_load_ms,
+                    validation_run_ms = perf_metrics.validation_run_ms,
+                    script_fetch_ms = perf_metrics.script_fetch_ms,
+                    script_exec_ms = perf_metrics.script_exec_ms,
+                    insert_ms = perf_metrics.insert_ms,
+                    index_queue_ms = perf_metrics.index_queue_ms,
+                    error = %status.message(),
+                    "Bulk table data insert failed"
+                );
                 return Err(Status::new(
                     status.code(),
                     format!(
@@ -552,6 +732,34 @@ pub async fn post_table_data_bulk(
             }
         }
     }
+
+    let total_elapsed = bulk_start.elapsed();
+    let total_elapsed_secs = total_elapsed.as_secs_f64();
+    let rows_per_second = if total_elapsed_secs > 0.0 {
+        row_count as f64 / total_elapsed_secs
+    } else {
+        row_count as f64
+    };
+    info!(
+        profile_name = %profile_name,
+        table_name = %table_name,
+        row_count,
+        elapsed_ms = total_elapsed.as_millis(),
+        rows_per_second,
+        slowest_row_index,
+        slowest_row_ms,
+        schema_lookup_ms = perf_metrics.schema_lookup_ms,
+        table_lookup_ms = perf_metrics.table_lookup_ms,
+        column_mapping_ms = perf_metrics.column_mapping_ms,
+        foreign_key_lookup_ms = perf_metrics.foreign_key_lookup_ms,
+        validation_load_ms = perf_metrics.validation_load_ms,
+        validation_run_ms = perf_metrics.validation_run_ms,
+        script_fetch_ms = perf_metrics.script_fetch_ms,
+        script_exec_ms = perf_metrics.script_exec_ms,
+        insert_ms = perf_metrics.insert_ms,
+        index_queue_ms = perf_metrics.index_queue_ms,
+        "Bulk table data insert completed"
+    );
 
     Ok(PostTableDataBulkResponse {
         success: true,

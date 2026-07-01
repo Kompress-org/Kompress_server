@@ -8,7 +8,7 @@ use sqlx::{PgPool, Row};
 use tantivy::schema::{OwnedValue, Schema, Term};
 use tantivy::{IndexWriter, TantivyDocument};
 use tokio::sync::mpsc::Receiver;
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 /// Defines the commands that can be sent to the indexer task.
 #[derive(Debug)]
@@ -30,7 +30,7 @@ pub struct IndexCommandData {
 pub async fn indexer_task(pool: PgPool, mut receiver: Receiver<IndexCommand>) {
     info!("Background indexer task started.");
     while let Some(command) = receiver.recv().await {
-        info!("Indexer received command: {:?}", command);
+        debug!("Indexer received command: {:?}", command);
         let result = match command {
             IndexCommand::AddOrUpdate(data) => handle_add_or_update(&pool, data).await,
             IndexCommand::Delete(data) => handle_delete(&pool, data).await,
@@ -89,7 +89,7 @@ async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::
     writer.add_document(document)?;
     writer.commit()?;
 
-    info!(
+    debug!(
         "Successfully indexed document id:{} for table:{}",
         data.row_id, data.table_name
     );
@@ -103,7 +103,7 @@ async fn handle_delete(_pool: &PgPool, data: IndexCommandData) -> anyhow::Result
     writer.delete_term(Term::from_field_text(fields.row_key, &row_key));
     writer.commit()?;
 
-    info!(
+    debug!(
         "Successfully deleted document id:{} from table:{}",
         data.row_id, data.table_name
     );
