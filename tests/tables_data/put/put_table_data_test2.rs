@@ -926,6 +926,7 @@ async fn test_update_indexer_command_generation(#[future] test_context: TestCont
             assert_eq!(data.row_id, update_response.updated_id);
         },
         IndexCommand::Delete(_) => panic!("Expected AddOrUpdate command for PUT operation, got Delete"),
+        IndexCommand::BulkAddOrUpdate(_) => panic!("Expected AddOrUpdate command for PUT operation, got BulkAddOrUpdate"),
     }
 }
 
@@ -1302,6 +1303,7 @@ async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: Test
                 received_commands += 1;
             },
             IndexCommand::Delete(_) => panic!("Unexpected Delete command during updates"),
+            IndexCommand::BulkAddOrUpdate(_) => panic!("Unexpected BulkAddOrUpdate command during updates"),
         }
     }
 

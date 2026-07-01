@@ -408,6 +408,7 @@ async fn test_indexer_command_generation(#[future] test_context: TestContext) {
             assert_eq!(data.row_id, response.inserted_id);
         },
         IndexCommand::Delete(_) => panic!("Expected AddOrUpdate command, got Delete"),
+        IndexCommand::BulkAddOrUpdate(_) => panic!("Expected AddOrUpdate command, got BulkAddOrUpdate"),
     }
 }
 

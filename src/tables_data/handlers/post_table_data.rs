@@ -20,7 +20,7 @@ use tonic::Status;
 use crate::steel::server::execution::{self, Value};
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 
-use crate::indexer::{IndexCommand, IndexCommandData};
+use crate::indexer::{BulkIndexCommandData, IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
@@ -78,7 +78,7 @@ pub async fn post_table_data(
     request: PostTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<PostTableDataResponse, Status> {
-    post_table_data_with_script_engine(db_pool, request, indexer_tx, None, None).await
+    post_table_data_with_script_engine(db_pool, request, indexer_tx, None, None, true).await
 }
 
 async fn post_table_data_with_script_engine(
@@ -87,6 +87,7 @@ async fn post_table_data_with_script_engine(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     mut script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
     mut bulk_metrics: Option<&mut BulkPostPerformanceMetrics>,
+    queue_index_update: bool,
 ) -> Result<PostTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
@@ -558,22 +559,24 @@ async fn post_table_data_with_script_engine(
         }
     };
 
-    // Queue record for search index update
-    let command = IndexCommand::AddOrUpdate(IndexCommandData {
-        profile_name: profile_name.clone(),
-        table_name: table_name.clone(),
-        row_id: inserted_id,
-    });
+    if queue_index_update {
+        // Queue record for search index update
+        let command = IndexCommand::AddOrUpdate(IndexCommandData {
+            profile_name: profile_name.clone(),
+            table_name: table_name.clone(),
+            row_id: inserted_id,
+        });
 
-    let phase_start = Instant::now();
-    if let Err(e) = indexer_tx.send(command).await {
-        error!(
-            "CRITICAL: DB insert for table '{}' (id: {}) succeeded but failed to queue for indexing: {}. Search index is now inconsistent.",
-            table_name, inserted_id, e
-        );
-    }
-    if let Some(metrics) = bulk_metrics.as_deref_mut() {
-        metrics.index_queue_ms += phase_start.elapsed().as_millis();
+        let phase_start = Instant::now();
+        if let Err(e) = indexer_tx.send(command).await {
+            error!(
+                "CRITICAL: DB insert for table '{}' (id: {}) succeeded but failed to queue for indexing: {}. Search index is now inconsistent.",
+                table_name, inserted_id, e
+            );
+        }
+        if let Some(metrics) = bulk_metrics.as_deref_mut() {
+            metrics.index_queue_ms += phase_start.elapsed().as_millis();
+        }
     }
 
     Ok(PostTableDataResponse {
@@ -618,6 +621,7 @@ pub async fn post_table_data_bulk(
     let mut perf_metrics = BulkPostPerformanceMetrics::default();
     let mut slowest_row_ms = 0;
     let mut slowest_row_index = 0;
+    let mut inserted_ids = Vec::with_capacity(row_count);
 
     for (row_index, row) in request.rows.into_iter().enumerate() {
         let row_start = Instant::now();
@@ -634,6 +638,7 @@ pub async fn post_table_data_bulk(
             indexer_tx,
             Some(&mut script_engine_caches),
             Some(&mut perf_metrics),
+            false,
         )
         .await
         {
@@ -664,6 +669,7 @@ pub async fn post_table_data_bulk(
                     );
                 }
 
+                inserted_ids.push(response.inserted_id);
                 responses.push(response);
 
                 if responses.len() % BULK_POST_PROGRESS_LOG_ROWS == 0
@@ -700,6 +706,13 @@ pub async fn post_table_data_bulk(
                 }
             }
             Err(status) => {
+                queue_bulk_index_update(
+                    indexer_tx,
+                    &profile_name,
+                    &table_name,
+                    inserted_ids,
+                )
+                .await;
                 warn!(
                     profile_name = %profile_name,
                     table_name = %table_name,
@@ -732,6 +745,14 @@ pub async fn post_table_data_bulk(
             }
         }
     }
+
+    queue_bulk_index_update(
+        indexer_tx,
+        &profile_name,
+        &table_name,
+        inserted_ids,
+    )
+    .await;
 
     let total_elapsed = bulk_start.elapsed();
     let total_elapsed_secs = total_elapsed.as_secs_f64();
@@ -766,4 +787,27 @@ pub async fn post_table_data_bulk(
         message: format!("{} rows inserted successfully", row_count),
         responses,
     })
+}
+
+async fn queue_bulk_index_update(
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    profile_name: &str,
+    table_name: &str,
+    row_ids: Vec<i64>,
+) {
+    if row_ids.is_empty() {
+        return;
+    }
+
+    let command = IndexCommand::BulkAddOrUpdate(BulkIndexCommandData {
+        profile_name: profile_name.to_string(),
+        table_name: table_name.to_string(),
+        row_ids,
+    });
+    if let Err(e) = indexer_tx.send(command).await {
+        error!(
+            "CRITICAL: Bulk DB insert succeeded but failed to queue bulk indexing: {}. Search index is now inconsistent.",
+            e
+        );
+    }
 }
