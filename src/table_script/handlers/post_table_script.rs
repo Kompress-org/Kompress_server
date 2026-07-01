@@ -13,6 +13,7 @@ use tonic::Status;
 
 use crate::table_script::handlers::dependency_analyzer::DependencyAnalyzer;
 use crate::shared::table_data_state::table_column_has_data_in_tx;
+use crate::steel::server::script_safety::validate_script_is_read_only;
 
 const SYSTEM_COLUMNS: &[&str] = &["id", "deleted", "created_at"];
 
@@ -703,6 +704,7 @@ pub async fn post_table_script(
 ) -> Result<TableScriptResponse, Status> {
     // Basic script validation first
     validate_script_basic_syntax(&request.script)?;
+    validate_script_is_read_only(&request.script).map_err(Status::invalid_argument)?;
 
     // Start a transaction for ALL operations - critical for atomicity
     let mut tx = db_pool
@@ -913,7 +915,7 @@ fn generate_warnings(
 
 #[cfg(test)]
 mod tests {
-    use super::validate_no_target_column_self_reference;
+    use super::{validate_no_target_column_self_reference, validate_script_is_read_only};
 
     #[test]
     fn rejects_explicit_self_reference_via_steel_get_column() {
@@ -946,6 +948,22 @@ mod tests {
             "orders",
             "total",
         );
+
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn rejects_scripts_that_define_global_state() {
+        let result = validate_script_is_read_only(r#"(begin (define leaked "value") leaked)"#);
+
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("define"));
+    }
+
+    #[test]
+    fn accepts_normal_math_table_script_shape() {
+        let result =
+            validate_script_is_read_only(r#"(+ $amount (steel_get_column "orders" "tax"))"#);
 
         assert!(result.is_ok());
     }

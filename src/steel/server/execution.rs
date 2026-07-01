@@ -1,9 +1,11 @@
 // src/steel/server/execution.rs
 
 use super::functions::SteelContext;
+use super::script_safety::validate_script_is_read_only;
 use once_cell::sync::Lazy;
 use regex::Regex;
 use sqlx::PgPool;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
@@ -21,14 +23,72 @@ static COLUMN_PATTERN: Lazy<Regex> = Lazy::new(|| {
         .expect("COLUMN_PATTERN regex is invalid - this is a programmer error")
 });
 
-/// Returns an engine with all non-request-specific functions pre-registered.
+thread_local! {
+    /// The request context the currently-running script may read from.
+    ///
+    /// The base engine's column/variable functions are registered once and read
+    /// this thread-local instead of capturing a per-request `Arc<SteelContext>`.
+    /// It is set for the duration of a single script run by `ContextGuard` and
+    /// cleared (restored) when the guard drops, so nothing bleeds across
+    /// requests sharing a worker thread.
+    static STEEL_CONTEXT: RefCell<Option<Arc<SteelContext>>> = const { RefCell::new(None) };
+
+    /// A pristine, fully-built base engine, kept per worker thread.
+    ///
+    /// Building an `Engine` re-bootstraps the Steel kernel (the expensive part).
+    /// We pay that once per thread and then hand out cheap copies via `clone`.
+    ///
+    /// IMPORTANT: this engine must never be mutated after construction. All
+    /// request-specific data flows through `STEEL_CONTEXT`; the per-request
+    /// clone is only ever read (no `define`, no `register_fn`, no `set!`), which
+    /// is what makes the plain (state-sharing) `Engine::clone` safe to use here.
+    static BASE_ENGINE: Engine = build_base_engine();
+}
+
+/// Builds the immutable base engine: decimal math plus the context-backed
+/// column and variable functions. Called once per thread.
+fn build_base_engine() -> Engine {
+    let mut engine = Engine::new();
+    register_decimal_math_functions(&mut engine);
+    register_context_functions(&mut engine);
+    register_context_variables(&mut engine);
+    engine
+}
+
+/// Returns a fresh engine for a single script run: a cheap clone of the
+/// per-thread base. Safe because the clone is never mutated — see `BASE_ENGINE`.
 fn get_base_engine() -> Result<Engine, ExecutionError> {
-    catch_unwind(AssertUnwindSafe(|| {
-        let mut engine = Engine::new();
-        register_decimal_math_functions(&mut engine);
-        engine
-    }))
-    .map_err(|_| ExecutionError::RuntimeError("Failed to initialize Steel engine".to_string()))
+    catch_unwind(AssertUnwindSafe(|| BASE_ENGINE.with(|base| base.clone())))
+        .map_err(|_| ExecutionError::RuntimeError("Failed to initialize Steel engine".to_string()))
+}
+
+/// Returns the context the currently-running script may read from, bumping the
+/// `Arc` and releasing the borrow immediately so no `RefCell` borrow is held
+/// across the blocking DB work inside `SteelContext`'s methods.
+fn current_context() -> Result<Arc<SteelContext>, String> {
+    STEEL_CONTEXT
+        .with(|c| c.borrow().clone())
+        .ok_or_else(|| "No active script context".to_string())
+}
+
+/// Sets `STEEL_CONTEXT` for the duration of a script run and restores the
+/// previous value on drop (including on panic / early return).
+struct ContextGuard {
+    previous: Option<Arc<SteelContext>>,
+}
+
+impl ContextGuard {
+    fn enter(context: Arc<SteelContext>) -> Self {
+        let previous = STEEL_CONTEXT.with(|c| c.borrow_mut().replace(context));
+        Self { previous }
+    }
+}
+
+impl Drop for ContextGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        STEEL_CONTEXT.with(|c| *c.borrow_mut() = previous);
+    }
 }
 
 #[derive(Debug)]
@@ -187,7 +247,14 @@ pub async fn execute_script(
     current_table: String,
     row_data: HashMap<String, String>,
 ) -> Result<Value, ExecutionError> {
-    // Build a Steel engine with decimal math functions registered.
+    validate_script_is_read_only(&script).map_err(|e| {
+        ExecutionError::RuntimeError(format!("Unsafe Steel script rejected: {}", e))
+    })?;
+
+    // A fresh, isolated clone of the per-thread base engine. The base already
+    // has every function (decimal math, column access, variables) registered;
+    // we never mutate the clone, so no per-request `define`/`register_fn` is
+    // needed and nothing can bleed between requests.
     let mut vm = get_base_engine()?;
 
     // Upgrade to with_index based on FK presence in the posted data
@@ -204,20 +271,9 @@ pub async fn execute_script(
 
     let context = Arc::new(context);
 
-    register_steel_functions(&mut vm, context.clone());
-
-    let mut define_script = String::new();
-    for (key, value) in &context.row_data {
-        define_script.push_str(&format!("(define {} \"{}\")\n", key, value));
-    }
-
-    if !define_script.is_empty() {
-        vm.compile_and_run_raw_program(define_script).map_err(|e| {
-            ExecutionError::RuntimeError(format!("Failed to register variables: {}", e))
-        })?;
-    }
-
-    FunctionRegistry::register_variables(&mut vm, context.row_data.clone());
+    // Expose this request's context to the base-registered functions for the
+    // duration of the run. The guard clears it again on drop.
+    let _context_guard = ContextGuard::enter(context.clone());
 
     let results = vm
         .compile_and_run_raw_program(script.clone())
@@ -234,47 +290,71 @@ pub async fn execute_script(
     }
 }
 
-fn register_steel_functions(vm: &mut Engine, context: Arc<SteelContext>) {
-    debug!("Registering Steel functions with context");
+/// Registers the column/SQL access functions on the base engine. They read the
+/// request context from `STEEL_CONTEXT` rather than capturing it, so they can be
+/// registered once on the immutable base.
+fn register_context_functions(vm: &mut Engine) {
+    debug!("Registering context-backed Steel functions on base engine");
 
-    vm.register_fn("steel_get_column", {
-        let ctx = context.clone();
-        move |table: String, column: String| {
+    vm.register_fn(
+        "steel_get_column",
+        |table: String, column: String| -> Result<SteelVal, String> {
             debug!(
                 "steel_get_column called with table: '{}', column: '{}'",
                 table, column
             );
-            ctx.steel_get_column(&table, &column).map_err(|e| {
+            current_context()?.steel_get_column(&table, &column).map_err(|e| {
                 error!("steel_get_column failed: {:?}", e);
                 e.to_string()
             })
-        }
-    });
+        },
+    );
 
-    vm.register_fn("steel_get_column_with_index", {
-        let ctx = context.clone();
-        move |table: String, index: i64, column: String| {
+    vm.register_fn(
+        "steel_get_column_with_index",
+        |table: String, index: i64, column: String| -> Result<SteelVal, String> {
             debug!(
                 "steel_get_column_with_index called with table: '{}', index: {}, column: '{}'",
                 table, index, column
             );
-            ctx.steel_get_column_with_index(&table, index, &column)
+            current_context()?
+                .steel_get_column_with_index(&table, index, &column)
                 .map_err(|e| {
                     error!("steel_get_column_with_index failed: {:?}", e);
                     e.to_string()
                 })
-        }
-    });
+        },
+    );
 
-    vm.register_fn("steel_query_sql", {
-        let ctx = context.clone();
-        move |query: String| {
+    vm.register_fn(
+        "steel_query_sql",
+        |query: String| -> Result<SteelVal, String> {
             debug!("steel_query_sql called with query: '{}'", query);
-            ctx.steel_query_sql(&query).map_err(|e| {
+            current_context()?.steel_query_sql(&query).map_err(|e| {
                 error!("steel_query_sql failed: {:?}", e);
                 e.to_string()
             })
-        }
+        },
+    );
+}
+
+/// Registers `get-var` / `has-var?` on the base engine, reading row data from
+/// the active `STEEL_CONTEXT`. Replaces the per-request
+/// `FunctionRegistry::register_variables` and the injected `(define …)` lines.
+fn register_context_variables(vm: &mut Engine) {
+    vm.register_fn("get-var", |name: String| -> Result<String, String> {
+        let context = current_context()?;
+        context
+            .row_data
+            .get(&name)
+            .cloned()
+            .ok_or_else(|| format!("Variable '{}' not found", name))
+    });
+
+    vm.register_fn("has-var?", |name: String| -> bool {
+        current_context()
+            .map(|context| context.row_data.contains_key(&name))
+            .unwrap_or(false)
     });
 }
 
@@ -317,122 +397,214 @@ mod tests {
         }
     }
 
-    #[test]
-    fn base_engine_does_not_reuse_request_state() {
-        let mut first = get_base_engine().expect("base engine should initialize");
-        first.register_fn("request-marker", || "first".to_string());
-        FunctionRegistry::register_variables(&mut first, HashMap::from([
-            ("row_value".to_string(), "first-row".to_string()),
-        ]));
-        first
-            .compile_and_run_raw_program(r#"(define request_defined "first-defined")"#)
-            .expect("request-local define should run");
-
-        assert_eq!(
-            single_string_result(
-                first
-                    .compile_and_run_raw_program(r#"(request-marker)"#)
-                    .expect("request-specific function should run")
-            ),
-            "first"
-        );
-        assert_eq!(
-            single_string_result(
-                first
-                    .compile_and_run_raw_program(r#"(get-var "row_value")"#)
-                    .expect("request variables should be available")
-            ),
-            "first-row"
-        );
-        assert_eq!(
-            single_string_result(
-                first
-                    .compile_and_run_raw_program(r#"request_defined"#)
-                    .expect("request define should be available")
-            ),
-            "first-defined"
-        );
-
-        let mut second =
-            get_base_engine().expect("base engine should initialize after first request");
-
-        assert!(
-            second
-                .compile_and_run_raw_program(r#"(request-marker)"#)
-                .is_err(),
-            "request-specific functions must not leak into the next base engine"
-        );
-        assert!(
-            second
-                .compile_and_run_raw_program(r#"(get-var "row_value")"#)
-                .is_err(),
-            "request variables must not leak into the next base engine"
-        );
-        assert!(
-            second.compile_and_run_raw_program(r#"request_defined"#).is_err(),
-            "request definitions must not leak into the next base engine"
-        );
-
-        second.register_fn("request-marker", || "second".to_string());
-        FunctionRegistry::register_variables(&mut second, HashMap::from([
-            ("row_value".to_string(), "second-row".to_string()),
-        ]));
-
-        assert_eq!(
-            single_string_result(
-                second
-                    .compile_and_run_raw_program(r#"(request-marker)"#)
-                    .expect("second request-specific function should run")
-            ),
-            "second"
-        );
-        assert_eq!(
-            single_string_result(
-                second
-                    .compile_and_run_raw_program(r#"(get-var "row_value")"#)
-                    .expect("second request variables should be available")
-            ),
-            "second-row"
-        );
+    /// Builds a `SteelContext` for tests. The pool is created lazily and is
+    /// never used by these tests (only `row_data` is read), so no database
+    /// connection is required.
+    fn dummy_context(row_data: HashMap<String, String>) -> Arc<SteelContext> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/steel_test")
+            .expect("lazy pool should construct without connecting");
+        Arc::new(SteelContext {
+            current_table: "test_table".to_string(),
+            schema_id: 0,
+            schema_name: "test_schema".to_string(),
+            row_data,
+            db_pool: Arc::new(pool),
+        })
     }
 
     #[test]
-    fn reusing_one_engine_keeps_previous_script_state() {
-        let mut engine = get_base_engine().expect("base engine should initialize");
+    fn decimal_math_runs_on_a_bare_clone() {
+        let mut vm = get_base_engine().expect("base engine should initialize");
+        let result = vm
+            .compile_and_run_raw_program(r#"(decimal-add "1.5" "2.5")"#)
+            .expect("decimal math should run on a clone with no request context");
+        // The exact formatting isn't the point - the base clone simply has the
+        // math functions available without any per-request registration.
+        assert_eq!(result.len(), 1);
+    }
 
-        engine
-            .compile_and_run_raw_program(r#"(define request_defined "first-defined")"#)
-            .expect("first script should define request-local state");
+    #[tokio::test]
+    async fn get_var_is_scoped_to_the_active_context() {
+        let mut vm = get_base_engine().expect("base engine should initialize");
 
-        assert_eq!(
-            single_string_result(
-                engine
-                    .compile_and_run_raw_program(r#"request_defined"#)
-                    .expect("first script state should be visible immediately")
-            ),
-            "first-defined"
+        // No context active -> get-var must fail rather than read stale data.
+        assert!(
+            vm.compile_and_run_raw_program(r#"(get-var "amount")"#)
+                .is_err(),
+            "get-var must fail when no request context is active"
         );
 
-        assert_eq!(
+        {
+            let _guard = ContextGuard::enter(dummy_context(HashMap::from([(
+                "amount".to_string(),
+                "42".to_string(),
+            )])));
+
+            assert_eq!(
+                single_string_result(
+                    vm.compile_and_run_raw_program(r#"(get-var "amount")"#)
+                        .expect("get-var should read the active context")
+                ),
+                "42"
+            );
+            assert_eq!(
+                single_string_result(
+                    vm.compile_and_run_raw_program(r#"(if (has-var? "amount") "yes" "no")"#)
+                        .expect("has-var? should see the active context")
+                ),
+                "yes"
+            );
+            assert_eq!(
+                single_string_result(
+                    vm.compile_and_run_raw_program(r#"(if (has-var? "missing") "yes" "no")"#)
+                        .expect("has-var? should run for an absent key")
+                ),
+                "no"
+            );
+        }
+
+        // Guard dropped -> context cleared, nothing bleeds into the next run.
+        assert!(
+            vm.compile_and_run_raw_program(r#"(get-var "amount")"#)
+                .is_err(),
+            "request variables must not survive past their context guard"
+        );
+    }
+
+    #[tokio::test]
+    async fn sequential_requests_do_not_leak_between_clones() {
+        // Mirrors the server loop: clone the base, run under a guard, drop, repeat.
+        let mut first = get_base_engine().expect("base engine should initialize");
+        {
+            let _guard = ContextGuard::enter(dummy_context(HashMap::from([(
+                "value".to_string(),
+                "first".to_string(),
+            )])));
+            assert_eq!(
+                single_string_result(
+                    first
+                        .compile_and_run_raw_program(r#"(get-var "value")"#)
+                        .expect("first request should read its own context")
+                ),
+                "first"
+            );
+        }
+
+        let mut second = get_base_engine().expect("base engine should initialize");
+        {
+            let _guard = ContextGuard::enter(dummy_context(HashMap::from([(
+                "value".to_string(),
+                "second".to_string(),
+            )])));
+            assert_eq!(
+                single_string_result(
+                    second
+                        .compile_and_run_raw_program(r#"(get-var "value")"#)
+                        .expect("second request should read its own context")
+                ),
+                "second"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn read_only_decimal_scripts_are_scoped_between_base_clones() {
+        let mut first = get_base_engine().expect("base engine should initialize");
+        let first_result = {
+            validate_script_is_read_only(r#"(decimal-add (get-var "left") (get-var "right"))"#)
+                .expect("normal decimal script should be accepted");
+            let _guard = ContextGuard::enter(dummy_context(HashMap::from([
+                ("left".to_string(), "1".to_string()),
+                ("right".to_string(), "2".to_string()),
+            ])));
+
             single_string_result(
-                engine
-                    .compile_and_run_raw_program(r#"request_defined"#)
-                    .expect("second script can still see state from first script")
-            ),
-            "first-defined"
+                first
+                    .compile_and_run_raw_program(
+                        r#"(decimal-add (get-var "left") (get-var "right"))"#,
+                    )
+                    .expect("first read-only script should run"),
+            )
+        };
+
+        let mut second = get_base_engine().expect("base engine should initialize");
+        let second_result = {
+            let _guard = ContextGuard::enter(dummy_context(HashMap::from([
+                ("left".to_string(), "10".to_string()),
+                ("right".to_string(), "20".to_string()),
+            ])));
+
+            single_string_result(
+                second
+                    .compile_and_run_raw_program(
+                        r#"(decimal-add (get-var "left") (get-var "right"))"#,
+                    )
+                    .expect("second read-only script should run"),
+            )
+        };
+
+        assert_ne!(
+            first_result, second_result,
+            "read-only scripts must read only the active request context"
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_script_rejects_define_before_engine_or_db_work() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://localhost/steel_test")
+            .expect("lazy pool should construct without connecting");
+
+        let error = execute_script(
+            r#"(define leaked "value")"#.to_string(),
+            "STRINGS",
+            Arc::new(pool),
+            0,
+            "test_schema".to_string(),
+            "test_table".to_string(),
+            HashMap::new(),
+        )
+        .await
+        .expect_err("define must be rejected before execution");
+
+        assert!(error.to_string().contains("Unsafe Steel script rejected"));
+    }
+
+    #[tokio::test]
+    async fn context_guard_restores_previous_context() {
+        assert!(current_context().is_err(), "no context active initially");
+
+        let outer = ContextGuard::enter(dummy_context(HashMap::from([(
+            "value".to_string(),
+            "outer".to_string(),
+        )])));
+        assert_eq!(
+            current_context().unwrap().row_data.get("value").unwrap(),
+            "outer"
         );
 
-        engine
-            .compile_and_run_raw_program(r#"(set! request_defined "second-defined")"#)
-            .expect("second script can mutate state from first script");
+        {
+            let _inner = ContextGuard::enter(dummy_context(HashMap::from([(
+                "value".to_string(),
+                "inner".to_string(),
+            )])));
+            assert_eq!(
+                current_context().unwrap().row_data.get("value").unwrap(),
+                "inner"
+            );
+        }
 
+        // Inner guard dropped -> the outer context is restored, not cleared.
         assert_eq!(
-            single_string_result(
-                engine
-                    .compile_and_run_raw_program(r#"request_defined"#)
-                    .expect("later scripts see mutated state")
-            ),
-            "second-defined"
+            current_context().unwrap().row_data.get("value").unwrap(),
+            "outer"
+        );
+
+        drop(outer);
+        assert!(
+            current_context().is_err(),
+            "context must be cleared once the outermost guard drops"
         );
     }
 }
