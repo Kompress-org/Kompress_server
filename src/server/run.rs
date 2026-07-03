@@ -35,6 +35,9 @@ pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error:
     // Initialize JWT for authentication
     crate::auth::logic::jwt::init_jwt()?;
 
+    // Initialize the casbin RBAC enforcer (see auth::logic::rbac for the policy matrix)
+    crate::auth::logic::rbac::init_rbac().await?;
+
     let addr = "[::1]:50051".parse()?;
     tracing::info!("Unified Server listening on {}", addr);
 

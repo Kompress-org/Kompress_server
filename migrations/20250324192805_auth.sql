@@ -14,6 +14,7 @@ CREATE INDEX idx_users_email_username ON users(email, username);
 
 ALTER TABLE users
 ADD CONSTRAINT valid_roles CHECK (role IN (
+    'superadmin',
     'admin',
     'moderator',
     'accountant',

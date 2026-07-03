@@ -43,6 +43,7 @@ regex = { workspace = true }
 thiserror = { workspace = true }
 once_cell = "1.21.4"
 unicode-width = { workspace = true }
+casbin = { version = "2.20.0", default-features = false, features = ["runtime-tokio", "incremental"] }
 
 [build-dependencies]
 prost-build = "0.14.4"
