@@ -7,7 +7,8 @@ license = "AGPL-3.0-or-later"
 [dependencies]
 common = { path = "../common" }
 search = { path = "../search" }
-steel-decimal = { path = "../../steel-decimal" }
+# steel-decimal = { path = "../../steel-decimal" }
+steel-decimal = { version = "1.1.0" }
 validation-core = { version = "0.8.2", package = "tui-canvas-validation-core" }
 
 anyhow = { workspace = true }
