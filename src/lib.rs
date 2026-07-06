@@ -6,6 +6,7 @@
 
 pub mod auth;
 pub mod db;
+pub mod document_data;
 pub mod indexer;
 pub mod search_schema;
 pub mod server;

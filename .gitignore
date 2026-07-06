@@ -6,3 +6,4 @@ metrics_output/
 tantivy_indexes/
 .codex
 .env
+redundancy.md
