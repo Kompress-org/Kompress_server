@@ -1,14 +1,13 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 pub struct DocumentDataSnapshotInput {
     pub schema_id: Option<i64>,
-    pub table_def_id: Option<i64>,
-    pub record_id: Option<i64>,
+    pub source_records: Value,
     pub template_name: Option<String>,
     pub template_kind: Option<String>,
     pub template_path: Option<String>,
@@ -20,8 +19,7 @@ pub struct DocumentDataSnapshotInput {
 pub struct DocumentDataSnapshotRow {
     pub id: i64,
     pub schema_id: Option<i64>,
-    pub table_def_id: Option<i64>,
-    pub record_id: Option<i64>,
+    pub source_records: Value,
     pub template_name: Option<String>,
     pub template_kind: Option<String>,
     pub template_path: Option<String>,
@@ -38,20 +36,18 @@ pub async fn create_snapshot(
         r#"
         INSERT INTO document_data_snapshots (
             schema_id,
-            table_def_id,
-            record_id,
+            source_records,
             template_name,
             template_kind,
             template_path,
             data,
             created_by
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         RETURNING
             id,
             schema_id,
-            table_def_id,
-            record_id,
+            source_records,
             template_name,
             template_kind,
             template_path,
@@ -61,8 +57,7 @@ pub async fn create_snapshot(
         "#,
     )
     .bind(input.schema_id)
-    .bind(input.table_def_id)
-    .bind(input.record_id)
+    .bind(input.source_records)
     .bind(input.template_name)
     .bind(input.template_kind)
     .bind(input.template_path)
@@ -80,8 +75,7 @@ pub async fn get_snapshot(db: &PgPool, id: i64) -> Result<Option<DocumentDataSna
         SELECT
             id,
             schema_id,
-            table_def_id,
-            record_id,
+            source_records,
             template_name,
             template_kind,
             template_path,
@@ -110,8 +104,7 @@ pub async fn list_snapshots_for_record(
         SELECT
             id,
             schema_id,
-            table_def_id,
-            record_id,
+            source_records,
             template_name,
             template_kind,
             template_path,
@@ -119,13 +112,12 @@ pub async fn list_snapshots_for_record(
             created_by,
             created_at
         FROM document_data_snapshots
-        WHERE table_def_id = $1 AND record_id = $2
+        WHERE source_records @> $1
         ORDER BY created_at DESC, id DESC
-        LIMIT $3
+        LIMIT $2
         "#,
     )
-    .bind(table_def_id)
-    .bind(record_id)
+    .bind(json!([{ "table_def_id": table_def_id, "record_id": record_id }]))
     .bind(limit)
     .fetch_all(db)
     .await?;
@@ -137,8 +129,7 @@ fn row_to_snapshot(row: sqlx::postgres::PgRow) -> DocumentDataSnapshotRow {
     DocumentDataSnapshotRow {
         id: row.get("id"),
         schema_id: row.get("schema_id"),
-        table_def_id: row.get("table_def_id"),
-        record_id: row.get("record_id"),
+        source_records: row.get("source_records"),
         template_name: row.get("template_name"),
         template_kind: row.get("template_kind"),
         template_path: row.get("template_path"),
