@@ -338,6 +338,42 @@ pub async fn list_snapshots_for_run(
     Ok(rows.into_iter().map(row_to_snapshot).collect())
 }
 
+pub async fn get_latest_snapshot_for_run(
+    db: &PgPool,
+    document_run_id: i64,
+) -> Result<Option<DocumentDataSnapshotRow>> {
+    let row = sqlx::query(snapshot_select_sql!(
+        r#"
+        SELECT
+        "#
+        " FROM document_data_snapshots WHERE document_run_id = $1 ORDER BY version_number DESC, updated_at DESC, id DESC LIMIT 1"
+    ))
+    .bind(document_run_id)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(row.map(row_to_snapshot))
+}
+
+pub async fn get_snapshot_version_for_run(
+    db: &PgPool,
+    document_run_id: i64,
+    version_number: i32,
+) -> Result<Option<DocumentDataSnapshotRow>> {
+    let row = sqlx::query(snapshot_select_sql!(
+        r#"
+        SELECT
+        "#
+        " FROM document_data_snapshots WHERE document_run_id = $1 AND version_number = $2"
+    ))
+    .bind(document_run_id)
+    .bind(version_number)
+    .fetch_optional(db)
+    .await?;
+
+    Ok(row.map(row_to_snapshot))
+}
+
 pub async fn list_snapshots_for_record(
     db: &PgPool,
     table_def_id: i64,
@@ -352,6 +388,41 @@ pub async fn list_snapshots_for_record(
     ))
     .bind(json!([{ "table_def_id": table_def_id, "record_id": record_id }]))
     .bind(limit)
+    .fetch_all(db)
+    .await?;
+
+    Ok(rows.into_iter().map(row_to_snapshot).collect())
+}
+
+
+pub async fn list_latest_document_archive_snapshots(
+    db: &PgPool,
+    schema_id: Option<i64>,
+    template_name: Option<String>,
+    limit: i64,
+) -> Result<Vec<DocumentDataSnapshotRow>> {
+    let rows = sqlx::query(snapshot_select_sql!(
+        r#"
+        SELECT
+        "#
+        r#" FROM (
+            SELECT
+                *,
+                ROW_NUMBER() OVER (
+                    PARTITION BY document_run_id
+                    ORDER BY version_number DESC, updated_at DESC, id DESC
+                ) AS latest_rank
+            FROM document_data_snapshots
+            WHERE ($1::BIGINT IS NULL OR schema_id = $1)
+              AND ($2::TEXT IS NULL OR template_name = $2)
+        ) latest
+        WHERE latest_rank = 1
+        ORDER BY updated_at DESC, id DESC
+        LIMIT $3"#
+    ))
+    .bind(schema_id)
+    .bind(template_name)
+    .bind(limit.max(1))
     .fetch_all(db)
     .await?;
 
