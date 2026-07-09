@@ -36,13 +36,14 @@ struct Link {
 struct CopyStats {
     tables_copied: i32,
     scripts_copied: i32,
+    warnings: Vec<String>,
 }
 
-/// Copies a source profile into a new target profile without copying table row data.
+/// Copies source tables into a target profile without copying table row data.
 ///
 /// When `table_names` is empty, the whole profile structure is copied. When
-/// `table_names` is provided, only those tables are copied and all copied links
-/// and script dependencies must stay inside that selected table set.
+/// `table_names` is provided, only those tables are copied. Links may point to
+/// selected copied tables or to tables that already exist in the target profile.
 pub async fn copy_profile(
     db_pool: &PgPool,
     request: CopyProfileRequest,
@@ -84,9 +85,10 @@ pub async fn copy_profile(
                 .map_err(|e| Status::internal(format!("Failed to commit transaction: {}", e)))?;
             Ok(CopyProfileResponse {
                 success: true,
-                message: format!(
-                    "Copied profile '{}' to '{}' without table data",
-                    source_profile_name, target_profile_name
+                message: success_message(
+                    &source_profile_name,
+                    &target_profile_name,
+                    &stats.warnings,
                 ),
                 tables_copied: stats.tables_copied,
                 scripts_copied: stats.scripts_copied,
@@ -109,37 +111,16 @@ async fn execute_copy_profile(
         .await?
         .ok_or_else(|| Status::not_found("Source profile not found"))?;
 
-    if get_schema_id(tx, target_profile_name).await?.is_some() {
-        return Err(Status::already_exists("Target profile already exists"));
-    }
-
-    let target_schema_id = sqlx::query(
-        r#"
-        INSERT INTO schemas (name, description, is_active)
-        SELECT $1, description, is_active
-        FROM schemas
-        WHERE id = $2
-        RETURNING id
-        "#,
-    )
-    .bind(target_profile_name)
-    .bind(source_schema_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|e| Status::internal(format!("Failed to create target profile: {}", e)))?
-    .get::<i64, _>("id");
-
-    let create_schema_sql = format!(r#"CREATE SCHEMA "{}""#, target_profile_name);
-    sqlx::query(sqlx::AssertSqlSafe(create_schema_sql.as_str()))
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| Status::internal(format!("Failed to create target schema: {}", e)))?;
+    let target_schema_id =
+        get_or_create_target_schema(tx, source_schema_id, target_profile_name).await?;
 
     let source_tables = select_source_tables(
         load_source_tables(tx, source_schema_id).await?,
         selected_table_names,
     )?;
     let mut table_id_map = HashMap::with_capacity(source_tables.len());
+    let target_existing_tables = load_target_table_ids(tx, target_schema_id).await?;
+    ensure_selected_tables_do_not_exist(&source_tables, &target_existing_tables)?;
 
     for table in &source_tables {
         let new_id = sqlx::query(
@@ -162,7 +143,13 @@ async fn execute_copy_profile(
         table_id_map.insert(table.id, new_id);
     }
 
-    let links = select_links(load_links(tx, source_schema_id).await?, &source_tables)?;
+    let mut warnings = Vec::new();
+    let links = select_links(
+        load_links(tx, source_schema_id).await?,
+        &source_tables,
+        &target_existing_tables,
+        &mut warnings,
+    )?;
 
     for table in &source_tables {
         let target_table_id = mapped_table_id(&table_id_map, table.id)?;
@@ -180,7 +167,7 @@ async fn execute_copy_profile(
 
     for link in &links {
         let source_id = mapped_table_id(&table_id_map, link.source_table_id)?;
-        let linked_id = mapped_table_id(&table_id_map, link.linked_table_id)?;
+        let linked_id = linked_target_table_id(link, &table_id_map, &target_existing_tables)?;
         sqlx::query(
             r#"
             INSERT INTO table_definition_links (source_table_id, linked_table_id, is_required)
@@ -217,7 +204,26 @@ async fn execute_copy_profile(
     Ok(CopyStats {
         tables_copied: source_tables.len() as i32,
         scripts_copied,
+        warnings,
     })
+}
+
+fn success_message(
+    source_profile_name: &str,
+    target_profile_name: &str,
+    warnings: &[String],
+) -> String {
+    let mut message = format!(
+        "Copied profile '{}' to '{}' without table data",
+        source_profile_name, target_profile_name
+    );
+
+    if !warnings.is_empty() {
+        message.push_str(". Warnings: ");
+        message.push_str(&warnings.join("; "));
+    }
+
+    message
 }
 
 /// Validates the optional table subset requested by the caller.
@@ -272,8 +278,13 @@ fn select_source_tables(
         .collect())
 }
 
-/// Keeps links only between copied tables and rejects incomplete linked subsets.
-fn select_links(links: Vec<Link>, source_tables: &[SourceTable]) -> Result<Vec<Link>, Status> {
+/// Keeps links for copied tables and allows unselected targets only if they already exist.
+fn select_links(
+    links: Vec<Link>,
+    source_tables: &[SourceTable],
+    target_existing_tables: &HashMap<String, i64>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<Link>, Status> {
     let selected_table_ids = source_tables
         .iter()
         .map(|table| table.id)
@@ -284,14 +295,64 @@ fn select_links(links: Vec<Link>, source_tables: &[SourceTable]) -> Result<Vec<L
         .filter(|link| selected_table_ids.contains(&link.source_table_id))
         .map(|link| {
             if !selected_table_ids.contains(&link.linked_table_id) {
-                return Err(Status::failed_precondition(format!(
-                    "Selected table '{}' depends on unselected linked table '{}'",
-                    link.source_table_name, link.linked_table_name
-                )));
+                if target_existing_tables.contains_key(&link.linked_table_name) {
+                    warnings.push(format!(
+                        "Table '{}' links to existing target table '{}'",
+                        link.source_table_name, link.linked_table_name
+                    ));
+                } else {
+                    return Err(Status::failed_precondition(format!(
+                        "Selected table '{}' depends on unselected linked table '{}'",
+                        link.source_table_name, link.linked_table_name
+                    )));
+                }
             }
             Ok(link)
         })
         .collect()
+}
+
+async fn get_or_create_target_schema(
+    tx: &mut Transaction<'_, Postgres>,
+    source_schema_id: i64,
+    target_profile_name: &str,
+) -> Result<i64, Status> {
+    if let Some(target_schema_id) = get_schema_id(tx, target_profile_name).await? {
+        ensure_physical_schema(tx, target_profile_name).await?;
+        return Ok(target_schema_id);
+    }
+
+    let target_schema_id = sqlx::query(
+        r#"
+        INSERT INTO schemas (name, description, is_active)
+        SELECT $1, description, is_active
+        FROM schemas
+        WHERE id = $2
+        RETURNING id
+        "#,
+    )
+    .bind(target_profile_name)
+    .bind(source_schema_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| Status::internal(format!("Failed to create target profile: {}", e)))?
+    .get::<i64, _>("id");
+
+    ensure_physical_schema(tx, target_profile_name).await?;
+
+    Ok(target_schema_id)
+}
+
+async fn ensure_physical_schema(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+) -> Result<(), Status> {
+    let create_schema_sql = format!(r#"CREATE SCHEMA IF NOT EXISTS "{}""#, profile_name);
+    sqlx::query(sqlx::AssertSqlSafe(create_schema_sql.as_str()))
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Failed to create target schema: {}", e)))?;
+    Ok(())
 }
 
 async fn get_schema_id(
@@ -304,6 +365,64 @@ async fn get_schema_id(
         .await
         .map(|row| row.map(|row| row.get::<i64, _>("id")))
         .map_err(|e| Status::internal(format!("Profile lookup failed: {}", e)))
+}
+
+async fn load_target_table_ids(
+    tx: &mut Transaction<'_, Postgres>,
+    target_schema_id: i64,
+) -> Result<HashMap<String, i64>, Status> {
+    let rows = sqlx::query(
+        r#"
+        SELECT id, table_name
+        FROM table_definitions
+        WHERE schema_id = $1
+        "#,
+    )
+    .bind(target_schema_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| Status::internal(format!("Failed to load target tables: {}", e)))?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.get("table_name"), row.get("id")))
+        .collect())
+}
+
+fn ensure_selected_tables_do_not_exist(
+    source_tables: &[SourceTable],
+    target_existing_tables: &HashMap<String, i64>,
+) -> Result<(), Status> {
+    for table in source_tables {
+        if target_existing_tables.contains_key(&table.table_name) {
+            return Err(Status::already_exists(format!(
+                "Target profile already has table '{}'",
+                table.table_name
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+fn linked_target_table_id(
+    link: &Link,
+    copied_table_id_map: &HashMap<i64, i64>,
+    target_existing_tables: &HashMap<String, i64>,
+) -> Result<i64, Status> {
+    if let Some(id) = copied_table_id_map.get(&link.linked_table_id) {
+        return Ok(*id);
+    }
+
+    target_existing_tables
+        .get(&link.linked_table_name)
+        .copied()
+        .ok_or_else(|| {
+            Status::internal(format!(
+                "Linked table '{}' was not copied and does not exist in target profile",
+                link.linked_table_name
+            ))
+        })
 }
 
 async fn load_source_tables(
