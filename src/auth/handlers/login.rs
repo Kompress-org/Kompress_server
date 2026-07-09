@@ -1,8 +1,10 @@
 // src/auth/handlers/login.rs
-use crate::auth::logic::jwt; // Fixed import path
+use crate::auth::logic::{jwt, rbac};
 use crate::db::PgPool;
 use bcrypt::verify;
-use common::proto::komp_ac::auth::{LoginRequest, LoginResponse};
+use common::proto::komp_ac::auth::{
+    AuthorizationSnapshot, LoginRequest, LoginResponse, Permission,
+};
 use tonic::{Response, Status};
 
 pub async fn login(
@@ -34,6 +36,7 @@ pub async fn login(
 
     let token = jwt::generate_token(user.id, &user.role, &user.username)
         .map_err(|e| Status::internal(e.to_string()))?;
+    let authorization = authorization_snapshot(&user.role)?;
 
     Ok(Response::new(LoginResponse {
         access_token: token,
@@ -42,5 +45,19 @@ pub async fn login(
         user_id: user.id.to_string(),
         role: user.role,
         username: user.username,
+        authorization: Some(authorization),
     }))
+}
+
+pub fn authorization_snapshot(role: &str) -> Result<AuthorizationSnapshot, Status> {
+    let permissions = rbac::effective_permissions(role)
+        .map_err(|e| Status::internal(e.to_string()))?
+        .into_iter()
+        .map(|(resource, action)| Permission { resource, action })
+        .collect();
+
+    Ok(AuthorizationSnapshot {
+        role: role.to_string(),
+        permissions,
+    })
 }

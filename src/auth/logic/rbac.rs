@@ -58,6 +58,18 @@ pub mod action {
     pub const MANAGE: &str = "manage";
 }
 
+pub const KNOWN_RESOURCES: [&str; 7] = [
+    resource::TABLES_DATA,
+    resource::TABLE_DEFINITION,
+    resource::TABLE_SCRIPT,
+    resource::TABLE_STRUCTURE,
+    resource::TABLE_VALIDATION,
+    resource::BACKUP,
+    resource::SEARCH,
+];
+
+pub const KNOWN_ACTIONS: [&str; 4] = [action::READ, action::WRITE, action::BULK, action::MANAGE];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Superadmin,
@@ -176,6 +188,20 @@ pub fn enforce(role: &str, resource: &str, action: &str) -> Result<bool, AuthErr
     enforcer
         .enforce((role, resource, action))
         .map_err(|e| AuthError::ConfigError(format!("RBAC enforce error: {e}")))
+}
+
+pub fn effective_permissions(role: &str) -> Result<Vec<(String, String)>, AuthError> {
+    let mut permissions = Vec::new();
+
+    for resource in KNOWN_RESOURCES {
+        for action in KNOWN_ACTIONS {
+            if enforce(role, resource, action)? {
+                permissions.push((resource.to_string(), action.to_string()));
+            }
+        }
+    }
+
+    Ok(permissions)
 }
 
 /// Handler-facing check: reads `Claims` placed in extensions by `AuthInterceptor`
