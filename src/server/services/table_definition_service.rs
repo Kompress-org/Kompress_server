@@ -1,13 +1,13 @@
 // src/server/services/table_definition_service.rs
 use crate::table_definition::handlers::{
-    add_table_columns, delete_table, get_column_alias_rename_history, get_profile_details,
+    add_table_columns, copy_profile, delete_table, get_column_alias_rename_history, get_profile_details,
     get_profile_tree, post_table_definition, rename_column_alias,
 };
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
         table_definition_server::TableDefinition, AddTableColumnsRequest, DeleteTableRequest,
-        DeleteTableResponse, GetColumnAliasRenameHistoryRequest,
+        CopyProfileRequest, CopyProfileResponse, DeleteTableResponse, GetColumnAliasRenameHistoryRequest,
         GetColumnAliasRenameHistoryResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
         PostTableDefinitionRequest, ProfileTreeResponse, RenameColumnAliasRequest,
         RenameColumnAliasResponse, TableDefinitionResponse,
@@ -57,6 +57,14 @@ impl TableDefinition for TableDefinitionService {
         request: Request<GetProfileDetailsRequest>,
     ) -> Result<Response<GetProfileDetailsResponse>, Status> {
         get_profile_details::get_profile_details(&self.db_pool, request).await
+    }
+
+    async fn copy_profile(
+        &self,
+        request: Request<CopyProfileRequest>,
+    ) -> Result<Response<CopyProfileResponse>, Status> {
+        let response = copy_profile(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
     }
 
     async fn get_column_alias_rename_history(

@@ -1,0 +1,561 @@
+use crate::table_definition::handlers::post_table_definition::{
+    is_reserved_schema, validate_exact_identifier,
+};
+use crate::table_definition::models::map_field_type;
+use crate::table_script::handlers::DependencyAnalyzer;
+use common::proto::komp_ac::table_definition::{CopyProfileRequest, CopyProfileResponse};
+use serde_json::Value;
+use sqlx::{PgPool, Postgres, Row, Transaction};
+use std::collections::HashMap;
+use tonic::Status;
+
+struct SourceTable {
+    id: i64,
+    table_name: String,
+    columns: Value,
+    indexes: Value,
+    deleted: bool,
+}
+
+struct ColumnMapping {
+    ordinal: i32,
+    physical_name: String,
+    display_name: String,
+    field_type: String,
+    sql_type: String,
+}
+
+struct Link {
+    source_table_id: i64,
+    linked_table_id: i64,
+    is_required: bool,
+    linked_table_name: String,
+}
+
+struct CopyStats {
+    tables_copied: i32,
+    scripts_copied: i32,
+}
+
+pub async fn copy_profile(
+    db_pool: &PgPool,
+    request: CopyProfileRequest,
+) -> Result<CopyProfileResponse, Status> {
+    let source_profile_name =
+        validate_exact_identifier(&request.source_profile_name, "Source profile name")?;
+    let target_profile_name =
+        validate_exact_identifier(&request.target_profile_name, "Target profile name")?;
+
+    if is_reserved_schema(&target_profile_name) {
+        return Err(Status::invalid_argument(
+            "Target profile name is reserved and cannot be used",
+        ));
+    }
+
+    if source_profile_name == target_profile_name {
+        return Err(Status::invalid_argument(
+            "Source and target profile names must be different",
+        ));
+    }
+
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|e| Status::internal(format!("Failed to start transaction: {}", e)))?;
+
+    match execute_copy_profile(&mut tx, &source_profile_name, &target_profile_name).await {
+        Ok(stats) => {
+            tx.commit()
+                .await
+                .map_err(|e| Status::internal(format!("Failed to commit transaction: {}", e)))?;
+            Ok(CopyProfileResponse {
+                success: true,
+                message: format!(
+                    "Copied profile '{}' to '{}' without table data",
+                    source_profile_name, target_profile_name
+                ),
+                tables_copied: stats.tables_copied,
+                scripts_copied: stats.scripts_copied,
+            })
+        }
+        Err(e) => {
+            let _ = tx.rollback().await;
+            Err(e)
+        }
+    }
+}
+
+async fn execute_copy_profile(
+    tx: &mut Transaction<'_, Postgres>,
+    source_profile_name: &str,
+    target_profile_name: &str,
+) -> Result<CopyStats, Status> {
+    let source_schema_id = get_schema_id(tx, source_profile_name)
+        .await?
+        .ok_or_else(|| Status::not_found("Source profile not found"))?;
+
+    if get_schema_id(tx, target_profile_name).await?.is_some() {
+        return Err(Status::already_exists("Target profile already exists"));
+    }
+
+    let target_schema_id = sqlx::query(
+        r#"
+        INSERT INTO schemas (name, description, is_active)
+        SELECT $1, description, is_active
+        FROM schemas
+        WHERE id = $2
+        RETURNING id
+        "#,
+    )
+    .bind(target_profile_name)
+    .bind(source_schema_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| Status::internal(format!("Failed to create target profile: {}", e)))?
+    .get::<i64, _>("id");
+
+    let create_schema_sql = format!(r#"CREATE SCHEMA "{}""#, target_profile_name);
+    sqlx::query(sqlx::AssertSqlSafe(create_schema_sql.as_str()))
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Failed to create target schema: {}", e)))?;
+
+    let source_tables = load_source_tables(tx, source_schema_id).await?;
+    let mut table_id_map = HashMap::with_capacity(source_tables.len());
+
+    for table in &source_tables {
+        let new_id = sqlx::query(
+            r#"
+            INSERT INTO table_definitions (deleted, table_name, columns, indexes, schema_id)
+            VALUES ($1, $2, $3, $4, $5)
+            RETURNING id
+            "#,
+        )
+        .bind(table.deleted)
+        .bind(&table.table_name)
+        .bind(table.columns.clone())
+        .bind(table.indexes.clone())
+        .bind(target_schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Failed to copy table metadata: {}", e)))?
+        .get::<i64, _>("id");
+
+        table_id_map.insert(table.id, new_id);
+    }
+
+    let links = load_links(tx, source_schema_id).await?;
+
+    for table in &source_tables {
+        let target_table_id = mapped_table_id(&table_id_map, table.id)?;
+        let columns = load_column_mappings(tx, table.id).await?;
+        copy_column_mappings(tx, target_table_id, &columns).await?;
+        create_physical_table(
+            tx,
+            target_profile_name,
+            &table.table_name,
+            &columns,
+            links.iter().filter(|link| link.source_table_id == table.id),
+        )
+        .await?;
+    }
+
+    for link in &links {
+        let source_id = mapped_table_id(&table_id_map, link.source_table_id)?;
+        let linked_id = mapped_table_id(&table_id_map, link.linked_table_id)?;
+        sqlx::query(
+            r#"
+            INSERT INTO table_definition_links (source_table_id, linked_table_id, is_required)
+            VALUES ($1, $2, $3)
+            "#,
+        )
+        .bind(source_id)
+        .bind(linked_id)
+        .bind(link.is_required)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Failed to copy table link: {}", e)))?;
+
+        add_foreign_key(tx, target_profile_name, link).await?;
+    }
+
+    for table in &source_tables {
+        let columns = load_column_mappings(tx, table.id).await?;
+        let indexes = parse_indexes(&table.indexes, &table.table_name)?;
+        create_indexes(
+            tx,
+            target_profile_name,
+            &table.table_name,
+            &columns,
+            &indexes,
+            links.iter().filter(|link| link.source_table_id == table.id),
+        )
+        .await?;
+    }
+
+    copy_validation_rules(tx, &table_id_map).await?;
+    let scripts_copied = copy_scripts(tx, source_schema_id, target_schema_id, &table_id_map).await?;
+
+    Ok(CopyStats {
+        tables_copied: source_tables.len() as i32,
+        scripts_copied,
+    })
+}
+
+async fn get_schema_id(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+) -> Result<Option<i64>, Status> {
+    sqlx::query("SELECT id FROM schemas WHERE name = $1")
+        .bind(profile_name)
+        .fetch_optional(&mut **tx)
+        .await
+        .map(|row| row.map(|row| row.get::<i64, _>("id")))
+        .map_err(|e| Status::internal(format!("Profile lookup failed: {}", e)))
+}
+
+async fn load_source_tables(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<Vec<SourceTable>, Status> {
+    let rows = sqlx::query(
+        r#"
+        SELECT id, table_name, columns, indexes, deleted
+        FROM table_definitions
+        WHERE schema_id = $1
+        ORDER BY id
+        "#,
+    )
+    .bind(schema_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| Status::internal(format!("Failed to load source tables: {}", e)))?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| SourceTable {
+            id: row.get("id"),
+            table_name: row.get("table_name"),
+            columns: row.get("columns"),
+            indexes: row.get("indexes"),
+            deleted: row.get("deleted"),
+        })
+        .collect())
+}
+
+async fn load_column_mappings(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id: i64,
+) -> Result<Vec<ColumnMapping>, Status> {
+    let rows = sqlx::query(
+        r#"
+        SELECT ordinal, physical_name, display_name, field_type
+        FROM table_definition_columns
+        WHERE table_definition_id = $1
+        ORDER BY ordinal
+        "#,
+    )
+    .bind(table_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| Status::internal(format!("Failed to load column mappings: {}", e)))?;
+
+    rows.into_iter()
+        .map(|row| {
+            let field_type: String = row.get("field_type");
+            Ok(ColumnMapping {
+                ordinal: row.get("ordinal"),
+                physical_name: row.get("physical_name"),
+                display_name: row.get("display_name"),
+                sql_type: map_field_type(&field_type)?,
+                field_type,
+            })
+        })
+        .collect()
+}
+
+async fn copy_column_mappings(
+    tx: &mut Transaction<'_, Postgres>,
+    target_table_id: i64,
+    columns: &[ColumnMapping],
+) -> Result<(), Status> {
+    for column in columns {
+        sqlx::query(
+            r#"
+            INSERT INTO table_definition_columns (
+                table_definition_id, ordinal, physical_name, display_name, field_type
+            )
+            VALUES ($1, $2, $3, $4, $5)
+            "#,
+        )
+        .bind(target_table_id)
+        .bind(column.ordinal)
+        .bind(&column.physical_name)
+        .bind(&column.display_name)
+        .bind(&column.field_type)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Failed to copy column mapping: {}", e)))?;
+    }
+
+    Ok(())
+}
+
+async fn load_links(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<Vec<Link>, Status> {
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            tdl.source_table_id,
+            tdl.linked_table_id,
+            tdl.is_required,
+            linked.table_name AS linked_table_name
+        FROM table_definition_links tdl
+        JOIN table_definitions source ON source.id = tdl.source_table_id
+        JOIN table_definitions linked ON linked.id = tdl.linked_table_id
+        WHERE source.schema_id = $1
+        ORDER BY tdl.source_table_id, tdl.linked_table_id
+        "#,
+    )
+    .bind(schema_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| Status::internal(format!("Failed to load table links: {}", e)))?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| Link {
+            source_table_id: row.get("source_table_id"),
+            linked_table_id: row.get("linked_table_id"),
+            is_required: row.get("is_required"),
+            linked_table_name: row.get("linked_table_name"),
+        })
+        .collect())
+}
+
+async fn create_physical_table<'a>(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_name: &str,
+    columns: &[ColumnMapping],
+    links: impl Iterator<Item = &'a Link>,
+) -> Result<(), Status> {
+    let mut sql_columns = vec![
+        "id BIGSERIAL PRIMARY KEY".to_string(),
+        "deleted BOOLEAN NOT NULL DEFAULT FALSE".to_string(),
+    ];
+
+    for link in links {
+        let null_clause = if link.is_required { " NOT NULL" } else { "" };
+        sql_columns.push(format!(
+            r#""{}_id" BIGINT{}"#,
+            link.linked_table_name, null_clause
+        ));
+    }
+
+    sql_columns.extend(
+        columns
+            .iter()
+            .map(|column| format!(r#""{}" {}"#, column.physical_name, column.sql_type)),
+    );
+    sql_columns.push("created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP".to_string());
+
+    let create_sql = format!(
+        r#"CREATE TABLE "{}"."{}" ({})"#,
+        profile_name,
+        table_name,
+        sql_columns.join(", ")
+    );
+
+    sqlx::query(sqlx::AssertSqlSafe(create_sql.as_str()))
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Failed to create copied table: {}", e)))?;
+
+    Ok(())
+}
+
+async fn add_foreign_key(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    link: &Link,
+) -> Result<(), Status> {
+    let source_table = sqlx::query("SELECT table_name FROM table_definitions WHERE id = $1")
+        .bind(link.source_table_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Failed to load source table for link: {}", e)))?
+        .get::<String, _>("table_name");
+    let fk_name = format!("fk_{}_{}", source_table, link.linked_table_name);
+    let alter_sql = format!(
+        r#"ALTER TABLE "{}"."{}" ADD CONSTRAINT "{}" FOREIGN KEY ("{}_id") REFERENCES "{}"."{}"(id)"#,
+        profile_name,
+        source_table,
+        fk_name,
+        link.linked_table_name,
+        profile_name,
+        link.linked_table_name
+    );
+
+    sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Failed to add copied foreign key: {}", e)))?;
+
+    Ok(())
+}
+
+async fn create_indexes<'a>(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_name: &str,
+    columns: &[ColumnMapping],
+    indexes: &[String],
+    links: impl Iterator<Item = &'a Link>,
+) -> Result<(), Status> {
+    for link in links {
+        let index_sql = format!(
+            r#"CREATE INDEX "idx_{}_{}_fk" ON "{}"."{}" ("{}_id")"#,
+            table_name, link.linked_table_name, profile_name, table_name, link.linked_table_name
+        );
+        sqlx::query(sqlx::AssertSqlSafe(index_sql.as_str()))
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| Status::internal(format!("Failed to create copied FK index: {}", e)))?;
+    }
+
+    for display_name in indexes {
+        let column = columns
+            .iter()
+            .find(|column| &column.display_name == display_name)
+            .ok_or_else(|| {
+                Status::internal(format!(
+                    "Stored index column '{}' not found on table '{}'",
+                    display_name, table_name
+                ))
+            })?;
+
+        let index_sql = format!(
+            r#"CREATE INDEX "idx_{}_{}" ON "{}"."{}" ("{}")"#,
+            table_name, display_name, profile_name, table_name, column.physical_name
+        );
+        sqlx::query(sqlx::AssertSqlSafe(index_sql.as_str()))
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| Status::internal(format!("Failed to create copied index: {}", e)))?;
+    }
+
+    Ok(())
+}
+
+fn parse_indexes(indexes: &Value, table_name: &str) -> Result<Vec<String>, Status> {
+    serde_json::from_value(indexes.clone())
+        .map_err(|e| Status::internal(format!("Failed to parse indexes for '{}': {}", table_name, e)))
+}
+
+async fn copy_validation_rules(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id_map: &HashMap<i64, i64>,
+) -> Result<(), Status> {
+    for (source_id, target_id) in table_id_map {
+        sqlx::query(
+            r#"
+            INSERT INTO table_validation_rules (table_def_id, data_key, config, locked, updated_at)
+            SELECT $1, data_key, config, locked, updated_at
+            FROM table_validation_rules
+            WHERE table_def_id = $2
+            "#,
+        )
+        .bind(*target_id)
+        .bind(*source_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Failed to copy validation rules: {}", e)))?;
+    }
+
+    Ok(())
+}
+
+async fn copy_scripts(
+    tx: &mut Transaction<'_, Postgres>,
+    source_schema_id: i64,
+    target_schema_id: i64,
+    table_id_map: &HashMap<i64, i64>,
+) -> Result<i32, Status> {
+    let rows = sqlx::query(
+        r#"
+        SELECT
+            id,
+            table_definitions_id,
+            target_table,
+            target_column,
+            target_column_type,
+            script,
+            description
+        FROM table_scripts
+        WHERE schema_id = $1
+        ORDER BY id
+        "#,
+    )
+    .bind(source_schema_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| Status::internal(format!("Failed to load scripts: {}", e)))?;
+
+    let analyzer = DependencyAnalyzer::new(target_schema_id);
+    let mut copied = 0;
+
+    for row in rows {
+        let source_table_id = row.get::<i64, _>("table_definitions_id");
+        let target_table_id = mapped_table_id(table_id_map, source_table_id)?;
+        let target_table = row.get::<String, _>("target_table");
+        let script = row.get::<String, _>("script");
+
+        let new_script_id = sqlx::query(
+            r#"
+            INSERT INTO table_scripts (
+                table_definitions_id,
+                target_table,
+                target_column,
+                target_column_type,
+                script,
+                description,
+                schema_id
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            RETURNING id
+            "#,
+        )
+        .bind(target_table_id)
+        .bind(&target_table)
+        .bind(row.get::<String, _>("target_column"))
+        .bind(row.get::<String, _>("target_column_type"))
+        .bind(&script)
+        .bind(row.get::<Option<String>, _>("description"))
+        .bind(target_schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Failed to copy script: {}", e)))?
+        .get::<i64, _>("id");
+
+        let dependencies = analyzer
+            .analyze_script_dependencies(&script, &target_table)
+            .map_err(Status::from)?;
+        analyzer
+            .save_dependencies(tx, new_script_id, target_table_id, &dependencies)
+            .await
+            .map_err(Status::from)?;
+
+        copied += 1;
+    }
+
+    Ok(copied)
+}
+
+fn mapped_table_id(table_id_map: &HashMap<i64, i64>, source_table_id: i64) -> Result<i64, Status> {
+    table_id_map.get(&source_table_id).copied().ok_or_else(|| {
+        Status::internal(format!(
+            "Copied profile metadata references missing source table id {}",
+            source_table_id
+        ))
+    })
+}
