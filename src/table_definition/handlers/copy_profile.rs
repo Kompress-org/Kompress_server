@@ -1,12 +1,12 @@
 use crate::table_definition::handlers::post_table_definition::{
-    is_reserved_schema, validate_exact_identifier,
+    is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
 use crate::table_definition::models::map_field_type;
 use crate::table_script::handlers::DependencyAnalyzer;
 use common::proto::komp_ac::table_definition::{CopyProfileRequest, CopyProfileResponse};
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
 struct SourceTable {
@@ -27,6 +27,7 @@ struct ColumnMapping {
 
 struct Link {
     source_table_id: i64,
+    source_table_name: String,
     linked_table_id: i64,
     is_required: bool,
     linked_table_name: String,
@@ -37,6 +38,11 @@ struct CopyStats {
     scripts_copied: i32,
 }
 
+/// Copies a source profile into a new target profile without copying table row data.
+///
+/// When `table_names` is empty, the whole profile structure is copied. When
+/// `table_names` is provided, only those tables are copied and all copied links
+/// and script dependencies must stay inside that selected table set.
 pub async fn copy_profile(
     db_pool: &PgPool,
     request: CopyProfileRequest,
@@ -45,6 +51,7 @@ pub async fn copy_profile(
         validate_exact_identifier(&request.source_profile_name, "Source profile name")?;
     let target_profile_name =
         validate_exact_identifier(&request.target_profile_name, "Target profile name")?;
+    let selected_table_names = validate_selected_table_names(request.table_names)?;
 
     if is_reserved_schema(&target_profile_name) {
         return Err(Status::invalid_argument(
@@ -63,7 +70,14 @@ pub async fn copy_profile(
         .await
         .map_err(|e| Status::internal(format!("Failed to start transaction: {}", e)))?;
 
-    match execute_copy_profile(&mut tx, &source_profile_name, &target_profile_name).await {
+    match execute_copy_profile(
+        &mut tx,
+        &source_profile_name,
+        &target_profile_name,
+        &selected_table_names,
+    )
+    .await
+    {
         Ok(stats) => {
             tx.commit()
                 .await
@@ -89,6 +103,7 @@ async fn execute_copy_profile(
     tx: &mut Transaction<'_, Postgres>,
     source_profile_name: &str,
     target_profile_name: &str,
+    selected_table_names: &[String],
 ) -> Result<CopyStats, Status> {
     let source_schema_id = get_schema_id(tx, source_profile_name)
         .await?
@@ -120,7 +135,10 @@ async fn execute_copy_profile(
         .await
         .map_err(|e| Status::internal(format!("Failed to create target schema: {}", e)))?;
 
-    let source_tables = load_source_tables(tx, source_schema_id).await?;
+    let source_tables = select_source_tables(
+        load_source_tables(tx, source_schema_id).await?,
+        selected_table_names,
+    )?;
     let mut table_id_map = HashMap::with_capacity(source_tables.len());
 
     for table in &source_tables {
@@ -144,7 +162,7 @@ async fn execute_copy_profile(
         table_id_map.insert(table.id, new_id);
     }
 
-    let links = load_links(tx, source_schema_id).await?;
+    let links = select_links(load_links(tx, source_schema_id).await?, &source_tables)?;
 
     for table in &source_tables {
         let target_table_id = mapped_table_id(&table_id_map, table.id)?;
@@ -200,6 +218,80 @@ async fn execute_copy_profile(
         tables_copied: source_tables.len() as i32,
         scripts_copied,
     })
+}
+
+/// Validates the optional table subset requested by the caller.
+fn validate_selected_table_names(table_names: Vec<String>) -> Result<Vec<String>, Status> {
+    let mut seen = HashSet::new();
+    let mut validated = Vec::with_capacity(table_names.len());
+
+    for table_name in table_names {
+        let table_name = validate_table_identifier(&table_name, "Table name")?;
+        if !seen.insert(table_name.clone()) {
+            return Err(Status::invalid_argument(format!(
+                "Duplicate table name '{}'",
+                table_name
+            )));
+        }
+        validated.push(table_name);
+    }
+
+    Ok(validated)
+}
+
+/// Returns either all source tables or the explicit subset requested by name.
+fn select_source_tables(
+    source_tables: Vec<SourceTable>,
+    selected_table_names: &[String],
+) -> Result<Vec<SourceTable>, Status> {
+    if selected_table_names.is_empty() {
+        return Ok(source_tables);
+    }
+
+    let selected = selected_table_names
+        .iter()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    let available = source_tables
+        .iter()
+        .map(|table| table.table_name.as_str())
+        .collect::<HashSet<_>>();
+
+    for table_name in selected_table_names {
+        if !available.contains(table_name.as_str()) {
+            return Err(Status::not_found(format!(
+                "Selected table '{}' not found in source profile",
+                table_name
+            )));
+        }
+    }
+
+    Ok(source_tables
+        .into_iter()
+        .filter(|table| selected.contains(table.table_name.as_str()))
+        .collect())
+}
+
+/// Keeps links only between copied tables and rejects incomplete linked subsets.
+fn select_links(links: Vec<Link>, source_tables: &[SourceTable]) -> Result<Vec<Link>, Status> {
+    let selected_table_ids = source_tables
+        .iter()
+        .map(|table| table.id)
+        .collect::<HashSet<_>>();
+
+    links
+        .into_iter()
+        .filter(|link| selected_table_ids.contains(&link.source_table_id))
+        .map(|link| {
+            if !selected_table_ids.contains(&link.linked_table_id) {
+                return Err(Status::failed_precondition(format!(
+                    "Selected table '{}' depends on unselected linked table '{}'",
+                    link.source_table_name, link.linked_table_name
+                )));
+            }
+            Ok(link)
+        })
+        .collect()
 }
 
 async fn get_schema_id(
@@ -306,6 +398,7 @@ async fn load_links(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Resul
         r#"
         SELECT
             tdl.source_table_id,
+            source.table_name AS source_table_name,
             tdl.linked_table_id,
             tdl.is_required,
             linked.table_name AS linked_table_name
@@ -325,6 +418,7 @@ async fn load_links(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Resul
         .into_iter()
         .map(|row| Link {
             source_table_id: row.get("source_table_id"),
+            source_table_name: row.get("source_table_name"),
             linked_table_id: row.get("linked_table_id"),
             is_required: row.get("is_required"),
             linked_table_name: row.get("linked_table_name"),
@@ -379,17 +473,11 @@ async fn add_foreign_key(
     profile_name: &str,
     link: &Link,
 ) -> Result<(), Status> {
-    let source_table = sqlx::query("SELECT table_name FROM table_definitions WHERE id = $1")
-        .bind(link.source_table_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|e| Status::internal(format!("Failed to load source table for link: {}", e)))?
-        .get::<String, _>("table_name");
-    let fk_name = format!("fk_{}_{}", source_table, link.linked_table_name);
+    let fk_name = format!("fk_{}_{}", link.source_table_name, link.linked_table_name);
     let alter_sql = format!(
         r#"ALTER TABLE "{}"."{}" ADD CONSTRAINT "{}" FOREIGN KEY ("{}_id") REFERENCES "{}"."{}"(id)"#,
         profile_name,
-        source_table,
+        link.source_table_name,
         fk_name,
         link.linked_table_name,
         profile_name,
@@ -506,7 +594,9 @@ async fn copy_scripts(
 
     for row in rows {
         let source_table_id = row.get::<i64, _>("table_definitions_id");
-        let target_table_id = mapped_table_id(table_id_map, source_table_id)?;
+        let Some(target_table_id) = table_id_map.get(&source_table_id).copied() else {
+            continue;
+        };
         let target_table = row.get::<String, _>("target_table");
         let script = row.get::<String, _>("script");
 
