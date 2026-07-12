@@ -7,7 +7,7 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("text", "TEXT"),
     ("boolean", "BOOLEAN"),
     ("timestamptz", "TIMESTAMPTZ"),
-    ("money", "NUMERIC(14, 4)"),
+    ("money", "NUMERIC"),
     ("int", "INTEGER"),
     ("bigint", "BIGINT"),
     ("date", "DATE"),

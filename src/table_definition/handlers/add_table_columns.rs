@@ -1,19 +1,32 @@
 use crate::table_definition::handlers::post_table_definition::{
-    is_reserved_schema, validate_exact_identifier, validate_table_identifier,
+    is_reserved_schema, recreate_immutable_columns_trigger, validate_exact_identifier,
+    validate_table_identifier,
 };
 use crate::table_definition::models::map_field_type;
+use crate::shared::money::normalize_currency_code;
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 use common::proto::komp_ac::table_definition::{
-    AddTableColumnsRequest, ColumnDefinition, TableDefinitionResponse,
+    AddMoneyTableColumnsRequest, AddTableColumnsRequest, ColumnDefinition, MoneyColumnOptions,
+    MoneyRounding, TableDefinitionResponse,
 };
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashSet;
 use tonic::Status;
 
+#[derive(sqlx::FromRow)]
+struct ExistingTableDefinition {
+    id: i64,
+    columns: serde_json::Value,
+    indexes: serde_json::Value,
+    base_currency: Option<String>,
+}
+
 struct PreparedColumn {
     display_name: String,
     field_type: String,
     sql_type: String,
+    immutable: bool,
+    rounding: MoneyRounding,
 }
 
 struct SqlColumnAddition {
@@ -22,6 +35,8 @@ struct SqlColumnAddition {
     display_name: String,
     field_type: String,
     sql_type: String,
+    immutable: bool,
+    rounding: MoneyRounding,
 }
 
 struct PreparedAddColumns {
@@ -29,13 +44,40 @@ struct PreparedAddColumns {
     table_name: String,
     columns: Vec<PreparedColumn>,
     indexes: Vec<String>,
+    base_currency: Option<String>,
+    money_aware: bool,
 }
 
 pub async fn add_table_columns(
     db_pool: &PgPool,
     request: AddTableColumnsRequest,
 ) -> Result<TableDefinitionResponse, Status> {
-    let prepared = prepare_add_columns(request)?;
+    let prepared = prepare_add_columns(request, Vec::new(), String::new(), false)?;
+
+    save_added_columns(db_pool, prepared).await
+}
+
+pub async fn add_money_table_columns(
+    db_pool: &PgPool,
+    request: AddMoneyTableColumnsRequest,
+) -> Result<TableDefinitionResponse, Status> {
+    let definition = request
+        .definition
+        .ok_or_else(|| Status::invalid_argument("Table definition is required"))?;
+    let prepared = prepare_add_columns(
+        definition,
+        request.money_columns,
+        request.base_currency,
+        true,
+    )?;
+
+    save_added_columns(db_pool, prepared).await
+}
+
+async fn save_added_columns(
+    db_pool: &PgPool,
+    prepared: PreparedAddColumns,
+) -> Result<TableDefinitionResponse, Status> {
 
     let mut tx = db_pool
         .begin()
@@ -56,7 +98,33 @@ pub async fn add_table_columns(
     }
 }
 
-fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddColumns, Status> {
+fn prepare_add_columns(
+    request: AddTableColumnsRequest,
+    money_columns: Vec<MoneyColumnOptions>,
+    base_currency: String,
+    money_aware: bool,
+) -> Result<PreparedAddColumns, Status> {
+    let mut money_settings = std::collections::HashMap::new();
+    for options in money_columns {
+        let rounding = MoneyRounding::try_from(options.rounding)
+            .map_err(|_| Status::invalid_argument("Invalid money rounding value"))?;
+        if !options.immutable && rounding != MoneyRounding::None {
+            return Err(Status::invalid_argument(format!(
+                "Money column '{}' cannot round unless it is immutable",
+                options.column_name
+            )));
+        }
+        if money_settings
+            .insert(options.column_name.clone(), (options.immutable, rounding))
+            .is_some()
+        {
+            return Err(Status::invalid_argument(format!(
+                "Duplicate money settings for column '{}'",
+                options.column_name
+            )));
+        }
+    }
+
     let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
     if is_reserved_schema(&profile_name) {
         return Err(Status::invalid_argument(
@@ -73,6 +141,7 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
 
     let mut seen_columns = HashSet::new();
     let mut columns = Vec::with_capacity(request.columns.len());
+    let mut has_money = false;
     for column in request.columns {
         let display_name = validate_table_identifier(&column.name, "Column name")?;
         if !seen_columns.insert(display_name.clone()) {
@@ -82,12 +151,49 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
             )));
         }
 
+        let is_money = column.field_type.eq_ignore_ascii_case("money");
+        has_money |= is_money;
+        let (immutable, rounding) = money_settings
+            .remove(&display_name)
+            .unwrap_or((false, MoneyRounding::None));
+        if !is_money && (immutable || rounding != MoneyRounding::None) {
+            return Err(Status::invalid_argument(format!(
+                "Money settings can only be applied to MONEY column '{}'",
+                display_name
+            )));
+        }
         columns.push(PreparedColumn {
             display_name,
             field_type: column.field_type.clone(),
             sql_type: map_field_type(&column.field_type)?,
+            immutable,
+            rounding,
         });
     }
+
+    if let Some(column_name) = money_settings.keys().next() {
+        return Err(Status::invalid_argument(format!(
+            "Money settings reference unknown column '{}'",
+            column_name
+        )));
+    }
+
+    if has_money && !money_aware {
+        return Err(Status::invalid_argument(
+            "MONEY columns require the money-aware table definition API",
+        ));
+    }
+
+    let base_currency = if base_currency.is_empty() {
+        None
+    } else {
+        if !has_money {
+            return Err(Status::invalid_argument(
+                "Base currency can only be set when adding MONEY columns",
+            ));
+        }
+        Some(normalize_currency_code(&base_currency)?)
+    };
 
     let mut seen_indexes = HashSet::new();
     let column_names = columns
@@ -118,6 +224,8 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
         table_name,
         columns,
         indexes,
+        base_currency,
+        money_aware,
     })
 }
 
@@ -131,19 +239,46 @@ async fn execute_add_columns(
         .map_err(|e| Status::internal(format!("Profile lookup failed: {}", e)))?
         .ok_or_else(|| Status::not_found("Profile not found"))?;
 
-    let table_def = sqlx::query!(
+    let table_def = sqlx::query_as::<_, ExistingTableDefinition>(
         r#"
-        SELECT id, columns, indexes
+        SELECT id, columns, indexes, base_currency
         FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2
         "#,
-        schema.id,
-        &prepared.table_name
     )
+    .bind(schema.id)
+    .bind(&prepared.table_name)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|e| Status::internal(format!("Table lookup failed: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
+
+    let adds_money = prepared
+        .columns
+        .iter()
+        .any(|column| column.field_type.eq_ignore_ascii_case("money"));
+    let base_currency = match (&table_def.base_currency, &prepared.base_currency, adds_money) {
+        (Some(existing), Some(requested), _) if existing != requested => {
+            return Err(Status::invalid_argument(format!(
+                "Table base currency is already {}",
+                existing
+            )))
+        }
+        (Some(existing), _, _) => Some(existing.clone()),
+        (None, Some(requested), true) => Some(requested.clone()),
+        (None, None, true) if prepared.money_aware => {
+            return Err(Status::invalid_argument(
+                "Base currency is required when adding the first MONEY column",
+            ))
+        }
+        (None, None, true) => {
+            return Err(Status::invalid_argument(
+                "MONEY columns require the money-aware table definition API",
+            ))
+        }
+        (None, Some(_), false) => unreachable!(),
+        (None, None, false) => None,
+    };
 
     let mut stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone()).map_err(|e| {
@@ -189,6 +324,8 @@ async fn execute_add_columns(
                 display_name: column.display_name,
                 field_type: column.field_type,
                 sql_type: column.sql_type,
+                immutable: column.immutable,
+                rounding: column.rounding,
             }
         })
         .collect::<Vec<_>>();
@@ -216,16 +353,17 @@ async fn execute_add_columns(
         .await
         .map_err(|e| Status::internal(format!("Column addition failed: {}", e)))?;
 
-    sqlx::query!(
+    sqlx::query(
         r#"
         UPDATE table_definitions
-        SET columns = $1, indexes = $2
-        WHERE id = $3
+        SET columns = $1, indexes = $2, base_currency = $3
+        WHERE id = $4
         "#,
-        columns_json,
-        indexes_json,
-        table_def.id
     )
+    .bind(columns_json)
+    .bind(indexes_json)
+    .bind(base_currency)
+    .bind(table_def.id)
     .execute(&mut **tx)
     .await
     .map_err(|e| Status::internal(format!("Failed to update table definition: {}", e)))?;
@@ -234,9 +372,10 @@ async fn execute_add_columns(
         sqlx::query(
             r#"
             INSERT INTO table_definition_columns (
-                table_definition_id, ordinal, physical_name, display_name, field_type
+                table_definition_id, ordinal, physical_name, display_name, field_type,
+                immutable, rounding
             )
-            VALUES ($1, $2, $3, $4, $5)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             "#,
         )
         .bind(table_def.id)
@@ -244,6 +383,11 @@ async fn execute_add_columns(
         .bind(&column.physical_name)
         .bind(&column.display_name)
         .bind(&column.field_type)
+        .bind(column.immutable)
+        .bind(match column.rounding {
+            MoneyRounding::None => "none",
+            MoneyRounding::HalfUp => "half_up",
+        })
         .execute(&mut **tx)
         .await
         .map_err(|e| Status::internal(format!("Failed to save column mapping: {}", e)))?;
@@ -284,6 +428,21 @@ async fn execute_add_columns(
             .await
             .map_err(|e| Status::internal(format!("Index creation failed: {}", e)))?;
     }
+
+    let immutable_columns = sqlx::query_scalar::<_, String>(
+        "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND immutable ORDER BY ordinal",
+    )
+    .bind(table_def.id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| Status::internal(format!("Failed to load immutable columns: {}", e)))?;
+    recreate_immutable_columns_trigger(
+        tx,
+        &prepared.profile_name,
+        &prepared.table_name,
+        &immutable_columns,
+    )
+    .await?;
 
     Ok(TableDefinitionResponse {
         success: true,

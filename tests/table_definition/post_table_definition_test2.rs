@@ -14,7 +14,6 @@ async fn test_field_type_mapping_various_casing(#[future] pool: PgPool) {
         ("boolean", "BOOLEAN", "boolean"),
         ("Boolean", "BOOLEAN", "boolean"),
         ("timestamptz", "TIMESTAMPTZ", "timestamp with time zone"),
-        ("money", "NUMERIC(14, 4)", "numeric"),
         ("int", "INTEGER", "integer"),
         ("bigint", "BIGINT", "bigint"),
         ("date", "DATE", "date"),

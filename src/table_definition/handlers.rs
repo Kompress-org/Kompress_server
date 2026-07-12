@@ -9,10 +9,12 @@ pub mod post_table_definition;
 pub mod rename_column_alias;
 
 pub use add_table_columns::add_table_columns;
+pub use add_table_columns::add_money_table_columns;
 pub use copy_profile::copy_profile;
 pub use delete_table::delete_table;
 pub use get_column_alias_rename_history::get_column_alias_rename_history;
 pub use get_profile_details::get_profile_details;
 pub use get_profile_tree::get_profile_tree;
 pub use post_table_definition::post_table_definition;
+pub use post_table_definition::post_money_table_definition;
 pub use rename_column_alias::rename_column_alias;

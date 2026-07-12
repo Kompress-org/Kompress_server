@@ -71,6 +71,18 @@ pub async fn put_table_data(
         .map_err(|e| Status::internal(format!("Column mapping lookup error: {}", e)))?;
     let display_to_physical = display_to_physical_map(&column_mappings);
 
+    for column_name in request.data.keys() {
+        if column_mappings
+            .iter()
+            .any(|mapping| mapping.display_name == *column_name && mapping.immutable)
+        {
+            return Err(Status::failed_precondition(format!(
+                "Column '{}' is immutable and cannot be updated",
+                column_name
+            )));
+        }
+    }
+
     let mut columns = Vec::new();
     for col_def in stored_columns {
         let col_name = col_def.name.trim().to_string();

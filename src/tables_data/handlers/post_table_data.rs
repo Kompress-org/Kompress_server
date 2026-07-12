@@ -22,12 +22,20 @@ use crate::table_validation::runtime::{load_runtime_validations, validate_post_i
 
 use crate::indexer::{BulkIndexCommandData, IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
+use crate::shared::money::{round_money, stored_rounding};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
 const MAX_BULK_POST_TABLE_DATA_ROWS: usize = 10_000;
 const BULK_POST_PROGRESS_LOG_ROWS: usize = 1_000;
 const BULK_POST_SLOW_ROW_LOG_MS: u128 = 250;
+
+#[derive(sqlx::FromRow)]
+struct TableDefinitionDataRecord {
+    id: i64,
+    columns: serde_json::Value,
+    base_currency: Option<String>,
+}
 
 #[derive(Clone, Copy, Default)]
 struct BulkPostPerformanceMetrics {
@@ -107,12 +115,12 @@ async fn post_table_data_with_script_engine(
         .id;
 
     let phase_start = Instant::now();
-    let table_def = sqlx::query!(
-        r#"SELECT id, columns FROM table_definitions
+    let table_def = sqlx::query_as::<_, TableDefinitionDataRecord>(
+        r#"SELECT id, columns, base_currency FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2"#,
-        schema_id,
-        table_name
     )
+    .bind(schema_id)
+    .bind(&table_name)
     .fetch_optional(db_pool)
     .await
     .map_err(|e| Status::internal(format!("Table lookup error: {}", e)))?;
@@ -133,6 +141,10 @@ async fn post_table_data_with_script_engine(
         metrics.column_mapping_ms += phase_start.elapsed().as_millis();
     }
     let display_to_physical = display_to_physical_map(&column_mappings);
+    let money_mappings = column_mappings
+        .iter()
+        .map(|mapping| (mapping.display_name.as_str(), mapping))
+        .collect::<HashMap<_, _>>();
 
     let mut columns = Vec::new();
     for col_def in stored_columns {
@@ -283,6 +295,22 @@ async fn post_table_data_with_script_engine(
                 target_column, expected_value
             ))
         })?;
+
+        let (user_decimal, expected_decimal) = if let Some(mapping) = money_mappings
+            .get(target_column.as_str())
+            .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money") && mapping.immutable)
+        {
+            let currency = table_def.base_currency.as_deref().ok_or_else(|| {
+                Status::internal("MONEY table is missing its base currency")
+            })?;
+            let rounding = stored_rounding(&mapping.rounding)?;
+            (
+                round_money(user_decimal, currency, rounding)?,
+                round_money(expected_decimal, currency, rounding)?,
+            )
+        } else {
+            (user_decimal, expected_decimal)
+        };
 
         if user_decimal != expected_decimal {
             return Err(Status::invalid_argument(format!(
@@ -469,12 +497,12 @@ async fn post_table_data_with_script_engine(
             s if s.starts_with("NUMERIC") => {
                 // Decimal values must be provided as strings for precise parsing
                 let decimal_val = match kind {
-                    Kind::StringValue(s) => Some(Decimal::from_str(s).map_err(|_| {
+                    Kind::StringValue(s) => Decimal::from_str(s).map_err(|_| {
                         Status::invalid_argument(format!(
                             "Invalid decimal string format for column '{}': {}",
                             col, s
                         ))
-                    })?),
+                    })?,
                     // Reject other types to ensure precise decimal handling
                     _ => {
                         return Err(Status::invalid_argument(format!(
@@ -483,8 +511,25 @@ async fn post_table_data_with_script_engine(
                         )));
                     }
                 };
+                let decimal_val = if let Some(mapping) = money_mappings
+                    .get(col.as_str())
+                    .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
+                {
+                    if let Some(currency) = table_def.base_currency.as_deref() {
+                        let rounding = if mapping.immutable {
+                            stored_rounding(&mapping.rounding)?
+                        } else {
+                            common::proto::komp_ac::table_definition::MoneyRounding::None
+                        };
+                        round_money(decimal_val, currency, rounding)?
+                    } else {
+                        decimal_val
+                    }
+                } else {
+                    decimal_val
+                };
 
-                params.add(decimal_val).map_err(|e| {
+                params.add(Some(decimal_val)).map_err(|e| {
                     Status::invalid_argument(format!(
                         "Failed to add decimal parameter for {}: {}",
                         col, e
