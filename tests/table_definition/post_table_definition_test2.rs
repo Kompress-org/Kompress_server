@@ -11,13 +11,12 @@ async fn test_field_type_mapping_various_casing(#[future] pool: PgPool) {
         ("text", "TEXT", "text"),
         ("TEXT", "TEXT", "text"),
         ("TeXt", "TEXT", "text"),
-        ("string", "TEXT", "text"),
         ("boolean", "BOOLEAN", "boolean"),
         ("Boolean", "BOOLEAN", "boolean"),
-        ("timestamp", "TIMESTAMPTZ", "timestamp with time zone"),
-        ("time", "TIMESTAMPTZ", "timestamp with time zone"),
+        ("timestamptz", "TIMESTAMPTZ", "timestamp with time zone"),
         ("money", "NUMERIC(14, 4)", "numeric"),
-        ("integer", "INTEGER", "integer"),
+        ("int", "INTEGER", "integer"),
+        ("bigint", "BIGINT", "bigint"),
         ("date", "DATE", "date"),
     ];
     for (i, &(input, expected_sql, expected_db)) in cases.iter().enumerate() {
@@ -41,7 +40,7 @@ async fn test_field_type_mapping_various_casing(#[future] pool: PgPool) {
         );
         assert_table_structure_is_correct(
             &pool,
-            "default",  // FIXED: Added schema parameter
+            "default", // FIXED: Added schema parameter
             &tbl,
             &[
                 ("id", "bigint"),
@@ -61,10 +60,10 @@ async fn test_fail_on_invalid_index_names(#[future] pool: PgPool) {
     let pool = pool.await;
     let test_cases = vec![
         ("1col", "Index name cannot start with a number"),
-        ("_col", "Index name cannot start with underscore"), 
+        ("_col", "Index name cannot start with underscore"),
         ("col-name", "Index name contains invalid characters"),
     ];
-    
+
     for (idx, expected_error) in test_cases {
         let req = PostTableDefinitionRequest {
             profile_name: "default".into(),
@@ -80,9 +79,13 @@ async fn test_fail_on_invalid_index_names(#[future] pool: PgPool) {
         assert!(result.is_err());
         if let Err(status) = result {
             // FIXED: Check for the specific error message for each case
-            assert!(status.message().contains(expected_error), 
-                   "For index '{}', expected '{}' but got '{}'", 
-                   idx, expected_error, status.message());
+            assert!(
+                status.message().contains(expected_error),
+                "For index '{}', expected '{}' but got '{}'",
+                idx,
+                expected_error,
+                status.message()
+            );
         }
     }
 }
@@ -107,9 +110,17 @@ async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
         if let Err(status) = result {
             // FIXED: Check for appropriate error message
             if name.starts_with('_') {
-                assert!(status.message().contains("Table name cannot start with underscore"));
+                assert!(
+                    status
+                        .message()
+                        .contains("Table name cannot start with underscore")
+                );
             } else if name.chars().next().unwrap().is_ascii_digit() {
-                assert!(status.message().contains("Table name cannot start with a number"));
+                assert!(
+                    status
+                        .message()
+                        .contains("Table name cannot start with a number")
+                );
             }
         }
     }
@@ -134,7 +145,11 @@ async fn test_name_sanitization(#[future] pool: PgPool) {
     let result = post_table_definition(&pool, req).await;
     assert!(result.is_err());
     if let Err(status) = result {
-        assert!(status.message().contains("Table name contains invalid characters"));
+        assert!(
+            status
+                .message()
+                .contains("Table name contains invalid characters")
+        );
     }
 }
 
@@ -171,16 +186,17 @@ async fn test_create_minimal_table(#[future] pool: PgPool) {
 #[tokio::test]
 async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
     let pool = pool.await;
-    
+
     // FIXED: Use different prefixes to avoid FK column collisions
     let unique_suffix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
-        .as_millis() % 1000000;
+        .as_millis()
+        % 1000000;
     let customers_table = format!("customers_{}", unique_suffix);
-    let suppliers_table = format!("suppliers_{}", unique_suffix);  // Different prefix
+    let suppliers_table = format!("suppliers_{}", unique_suffix); // Different prefix
     let orders_table = format!("orders_{}", unique_suffix);
-    
+
     // Create customers table
     let customers_req = PostTableDefinitionRequest {
         profile_name: "default".into(),
@@ -191,10 +207,11 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
         }],
         ..Default::default()
     };
-    post_table_definition(&pool, customers_req).await
+    post_table_definition(&pool, customers_req)
+        .await
         .expect("Failed to create customers table");
-    
-    // Create suppliers table  
+
+    // Create suppliers table
     let suppliers_req = PostTableDefinitionRequest {
         profile_name: "default".into(),
         table_name: suppliers_table.clone(),
@@ -204,9 +221,10 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
         }],
         ..Default::default()
     };
-    post_table_definition(&pool, suppliers_req).await
+    post_table_definition(&pool, suppliers_req)
+        .await
         .expect("Failed to create suppliers table");
-    
+
     // Create orders table that links to both
     let orders_req = PostTableDefinitionRequest {
         profile_name: "default".into(),
@@ -218,7 +236,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
         links: vec![
             TableLink {
                 linked_table_name: customers_table,
-                required: true,  // Required link
+                required: true, // Required link
             },
             TableLink {
                 linked_table_name: suppliers_table,
@@ -227,22 +245,27 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
         ],
         ..Default::default()
     };
-    
-    let resp = post_table_definition(&pool, orders_req).await
+
+    let resp = post_table_definition(&pool, orders_req)
+        .await
         .expect("Failed to create orders table");
-    
+
     // FIXED: Check for the actual generated FK column names
     assert!(
-        resp.sql.contains(&format!("\"customers_{}_id\" BIGINT NOT NULL", unique_suffix)),
+        resp.sql.contains(&format!(
+            "\"customers_{}_id\" BIGINT NOT NULL",
+            unique_suffix
+        )),
         "Should contain required customers FK: {:?}",
         resp.sql
     );
     assert!(
-        resp.sql.contains(&format!("\"suppliers_{}_id\" BIGINT", unique_suffix)),
+        resp.sql
+            .contains(&format!("\"suppliers_{}_id\" BIGINT", unique_suffix)),
         "Should contain optional suppliers FK: {:?}",
         resp.sql
     );
-    
+
     // Check database-level nullability for optional FK
     let is_nullable: String = sqlx::query_scalar!(
         "SELECT is_nullable \
@@ -279,7 +302,9 @@ async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
         links: vec![],
         indexes: vec![],
     };
-    post_table_definition(&pool, prereq_req).await.expect("Failed to create prerequisite table");
+    post_table_definition(&pool, prereq_req)
+        .await
+        .expect("Failed to create prerequisite table");
 
     // Now, test the duplicate link scenario
     let req = PostTableDefinitionRequest {
@@ -300,7 +325,10 @@ async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
     };
     let err = post_table_definition(&pool, req).await.unwrap_err();
     assert_eq!(err.code(), Code::InvalidArgument);
-    assert!(err.message().contains(&format!("Duplicate link to table '{}'", customers_table)));
+    assert!(
+        err.message()
+            .contains(&format!("Duplicate link to table '{}'", customers_table))
+    );
 }
 
 // 9) Self‐referential FK: link child back to same‐profile parent.
@@ -333,9 +361,8 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
     .await
     .unwrap();
     assert!(
-        resp
-            .sql
-            .contains("\"selfref_id\" BIGINT NOT NULL REFERENCES \"default\".\"selfref\"(id)"),  // FIXED: Changed from gen to "default"
+        resp.sql
+            .contains("\"selfref_id\" BIGINT NOT NULL REFERENCES \"default\".\"selfref\"(id)"), // FIXED: Changed from gen to "default"
         "{:?}",
         resp.sql
     );
@@ -347,39 +374,71 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
 async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool) {
     let pool = pool.await;
     // Profile a: foo (CHANGED: lowercase)
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: "a".into(), // CHANGED: was "A"
-        table_name: "foo".into(),
-        columns: vec![ColumnDefinition { name: "col".into(), field_type: "text".into() }],
-        ..Default::default()
-    }).await.unwrap();
-    
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: "a".into(), // CHANGED: was "A"
+            table_name: "foo".into(),
+            columns: vec![ColumnDefinition {
+                name: "col".into(),
+                field_type: "text".into(),
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
     // Profile b: foo, bar (CHANGED: lowercase)
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: "b".into(), // CHANGED: was "B"
-        table_name: "foo".into(),
-        columns: vec![ColumnDefinition { name: "col".into(), field_type: "text".into() }],
-        ..Default::default()
-    }).await.unwrap();
-    
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: "b".into(), // CHANGED: was "B"
-        table_name: "bar".into(),
-        columns: vec![ColumnDefinition { name: "col".into(), field_type: "text".into() }],
-        ..Default::default()
-    }).await.unwrap();
-    
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: "b".into(), // CHANGED: was "B"
+            table_name: "foo".into(),
+            columns: vec![ColumnDefinition {
+                name: "col".into(),
+                field_type: "text".into(),
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: "b".into(), // CHANGED: was "B"
+            table_name: "bar".into(),
+            columns: vec![ColumnDefinition {
+                name: "col".into(),
+                field_type: "text".into(),
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
     // a linking to b.bar → NotFound (CHANGED: profile name)
-    let err = post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: "a".into(), // CHANGED: was "A"
-        table_name: "linker".into(),
-        columns: vec![ColumnDefinition { name: "col".into(), field_type: "text".into() }],
-        links: vec![TableLink {
-            linked_table_name: "bar".into(),
-            required: false,
-        }],
-        ..Default::default()
-    }).await.unwrap_err();
+    let err = post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: "a".into(), // CHANGED: was "A"
+            table_name: "linker".into(),
+            columns: vec![ColumnDefinition {
+                name: "col".into(),
+                field_type: "text".into(),
+            }],
+            links: vec![TableLink {
+                linked_table_name: "bar".into(),
+                required: false,
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err.code(), Code::NotFound);
 }
 
@@ -402,7 +461,11 @@ async fn test_sql_injection_sanitization(#[future] pool: PgPool) {
     let result = post_table_definition(&pool, req).await;
     assert!(result.is_err());
     if let Err(status) = result {
-        assert!(status.message().contains("Table name contains invalid characters"));
+        assert!(
+            status
+                .message()
+                .contains("Table name contains invalid characters")
+        );
     }
 }
 
@@ -422,7 +485,7 @@ async fn test_reserved_column_shadowing(#[future] pool: PgPool) {
             ..Default::default()
         };
         let err = post_table_definition(&pool, req).await.unwrap_err();
-        assert_eq!(err.code(), Code::InvalidArgument, "{:?}", col);  // FIXED: Changed from Internal to InvalidArgument
+        assert_eq!(err.code(), Code::InvalidArgument, "{:?}", col); // FIXED: Changed from Internal to InvalidArgument
     }
 }
 
@@ -462,10 +525,7 @@ async fn test_decimal_precision_overflow(#[future] pool: PgPool) {
     let err = post_table_definition(&pool, req).await.unwrap_err();
     assert_eq!(err.code(), Code::InvalidArgument);
     assert!(
-        err
-            .message()
-            .to_lowercase()
-            .contains("invalid precision"),
+        err.message().to_lowercase().contains("invalid precision"),
         "{}",
         err.message()
     );
@@ -499,7 +559,7 @@ async fn test_repeated_profile_insertion(#[future] pool: PgPool) {
     .unwrap();
 
     let cnt: i64 = sqlx::query_scalar!(
-        "SELECT COUNT(*) FROM schemas WHERE name = $1",  // FIXED: Changed from profiles to schemas
+        "SELECT COUNT(*) FROM schemas WHERE name = $1", // FIXED: Changed from profiles to schemas
         prof
     )
     .fetch_one(&pool)

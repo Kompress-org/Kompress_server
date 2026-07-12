@@ -5,15 +5,10 @@ use tonic::Status;
 // TODO CRITICAL add decimal with optional precision"
 pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("text", "TEXT"),
-    ("string", "TEXT"),
     ("boolean", "BOOLEAN"),
-    ("timestamp", "TIMESTAMPTZ"),
     ("timestamptz", "TIMESTAMPTZ"),
-    ("time", "TIMESTAMPTZ"),
     ("money", "NUMERIC(14, 4)"),
-    ("integer", "INTEGER"),
     ("int", "INTEGER"),
-    ("biginteger", "BIGINT"),
     ("bigint", "BIGINT"),
     ("date", "DATE"),
 ];
