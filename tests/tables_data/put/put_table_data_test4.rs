@@ -42,16 +42,17 @@ async fn create_comprehensive_integer_tables(
 
     // Table with both INTEGER and BIGINT columns for comprehensive testing
     let mixed_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: mixed_table.clone(),
         columns: vec![
-            TableColumnDefinition { name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "small_int".into(), field_type: "integer".into() },
-            TableColumnDefinition { name: "big_int".into(), field_type: "biginteger".into() },
-            TableColumnDefinition { name: "another_int".into(), field_type: "int".into() },
-            TableColumnDefinition { name: "another_bigint".into(), field_type: "bigint".into() },
-            TableColumnDefinition { name: "nullable_int".into(), field_type: "integer".into() },
-            TableColumnDefinition { name: "nullable_bigint".into(), field_type: "biginteger".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "small_int".into(), field_type: "integer".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "big_int".into(), field_type: "biginteger".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "another_int".into(), field_type: "int".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "another_bigint".into(), field_type: "bigint".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "nullable_int".into(), field_type: "integer".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "nullable_bigint".into(), field_type: "biginteger".into() },
         ],
         indexes: vec![],
         links: vec![],
@@ -60,13 +61,14 @@ async fn create_comprehensive_integer_tables(
 
     // Table with only BIGINT columns for edge case testing
     let bigint_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: bigint_table.clone(),
         columns: vec![
-            TableColumnDefinition { name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "value1".into(), field_type: "biginteger".into() },
-            TableColumnDefinition { name: "value2".into(), field_type: "bigint".into() },
-            TableColumnDefinition { name: "extreme_value".into(), field_type: "biginteger".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "value1".into(), field_type: "biginteger".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "value2".into(), field_type: "bigint".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "extreme_value".into(), field_type: "biginteger".into() },
         ],
         indexes: vec![],
         links: vec![],
@@ -75,13 +77,14 @@ async fn create_comprehensive_integer_tables(
 
     // Table with only INTEGER columns for boundary testing
     let integer_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: integer_table.clone(),
         columns: vec![
-            TableColumnDefinition { name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "value1".into(), field_type: "integer".into() },
-            TableColumnDefinition { name: "value2".into(), field_type: "int".into() },
-            TableColumnDefinition { name: "boundary_test".into(), field_type: "integer".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "value1".into(), field_type: "integer".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "value2".into(), field_type: "int".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "boundary_test".into(), field_type: "integer".into() },
         ],
         indexes: vec![],
         links: vec![],
@@ -107,15 +110,16 @@ async fn create_advanced_decimal_table(
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { name: "product_name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "price".into(), field_type: "decimal(19, 4)".into() },
-            TableColumnDefinition { name: "rate".into(), field_type: "decimal(10, 5)".into() },
-            TableColumnDefinition { name: "discount".into(), field_type: "decimal(5, 3)".into() },
-            TableColumnDefinition { name: "ultra_precise".into(), field_type: "decimal(28, 10)".into() },
-            TableColumnDefinition { name: "percentage".into(), field_type: "decimal(5, 4)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "product_name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "price".into(), field_type: "decimal(19, 4)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "rate".into(), field_type: "decimal(10, 5)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "discount".into(), field_type: "decimal(5, 3)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "ultra_precise".into(), field_type: "decimal(28, 10)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "percentage".into(), field_type: "decimal(5, 4)".into() },
         ],
         indexes: vec![],
         links: vec![],
@@ -131,17 +135,18 @@ async fn create_performance_stress_table(
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { name: "test_name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "int_val1".into(), field_type: "integer".into() },
-            TableColumnDefinition { name: "int_val2".into(), field_type: "integer".into() },
-            TableColumnDefinition { name: "bigint_val1".into(), field_type: "biginteger".into() },
-            TableColumnDefinition { name: "bigint_val2".into(), field_type: "biginteger".into() },
-            TableColumnDefinition { name: "decimal_val".into(), field_type: "decimal(10, 2)".into() },
-            TableColumnDefinition { name: "bool_val".into(), field_type: "boolean".into() },
-            TableColumnDefinition { name: "timestamp_val".into(), field_type: "timestamptz".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "test_name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "int_val1".into(), field_type: "integer".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "int_val2".into(), field_type: "integer".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "bigint_val1".into(), field_type: "biginteger".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "bigint_val2".into(), field_type: "biginteger".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "decimal_val".into(), field_type: "decimal(10, 2)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "bool_val".into(), field_type: "boolean".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "timestamp_val".into(), field_type: "timestamptz".into() },
         ],
         indexes: vec![],
         links: vec![],

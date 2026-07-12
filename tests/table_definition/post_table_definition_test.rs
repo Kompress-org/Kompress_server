@@ -115,9 +115,10 @@ async fn closed_pool(#[future] pool: PgPool) -> PgPool {
 async fn pool_with_preexisting_table(#[future] pool: PgPool) -> PgPool {
     let pool = pool.await;
     let create_customers_req = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "customers".into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "customer_name".into(),
             field_type: "text".into(),
         }],
@@ -221,14 +222,15 @@ async fn test_create_table_success(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "invoices".into(),
         columns: vec![
-            ColumnDefinition {
+            ColumnDefinition { immutable: false, rounding: 0,
                 name: "invoice_number".into(),
                 field_type: "text".into(),
             },
-            ColumnDefinition {
+            ColumnDefinition { immutable: false, rounding: 0,
                 name: "amount".into(),
                 field_type: "decimal(10, 2)".into(),
             },
@@ -280,9 +282,10 @@ async fn test_fail_on_invalid_decimal_format(#[future] pool: PgPool) {
 
     for invalid_type in invalid_types {
         let request = PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: "default".into(),
             table_name: format!("table_{}", invalid_type),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { immutable: false, rounding: 0,
                 name: "amount".into(),
                 field_type: invalid_type.into(),
             }],
@@ -300,6 +303,7 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPo
     // Arrange
     let pool = pool_with_preexisting_table.await;
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "orders".into(),
         columns: vec![],
@@ -339,6 +343,7 @@ async fn test_fail_on_duplicate_table_name(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "reused_name".into(),
         ..Default::default()
@@ -360,6 +365,7 @@ async fn test_fail_on_duplicate_table_name(#[future] pool: PgPool) {
 async fn test_fail_on_invalid_table_name(#[future] pool: PgPool) {
     let pool = pool.await;
     let mut request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "ends_with_id".into(), // Invalid name
         ..Default::default()
@@ -379,9 +385,10 @@ async fn test_fail_on_invalid_column_type(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "bad_col_type".into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "some_col".into(),
             field_type: "super_string_9000".into(), // Invalid type
         }],
@@ -403,9 +410,10 @@ async fn test_fail_on_index_for_nonexistent_column(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "bad_index".into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "real_column".into(),
             field_type: "text".into(),
         }],
@@ -428,6 +436,7 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "bad_link".into(),
         links: vec![TableLink {
@@ -455,6 +464,7 @@ async fn test_database_error_on_closed_pool(#[future] closed_pool: PgPool) {
     // Arrange
     let pool = closed_pool.await;
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "wont_be_created".into(),
         ..Default::default()
@@ -481,9 +491,10 @@ async fn test_valid_decimal_variants(#[future] pool: PgPool) {
     ];
     for (i, (typ, expect)) in cases.into_iter().enumerate() {
         let request = PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: "default".into(),
             table_name: format!("dec_valid_{}", i),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { immutable: false, rounding: 0,
                 name: "amount".into(),
                 field_type: typ.into(),
             }],
@@ -515,9 +526,10 @@ async fn test_fail_on_malformed_decimal_inputs(#[future] pool: PgPool) {
     ];
     for (i, typ) in bad.into_iter().enumerate() {
         let request = PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: "default".into(),
             table_name: format!("dec_bad_{}", i),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { immutable: false, rounding: 0,
                 name: "amt".into(),
                 field_type: typ.into(),
             }],
@@ -537,9 +549,10 @@ async fn test_fail_on_invalid_column_names(#[future] pool: PgPool) {
     let bad_names = vec!["1col", "_col", "col name", "col-name", ""];
     for name in bad_names {
         let request = PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: "default".into(),
             table_name: "tbl_invalid_cols".into(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { immutable: false, rounding: 0,
                 name: name.into(),
                 field_type: "text".into(),
             }],
@@ -557,9 +570,10 @@ async fn test_fail_on_invalid_column_names(#[future] pool: PgPool) {
 async fn test_fail_on_column_name_suffix_id(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "valid_table".into(), // FIXED: Use valid table name
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "invalid_column_id".into(), // FIXED: Test invalid COLUMN name
             field_type: "text".into(),
         }],
@@ -581,9 +595,10 @@ async fn test_invalid_characters_are_rejected(#[future] pool: PgPool) {
     // RENAMED: was test_name_sanitization
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "My-Table!".into(), // Invalid characters
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "col".into(),
             field_type: "text".into(),
         }],
@@ -606,9 +621,10 @@ async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
     // RENAMED: was test_sanitization_of_unicode_and_special_chars
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "produits_😂".into(), // Invalid unicode
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "col_normal".into(), // Valid name
             field_type: "text".into(),
         }],
@@ -630,9 +646,10 @@ async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
 async fn test_sql_injection_attempts_are_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "users; DROP TABLE users;".into(), // SQL injection attempt
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "col_normal".into(), // Valid name
             field_type: "text".into(),
         }],

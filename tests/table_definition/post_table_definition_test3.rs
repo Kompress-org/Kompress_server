@@ -34,9 +34,10 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
     let orders_table = format!("orders_collision_{}", unique_id);
 
     let customers_request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: customers_table.clone(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "name".into(),
             field_type: "text".into(),
         }],
@@ -49,9 +50,10 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
 
     let fk_column_name = format!("{}_id", customers_table);
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: orders_table,
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: fk_column_name.clone(),
             field_type: "integer".into(),
         }],
@@ -87,14 +89,15 @@ async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: PgPool) 
     let pool = pool.await;
     let table_name = "duplicate_cols";
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: table_name.into(),
         columns: vec![
-            ColumnDefinition {
+            ColumnDefinition { immutable: false, rounding: 0,
                 name: "product_name".into(),
                 field_type: "text".into(),
             },
-            ColumnDefinition {
+            ColumnDefinition { immutable: false, rounding: 0,
                 name: "product_name".into(),
                 field_type: "text".into(),
             },
@@ -118,9 +121,10 @@ async fn test_fail_on_duplicate_indexes_in_request(#[future] pool: PgPool) {
     let pool = pool.await;
     let table_name = "duplicate_indexes";
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: table_name.into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "product_name".into(),
             field_type: "text".into(),
         }],
@@ -146,9 +150,10 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
     let table_name = "my_invoices";
 
     let create_req = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: table_name.into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "amount".into(),
             field_type: "text".into(),
         }],
@@ -158,9 +163,10 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
     assert!(resp.sql.contains(&format!("\"default\".\"{}\"", table_name)));
 
     let link_req_success = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "payments".into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "amount".into(),
             field_type: "text".into(),
         }],
@@ -179,6 +185,7 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
 async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "employees".into(),
         links: vec![TableLink {
@@ -200,6 +207,7 @@ async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
 async fn test_behavior_on_empty_profile_name(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "".into(),
         table_name: "table_in_empty_profile".into(),
         ..Default::default()
@@ -229,9 +237,10 @@ async fn test_race_condition_on_table_creation(#[future] pool: PgPool) {
         .as_nanos();
 
     let request1 = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: format!("concurrent_profile_{}", unique_id),
         table_name: "racy_table".into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "test_col".into(),
             field_type: "text".into(),
         }],

@@ -51,26 +51,27 @@ async fn create_adresar_table(
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition {
+            TableColumnDefinition { immutable: false, rounding: 0,
                 name: "firma".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition {
+            TableColumnDefinition { immutable: false, rounding: 0,
                 name: "kz".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition {
+            TableColumnDefinition { immutable: false, rounding: 0,
                 name: "ulica".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition {
+            TableColumnDefinition { immutable: false, rounding: 0,
                 name: "mesto".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition {
+            TableColumnDefinition { immutable: false, rounding: 0,
                 name: "telefon".into(),
                 field_type: "text".into(),
             },

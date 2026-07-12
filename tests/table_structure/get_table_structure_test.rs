@@ -27,9 +27,10 @@ async fn create_table(
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { immutable: false, rounding: 0,
                 name: column_name.to_string(),
                 field_type: field_type.to_string(),
             }],

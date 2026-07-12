@@ -21,9 +21,10 @@ async fn test_field_type_mapping_various_casing(#[future] pool: PgPool) {
     for (i, &(input, expected_sql, expected_db)) in cases.iter().enumerate() {
         let tbl = format!("ftm_{}", i);
         let req = PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: "default".into(),
             table_name: tbl.clone(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { immutable: false, rounding: 0,
                 name: "col".into(),
                 field_type: input.into(),
             }],
@@ -65,9 +66,10 @@ async fn test_fail_on_invalid_index_names(#[future] pool: PgPool) {
 
     for (idx, expected_error) in test_cases {
         let req = PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: "default".into(),
             table_name: "idx_bad".into(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { immutable: false, rounding: 0,
                 name: "good".into(),
                 field_type: "text".into(),
             }],
@@ -100,6 +102,7 @@ async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
     ];
     for (name, expected_msg) in cases {
         let req = PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: "default".into(),
             table_name: name.into(),
             ..Default::default()
@@ -131,9 +134,10 @@ async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
 async fn test_name_sanitization(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "My-Table!123".into(), // Invalid characters
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "user_name".into(),
             field_type: "text".into(),
         }],
@@ -159,6 +163,7 @@ async fn test_create_minimal_table(#[future] pool: PgPool) {
     let pool = pool.await;
     let profile_name = "test_minimal";
     let req = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: "minimal".into(),
         ..Default::default()
@@ -198,9 +203,10 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
 
     // Create customers table
     let customers_req = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: customers_table.clone(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "name".into(),
             field_type: "text".into(),
         }],
@@ -212,9 +218,10 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
 
     // Create suppliers table
     let suppliers_req = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: suppliers_table.clone(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "name".into(),
             field_type: "text".into(),
         }],
@@ -226,9 +233,10 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
 
     // Create orders table that links to both
     let orders_req = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: orders_table.clone(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "amount".into(),
             field_type: "text".into(),
         }],
@@ -295,6 +303,7 @@ async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
 
     // Create the prerequisite table
     let prereq_req = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: customers_table.clone(),
         columns: vec![],
@@ -307,6 +316,7 @@ async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
 
     // Now, test the duplicate link scenario
     let req = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: format!("dup_links_{}", unique_id),
         columns: vec![],
@@ -338,6 +348,7 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: "default".into(),
             table_name: "selfref".into(),
             ..Default::default()
@@ -348,6 +359,7 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
     let resp = post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: "default".into(),
             table_name: "selfref_child".into(),
             links: vec![TableLink {
@@ -376,9 +388,10 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: "a".into(), // CHANGED: was "A"
             table_name: "foo".into(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { immutable: false, rounding: 0,
                 name: "col".into(),
                 field_type: "text".into(),
             }],
@@ -392,9 +405,10 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: "b".into(), // CHANGED: was "B"
             table_name: "foo".into(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { immutable: false, rounding: 0,
                 name: "col".into(),
                 field_type: "text".into(),
             }],
@@ -407,9 +421,10 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: "b".into(), // CHANGED: was "B"
             table_name: "bar".into(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { immutable: false, rounding: 0,
                 name: "col".into(),
                 field_type: "text".into(),
             }],
@@ -423,9 +438,10 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
     let err = post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: "a".into(), // CHANGED: was "A"
             table_name: "linker".into(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { immutable: false, rounding: 0,
                 name: "col".into(),
                 field_type: "text".into(),
             }],
@@ -447,9 +463,10 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
 async fn test_sql_injection_sanitization(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "users; DROP TABLE users;".into(), // SQL injection attempt
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "col_drop".into(),
             field_type: "text".into(),
         }],
@@ -475,9 +492,10 @@ async fn test_reserved_column_shadowing(#[future] pool: PgPool) {
     let pool = pool.await;
     for col in &["id", "deleted", "created_at"] {
         let req = PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: "default".into(),
             table_name: format!("tbl_{}", col),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { immutable: false, rounding: 0,
                 name: (*col).into(),
                 field_type: "text".into(),
             }],
@@ -495,9 +513,10 @@ async fn test_long_identifier_length(#[future] pool: PgPool) {
     let pool = pool.await;
     let long = "a".repeat(64);
     let req = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: long.clone(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: long.clone(),
             field_type: "text".into(),
         }],
@@ -513,9 +532,10 @@ async fn test_long_identifier_length(#[future] pool: PgPool) {
 async fn test_decimal_precision_overflow(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "dp_overflow".into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "amount".into(),
             field_type: "decimal(9999999999,1)".into(),
         }],
@@ -539,6 +559,7 @@ async fn test_repeated_profile_insertion(#[future] pool: PgPool) {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: prof.into(),
             table_name: "t1".into(),
             ..Default::default()
@@ -549,6 +570,7 @@ async fn test_repeated_profile_insertion(#[future] pool: PgPool) {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: prof.into(),
             table_name: "t2".into(),
             ..Default::default()

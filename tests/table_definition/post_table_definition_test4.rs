@@ -6,6 +6,7 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
     let pool = pool.await;
 
     let req1 = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "team1_users".into(),
         ..Default::default()
@@ -13,6 +14,7 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
     post_table_definition(&pool, req1).await.unwrap();
 
     let req2 = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "team2_users".into(),
         ..Default::default()
@@ -20,6 +22,7 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
     post_table_definition(&pool, req2).await.unwrap();
 
     let linking_req = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "tasks".into(),
         links: vec![
@@ -64,9 +67,10 @@ async fn test_sql_reserved_keywords_as_identifiers_are_allowed(#[future] pool: P
     for (i, keyword) in keywords.into_iter().enumerate() {
         let table_name = format!("keyword_test_{}", i);
         let request = PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: "default".into(),
             table_name: table_name.clone(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { immutable: false, rounding: 0,
                 name: keyword.into(),
                 field_type: "text".into(),
             }],
@@ -94,9 +98,10 @@ async fn test_sql_reserved_keywords_as_identifiers_are_allowed(#[future] pool: P
 async fn test_sanitization_of_unicode_and_special_chars(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "produits_😂".into(), // Invalid unicode
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "col_with_unicode".into(),
             field_type: "text".into(),
         }],
@@ -116,6 +121,7 @@ async fn test_fail_gracefully_if_schema_is_missing(#[future] pool: PgPool) {
     let pool = pool.await;
 
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "invalid-schema-name!@#".into(),
         table_name: "this_will_fail".into(),
         ..Default::default()
@@ -136,9 +142,10 @@ async fn test_fail_gracefully_if_schema_is_missing(#[future] pool: PgPool) {
 async fn test_column_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "orders".into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "legacy_order_id".into(),
             field_type: "integer".into(),
         }],
@@ -160,9 +167,10 @@ async fn test_table_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
 
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "orders_id".into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "customer_name".into(),
             field_type: "text".into(),
         }],

@@ -72,17 +72,18 @@ struct LargeDataContext {
 // Create a table with comprehensive data types for retrieval testing
 async fn create_comprehensive_data_table(pool: &PgPool, table_name: &str, schema_name: &str) -> Result<i64, tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: schema_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { name: "text_field".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "bool_field".into(), field_type: "boolean".into() },
-            TableColumnDefinition { name: "int_field".into(), field_type: "integer".into() },
-            TableColumnDefinition { name: "bigint_field".into(), field_type: "biginteger".into() },
-            TableColumnDefinition { name: "decimal_field".into(), field_type: "decimal(10,2)".into() },
-            TableColumnDefinition { name: "money_field".into(), field_type: "decimal(19,4)".into() },
-            TableColumnDefinition { name: "timestamp_field".into(), field_type: "timestamptz".into() },
-            TableColumnDefinition { name: "date_field".into(), field_type: "date".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "text_field".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "bool_field".into(), field_type: "boolean".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "int_field".into(), field_type: "integer".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "bigint_field".into(), field_type: "biginteger".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "decimal_field".into(), field_type: "decimal(10,2)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "money_field".into(), field_type: "decimal(19,4)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "timestamp_field".into(), field_type: "timestamptz".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "date_field".into(), field_type: "date".into() },
         ],
         indexes: vec!["text_field".into()],
         links: vec![],
@@ -171,11 +172,12 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
 
     // Create category table
     let category_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: schema_name.into(),
         table_name: category_table.clone(),
         columns: vec![
-            TableColumnDefinition { name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "description".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "description".into(), field_type: "text".into() },
         ],
         indexes: vec![],
         links: vec![],
@@ -184,11 +186,12 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
 
     // Create product table with FK to category
     let product_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: schema_name.into(),
         table_name: product_table.clone(),
         columns: vec![
-            TableColumnDefinition { name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "price".into(), field_type: "decimal(10,2)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "price".into(), field_type: "decimal(10,2)".into() },
         ],
         indexes: vec![],
         links: vec![
@@ -199,11 +202,12 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
 
     // Create order table with FKs to both category and product
     let order_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: schema_name.into(),
         table_name: order_table.clone(),
         columns: vec![
-            TableColumnDefinition { name: "quantity".into(), field_type: "integer".into() },
-            TableColumnDefinition { name: "notes".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "quantity".into(), field_type: "integer".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "notes".into(), field_type: "text".into() },
         ],
         indexes: vec![],
         links: vec![
@@ -277,12 +281,13 @@ async fn create_large_data_context(pool: &PgPool, schema_name: &str) -> Result<L
 
     // Create table with text fields
     let table_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: schema_name.into(),
         table_name: table_name.clone(),
         columns: vec![
-            TableColumnDefinition { name: "small_text".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "large_text".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "unicode_text".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "small_text".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "large_text".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "unicode_text".into(), field_type: "text".into() },
         ],
         indexes: vec![],
         links: vec![],
@@ -861,10 +866,11 @@ async fn test_retrieve_deleted_record() {
 
     // Create a simple table
     let table_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: schema_name.clone(),
         table_name: table_name.clone(),
         columns: vec![
-            TableColumnDefinition { name: "name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "name".into(), field_type: "text".into() },
         ],
         indexes: vec![],
         links: vec![],

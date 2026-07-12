@@ -1,18 +1,16 @@
 // src/server/services/table_definition_service.rs
 use crate::table_definition::handlers::{
-    add_money_table_columns, add_table_columns, copy_profile, delete_table,
-    get_column_alias_rename_history, get_profile_details, get_profile_tree,
-    post_money_table_definition, post_table_definition, rename_column_alias,
+    add_table_columns, copy_profile, delete_table, get_column_alias_rename_history,
+    get_profile_details, get_profile_tree, post_table_definition, rename_column_alias,
 };
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
-        table_definition_server::TableDefinition, AddMoneyTableColumnsRequest,
-        AddTableColumnsRequest, DeleteTableRequest, CopyProfileRequest, CopyProfileResponse,
+        table_definition_server::TableDefinition, AddTableColumnsRequest, DeleteTableRequest,
+        CopyProfileRequest, CopyProfileResponse,
         DeleteTableResponse, GetColumnAliasRenameHistoryRequest,
         GetColumnAliasRenameHistoryResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
-        PostMoneyTableDefinitionRequest, PostTableDefinitionRequest, ProfileTreeResponse,
-        RenameColumnAliasRequest,
+        PostTableDefinitionRequest, ProfileTreeResponse, RenameColumnAliasRequest,
         RenameColumnAliasResponse, TableDefinitionResponse,
     },
 };
@@ -48,21 +46,6 @@ impl TableDefinition for TableDefinitionService {
         Ok(Response::new(response))
     }
 
-    async fn post_money_table_definition(
-        &self,
-        request: Request<PostMoneyTableDefinitionRequest>,
-    ) -> Result<Response<TableDefinitionResponse>, Status> {
-        let response = post_money_table_definition(&self.db_pool, request.into_inner()).await?;
-        Ok(Response::new(response))
-    }
-
-    async fn add_money_table_columns(
-        &self,
-        request: Request<AddMoneyTableColumnsRequest>,
-    ) -> Result<Response<TableDefinitionResponse>, Status> {
-        let response = add_money_table_columns(&self.db_pool, request.into_inner()).await?;
-        Ok(Response::new(response))
-    }
 
     async fn get_profile_tree(
         &self,

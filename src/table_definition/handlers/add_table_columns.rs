@@ -6,8 +6,7 @@ use crate::table_definition::models::map_field_type;
 use crate::shared::money::normalize_currency_code;
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 use common::proto::komp_ac::table_definition::{
-    AddMoneyTableColumnsRequest, AddTableColumnsRequest, ColumnDefinition, MoneyColumnOptions,
-    MoneyRounding, TableDefinitionResponse,
+    AddTableColumnsRequest, ColumnDefinition, MoneyRounding, TableDefinitionResponse,
 };
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashSet;
@@ -45,31 +44,13 @@ struct PreparedAddColumns {
     columns: Vec<PreparedColumn>,
     indexes: Vec<String>,
     base_currency: Option<String>,
-    money_aware: bool,
 }
 
 pub async fn add_table_columns(
     db_pool: &PgPool,
     request: AddTableColumnsRequest,
 ) -> Result<TableDefinitionResponse, Status> {
-    let prepared = prepare_add_columns(request, Vec::new(), String::new(), false)?;
-
-    save_added_columns(db_pool, prepared).await
-}
-
-pub async fn add_money_table_columns(
-    db_pool: &PgPool,
-    request: AddMoneyTableColumnsRequest,
-) -> Result<TableDefinitionResponse, Status> {
-    let definition = request
-        .definition
-        .ok_or_else(|| Status::invalid_argument("Table definition is required"))?;
-    let prepared = prepare_add_columns(
-        definition,
-        request.money_columns,
-        request.base_currency,
-        true,
-    )?;
+    let prepared = prepare_add_columns(request)?;
 
     save_added_columns(db_pool, prepared).await
 }
@@ -100,31 +81,8 @@ async fn save_added_columns(
 
 fn prepare_add_columns(
     request: AddTableColumnsRequest,
-    money_columns: Vec<MoneyColumnOptions>,
-    base_currency: String,
-    money_aware: bool,
 ) -> Result<PreparedAddColumns, Status> {
-    let mut money_settings = std::collections::HashMap::new();
-    for options in money_columns {
-        let rounding = MoneyRounding::try_from(options.rounding)
-            .map_err(|_| Status::invalid_argument("Invalid money rounding value"))?;
-        if !options.immutable && rounding != MoneyRounding::None {
-            return Err(Status::invalid_argument(format!(
-                "Money column '{}' cannot round unless it is immutable",
-                options.column_name
-            )));
-        }
-        if money_settings
-            .insert(options.column_name.clone(), (options.immutable, rounding))
-            .is_some()
-        {
-            return Err(Status::invalid_argument(format!(
-                "Duplicate money settings for column '{}'",
-                options.column_name
-            )));
-        }
-    }
-
+    let base_currency = request.base_currency.clone();
     let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
     if is_reserved_schema(&profile_name) {
         return Err(Status::invalid_argument(
@@ -153,9 +111,15 @@ fn prepare_add_columns(
 
         let is_money = column.field_type.eq_ignore_ascii_case("money");
         has_money |= is_money;
-        let (immutable, rounding) = money_settings
-            .remove(&display_name)
-            .unwrap_or((false, MoneyRounding::None));
+        let immutable = column.immutable;
+        let rounding = MoneyRounding::try_from(column.rounding)
+            .map_err(|_| Status::invalid_argument("Invalid money rounding value"))?;
+        if !immutable && rounding != MoneyRounding::None {
+            return Err(Status::invalid_argument(format!(
+                "Money column '{}' cannot round unless it is immutable",
+                display_name
+            )));
+        }
         if !is_money && (immutable || rounding != MoneyRounding::None) {
             return Err(Status::invalid_argument(format!(
                 "Money settings can only be applied to MONEY column '{}'",
@@ -169,19 +133,6 @@ fn prepare_add_columns(
             immutable,
             rounding,
         });
-    }
-
-    if let Some(column_name) = money_settings.keys().next() {
-        return Err(Status::invalid_argument(format!(
-            "Money settings reference unknown column '{}'",
-            column_name
-        )));
-    }
-
-    if has_money && !money_aware {
-        return Err(Status::invalid_argument(
-            "MONEY columns require the money-aware table definition API",
-        ));
     }
 
     let base_currency = if base_currency.is_empty() {
@@ -225,7 +176,6 @@ fn prepare_add_columns(
         columns,
         indexes,
         base_currency,
-        money_aware,
     })
 }
 
@@ -266,14 +216,9 @@ async fn execute_add_columns(
         }
         (Some(existing), _, _) => Some(existing.clone()),
         (None, Some(requested), true) => Some(requested.clone()),
-        (None, None, true) if prepared.money_aware => {
-            return Err(Status::invalid_argument(
-                "Base currency is required when adding the first MONEY column",
-            ))
-        }
         (None, None, true) => {
             return Err(Status::invalid_argument(
-                "MONEY columns require the money-aware table definition API",
+                "Base currency is required when adding the first MONEY column",
             ))
         }
         (None, Some(_), false) => unreachable!(),
@@ -334,6 +279,8 @@ async fn execute_add_columns(
         stored_columns.push(ColumnDefinition {
             name: column.display_name.clone(),
             field_type: column.field_type.clone(),
+            immutable: column.immutable,
+            rounding: column.rounding.into(),
         });
     }
     stored_indexes.extend(prepared.indexes.iter().cloned());

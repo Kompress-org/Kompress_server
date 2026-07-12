@@ -57,17 +57,18 @@ async fn create_advanced_data_type_table(
     profile_name: &str
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { name: "my_text".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "my_bool".into(), field_type: "boolean".into() },
-            TableColumnDefinition { name: "my_timestamp".into(), field_type: "timestamptz".into() },
-            TableColumnDefinition { name: "my_bigint".into(), field_type: "integer".into() },
-            TableColumnDefinition { name: "my_money".into(), field_type: "decimal(19,4)".into() },
-            TableColumnDefinition { name: "my_date".into(), field_type: "date".into() },
-            TableColumnDefinition { name: "my_decimal".into(), field_type: "decimal(10,2)".into() },
-            TableColumnDefinition { name: "my_real_bigint".into(), field_type: "biginteger".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_text".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_bool".into(), field_type: "boolean".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_timestamp".into(), field_type: "timestamptz".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_bigint".into(), field_type: "integer".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_money".into(), field_type: "decimal(19,4)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_date".into(), field_type: "date".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_decimal".into(), field_type: "decimal(10,2)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_real_bigint".into(), field_type: "biginteger".into() },
         ],
         indexes: vec![],
         links: vec![],
@@ -86,11 +87,12 @@ async fn create_foreign_key_test_tables(
 ) -> Result<(), tonic::Status> {
     // Create category table first (no dependencies)
     let category_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: category_table.into(),
         columns: vec![
-            TableColumnDefinition { name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "description".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "description".into(), field_type: "text".into() },
         ],
         indexes: vec![],
         links: vec![],
@@ -99,11 +101,12 @@ async fn create_foreign_key_test_tables(
 
     // Create product table with required link to category
     let product_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: product_table.into(),
         columns: vec![
-            TableColumnDefinition { name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "price".into(), field_type: "decimal(10,2)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "price".into(), field_type: "decimal(10,2)".into() },
         ],
         indexes: vec![],
         links: vec![
@@ -114,11 +117,12 @@ async fn create_foreign_key_test_tables(
 
     // Create order table with required link to product and optional link to category
     let order_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: order_table.into(),
         columns: vec![
-            TableColumnDefinition { name: "quantity".into(), field_type: "integer".into() },
-            TableColumnDefinition { name: "notes".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "quantity".into(), field_type: "integer".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "notes".into(), field_type: "text".into() },
         ],
         indexes: vec![],
         links: vec![
@@ -140,14 +144,15 @@ async fn create_integer_robustness_tables(
 ) -> Result<(), tonic::Status> {
     // Table with both INTEGER and BIGINT columns
     let mixed_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: mixed_table.into(),
         columns: vec![
-            TableColumnDefinition { name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "small_int".into(), field_type: "integer".into() },
-            TableColumnDefinition { name: "big_int".into(), field_type: "biginteger".into() },
-            TableColumnDefinition { name: "another_int".into(), field_type: "int".into() },
-            TableColumnDefinition { name: "another_bigint".into(), field_type: "bigint".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "small_int".into(), field_type: "integer".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "big_int".into(), field_type: "biginteger".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "another_int".into(), field_type: "int".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "another_bigint".into(), field_type: "bigint".into() },
         ],
         indexes: vec![],
         links: vec![],
@@ -156,12 +161,13 @@ async fn create_integer_robustness_tables(
 
     // Table with only BIGINT columns
     let bigint_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: bigint_table.into(),
         columns: vec![
-            TableColumnDefinition { name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "value1".into(), field_type: "biginteger".into() },
-            TableColumnDefinition { name: "value2".into(), field_type: "bigint".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "value1".into(), field_type: "biginteger".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "value2".into(), field_type: "bigint".into() },
         ],
         indexes: vec![],
         links: vec![],
@@ -170,12 +176,13 @@ async fn create_integer_robustness_tables(
 
     // Table with only INTEGER columns
     let integer_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: integer_table.into(),
         columns: vec![
-            TableColumnDefinition { name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "value1".into(), field_type: "integer".into() },
-            TableColumnDefinition { name: "value2".into(), field_type: "int".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "value1".into(), field_type: "integer".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "value2".into(), field_type: "int".into() },
         ],
         indexes: vec![],
         links: vec![],
@@ -191,13 +198,14 @@ async fn create_financial_update_table(
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { name: "product_name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "price".into(), field_type: "decimal(19, 4)".into() },
-            TableColumnDefinition { name: "rate".into(), field_type: "decimal(10, 5)".into() },
-            TableColumnDefinition { name: "discount".into(), field_type: "decimal(5, 3)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "product_name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "price".into(), field_type: "decimal(19, 4)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "rate".into(), field_type: "decimal(10, 5)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "discount".into(), field_type: "decimal(5, 3)".into() },
         ],
         indexes: vec![],
         links: vec![],

@@ -35,9 +35,10 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
 
     // Use the table definition handler to create the table properly
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "firma".to_string(),
             field_type: "text".to_string(),
         }],
@@ -226,9 +227,10 @@ async fn test_empty_table_count(#[future] pool: PgPool) {
 
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: "adresar".to_string(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "name".to_string(),
             field_type: "text".to_string(),
         }],

@@ -126,9 +126,10 @@ async fn existing_table(
 
     // Use post_table_definition instead of manual table creation
     let table_def_request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
-        columns: vec![TableColumnDefinition {
+        columns: vec![TableColumnDefinition { immutable: false, rounding: 0,
             name: "test_data".into(),
             field_type: "text".into(),
         }],
@@ -220,9 +221,10 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
     let product_table = format!("products_adv_del_{}", unique_id);
 
     let category_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: category_table.clone(),
-        columns: vec![TableColumnDefinition {
+        columns: vec![TableColumnDefinition { immutable: false, rounding: 0,
             name: "name".into(),
             field_type: "text".into(),
         }],
@@ -232,9 +234,10 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
     post_table_definition(&pool, category_def).await.unwrap();
 
     let product_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: product_table.clone(),
-        columns: vec![TableColumnDefinition {
+        columns: vec![TableColumnDefinition { immutable: false, rounding: 0,
             name: "name".into(),
             field_type: "text".into(),
         }],

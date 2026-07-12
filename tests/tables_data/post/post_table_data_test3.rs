@@ -44,16 +44,17 @@ struct ForeignKeyTestContext {
 // Create a table with various data types for comprehensive testing
 async fn create_data_type_test_table(pool: &PgPool, table_name: &str, profile_name: &str) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { name: "my_text".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "my_bool".into(), field_type: "boolean".into() },
-            TableColumnDefinition { name: "my_timestamp".into(), field_type: "timestamp".into() },
-            TableColumnDefinition { name: "my_bigint".into(), field_type: "integer".into() },
-            TableColumnDefinition { name: "my_money".into(), field_type: "decimal(19,4)".into() },
-            TableColumnDefinition { name: "my_date".into(), field_type: "date".into() },
-            TableColumnDefinition { name: "my_decimal".into(), field_type: "decimal(10,2)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_text".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_bool".into(), field_type: "boolean".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_timestamp".into(), field_type: "timestamp".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_bigint".into(), field_type: "integer".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_money".into(), field_type: "decimal(19,4)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_date".into(), field_type: "date".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_decimal".into(), field_type: "decimal(10,2)".into() },
         ],
         indexes: vec![],
         links: vec![],
@@ -67,11 +68,12 @@ async fn create_data_type_test_table(pool: &PgPool, table_name: &str, profile_na
 async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, category_table: &str, product_table: &str, order_table: &str) -> Result<(), tonic::Status> {
     // Create category table first (no dependencies)
     let category_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: category_table.into(),
         columns: vec![
-            TableColumnDefinition { name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "description".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "description".into(), field_type: "text".into() },
         ],
         indexes: vec![],
         links: vec![],
@@ -80,11 +82,12 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
 
     // Create product table with required link to category
     let product_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: product_table.into(),
         columns: vec![
-            TableColumnDefinition { name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "price".into(), field_type: "decimal(10,2)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "price".into(), field_type: "decimal(10,2)".into() },
         ],
         indexes: vec![],
         links: vec![
@@ -95,11 +98,12 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
 
     // Create order table with required link to product and optional link to category
     let order_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: order_table.into(),
         columns: vec![
-            TableColumnDefinition { name: "quantity".into(), field_type: "integer".into() },
-            TableColumnDefinition { name: "notes".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "quantity".into(), field_type: "integer".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "notes".into(), field_type: "text".into() },
         ],
         indexes: vec![],
         links: vec![

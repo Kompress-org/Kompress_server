@@ -20,14 +20,15 @@ async fn create_integer_robustness_tables(pool: &PgPool, profile_name: &str) -> 
 
     // Table with both INTEGER and BIGINT columns
     let mixed_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: mixed_table.clone(),
         columns: vec![
-            TableColumnDefinition { name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "small_int".into(), field_type: "integer".into() },      // i32
-            TableColumnDefinition { name: "big_int".into(), field_type: "biginteger".into() },    // i64
-            TableColumnDefinition { name: "another_int".into(), field_type: "int".into() },       // i32 (alias)
-            TableColumnDefinition { name: "another_bigint".into(), field_type: "bigint".into() }, // i64 (alias)
+            TableColumnDefinition { immutable: false, rounding: 0, name: "name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "small_int".into(), field_type: "integer".into() },      // i32
+            TableColumnDefinition { immutable: false, rounding: 0, name: "big_int".into(), field_type: "biginteger".into() },    // i64
+            TableColumnDefinition { immutable: false, rounding: 0, name: "another_int".into(), field_type: "int".into() },       // i32 (alias)
+            TableColumnDefinition { immutable: false, rounding: 0, name: "another_bigint".into(), field_type: "bigint".into() }, // i64 (alias)
         ],
         indexes: vec![],
         links: vec![],
@@ -36,12 +37,13 @@ async fn create_integer_robustness_tables(pool: &PgPool, profile_name: &str) -> 
 
     // Table with only BIGINT columns
     let bigint_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: bigint_table.clone(),
         columns: vec![
-            TableColumnDefinition { name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "value1".into(), field_type: "biginteger".into() },
-            TableColumnDefinition { name: "value2".into(), field_type: "bigint".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "value1".into(), field_type: "biginteger".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "value2".into(), field_type: "bigint".into() },
         ],
         indexes: vec![],
         links: vec![],
@@ -50,12 +52,13 @@ async fn create_integer_robustness_tables(pool: &PgPool, profile_name: &str) -> 
 
     // Table with only INTEGER columns  
     let integer_def = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: integer_table.clone(),
         columns: vec![
-            TableColumnDefinition { name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "value1".into(), field_type: "integer".into() },
-            TableColumnDefinition { name: "value2".into(), field_type: "int".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "value1".into(), field_type: "integer".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "value2".into(), field_type: "int".into() },
         ],
         indexes: vec![],
         links: vec![],

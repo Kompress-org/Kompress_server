@@ -4,7 +4,7 @@ use crate::table_definition::models::map_field_type;
 use crate::shared::money::normalize_currency_code;
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, MoneyColumnOptions, MoneyRounding, PostMoneyTableDefinitionRequest,
+    ColumnDefinition, MoneyRounding,
 };
 use common::proto::komp_ac::table_definition::{
     PostTableDefinitionRequest, TableDefinitionResponse,
@@ -129,34 +129,8 @@ pub(crate) fn validate_table_identifier(
 
 fn prepare_table_definition(
     request: PostTableDefinitionRequest,
-    base_currency: String,
-    money_columns: Vec<MoneyColumnOptions>,
-    money_aware: bool,
 ) -> Result<PreparedTableDefinition, Status> {
-    let money_options = money_columns
-        .into_iter()
-        .map(|options| {
-            let rounding = MoneyRounding::try_from(options.rounding)
-                .map_err(|_| Status::invalid_argument("Invalid money rounding value"))?;
-            if !options.immutable && rounding != MoneyRounding::None {
-                return Err(Status::invalid_argument(format!(
-                    "Money column '{}' cannot round unless it is immutable",
-                    options.column_name
-                )));
-            }
-            Ok((options.column_name, (options.immutable, rounding)))
-        })
-        .collect::<Result<Vec<_>, Status>>()?;
-    let mut money_settings = std::collections::HashMap::new();
-    for (column_name, settings) in money_options {
-        if money_settings.insert(column_name.clone(), settings).is_some() {
-            return Err(Status::invalid_argument(format!(
-                "Duplicate money settings for column '{}'",
-                column_name
-            )));
-        }
-    }
-
+    let base_currency = request.base_currency.clone();
     let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
 
     if is_reserved_schema(&profile_name) {
@@ -184,9 +158,15 @@ fn prepare_table_definition(
         let sql_type = map_field_type(&col_def.field_type)?;
         let is_money = col_def.field_type.eq_ignore_ascii_case("money");
         has_money |= is_money;
-        let (immutable, rounding) = money_settings
-            .remove(&col_name)
-            .unwrap_or((false, MoneyRounding::None));
+        let immutable = col_def.immutable;
+        let rounding = MoneyRounding::try_from(col_def.rounding)
+            .map_err(|_| Status::invalid_argument("Invalid money rounding value"))?;
+        if !immutable && rounding != MoneyRounding::None {
+            return Err(Status::invalid_argument(format!(
+                "Money column '{}' cannot round unless it is immutable",
+                col_name
+            )));
+        }
         if !is_money && (immutable || rounding != MoneyRounding::None) {
             return Err(Status::invalid_argument(format!(
                 "Money settings can only be applied to MONEY column '{}'",
@@ -205,27 +185,16 @@ fn prepare_table_definition(
         stored_columns.push(ColumnDefinition {
             name: col_name,
             field_type: col_def.field_type,
+            immutable,
+            rounding: rounding.into(),
         });
-    }
-
-    if let Some(column_name) = money_settings.keys().next() {
-        return Err(Status::invalid_argument(format!(
-            "Money settings reference unknown column '{}'",
-            column_name
-        )));
     }
 
     let base_currency = if has_money {
         if base_currency.is_empty() {
-            if !money_aware {
-                return Err(Status::invalid_argument(
-                    "MONEY columns require the money-aware table definition API",
-                ));
-            } else {
-                return Err(Status::invalid_argument(
-                    "Base currency is required when the table has MONEY columns",
-                ));
-            }
+            return Err(Status::invalid_argument(
+                "Base currency is required when the table has MONEY columns",
+            ));
         } else {
             Some(normalize_currency_code(&base_currency)?)
         }
@@ -291,24 +260,7 @@ pub async fn post_table_definition(
     db_pool: &PgPool,
     request: PostTableDefinitionRequest,
 ) -> Result<TableDefinitionResponse, Status> {
-    let prepared = prepare_table_definition(request, String::new(), Vec::new(), false)?;
-
-    save_table_definition(db_pool, prepared).await
-}
-
-pub async fn post_money_table_definition(
-    db_pool: &PgPool,
-    request: PostMoneyTableDefinitionRequest,
-) -> Result<TableDefinitionResponse, Status> {
-    let definition = request
-        .definition
-        .ok_or_else(|| Status::invalid_argument("Table definition is required"))?;
-    let prepared = prepare_table_definition(
-        definition,
-        request.base_currency,
-        request.money_columns,
-        true,
-    )?;
+    let prepared = prepare_table_definition(request)?;
 
     save_table_definition(db_pool, prepared).await
 }
@@ -661,7 +613,6 @@ async fn get_table_name_by_id(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::proto::komp_ac::table_definition::MoneyColumnOptions;
 
     fn money_request() -> PostTableDefinitionRequest {
         PostTableDefinitionRequest {
@@ -670,6 +621,8 @@ mod tests {
             columns: vec![ColumnDefinition {
                 name: "total".into(),
                 field_type: "money".into(),
+                immutable: false,
+                rounding: MoneyRounding::None.into(),
             }],
             ..Default::default()
         }
@@ -678,14 +631,16 @@ mod tests {
     #[test]
     fn money_definition_uses_unconstrained_numeric_and_currency() {
         let prepared = prepare_table_definition(
-            money_request(),
-            "eur".into(),
-            vec![MoneyColumnOptions {
-                column_name: "total".into(),
-                immutable: true,
-                rounding: MoneyRounding::HalfUp.into(),
-            }],
-            true,
+            PostTableDefinitionRequest {
+                base_currency: "eur".into(),
+                columns: vec![ColumnDefinition {
+                    name: "total".into(),
+                    field_type: "money".into(),
+                    immutable: true,
+                    rounding: MoneyRounding::HalfUp.into(),
+                }],
+                ..money_request()
+            },
         )
         .unwrap();
 
@@ -697,7 +652,7 @@ mod tests {
 
     #[test]
     fn money_definition_requires_currency() {
-        let error = prepare_table_definition(money_request(), String::new(), Vec::new(), true)
+        let error = prepare_table_definition(money_request())
             .err()
             .unwrap();
         assert_eq!(
@@ -709,14 +664,16 @@ mod tests {
     #[test]
     fn mutable_money_cannot_round() {
         let error = prepare_table_definition(
-            money_request(),
-            "EUR".into(),
-            vec![MoneyColumnOptions {
-                column_name: "total".into(),
-                immutable: false,
-                rounding: MoneyRounding::HalfUp.into(),
-            }],
-            true,
+            PostTableDefinitionRequest {
+                base_currency: "EUR".into(),
+                columns: vec![ColumnDefinition {
+                    name: "total".into(),
+                    field_type: "money".into(),
+                    immutable: false,
+                    rounding: MoneyRounding::HalfUp.into(),
+                }],
+                ..money_request()
+            },
         )
         .err()
         .unwrap();

@@ -73,22 +73,23 @@ async fn table_definition(
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: schema_name.clone(),
             table_name: table_name.clone(),
             columns: vec![
-                TableColumnDefinition {
+                TableColumnDefinition { immutable: false, rounding: 0,
                     name: "name".into(),
                     field_type: "text".into(),
                 },
-                TableColumnDefinition {
+                TableColumnDefinition { immutable: false, rounding: 0,
                     name: "age".into(),
                     field_type: "integer".into(),
                 },
-                TableColumnDefinition {
+                TableColumnDefinition { immutable: false, rounding: 0,
                     name: "email".into(),
                     field_type: "text".into(),
                 },
-                TableColumnDefinition {
+                TableColumnDefinition { immutable: false, rounding: 0,
                     name: "is_active".into(),
                     field_type: "boolean".into(),
                 },

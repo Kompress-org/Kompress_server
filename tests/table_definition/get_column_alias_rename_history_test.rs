@@ -26,14 +26,15 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![
-                ColumnDefinition {
+                ColumnDefinition { immutable: false, rounding: 0,
                     name: "amount".to_string(),
                     field_type: "text".to_string(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { immutable: false, rounding: 0,
                     name: "status".to_string(),
                     field_type: "text".to_string(),
                 },

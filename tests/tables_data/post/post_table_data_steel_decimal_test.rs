@@ -74,22 +74,23 @@ async fn discover_steel_decimal_output(
 async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) -> i64 {
     // Create table definition
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition {
+            ColumnDefinition { immutable: false, rounding: 0,
                 name: "price".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
-            ColumnDefinition {
+            ColumnDefinition { immutable: false, rounding: 0,
                 name: "quantity".to_string(),
                 field_type: "integer".to_string(),
             },
-            ColumnDefinition {
+            ColumnDefinition { immutable: false, rounding: 0,
                 name: "total".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
-            ColumnDefinition {
+            ColumnDefinition { immutable: false, rounding: 0,
                 name: "percentage".to_string(),
                 field_type: "decimal(5, 2)".to_string(),
             },
@@ -433,18 +434,19 @@ async fn test_scientific_notation_support(pool: PgPool) {
 async fn test_advanced_math_functions(pool: PgPool) {
     // Create a table with advanced math requirements
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "test_advanced_math".to_string(),
         table_name: "calculations".to_string(),
         columns: vec![
-            ColumnDefinition {
+            ColumnDefinition { immutable: false, rounding: 0,
                 name: "input".to_string(),
                 field_type: "decimal(10, 4)".to_string(),
             },
-            ColumnDefinition {
+            ColumnDefinition { immutable: false, rounding: 0,
                 name: "square_root".to_string(),
                 field_type: "decimal(10, 4)".to_string(),
             },
-            ColumnDefinition {
+            ColumnDefinition { immutable: false, rounding: 0,
                 name: "power_result".to_string(),
                 field_type: "decimal(10, 4)".to_string(),
             },
@@ -532,26 +534,27 @@ async fn test_advanced_math_functions(pool: PgPool) {
 async fn test_financial_calculations(pool: PgPool) {
     // Create financial calculation table
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "test_financial".to_string(),
         table_name: "finance".to_string(),
         columns: vec![
-            ColumnDefinition {
+            ColumnDefinition { immutable: false, rounding: 0,
                 name: "principal".to_string(),
                 field_type: "decimal(12, 2)".to_string(),
             },
-            ColumnDefinition {
+            ColumnDefinition { immutable: false, rounding: 0,
                 name: "rate".to_string(),
                 field_type: "decimal(6, 4)".to_string(),
             },
-            ColumnDefinition {
+            ColumnDefinition { immutable: false, rounding: 0,
                 name: "time".to_string(),
                 field_type: "decimal(4, 1)".to_string(),
             },
-            ColumnDefinition {
+            ColumnDefinition { immutable: false, rounding: 0,
                 name: "compound_result".to_string(),
                 field_type: "decimal(12, 2)".to_string(),
             },
-            ColumnDefinition {
+            ColumnDefinition { immutable: false, rounding: 0,
                 name: "percentage_result".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },

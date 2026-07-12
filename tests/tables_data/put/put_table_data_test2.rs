@@ -32,15 +32,16 @@ async fn create_data_type_test_table(
     profile_name: &str
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { name: "my_text".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "my_bool".into(), field_type: "boolean".into() },
-            TableColumnDefinition { name: "my_timestamp".into(), field_type: "timestamp".into() },
-            TableColumnDefinition { name: "my_bigint".into(), field_type: "integer".into() },
-            TableColumnDefinition { name: "my_money".into(), field_type: "decimal(19,4)".into() },
-            TableColumnDefinition { name: "my_decimal".into(), field_type: "decimal(10,2)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_text".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_bool".into(), field_type: "boolean".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_timestamp".into(), field_type: "timestamp".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_bigint".into(), field_type: "integer".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_money".into(), field_type: "decimal(19,4)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "my_decimal".into(), field_type: "decimal(10,2)".into() },
         ],
         indexes: vec![],
         links: vec![],
@@ -56,12 +57,13 @@ async fn create_financial_table(
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { name: "product_name".into(), field_type: "text".into() },
-            TableColumnDefinition { name: "price".into(), field_type: "decimal(19, 4)".into() },
-            TableColumnDefinition { name: "rate".into(), field_type: "decimal(10, 5)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "product_name".into(), field_type: "text".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "price".into(), field_type: "decimal(19, 4)".into() },
+            TableColumnDefinition { immutable: false, rounding: 0, name: "rate".into(), field_type: "decimal(10, 5)".into() },
         ],
         indexes: vec![],
         links: vec![],

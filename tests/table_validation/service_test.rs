@@ -40,14 +40,15 @@ async fn setup_validation_table() -> ValidationTestContext {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),
             columns: vec![
-                ColumnDefinition {
+                ColumnDefinition { immutable: false, rounding: 0,
                     name: "code".into(),
                     field_type: "text".into(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { immutable: false, rounding: 0,
                     name: "status".into(),
                     field_type: "text".into(),
                 },

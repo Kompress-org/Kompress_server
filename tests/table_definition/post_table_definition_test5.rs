@@ -14,6 +14,7 @@ async fn test_schema_name_validation_reserved_names(#[future] pool: PgPool) {
     
     for reserved_name in reserved_names {
         let request = PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: reserved_name.into(),
             table_name: "test_table".into(),
             columns: vec![],
@@ -42,6 +43,7 @@ async fn test_schema_name_validation_sql_injection(#[future] pool: PgPool) {
     
     for malicious_name in malicious_names {
         let request = PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: malicious_name.into(),
             table_name: "test_table".into(),
             columns: vec![],
@@ -65,6 +67,7 @@ async fn test_schema_name_length_limits(#[future] pool: PgPool) {
 
     let long_name = "a".repeat(64);
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: long_name,
         table_name: "test_table".into(),
         columns: vec![],
@@ -93,6 +96,7 @@ async fn test_unicode_in_schema_names_rejected(#[future] pool: PgPool) {
     
     for unicode_name in unicode_names {
         let request = PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: unicode_name.into(),
             table_name: "test_table".into(),
             columns: vec![],
@@ -115,6 +119,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
     let pool = pool.await;
 
     let req1 = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "customers_146053".into(),
         columns: vec![],
@@ -124,6 +129,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
     post_table_definition(&pool, req1).await.unwrap();
 
     let req2 = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "suppliers_146053".into(),
         columns: vec![],
@@ -133,6 +139,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
     post_table_definition(&pool, req2).await.unwrap();
 
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "orders_test".into(),
         columns: vec![],
@@ -167,6 +174,7 @@ async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
     let pool = pool.await;
 
     let req_a = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "scheam_a".into(),
         table_name: "users".into(),
         columns: vec![],
@@ -176,6 +184,7 @@ async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
     post_table_definition(&pool, req_a).await.unwrap();
 
     let req_b = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "schema_b".into(),
         table_name: "orders".into(),
         columns: vec![],
@@ -202,9 +211,10 @@ async fn test_concurrent_schema_creation(#[future] pool: PgPool) {
         let pool = pool.clone();
         async move {
             let request = PostTableDefinitionRequest {
+                base_currency: String::new(),
                 profile_name: format!("concurrent_schema_{}", i),
                 table_name: "test_table".into(),
-                columns: vec![ColumnDefinition {
+                columns: vec![ColumnDefinition { immutable: false, rounding: 0,
                     name: "test_column".into(),
                     field_type: "text".into(),
                 }],
@@ -226,6 +236,7 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
 
     for i in 0..5 {
         let request = PostTableDefinitionRequest {
+            base_currency: String::new(),
             profile_name: "default".into(),
             table_name: format!("target_table_{}", i),
             columns: vec![],
@@ -241,6 +252,7 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
     }).collect();
     
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "many_links_table".into(),
         columns: vec![],
@@ -258,6 +270,7 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
 
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "".into(),
         table_name: "valid_table".into(),
         columns: vec![],
@@ -269,6 +282,7 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: PgPool) {
     assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
 
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "".into(),
         columns: vec![],
@@ -286,6 +300,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     let pool = pool.await;
 
     let invalid_request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "TestSchema".into(),
         table_name: "test_table".into(),
         columns: vec![],
@@ -299,6 +314,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     assert!(err.message().contains("contains invalid characters"));
 
     let request1 = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "test_schema_a".into(),
         table_name: "test_table".into(),
         columns: vec![],
@@ -308,6 +324,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     post_table_definition(&pool, request1).await.unwrap();
 
     let request2 = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "test_schema_b".into(),
         table_name: "test_table".into(),
         columns: vec![],
@@ -318,6 +335,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     assert!(result2.is_ok(), "Different schemas should allow same table names");
 
     let request3 = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "test_schema_a".into(),
         table_name: "test_table".into(),
         columns: vec![],
@@ -336,6 +354,7 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
 
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "test schema".into(),
         table_name: "test_table".into(),
         columns: vec![],
@@ -347,6 +366,7 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
     assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
 
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "test table".into(),
         columns: vec![],
@@ -358,9 +378,10 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
     assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
 
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "test_table".into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "test column".into(),
             field_type: "text".into(),
         }],
@@ -377,9 +398,10 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
 async fn test_leading_or_trailing_whitespace_is_rejected_without_creation(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        base_currency: String::new(),
         profile_name: "default ".into(),
         table_name: " strict_table".into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
             name: "name".into(),
             field_type: "text".into(),
         }],

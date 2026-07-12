@@ -6,6 +6,7 @@ CREATE TABLE table_definitions (
     table_name TEXT NOT NULL,
     columns JSONB NOT NULL,
     indexes JSONB NOT NULL,
+    base_currency TEXT,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     schema_id BIGINT NOT NULL REFERENCES schemas(id)
 );
@@ -25,4 +26,3 @@ CREATE UNIQUE INDEX idx_table_definitions_schema_table
 
 CREATE INDEX idx_links_source ON table_definition_links (source_table_id);
 CREATE INDEX idx_links_target ON table_definition_links (linked_table_id);
-
