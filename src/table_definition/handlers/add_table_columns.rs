@@ -1,6 +1,5 @@
 use crate::table_definition::handlers::post_table_definition::{
-    is_reserved_schema, recreate_immutable_columns_trigger, validate_exact_identifier,
-    validate_table_identifier,
+    is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
 use crate::table_definition::models::map_field_type;
 use crate::shared::money::normalize_currency_code;
@@ -24,7 +23,6 @@ struct PreparedColumn {
     display_name: String,
     field_type: String,
     sql_type: String,
-    immutable: bool,
     rounding: MoneyRounding,
 }
 
@@ -34,7 +32,6 @@ struct SqlColumnAddition {
     display_name: String,
     field_type: String,
     sql_type: String,
-    immutable: bool,
     rounding: MoneyRounding,
 }
 
@@ -111,16 +108,9 @@ fn prepare_add_columns(
 
         let is_money = column.field_type.eq_ignore_ascii_case("money");
         has_money |= is_money;
-        let immutable = column.immutable;
         let rounding = MoneyRounding::try_from(column.rounding)
             .map_err(|_| Status::invalid_argument("Invalid money rounding value"))?;
-        if !immutable && rounding != MoneyRounding::None {
-            return Err(Status::invalid_argument(format!(
-                "Money column '{}' cannot round unless it is immutable",
-                display_name
-            )));
-        }
-        if !is_money && (immutable || rounding != MoneyRounding::None) {
+        if !is_money && rounding != MoneyRounding::None {
             return Err(Status::invalid_argument(format!(
                 "Money settings can only be applied to MONEY column '{}'",
                 display_name
@@ -130,7 +120,6 @@ fn prepare_add_columns(
             display_name,
             field_type: column.field_type.clone(),
             sql_type: map_field_type(&column.field_type)?,
-            immutable,
             rounding,
         });
     }
@@ -269,7 +258,6 @@ async fn execute_add_columns(
                 display_name: column.display_name,
                 field_type: column.field_type,
                 sql_type: column.sql_type,
-                immutable: column.immutable,
                 rounding: column.rounding,
             }
         })
@@ -279,7 +267,6 @@ async fn execute_add_columns(
         stored_columns.push(ColumnDefinition {
             name: column.display_name.clone(),
             field_type: column.field_type.clone(),
-            immutable: column.immutable,
             rounding: column.rounding.into(),
         });
     }
@@ -320,9 +307,9 @@ async fn execute_add_columns(
             r#"
             INSERT INTO table_definition_columns (
                 table_definition_id, ordinal, physical_name, display_name, field_type,
-                immutable, rounding
+                rounding
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            VALUES ($1, $2, $3, $4, $5, $6)
             "#,
         )
         .bind(table_def.id)
@@ -330,7 +317,6 @@ async fn execute_add_columns(
         .bind(&column.physical_name)
         .bind(&column.display_name)
         .bind(&column.field_type)
-        .bind(column.immutable)
         .bind(match column.rounding {
             MoneyRounding::None => "none",
             MoneyRounding::HalfUp => "half_up",
@@ -375,21 +361,6 @@ async fn execute_add_columns(
             .await
             .map_err(|e| Status::internal(format!("Index creation failed: {}", e)))?;
     }
-
-    let immutable_columns = sqlx::query_scalar::<_, String>(
-        "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 AND immutable ORDER BY ordinal",
-    )
-    .bind(table_def.id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|e| Status::internal(format!("Failed to load immutable columns: {}", e)))?;
-    recreate_immutable_columns_trigger(
-        tx,
-        &prepared.profile_name,
-        &prepared.table_name,
-        &immutable_columns,
-    )
-    .await?;
 
     Ok(TableDefinitionResponse {
         success: true,

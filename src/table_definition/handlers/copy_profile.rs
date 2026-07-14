@@ -1,6 +1,5 @@
 use crate::table_definition::handlers::post_table_definition::{
-    is_reserved_schema, recreate_immutable_columns_trigger, validate_exact_identifier,
-    validate_table_identifier,
+    is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
 use crate::table_definition::models::map_field_type;
 use crate::table_script::handlers::DependencyAnalyzer;
@@ -25,7 +24,6 @@ struct ColumnMapping {
     display_name: String,
     field_type: String,
     sql_type: String,
-    immutable: bool,
     rounding: String,
 }
 
@@ -166,18 +164,6 @@ async fn execute_copy_profile(
             &table.table_name,
             &columns,
             links.iter().filter(|link| link.source_table_id == table.id),
-        )
-        .await?;
-        let immutable_columns = columns
-            .iter()
-            .filter(|column| column.immutable)
-            .map(|column| column.physical_name.clone())
-            .collect::<Vec<_>>();
-        recreate_immutable_columns_trigger(
-            tx,
-            target_profile_name,
-            &table.table_name,
-            &immutable_columns,
         )
         .await?;
     }
@@ -478,7 +464,7 @@ async fn load_column_mappings(
 ) -> Result<Vec<ColumnMapping>, Status> {
     let rows = sqlx::query(
         r#"
-        SELECT ordinal, physical_name, display_name, field_type, immutable, rounding
+        SELECT ordinal, physical_name, display_name, field_type, rounding
         FROM table_definition_columns
         WHERE table_definition_id = $1
         ORDER BY ordinal
@@ -498,7 +484,6 @@ async fn load_column_mappings(
                 display_name: row.get("display_name"),
                 sql_type: map_field_type(&field_type)?,
                 field_type,
-                immutable: row.get("immutable"),
                 rounding: row.get("rounding"),
             })
         })
@@ -515,9 +500,9 @@ async fn copy_column_mappings(
             r#"
             INSERT INTO table_definition_columns (
                 table_definition_id, ordinal, physical_name, display_name, field_type,
-                immutable, rounding
+                rounding
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            VALUES ($1, $2, $3, $4, $5, $6)
             "#,
         )
         .bind(target_table_id)
@@ -525,7 +510,6 @@ async fn copy_column_mappings(
         .bind(&column.physical_name)
         .bind(&column.display_name)
         .bind(&column.field_type)
-        .bind(column.immutable)
         .bind(&column.rounding)
         .execute(&mut **tx)
         .await

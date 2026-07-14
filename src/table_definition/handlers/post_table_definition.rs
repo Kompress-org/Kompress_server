@@ -3,9 +3,7 @@
 use crate::table_definition::models::map_field_type;
 use crate::shared::money::normalize_currency_code;
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
-use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, MoneyRounding,
-};
+use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::proto::komp_ac::table_definition::{
     PostTableDefinitionRequest, TableDefinitionResponse,
 };
@@ -31,7 +29,6 @@ struct SqlColumnDefinition {
     physical_name: String,
     field_type: String,
     sql_type: String,
-    immutable: bool,
     rounding: MoneyRounding,
 }
 
@@ -158,16 +155,9 @@ fn prepare_table_definition(
         let sql_type = map_field_type(&col_def.field_type)?;
         let is_money = col_def.field_type.eq_ignore_ascii_case("money");
         has_money |= is_money;
-        let immutable = col_def.immutable;
         let rounding = MoneyRounding::try_from(col_def.rounding)
             .map_err(|_| Status::invalid_argument("Invalid money rounding value"))?;
-        if !immutable && rounding != MoneyRounding::None {
-            return Err(Status::invalid_argument(format!(
-                "Money column '{}' cannot round unless it is immutable",
-                col_name
-            )));
-        }
-        if !is_money && (immutable || rounding != MoneyRounding::None) {
+        if !is_money && rounding != MoneyRounding::None {
             return Err(Status::invalid_argument(format!(
                 "Money settings can only be applied to MONEY column '{}'",
                 col_name
@@ -179,13 +169,11 @@ fn prepare_table_definition(
             physical_name: (idx + 1).to_string(),
             field_type: col_def.field_type.clone(),
             sql_type,
-            immutable,
             rounding,
         });
         stored_columns.push(ColumnDefinition {
             name: col_name,
             field_type: col_def.field_type,
-            immutable,
             rounding: rounding.into(),
         });
     }
@@ -396,9 +384,9 @@ async fn execute_table_definition(
             r#"
             INSERT INTO table_definition_columns (
                 table_definition_id, ordinal, physical_name, display_name, field_type,
-                immutable, rounding
+                rounding
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            VALUES ($1, $2, $3, $4, $5, $6)
             "#,
         )
         .bind(table_def_id)
@@ -406,7 +394,6 @@ async fn execute_table_definition(
         .bind(&column.physical_name)
         .bind(&column.display_name)
         .bind(&column.field_type)
-        .bind(column.immutable)
         .bind(match column.rounding {
             MoneyRounding::None => "none",
             MoneyRounding::HalfUp => "half_up",
@@ -470,55 +457,10 @@ async fn execute_table_definition(
             .map_err(|e| Status::internal(format!("Index creation failed: {}", e)))?;
     }
 
-    let immutable_columns = sql_columns
-        .iter()
-        .filter(|column| column.immutable)
-        .map(|column| column.physical_name.clone())
-        .collect::<Vec<_>>();
-    recreate_immutable_columns_trigger(tx, &profile_name, &table_name, &immutable_columns).await?;
-
     Ok(TableDefinitionResponse {
         success: true,
         sql: format!("{}\n{}", create_sql, index_sql.join("\n")),
     })
-}
-
-pub(crate) async fn recreate_immutable_columns_trigger(
-    tx: &mut Transaction<'_, Postgres>,
-    profile_name: &str,
-    table_name: &str,
-    immutable_columns: &[String],
-) -> Result<(), Status> {
-    let drop_sql = format!(
-        "DROP TRIGGER IF EXISTS protect_immutable_columns ON \"{}\".\"{}\"",
-        profile_name, table_name
-    );
-    sqlx::query(sqlx::AssertSqlSafe(drop_sql))
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| Status::internal(format!("Immutable-column trigger replacement failed: {}", e)))?;
-
-    if immutable_columns.is_empty() {
-        return Ok(());
-    }
-
-    let trigger_arguments = immutable_columns
-        .iter()
-        .map(|column| format!("'{}'", column))
-        .collect::<Vec<_>>();
-
-    let trigger_sql = format!(
-        "CREATE TRIGGER protect_immutable_columns BEFORE UPDATE ON \"{}\".\"{}\" \
-         FOR EACH ROW EXECUTE FUNCTION prevent_immutable_column_update({})",
-        profile_name,
-        table_name,
-        trigger_arguments.join(", ")
-    );
-    sqlx::query(sqlx::AssertSqlSafe(trigger_sql))
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| Status::internal(format!("Immutable-column trigger creation failed: {}", e)))?;
-    Ok(())
 }
 
 async fn generate_table_sql(
@@ -621,7 +563,6 @@ mod tests {
             columns: vec![ColumnDefinition {
                 name: "total".into(),
                 field_type: "money".into(),
-                immutable: false,
                 rounding: MoneyRounding::None.into(),
             }],
             ..Default::default()
@@ -636,7 +577,6 @@ mod tests {
                 columns: vec![ColumnDefinition {
                     name: "total".into(),
                     field_type: "money".into(),
-                    immutable: true,
                     rounding: MoneyRounding::HalfUp.into(),
                 }],
                 ..money_request()
@@ -646,7 +586,6 @@ mod tests {
 
         assert_eq!(prepared.base_currency.as_deref(), Some("EUR"));
         assert_eq!(prepared.sql_columns[0].sql_type, "NUMERIC");
-        assert!(prepared.sql_columns[0].immutable);
         assert_eq!(prepared.sql_columns[0].rounding, MoneyRounding::HalfUp);
     }
 
@@ -658,28 +597,6 @@ mod tests {
         assert_eq!(
             error.message(),
             "Base currency is required when the table has MONEY columns"
-        );
-    }
-
-    #[test]
-    fn mutable_money_cannot_round() {
-        let error = prepare_table_definition(
-            PostTableDefinitionRequest {
-                base_currency: "EUR".into(),
-                columns: vec![ColumnDefinition {
-                    name: "total".into(),
-                    field_type: "money".into(),
-                    immutable: false,
-                    rounding: MoneyRounding::HalfUp.into(),
-                }],
-                ..money_request()
-            },
-        )
-        .err()
-        .unwrap();
-        assert_eq!(
-            error.message(),
-            "Money column 'total' cannot round unless it is immutable"
         );
     }
 }

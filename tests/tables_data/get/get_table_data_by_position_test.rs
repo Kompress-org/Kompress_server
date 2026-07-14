@@ -37,7 +37,7 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
-        columns: vec![ColumnDefinition { immutable: false, rounding: 0,
+        columns: vec![ColumnDefinition { rounding: 0,
             name: "firma".to_string(),
             field_type: "text".to_string(),
         }],

@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
+use crate::shared::money::{round_money, stored_rounding};
 use crate::steel::server::execution::{self, Value};
 use crate::table_definition::models::map_field_type;
 use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
@@ -54,7 +55,7 @@ pub async fn put_table_data(
     let schema_id = schema.id;
 
     let table_def = sqlx::query!(
-        "SELECT id, columns FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
+        "SELECT id, columns, base_currency FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
         schema_id,
         table_name
     )
@@ -70,18 +71,6 @@ pub async fn put_table_data(
         .await
         .map_err(|e| Status::internal(format!("Column mapping lookup error: {}", e)))?;
     let display_to_physical = display_to_physical_map(&column_mappings);
-
-    for column_name in request.data.keys() {
-        if column_mappings
-            .iter()
-            .any(|mapping| mapping.display_name == *column_name && mapping.immutable)
-        {
-            return Err(Status::failed_precondition(format!(
-                "Column '{}' is immutable and cannot be updated",
-                column_name
-            )));
-        }
-    }
 
     let mut columns = Vec::new();
     for col_def in stored_columns {
@@ -306,7 +295,20 @@ pub async fn put_table_data(
                             target_column
                         ))
                     })?;
-                    user_decimal == script_decimal
+                    if let Some(mapping) = column_mappings
+                        .iter()
+                        .find(|mapping| mapping.display_name == target_column)
+                        .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
+                    {
+                        let currency = table_def.base_currency.as_deref().ok_or_else(|| {
+                            Status::internal("MONEY table is missing its base currency")
+                        })?;
+                        let rounding = stored_rounding(&mapping.rounding)?;
+                        round_money(user_decimal, currency, rounding)?
+                            == round_money(script_decimal, currency, rounding)?
+                    } else {
+                        user_decimal == script_decimal
+                    }
                 }
                 "INTEGER" | "BIGINT" => {
                     let user_int: i64 = user_value.parse().map_err(|_| {
@@ -369,7 +371,20 @@ pub async fn put_table_data(
                             target_column
                         ))
                     })?;
-                    current_decimal == script_decimal
+                    if let Some(mapping) = column_mappings
+                        .iter()
+                        .find(|mapping| mapping.display_name == target_column)
+                        .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
+                    {
+                        let currency = table_def.base_currency.as_deref().ok_or_else(|| {
+                            Status::internal("MONEY table is missing its base currency")
+                        })?;
+                        let rounding = stored_rounding(&mapping.rounding)?;
+                        round_money(current_decimal, currency, rounding)?
+                            == round_money(script_decimal, currency, rounding)?
+                    } else {
+                        current_decimal == script_decimal
+                    }
                 }
                 "INTEGER" | "BIGINT" => {
                     let current_int: i64 = current_value.parse().map_err(|_| {
@@ -580,12 +595,12 @@ pub async fn put_table_data(
             }
             s if s.starts_with("NUMERIC") => {
                 let decimal_val = match kind {
-                    Kind::StringValue(s) => Some(Decimal::from_str(s).map_err(|_| {
+                    Kind::StringValue(s) => Decimal::from_str(s).map_err(|_| {
                         Status::invalid_argument(format!(
                             "Invalid decimal string format for column '{}': {}",
                             col, s
                         ))
-                    })?),
+                    })?,
                     _ => {
                         return Err(Status::invalid_argument(format!(
                             "Expected a string representation for decimal column '{}', but received a different type.",
@@ -593,7 +608,19 @@ pub async fn put_table_data(
                         )));
                     }
                 };
-                params.add(decimal_val).map_err(|e| {
+                let decimal_val = if let Some(mapping) = column_mappings
+                    .iter()
+                    .find(|mapping| mapping.display_name == col)
+                    .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
+                {
+                    let currency = table_def.base_currency.as_deref().ok_or_else(|| {
+                        Status::internal("MONEY table is missing its base currency")
+                    })?;
+                    round_money(decimal_val, currency, stored_rounding(&mapping.rounding)?)?
+                } else {
+                    decimal_val
+                };
+                params.add(Some(decimal_val)).map_err(|e| {
                     Status::invalid_argument(format!(
                         "Failed to add decimal parameter for {}: {}",
                         col, e

@@ -8,7 +8,6 @@ pub struct TableColumnMapping {
     pub physical_name: String,
     pub display_name: String,
     pub field_type: String,
-    pub immutable: bool,
     pub rounding: String,
 }
 
@@ -19,7 +18,7 @@ pub async fn load_table_column_mappings(
 ) -> Result<Vec<TableColumnMapping>, sqlx::Error> {
     let rows = sqlx::query(
         r#"
-        SELECT ordinal, physical_name, display_name, field_type, immutable, rounding
+        SELECT ordinal, physical_name, display_name, field_type, rounding
         FROM table_definition_columns
         WHERE table_definition_id = $1
         ORDER BY ordinal
@@ -40,7 +39,6 @@ pub async fn load_table_column_mappings(
                 physical_name: row.try_get("physical_name")?,
                 display_name: row.try_get("display_name")?,
                 field_type: row.try_get("field_type")?,
-                immutable: row.try_get("immutable")?,
                 rounding: row.try_get("rounding")?,
             })
         })

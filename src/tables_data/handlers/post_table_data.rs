@@ -298,7 +298,7 @@ async fn post_table_data_with_script_engine(
 
         let (user_decimal, expected_decimal) = if let Some(mapping) = money_mappings
             .get(target_column.as_str())
-            .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money") && mapping.immutable)
+            .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
         {
             let currency = table_def.base_currency.as_deref().ok_or_else(|| {
                 Status::internal("MONEY table is missing its base currency")
@@ -516,11 +516,7 @@ async fn post_table_data_with_script_engine(
                     .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
                 {
                     if let Some(currency) = table_def.base_currency.as_deref() {
-                        let rounding = if mapping.immutable {
-                            stored_rounding(&mapping.rounding)?
-                        } else {
-                            common::proto::komp_ac::table_definition::MoneyRounding::None
-                        };
+                        let rounding = stored_rounding(&mapping.rounding)?;
                         round_money(decimal_val, currency, rounding)?
                     } else {
                         decimal_val
