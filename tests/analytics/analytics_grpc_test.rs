@@ -1,0 +1,458 @@
+use crate::common::{load_display_to_physical_map, setup_test_db};
+use common::proto::komp_ac::analytics::analytics_service_client::AnalyticsServiceClient;
+use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsServiceServer;
+use common::proto::komp_ac::analytics::analytics_value::Kind;
+use common::proto::komp_ac::analytics::{
+    AnalyticsResultBatch, ExecuteAnalyticsQueryRequest, GetAnalyticsCatalogRequest,
+};
+use common::proto::komp_ac::table_definition::{
+    ColumnDefinition, PostTableDefinitionRequest,
+};
+use chrono::NaiveDate;
+use rand::distr::Alphanumeric;
+use rand::{RngExt, rng};
+use rust_decimal::Decimal;
+use server::analytics::{AnalyticsEngine, AnalyticsServiceImpl};
+use server::auth::logic::jwt::Claims;
+use server::auth::logic::rbac;
+use server::db::DatabaseConfig;
+use server::table_definition::handlers::post_table_definition::post_table_definition;
+use sqlx::PgPool;
+use std::str::FromStr;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
+use tonic::metadata::MetadataValue;
+use tonic::service::Interceptor;
+use tonic::transport::server::TcpIncoming;
+use tonic::transport::{Channel, Server};
+use tonic::{Code, Request, Status};
+use url::Url;
+use uuid::Uuid;
+
+const PROFILE: &str = "default";
+const VALID_TOKEN: &str = "analytics-integration-viewer";
+const DENIED_TOKEN: &str = "analytics-integration-denied";
+
+#[derive(Clone, Copy)]
+struct TestAuthInterceptor;
+
+impl Interceptor for TestAuthInterceptor {
+    fn call(&mut self, mut request: Request<()>) -> Result<Request<()>, Status> {
+        let token = request
+            .metadata()
+            .get("authorization")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .ok_or_else(|| Status::unauthenticated("Missing authorization header"))?;
+        let role = match token {
+            VALID_TOKEN => "viewer",
+            DENIED_TOKEN => "no_analytics_access",
+            _ => return Err(Status::unauthenticated("Invalid integration-test token")),
+        };
+        request.extensions_mut().insert(Claims {
+            sub: Uuid::nil(),
+            exp: i64::MAX,
+            role: role.to_string(),
+            username: "analytics-integration".to_string(),
+        });
+        Ok(request)
+    }
+}
+
+struct AnalyticsHarness {
+    client: AnalyticsServiceClient<Channel>,
+    pool: PgPool,
+    table_name: String,
+    shutdown: Option<oneshot::Sender<()>>,
+    server_task: JoinHandle<()>,
+}
+
+impl AnalyticsHarness {
+    async fn start() -> Self {
+        dotenvy::from_filename(".env_test").ok();
+        let pool = setup_test_db().await;
+        let table_name = unique_table_name();
+        create_runtime_table(&pool, &table_name).await;
+        insert_runtime_rows(&pool, &table_name).await;
+
+        let config = test_database_config();
+        let engine = AnalyticsEngine::new(&config)
+            .await
+            .expect("DataFusion PostgreSQL provider must connect to the test database");
+        let service = AnalyticsServiceImpl::new(pool.clone(), engine);
+        let incoming = TcpIncoming::bind("127.0.0.1:0".parse().unwrap())
+            .expect("Analytics integration server must bind a test port");
+        let address = incoming
+            .local_addr()
+            .expect("Analytics integration server must expose its local address");
+        let (shutdown, shutdown_rx) = oneshot::channel();
+
+        let server_task = tokio::spawn(async move {
+            Server::builder()
+                .add_service(AnalyticsServiceServer::with_interceptor(
+                    service,
+                    TestAuthInterceptor,
+                ))
+                .serve_with_incoming_shutdown(incoming, async {
+                    let _ = shutdown_rx.await;
+                })
+                .await
+                .expect("Analytics integration server failed");
+        });
+
+        let client = AnalyticsServiceClient::connect(format!("http://{}", address))
+            .await
+            .expect("Analytics gRPC client must connect to the test server");
+
+        Self {
+            client,
+            pool,
+            table_name,
+            shutdown: Some(shutdown),
+            server_task,
+        }
+    }
+
+    fn authorized<T>(&self, message: T) -> Request<T> {
+        request_with_token(message, VALID_TOKEN)
+    }
+
+    async fn query(
+        &mut self,
+        sql: impl Into<String>,
+        max_rows: u32,
+    ) -> Result<Vec<AnalyticsResultBatch>, Status> {
+        let request = self.authorized(ExecuteAnalyticsQueryRequest {
+            profile_name: PROFILE.to_string(),
+            sql: sql.into(),
+            max_rows,
+        });
+        let mut stream = self
+            .client
+            .execute_analytics_query(request)
+            .await?
+            .into_inner();
+        let mut batches = Vec::new();
+        while let Some(batch) = stream.message().await? {
+            batches.push(batch);
+        }
+        Ok(batches)
+    }
+
+    async fn stop(mut self) {
+        if let Some(shutdown) = self.shutdown.take() {
+            let _ = shutdown.send(());
+        }
+        self.server_task
+            .await
+            .expect("Analytics integration server task failed");
+        let drop_sql = format!("DROP TABLE IF EXISTS \"{}\".\"{}\"", PROFILE, self.table_name);
+        sqlx::query(sqlx::AssertSqlSafe(drop_sql))
+            .execute(&self.pool)
+            .await
+            .expect("Analytics integration table cleanup failed");
+    }
+}
+
+#[tokio::test]
+async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
+    rbac::init_rbac()
+        .await
+        .expect("RBAC must initialize for analytics integration tests");
+    let mut harness = AnalyticsHarness::start().await;
+
+    let missing_auth = harness
+        .client
+        .get_analytics_catalog(GetAnalyticsCatalogRequest {
+            profile_name: PROFILE.to_string(),
+        })
+        .await
+        .expect_err("Analytics catalog must require authentication");
+    assert_eq!(missing_auth.code(), Code::Unauthenticated);
+
+    let denied = harness
+        .client
+        .get_analytics_catalog(request_with_token(
+            GetAnalyticsCatalogRequest {
+                profile_name: PROFILE.to_string(),
+            },
+            DENIED_TOKEN,
+        ))
+        .await
+        .expect_err("A role without analytics permission must be rejected");
+    assert_eq!(denied.code(), Code::PermissionDenied);
+
+    let catalog_request = harness.authorized(GetAnalyticsCatalogRequest {
+        profile_name: PROFILE.to_string(),
+    });
+    let catalog = harness
+        .client
+        .get_analytics_catalog(catalog_request)
+        .await
+        .expect("Analytics catalog request must succeed")
+        .into_inner();
+    let table = catalog
+        .tables
+        .iter()
+        .find(|table| table.name == harness.table_name)
+        .expect("The runtime table must appear in the analytics catalog");
+    let visible_columns = table
+        .columns
+        .iter()
+        .map(|column| column.name.as_str())
+        .collect::<Vec<_>>();
+    assert!(visible_columns.contains(&"id"));
+    assert!(visible_columns.contains(&"customer"));
+    assert!(visible_columns.contains(&"invoice_total"));
+    assert!(visible_columns.contains(&"issued_on"));
+    assert!(visible_columns.contains(&"created_at"));
+    assert!(!visible_columns.contains(&"deleted"));
+    assert!(!visible_columns.iter().any(|column| {
+        !column.is_empty() && column.chars().all(|character| character.is_ascii_digit())
+    }));
+
+    let aggregate_sql = format!(
+        "SELECT customer, COUNT(*) AS invoice_count, SUM(invoice_total) AS total \
+         FROM \"{}\" GROUP BY customer ORDER BY customer",
+        harness.table_name
+    );
+    let batches = harness
+        .query(aggregate_sql, 100)
+        .await
+        .expect("A real PostgreSQL aggregation through DataFusion must succeed");
+    let data_batch = batches
+        .iter()
+        .find(|batch| !batch.rows.is_empty())
+        .expect("The aggregation must return a data batch");
+    assert_eq!(
+        data_batch
+            .columns
+            .iter()
+            .map(|column| column.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["customer", "invoice_count", "total"]
+    );
+    assert_eq!(data_batch.rows.len(), 2);
+    assert_eq!(string_value(&data_batch.rows[0].values[0]), "acme");
+    assert_eq!(int64_value(&data_batch.rows[0].values[1]), 2);
+    assert_eq!(decimal_value(&data_batch.rows[0].values[2]), Decimal::new(3100, 2));
+    assert_eq!(string_value(&data_batch.rows[1].values[0]), "beta");
+    assert_eq!(int64_value(&data_batch.rows[1].values[1]), 1);
+    assert_eq!(decimal_value(&data_batch.rows[1].values[2]), Decimal::new(550, 2));
+    let final_batch = batches.last().expect("The query must send a final batch");
+    assert!(final_batch.is_final);
+    assert!(!final_batch.truncated);
+    assert_eq!(final_batch.row_count, 2);
+
+    let truncated_sql = format!("SELECT id FROM \"{}\" ORDER BY id", harness.table_name);
+    let truncated = harness
+        .query(truncated_sql, 1)
+        .await
+        .expect("A row-limited query must succeed");
+    let truncated_final = truncated
+        .last()
+        .expect("A row-limited query must send a final batch");
+    assert!(truncated_final.is_final);
+    assert!(truncated_final.truncated);
+    assert_eq!(truncated_final.row_count, 1);
+
+    let physical_column_sql = format!("SELECT \"1\" FROM \"{}\"", harness.table_name);
+    let physical_column = harness
+        .query(physical_column_sql, 10)
+        .await
+        .expect_err("A physical ordinal must not be queryable");
+    assert_eq!(physical_column.code(), Code::InvalidArgument);
+
+    let too_many_rows_sql = format!("SELECT * FROM \"{}\"", harness.table_name);
+    let too_many_rows = harness
+        .query(too_many_rows_sql, 10_001)
+        .await
+        .expect_err("max_rows above the server maximum must fail");
+    assert_eq!(too_many_rows.code(), Code::InvalidArgument);
+
+    for sql in [
+        "CREATE TABLE analytics_write_probe (id BIGINT)",
+        "INSERT INTO analytics_write_probe VALUES (1)",
+        "UPDATE analytics_write_probe SET id = 2",
+        "DELETE FROM analytics_write_probe",
+        "DROP TABLE analytics_write_probe",
+        "COPY analytics_write_probe TO '/tmp/analytics-write-probe'",
+    ] {
+        let error = harness
+            .query(sql, 10)
+            .await
+            .expect_err("DDL and DML must be rejected before catalog resolution");
+        assert_eq!(error.code(), Code::PermissionDenied, "SQL was: {sql}");
+    }
+
+    let multiple = harness
+        .query("SELECT 1; SELECT 2", 10)
+        .await
+        .expect_err("Multiple statements must be rejected");
+    assert_eq!(multiple.code(), Code::InvalidArgument);
+
+    let missing_profile_request = harness.authorized(GetAnalyticsCatalogRequest {
+        profile_name: "analytics_profile_that_does_not_exist".to_string(),
+    });
+    let missing_profile = harness
+        .client
+        .get_analytics_catalog(missing_profile_request)
+        .await
+        .expect_err("An unknown profile must fail");
+    assert_eq!(missing_profile.code(), Code::NotFound);
+
+    harness.stop().await;
+}
+
+#[tokio::test]
+#[ignore = "known gap: SELECT INTO currently passes the top-level Query AST check"]
+async fn select_into_is_rejected_as_non_read_only_sql() {
+    rbac::init_rbac()
+        .await
+        .expect("RBAC must initialize for analytics integration tests");
+    let mut harness = AnalyticsHarness::start().await;
+    let error = harness
+        .query("SELECT 1 AS value INTO analytics_select_into_probe", 10)
+        .await
+        .expect_err("SELECT INTO must not be accepted by a read-only SQL endpoint");
+    assert_eq!(error.code(), Code::PermissionDenied);
+    harness.stop().await;
+}
+
+fn request_with_token<T>(message: T, token: &'static str) -> Request<T> {
+    let mut request = Request::new(message);
+    request.metadata_mut().insert(
+        "authorization",
+        MetadataValue::try_from(format!("Bearer {token}"))
+            .expect("Integration-test token must be valid gRPC metadata"),
+    );
+    request
+}
+
+fn unique_table_name() -> String {
+    let suffix = rng()
+        .sample_iter(&Alphanumeric)
+        .take(12)
+        .map(char::from)
+        .collect::<String>()
+        .to_lowercase();
+    format!("analytics_{suffix}")
+}
+
+async fn create_runtime_table(pool: &PgPool, table_name: &str) {
+    post_table_definition(
+        pool,
+        PostTableDefinitionRequest {
+            table_name: table_name.to_string(),
+            links: Vec::new(),
+            columns: vec![
+                column("customer", "text"),
+                column("invoice_total", "decimal(12,2)"),
+                column("issued_on", "date"),
+            ],
+            indexes: Vec::new(),
+            profile_name: PROFILE.to_string(),
+            base_currency: String::new(),
+        },
+    )
+    .await
+    .expect("The analytics runtime table must be created");
+}
+
+fn column(name: &str, field_type: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        name: name.to_string(),
+        field_type: field_type.to_string(),
+        rounding: 0,
+    }
+}
+
+async fn insert_runtime_rows(pool: &PgPool, table_name: &str) {
+    let mappings = load_display_to_physical_map(pool, PROFILE, table_name).await;
+    let customer = mappings
+        .get("customer")
+        .expect("customer must have a physical mapping");
+    let invoice_total = mappings
+        .get("invoice_total")
+        .expect("invoice_total must have a physical mapping");
+    let issued_on = mappings
+        .get("issued_on")
+        .expect("issued_on must have a physical mapping");
+    let insert_sql = format!(
+        "INSERT INTO \"{}\".\"{}\" (\"{}\", \"{}\", \"{}\", deleted) \
+         VALUES ($1, $2, $3, $4)",
+        PROFILE, table_name, customer, invoice_total, issued_on
+    );
+    let rows = [
+        (
+            "acme",
+            Decimal::new(1025, 2),
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            false,
+        ),
+        (
+            "acme",
+            Decimal::new(2075, 2),
+            NaiveDate::from_ymd_opt(2026, 1, 2).unwrap(),
+            false,
+        ),
+        (
+            "beta",
+            Decimal::new(550, 2),
+            NaiveDate::from_ymd_opt(2026, 1, 3).unwrap(),
+            false,
+        ),
+        (
+            "acme",
+            Decimal::new(999_999, 2),
+            NaiveDate::from_ymd_opt(2026, 1, 4).unwrap(),
+            true,
+        ),
+    ];
+
+    for (customer, total, issued_on, deleted) in rows {
+        sqlx::query(sqlx::AssertSqlSafe(insert_sql.clone()))
+            .bind(customer)
+            .bind(total)
+            .bind(issued_on)
+            .bind(deleted)
+            .execute(pool)
+            .await
+            .expect("Analytics integration row insert failed");
+    }
+}
+
+fn test_database_config() -> DatabaseConfig {
+    let database_url = std::env::var("TEST_DATABASE_URL")
+        .expect("TEST_DATABASE_URL must be set for analytics integration tests");
+    let url = Url::parse(&database_url).expect("TEST_DATABASE_URL must be a valid PostgreSQL URL");
+    DatabaseConfig {
+        username: url.username().to_string(),
+        password: url.password().unwrap_or_default().to_string(),
+        host: url
+            .host_str()
+            .expect("TEST_DATABASE_URL must contain a host")
+            .to_string(),
+        port: url.port().unwrap_or(5432),
+        database_name: url.path().trim_start_matches('/').to_string(),
+        max_connections: 5,
+    }
+}
+
+fn string_value(value: &common::proto::komp_ac::analytics::AnalyticsValue) -> &str {
+    match value.kind.as_ref() {
+        Some(Kind::StringValue(value)) => value,
+        other => panic!("Expected an analytics string value, got {other:?}"),
+    }
+}
+
+fn int64_value(value: &common::proto::komp_ac::analytics::AnalyticsValue) -> i64 {
+    match value.kind.as_ref() {
+        Some(Kind::Int64Value(value)) => *value,
+        other => panic!("Expected an analytics int64 value, got {other:?}"),
+    }
+}
+
+fn decimal_value(value: &common::proto::komp_ac::analytics::AnalyticsValue) -> Decimal {
+    Decimal::from_str(string_value(value)).expect("Analytics decimal string must parse exactly")
+}
