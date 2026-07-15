@@ -12,7 +12,7 @@ use chrono::NaiveDate;
 use rand::distr::Alphanumeric;
 use rand::{RngExt, rng};
 use rust_decimal::Decimal;
-use server::analytics::{AnalyticsEngine, AnalyticsServiceImpl};
+use server::analytics::{AnalyticsEngine, AnalyticsRuntime, AnalyticsServiceImpl};
 use server::auth::logic::jwt::Claims;
 use server::auth::logic::rbac;
 use server::db::DatabaseConfig;
@@ -61,6 +61,7 @@ impl Interceptor for TestAuthInterceptor {
 
 struct AnalyticsHarness {
     client: AnalyticsServiceClient<Channel>,
+    runtime: AnalyticsRuntime,
     pool: PgPool,
     table_name: String,
     shutdown: Option<oneshot::Sender<()>>,
@@ -79,7 +80,8 @@ impl AnalyticsHarness {
         let engine = AnalyticsEngine::new(&config)
             .await
             .expect("DataFusion PostgreSQL provider must connect to the test database");
-        let service = AnalyticsServiceImpl::new(pool.clone(), engine);
+        let runtime = AnalyticsRuntime::new(pool.clone(), engine);
+        let service = AnalyticsServiceImpl::new(runtime.clone());
         let incoming = TcpIncoming::bind("127.0.0.1:0".parse().unwrap())
             .expect("Analytics integration server must bind a test port");
         let address = incoming
@@ -106,6 +108,7 @@ impl AnalyticsHarness {
 
         Self {
             client,
+            runtime,
             pool,
             table_name,
             shutdown: Some(shutdown),
@@ -210,6 +213,34 @@ async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
     assert!(!visible_columns.iter().any(|column| {
         !column.is_empty() && column.chars().all(|character| character.is_ascii_digit())
     }));
+
+    let internal_catalog = harness
+        .runtime
+        .catalog(PROFILE)
+        .await
+        .expect("The internal API must expose the analytics catalog");
+    assert!(internal_catalog
+        .iter()
+        .any(|table| table.table_name == harness.table_name));
+
+    let internal_sql = format!("SELECT id FROM \"{}\" ORDER BY id", harness.table_name);
+    let mut internal_query = harness
+        .runtime
+        .execute(PROFILE, &internal_sql, 1)
+        .await
+        .expect("The internal API must prepare an Arrow query stream");
+    assert_eq!(internal_query.columns()[0].0, "id");
+    let mut internal_rows = 0;
+    while let Some(batch) = internal_query
+        .next_batch()
+        .await
+        .expect("The internal Arrow query must execute")
+    {
+        internal_rows += batch.num_rows();
+    }
+    assert_eq!(internal_rows, 1);
+    assert!(internal_query.truncated());
+    drop(internal_query);
 
     let aggregate_sql = format!(
         "SELECT customer, COUNT(*) AS invoice_count, SUM(invoice_total) AS total \

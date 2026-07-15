@@ -1,12 +1,16 @@
-//! DataFusion analytics core and its gRPC transport adapter.
+//! DataFusion analytics core, internal API, and gRPC transport adapter.
 //!
-//! The engine's Arrow stream is the intended boundary for future in-process
-//! consumers. See `docs/analytics_internal_api.md` for the documentation-only
-//! design marker; no separate internal facade is implemented yet.
+//! In-process consumers should use [`AnalyticsRuntime`] to access catalog
+//! metadata and bounded Arrow query results without protobuf serialization.
 
 pub mod catalog;
 pub mod engine;
+pub mod error;
+pub mod runtime;
 pub mod service;
 
-pub use engine::AnalyticsEngine;
+pub use catalog::{AnalyticsColumnMetadata, AnalyticsLinkMetadata, AnalyticsTableMetadata};
+pub use engine::{AnalyticsEngine, PreparedAnalyticsQuery};
+pub use error::AnalyticsError;
+pub use runtime::AnalyticsRuntime;
 pub use service::AnalyticsServiceImpl;

@@ -2,7 +2,7 @@ use tonic::transport::Server;
 use tonic::service::interceptor::InterceptedService;
 use tonic_reflection::server::Builder as ReflectionBuilder;
 
-use crate::analytics::{AnalyticsEngine, AnalyticsServiceImpl};
+use crate::analytics::{AnalyticsEngine, AnalyticsRuntime, AnalyticsServiceImpl};
 use crate::auth::logic::middleware::AuthInterceptor;
 use crate::db::DatabaseConfig;
 use crate::indexer::{indexer_task, IndexCommand};
@@ -82,13 +82,13 @@ pub async fn run_server(
     let search2_service = Search2Service {
         db_pool: db_pool.clone(),
     };
-    // FUTURE INTERNAL ANALYTICS API: keep the AnalyticsEngine constructed once
-    // at this startup boundary, then clone it into both the gRPC adapter and an
-    // application-level facade. Do not create a generated gRPC client for
-    // in-process callers. See docs/analytics_internal_api.md. This is currently
-    // only a design marker; no internal facade is wired here.
-    let analytics_service =
-        AnalyticsServiceImpl::new(db_pool.clone(), AnalyticsEngine::new(db_config).await?);
+    // One runtime shares the DataFusion memory pool, PostgreSQL table factory,
+    // and concurrency limit between gRPC and in-process analytics consumers.
+    let analytics_runtime = AnalyticsRuntime::new(
+        db_pool.clone(),
+        AnalyticsEngine::new(db_config).await?,
+    );
+    let analytics_service = AnalyticsServiceImpl::new(analytics_runtime);
 
     Server::builder()
         .add_service(TableStructureServiceServer::new(TableStructureHandler {

@@ -1,0 +1,54 @@
+use crate::analytics::catalog::{load_profile_catalog, AnalyticsTableMetadata};
+use crate::analytics::engine::{AnalyticsEngine, PreparedAnalyticsQuery};
+use crate::analytics::error::AnalyticsError;
+use sqlx::PgPool;
+
+/// Cloneable, in-process entry point for analytics catalog and query access.
+///
+/// A runtime shares its database pool and DataFusion engine across clones. It
+/// should be constructed once at an application boundary and passed to gRPC
+/// and internal consumers instead of constructing an engine for each query.
+#[derive(Clone)]
+pub struct AnalyticsRuntime {
+    db_pool: PgPool,
+    engine: AnalyticsEngine,
+}
+
+impl AnalyticsRuntime {
+    /// Creates an internal analytics API over an existing shared engine.
+    pub fn new(db_pool: PgPool, engine: AnalyticsEngine) -> Self {
+        Self { db_pool, engine }
+    }
+
+    /// Returns the alias-based catalog visible to analytics SQL for a profile.
+    ///
+    /// This method performs no authorization. A caller acting for a user must
+    /// authorize analytics access before invoking it.
+    pub async fn catalog(
+        &self,
+        profile_name: &str,
+    ) -> Result<Vec<AnalyticsTableMetadata>, AnalyticsError> {
+        load_profile_catalog(&self.db_pool, profile_name).await
+    }
+
+    /// Executes one read-only SQL query and returns bounded Arrow batches.
+    ///
+    /// The returned query enforces the same row limit, execution timeout, and
+    /// shared concurrency limit used by the gRPC endpoint. Keep it alive while
+    /// consuming batches; dropping it cancels consumption and releases its
+    /// concurrency permit.
+    ///
+    /// This method performs no authorization. SQL should use public table and
+    /// column aliases returned by [`Self::catalog`], not physical column names.
+    pub async fn execute(
+        &self,
+        profile_name: &str,
+        sql: &str,
+        requested_max_rows: u32,
+    ) -> Result<PreparedAnalyticsQuery, AnalyticsError> {
+        let tables = self.catalog(profile_name).await?;
+        self.engine
+            .prepare_query(profile_name, &tables, sql, requested_max_rows)
+            .await
+    }
+}

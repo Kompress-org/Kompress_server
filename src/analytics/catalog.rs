@@ -1,11 +1,11 @@
+use crate::analytics::error::AnalyticsError;
 use crate::table_definition::handlers::post_table_definition::validate_exact_identifier;
 use sqlx::PgPool;
 use std::collections::HashMap;
-use tonic::Status;
 
 #[derive(Debug, Clone)]
 pub struct AnalyticsColumnMetadata {
-    pub physical_name: String,
+    pub(crate) physical_name: String,
     pub display_name: String,
     pub field_type: String,
     pub rounding: String,
@@ -52,21 +52,21 @@ struct LinkRow {
 /// Loads the runtime table definitions used to register a profile with
 /// DataFusion.
 ///
-/// This is also the catalog-discovery primitive for the proposed in-process
-/// analytics facade. Before exposing that facade, replace `tonic::Status` with
-/// a transport-neutral analytics error as described in
-/// `docs/analytics_internal_api.md`.
+/// This is the catalog-discovery primitive used by both the internal runtime
+/// and the gRPC adapter. Physical database names remain crate-private so
+/// consumers use the stable alias-based SQL surface.
 pub async fn load_profile_catalog(
     db_pool: &PgPool,
     profile_name: &str,
-) -> Result<Vec<AnalyticsTableMetadata>, Status> {
-    let profile_name = validate_exact_identifier(profile_name, "Profile name")?;
+) -> Result<Vec<AnalyticsTableMetadata>, AnalyticsError> {
+    let profile_name = validate_exact_identifier(profile_name, "Profile name")
+        .map_err(|status| AnalyticsError::InvalidArgument(status.message().to_string()))?;
     let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
         .bind(&profile_name)
         .fetch_optional(db_pool)
         .await
-        .map_err(|error| Status::internal(format!("Profile lookup failed: {}", error)))?
-        .ok_or_else(|| Status::not_found(format!("Profile '{}' not found", profile_name)))?;
+        .map_err(|error| AnalyticsError::Internal(format!("Profile lookup failed: {}", error)))?
+        .ok_or_else(|| AnalyticsError::NotFound(format!("Profile '{}' not found", profile_name)))?;
 
     let table_rows = sqlx::query_as::<_, TableRow>(
         r#"
@@ -79,7 +79,9 @@ pub async fn load_profile_catalog(
     .bind(schema_id)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Table catalog lookup failed: {}", error)))?;
+    .map_err(|error| {
+        AnalyticsError::Internal(format!("Table catalog lookup failed: {}", error))
+    })?;
 
     let table_ids = table_rows.iter().map(|row| row.id).collect::<Vec<_>>();
     let column_rows = if table_ids.is_empty() {
@@ -96,7 +98,9 @@ pub async fn load_profile_catalog(
         .bind(&table_ids)
         .fetch_all(db_pool)
         .await
-        .map_err(|error| Status::internal(format!("Column catalog lookup failed: {}", error)))?
+        .map_err(|error| {
+            AnalyticsError::Internal(format!("Column catalog lookup failed: {}", error))
+        })?
     };
 
     let link_rows = if table_ids.is_empty() {
@@ -116,7 +120,9 @@ pub async fn load_profile_catalog(
         .bind(&table_ids)
         .fetch_all(db_pool)
         .await
-        .map_err(|error| Status::internal(format!("Table link lookup failed: {}", error)))?
+        .map_err(|error| {
+            AnalyticsError::Internal(format!("Table link lookup failed: {}", error))
+        })?
     };
 
     let mut columns_by_table = HashMap::<i64, Vec<AnalyticsColumnMetadata>>::new();

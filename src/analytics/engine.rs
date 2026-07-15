@@ -1,10 +1,12 @@
 use crate::analytics::catalog::AnalyticsTableMetadata;
+use crate::analytics::error::AnalyticsError;
 use crate::db::DatabaseConfig;
 use datafusion::catalog::memory::{MemoryCatalogProvider, MemorySchemaProvider};
 use datafusion::catalog::{CatalogProvider, SchemaProvider};
 use datafusion::execution::memory_pool::FairSpillPool;
 use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
 use datafusion::catalog::TableProvider;
+use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::physical_plan::SendableRecordBatchStream;
 use datafusion::prelude::{col, lit, SessionConfig, SessionContext};
 use datafusion::sql::parser::{DFParser, Statement};
@@ -14,11 +16,12 @@ use datafusion::sql::TableReference;
 use datafusion_table_providers::postgres::PostgresTableFactory;
 use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresConnectionPool;
 use datafusion_table_providers::util::secrets::to_secret_map;
+use futures::StreamExt;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tonic::Status;
+use tokio::time::Instant;
 
 const ANALYTICS_CATALOG: &str = "analytics";
 const MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
@@ -31,10 +34,8 @@ pub const MAX_ROWS: usize = 10_000;
 
 /// Shared DataFusion execution core.
 ///
-/// This type is transport-independent except for its current `tonic::Status`
-/// errors. A future in-process API should wrap one shared instance in the
-/// application facade described in `docs/analytics_internal_api.md`, rather
-/// than invoking the generated gRPC service internally.
+/// Applications normally access this through `AnalyticsRuntime`, which loads
+/// profile metadata before delegating to the engine.
 #[derive(Clone)]
 pub struct AnalyticsEngine {
     table_factory: Arc<PostgresTableFactory>,
@@ -42,17 +43,90 @@ pub struct AnalyticsEngine {
     concurrency: Arc<Semaphore>,
 }
 
-/// An Arrow-native query result and the limits governing its consumption.
+/// A bounded, timeout-aware Arrow query result.
 ///
-/// This is the result boundary future internal consumers should use directly.
-/// Keep the value alive while consuming `stream`: dropping it releases the
-/// query's semaphore permit.
+/// Call [`Self::next_batch`] to consume record batches. The query yields at
+/// most [`Self::max_rows`] rows, reports whether additional rows were omitted
+/// through [`Self::truncated`], and holds a shared concurrency permit until it
+/// is exhausted or dropped.
 pub struct PreparedAnalyticsQuery {
-    pub columns: Vec<(String, String)>,
-    pub stream: SendableRecordBatchStream,
-    pub max_rows: usize,
-    pub timeout: Duration,
+    columns: Vec<(String, String)>,
+    stream: SendableRecordBatchStream,
+    max_rows: usize,
+    row_count: usize,
+    truncated: bool,
+    finished: bool,
+    deadline: Instant,
     _permit: OwnedSemaphorePermit,
+}
+
+impl PreparedAnalyticsQuery {
+    /// Asynchronously returns the next bounded Arrow record batch.
+    ///
+    /// The execution deadline covers the full lifetime of the returned query,
+    /// not each batch independently. `Ok(None)` means execution is complete.
+    pub async fn next_batch(&mut self) -> Result<Option<RecordBatch>, AnalyticsError> {
+        if self.finished {
+            return Ok(None);
+        }
+
+        let batch = match tokio::time::timeout_at(self.deadline, self.stream.next()).await {
+            Err(_) => {
+                self.finished = true;
+                return Err(AnalyticsError::DeadlineExceeded(
+                    "Analytics query execution timed out".to_string(),
+                ));
+            }
+            Ok(Some(Err(error))) => {
+                self.finished = true;
+                return Err(AnalyticsError::Internal(format!(
+                    "Analytics execution failed: {}",
+                    error
+                )));
+            }
+            Ok(Some(Ok(batch))) => batch,
+            Ok(None) => {
+                self.finished = true;
+                return Ok(None);
+            }
+        };
+
+        let available = self.max_rows.saturating_sub(self.row_count);
+        if batch.num_rows() > available {
+            self.truncated = true;
+            self.finished = true;
+            if available == 0 {
+                return Ok(None);
+            }
+            self.row_count += available;
+            return Ok(Some(batch.slice(0, available)));
+        }
+
+        self.row_count += batch.num_rows();
+        Ok(Some(batch))
+    }
+
+    /// Names and Arrow data types produced by the query.
+    pub fn columns(&self) -> &[(String, String)] {
+        &self.columns
+    }
+
+    /// Maximum number of rows this stream will return.
+    pub fn max_rows(&self) -> usize {
+        self.max_rows
+    }
+
+    /// Number of rows yielded so far.
+    pub fn row_count(&self) -> usize {
+        self.row_count
+    }
+
+    /// Whether at least one additional result row was omitted by the row cap.
+    ///
+    /// This is definitive after the stream returns `None`.
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
 }
 
 impl AnalyticsEngine {
@@ -79,37 +153,37 @@ impl AnalyticsEngine {
         })
     }
 
-    /// Prepares the validated, bounded Arrow stream used by the gRPC adapter.
-    ///
-    /// This is also the low-level primitive for a future internal facade. Do
-    /// not expose `SessionContext` instead: doing so would let callers bypass
-    /// the engine's read-only validation, row limit, timeout, and concurrency
-    /// controls. The remaining prerequisite is replacing `tonic::Status` with
-    /// a transport-neutral analytics error.
+    /// Prepares the validated, bounded Arrow query used by all adapters.
     pub async fn prepare_query(
         &self,
         profile_name: &str,
         tables: &[AnalyticsTableMetadata],
         sql: &str,
         requested_max_rows: u32,
-    ) -> Result<PreparedAnalyticsQuery, Status> {
+    ) -> Result<PreparedAnalyticsQuery, AnalyticsError> {
         validate_read_only_query(sql)?;
         let max_rows = normalize_max_rows(requested_max_rows)?;
         let permit = Arc::clone(&self.concurrency)
             .acquire_owned()
             .await
-            .map_err(|_| Status::unavailable("Analytics execution is shutting down"))?;
+            .map_err(|_| {
+                AnalyticsError::Unavailable("Analytics execution is shutting down".to_string())
+            })?;
 
         let context = tokio::time::timeout(
             QUERY_TIMEOUT,
             self.build_context(profile_name, tables),
         )
         .await
-        .map_err(|_| Status::deadline_exceeded("Analytics catalog setup timed out"))??;
+        .map_err(|_| {
+            AnalyticsError::DeadlineExceeded("Analytics catalog setup timed out".to_string())
+        })??;
 
         let dataframe = tokio::time::timeout(QUERY_TIMEOUT, context.sql(sql))
             .await
-            .map_err(|_| Status::deadline_exceeded("Analytics query planning timed out"))?
+            .map_err(|_| {
+                AnalyticsError::DeadlineExceeded("Analytics query planning timed out".to_string())
+            })?
             .map_err(map_query_error)?;
         let columns = dataframe
             .schema()
@@ -122,14 +196,19 @@ impl AnalyticsEngine {
             .map_err(map_query_error)?;
         let stream = tokio::time::timeout(QUERY_TIMEOUT, dataframe.execute_stream())
             .await
-            .map_err(|_| Status::deadline_exceeded("Analytics query startup timed out"))?
+            .map_err(|_| {
+                AnalyticsError::DeadlineExceeded("Analytics query startup timed out".to_string())
+            })?
             .map_err(map_query_error)?;
 
         Ok(PreparedAnalyticsQuery {
             columns,
             stream,
             max_rows,
-            timeout: QUERY_TIMEOUT,
+            row_count: 0,
+            truncated: false,
+            finished: false,
+            deadline: Instant::now() + QUERY_TIMEOUT,
             _permit: permit,
         })
     }
@@ -138,7 +217,7 @@ impl AnalyticsEngine {
         &self,
         profile_name: &str,
         tables: &[AnalyticsTableMetadata],
-    ) -> Result<SessionContext, Status> {
+    ) -> Result<SessionContext, AnalyticsError> {
         let target_partitions = std::thread::available_parallelism()
             .map(usize::from)
             .unwrap_or(1)
@@ -162,7 +241,7 @@ impl AnalyticsEngine {
                 ))
                 .await
                 .map_err(|error| {
-                    Status::failed_precondition(format!(
+                    AnalyticsError::FailedPrecondition(format!(
                         "Could not expose analytics table '{}': {}",
                         table.table_name, error
                     ))
@@ -186,7 +265,7 @@ fn alias_view(
     context: &SessionContext,
     provider: Arc<dyn TableProvider>,
     table: &AnalyticsTableMetadata,
-) -> Result<Arc<dyn TableProvider>, Status> {
+) -> Result<Arc<dyn TableProvider>, AnalyticsError> {
     let provider_schema = provider.schema();
     let provider_names = provider_schema
         .fields()
@@ -202,7 +281,7 @@ fn alias_view(
     }
     for column in &table.columns {
         if !provider_names.contains(column.physical_name.as_str()) {
-            return Err(Status::failed_precondition(format!(
+            return Err(AnalyticsError::FailedPrecondition(format!(
                 "Analytics metadata for '{}.{}' points to missing physical column '{}'",
                 table.table_name, column.display_name, column.physical_name
             )));
@@ -238,23 +317,25 @@ fn ensure_unique_public_name(
     public_names: &mut HashSet<String>,
     table_name: &str,
     column_name: &str,
-) -> Result<(), Status> {
+) -> Result<(), AnalyticsError> {
     if public_names.insert(column_name.to_string()) {
         Ok(())
     } else {
-        Err(Status::failed_precondition(format!(
+        Err(AnalyticsError::FailedPrecondition(format!(
             "Analytics table '{}' exposes duplicate public column name '{}'",
             table_name, column_name
         )))
     }
 }
 
-fn validate_read_only_query(sql: &str) -> Result<(), Status> {
+fn validate_read_only_query(sql: &str) -> Result<(), AnalyticsError> {
     if sql.trim().is_empty() {
-        return Err(Status::invalid_argument("SQL query cannot be empty"));
+        return Err(AnalyticsError::InvalidArgument(
+            "SQL query cannot be empty".to_string(),
+        ));
     }
     if sql.len() > MAX_SQL_BYTES {
-        return Err(Status::invalid_argument(format!(
+        return Err(AnalyticsError::InvalidArgument(format!(
             "SQL query exceeds the {} byte limit",
             MAX_SQL_BYTES
         )));
@@ -262,10 +343,10 @@ fn validate_read_only_query(sql: &str) -> Result<(), Status> {
 
     let dialect = PostgreSqlDialect {};
     let mut statements = DFParser::parse_sql_with_dialect(sql, &dialect)
-        .map_err(|error| Status::invalid_argument(format!("Invalid SQL: {}", error)))?;
+        .map_err(|error| AnalyticsError::InvalidArgument(format!("Invalid SQL: {}", error)))?;
     if statements.len() != 1 {
-        return Err(Status::invalid_argument(
-            "Exactly one analytics query is required",
+        return Err(AnalyticsError::InvalidArgument(
+            "Exactly one analytics query is required".to_string(),
         ));
     }
     match statements.pop_front() {
@@ -274,19 +355,19 @@ fn validate_read_only_query(sql: &str) -> Result<(), Status> {
         {
             Ok(())
         }
-        _ => Err(Status::permission_denied(
-            "Analytics SQL is read-only; only SELECT queries are allowed",
+        _ => Err(AnalyticsError::PermissionDenied(
+            "Analytics SQL is read-only; only SELECT queries are allowed".to_string(),
         )),
     }
 }
 
-fn normalize_max_rows(requested: u32) -> Result<usize, Status> {
+fn normalize_max_rows(requested: u32) -> Result<usize, AnalyticsError> {
     if requested == 0 {
         return Ok(DEFAULT_MAX_ROWS);
     }
     let requested = requested as usize;
     if requested > MAX_ROWS {
-        return Err(Status::invalid_argument(format!(
+        return Err(AnalyticsError::InvalidArgument(format!(
             "max_rows cannot exceed {}",
             MAX_ROWS
         )));
@@ -294,12 +375,12 @@ fn normalize_max_rows(requested: u32) -> Result<usize, Status> {
     Ok(requested)
 }
 
-fn map_catalog_error(error: datafusion::error::DataFusionError) -> Status {
-    Status::failed_precondition(format!("Analytics catalog error: {}", error))
+fn map_catalog_error(error: datafusion::error::DataFusionError) -> AnalyticsError {
+    AnalyticsError::FailedPrecondition(format!("Analytics catalog error: {}", error))
 }
 
-fn map_query_error(error: datafusion::error::DataFusionError) -> Status {
-    Status::invalid_argument(format!("Analytics query failed: {}", error))
+fn map_query_error(error: datafusion::error::DataFusionError) -> AnalyticsError {
+    AnalyticsError::InvalidArgument(format!("Analytics query failed: {}", error))
 }
 
 #[cfg(test)]

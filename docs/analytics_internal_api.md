@@ -1,106 +1,144 @@
-# Future internal analytics API
+# Internal analytics API
 
-> **Status:** design marker only. The facade and domain error described below are
-> not implemented. Analytics is currently exposed through gRPC.
+Analytics can be accessed either through the existing protobuf `AnalyticsService`
+or directly inside the server through `server::analytics::AnalyticsRuntime`.
+Both paths use the same catalog loader, DataFusion engine, limits, and query
+stream. Internal code should call `AnalyticsRuntime`; it should not create a
+generated gRPC client inside the server process.
 
-## Why this boundary exists
+## Construct and share the runtime
 
-The current analytics path is:
-
-```text
-AnalyticsServiceImpl
-    -> load_profile_catalog
-    -> AnalyticsEngine::prepare_query
-    -> Arrow RecordBatch stream
-    -> gRPC protobuf batches
-```
-
-DataFusion is already isolated from the gRPC serialization step. The useful
-internal result is `PreparedAnalyticsQuery`, which contains a
-`SendableRecordBatchStream`. An in-process report, export, scheduled job, or
-HTTP handler should consume that Arrow stream directly. It should not create a
-generated gRPC client or convert the data to protobuf and back.
-
-## Proposed shape
-
-Add an application-level facade, for example
-`src/analytics/runtime.rs`, which owns a `PgPool` and an `AnalyticsEngine`.
-Names below are illustrative and deliberately do not exist yet:
+Construct one engine and one runtime at the application boundary:
 
 ```rust,ignore
-pub struct AnalyticsRuntime {
-    pool: PgPool,
-    engine: AnalyticsEngine,
-}
+use server::analytics::{AnalyticsEngine, AnalyticsRuntime};
 
-impl AnalyticsRuntime {
-    pub async fn execute(
-        &self,
-        profile_name: &str,
-        sql: &str,
-        requested_max_rows: u32,
-    ) -> Result<PreparedAnalyticsQuery, AnalyticsError>;
+let engine = AnalyticsEngine::new(&database_config).await?;
+let analytics = AnalyticsRuntime::new(db_pool.clone(), engine);
+
+let grpc_service = AnalyticsServiceImpl::new(analytics.clone());
+let report_runner = ReportRunner::new(analytics.clone());
+```
+
+Clones share the DataFusion runtime environment, PostgreSQL table factory,
+memory and spill configuration, and query semaphore. Do not construct a new
+engine for each query.
+
+`src/server/run.rs` follows this pattern for the protobuf service. New internal
+consumers should receive a clone of that runtime from their constructor or
+application state.
+
+## Discover the SQL catalog
+
+The catalog contains the public table and column names accepted by analytics
+SQL:
+
+```rust,ignore
+let tables = analytics.catalog("default").await?;
+
+for table in tables {
+    println!("table: {}", table.table_name);
+    for column in table.columns {
+        println!("  {} ({})", column.display_name, column.field_type);
+    }
 }
 ```
 
-`execute` should load the runtime table catalog with
-`load_profile_catalog`, then delegate to `AnalyticsEngine::prepare_query`.
-The two calls at the start of
-`AnalyticsServiceImpl::execute_analytics_query` show the orchestration that
-should move into this facade; the authorization and protobuf streaming stay in
-the gRPC adapter.
-The facade is the internal application API; `SessionContext`, the PostgreSQL
-table factory, and physical table names should remain implementation details.
+Available system columns are `id`, `created_at`, and link columns named
+`<linked_table>_id`. The engine hides physical ordinal column names and rows
+whose `deleted` flag is set. Callers should only build SQL from the public
+aliases returned by the catalog.
 
-For small, bounded results, a separate convenience method may collect record
-batches. The streaming method should remain the default for exports and large
-reports so that the application does not load an entire result into memory.
+## Execute and consume Arrow batches
 
-## Required refactor before exposing it
+`execute` returns `PreparedAnalyticsQuery`, which asynchronously yields Arrow
+`RecordBatch` values:
 
-`load_profile_catalog` and `AnalyticsEngine::prepare_query` currently return
-`tonic::Status`. Move those failures to an analytics-domain error such as
-`AnalyticsError`. Then:
+```rust,ignore
+use server::analytics::{AnalyticsError, AnalyticsRuntime};
 
-- the internal facade returns `AnalyticsError`;
-- `AnalyticsServiceImpl` maps `AnalyticsError` to `tonic::Status`;
-- another transport, background job, or report runner can map the same error
-  without depending on tonic.
+async fn totals(
+    analytics: &AnalyticsRuntime,
+) -> Result<(), AnalyticsError> {
+    let mut query = analytics
+        .execute(
+            "default",
+            r#"
+                SELECT customer, SUM(invoice_total) AS total
+                FROM invoices
+                GROUP BY customer
+                ORDER BY customer
+            "#,
+            5_000,
+        )
+        .await?;
 
-Keep SQL validation, maximum-row enforcement, timeout handling, and the shared
-query semaphore inside the engine/facade. Internal entry points must not bypass
-those controls by exposing a raw DataFusion `SessionContext`.
+    for (name, arrow_type) in query.columns() {
+        println!("{name}: {arrow_type}");
+    }
 
-## Startup and sharing
+    while let Some(batch) = query.next_batch().await? {
+        consume_batch(batch);
+    }
 
-Construct one `AnalyticsEngine` during server startup in `src/server/run.rs`.
-Clone the engine into both `AnalyticsServiceImpl` and any future internal
-facade. Its clone shares the DataFusion runtime, PostgreSQL factory, and query
-semaphore; do not construct a new engine for every request or job.
+    if query.truncated() {
+        println!("the result exceeded the requested row limit");
+    }
+    Ok(())
+}
+```
 
-`PreparedAnalyticsQuery` owns the semaphore permit for the lifetime of its
-stream. An internal consumer must keep the prepared query alive until it has
-finished reading or deliberately abandoned the stream.
+The query object owns the shared query permit, so keep it alive until
+consumption finishes and drop it to abandon a query. `truncated()` is
+definitive after `next_batch()` returns `None`. `row_count()` reports how many
+rows the caller has received.
 
-## Authorization boundary
+## Controls applied to both access paths
 
-Calling the facade in-process does not pass through the gRPC interceptor.
-User-triggered internal calls must therefore authorize the requested profile
-and any applicable table or column scope before calling `execute`. Trusted
-system jobs should carry an explicit system-job context rather than implicitly
-behaving as an end user.
+The internal API does not expose DataFusion `SessionContext`. Every internal
+and protobuf query therefore passes through the same controls:
 
-Alias rewriting and the logical `0..n` column layout remain inside the existing
-catalog/engine path. Internal callers should submit the same public alias-based
-SQL as gRPC callers and must not depend on physical column names.
+- exactly one SQL statement;
+- `SELECT`/query statements only;
+- a 64 KiB SQL size limit;
+- 1,000 rows when `max_rows` is zero;
+- a requested maximum of 10,000 rows;
+- a 30-second catalog, planning, startup, and streamed-execution timeout;
+- four concurrently prepared or executing queries per shared engine;
+- deleted-row filtering and public alias projection.
 
-## Intended consumers
+The stream itself enforces the row and execution limits. An internal caller
+cannot accidentally bypass them by forgetting to wrap or truncate DataFusion's
+raw stream.
 
-- server-side exports and generated reports;
-- scheduled analytics jobs;
-- an HTTP/REST adapter in addition to gRPC;
-- application features that need Arrow `RecordBatch` values directly.
+## Errors
 
-The gRPC service remains a transport adapter over the same engine. Its protobuf
-row conversion should stay in the gRPC layer unless a transport-neutral result
-conversion is later needed by more than one adapter.
+Catalog lookup, validation, planning, startup, and streamed execution return
+`AnalyticsError`. Its variants distinguish invalid input, denied write SQL,
+missing profiles, invalid catalog state, shutdown, deadlines, and internal
+failures.
+
+The internal API has no protobuf or `tonic::Status` in its return types. The
+gRPC adapter maps `AnalyticsError` to the corresponding gRPC status code at the
+transport boundary. Arrow batches are converted to protobuf values only in
+`src/analytics/service.rs`.
+
+## Authorization
+
+`AnalyticsRuntime` deliberately does not authenticate or authorize. It is an
+in-process application API and does not pass through the gRPC interceptor.
+
+Code acting on behalf of a user must authorize analytics read access and any
+future profile, table, or column scope before calling `catalog` or `execute`.
+Trusted scheduled jobs should carry an explicit system-job context. The gRPC
+adapter continues to enforce the existing analytics RBAC check before it calls
+the runtime.
+
+## Choosing an access path
+
+Use protobuf/gRPC when the caller is another process or already communicates
+through the public service. Its endpoint and messages remain unchanged.
+
+Use `AnalyticsRuntime` for reports, exports, scheduled jobs, HTTP adapters, and
+other code running in this server. This avoids a loopback network call and
+avoids converting Arrow data to protobuf and back.

@@ -1,5 +1,7 @@
-use crate::analytics::catalog::{load_profile_catalog, AnalyticsTableMetadata};
-use crate::analytics::engine::{AnalyticsEngine, PreparedAnalyticsQuery};
+use crate::analytics::catalog::AnalyticsTableMetadata;
+use crate::analytics::engine::PreparedAnalyticsQuery;
+use crate::analytics::error::AnalyticsError;
+use crate::analytics::runtime::AnalyticsRuntime;
 use crate::auth::logic::rbac::{self, action, resource};
 use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsService;
 use common::proto::komp_ac::analytics::analytics_value::Kind;
@@ -15,10 +17,8 @@ use datafusion::arrow::array::{
 };
 use datafusion::arrow::datatypes::DataType;
 use datafusion::arrow::util::display::array_value_to_string;
-use futures::StreamExt;
 use prost::Message;
 use prost_types::NullValue;
-use sqlx::PgPool;
 use std::pin::Pin;
 use std::time::Instant;
 use tokio::sync::mpsc;
@@ -30,20 +30,18 @@ const MAX_CELL_BYTES: usize = 1024 * 1024;
 const MAX_RESULT_BATCH_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RESULT_BATCH_ROWS: usize = 256;
 
-/// gRPC transport adapter for the analytics engine.
+/// gRPC transport adapter for the shared internal analytics API.
 ///
-/// In-process consumers should eventually use the Arrow-native facade marked
-/// in `docs/analytics_internal_api.md`; they should not call this service or a
-/// generated gRPC client from inside the server process.
+/// In-process consumers should use [`AnalyticsRuntime`] directly instead of
+/// creating a generated gRPC client or converting Arrow results to protobuf.
 #[derive(Clone)]
 pub struct AnalyticsServiceImpl {
-    db_pool: PgPool,
-    engine: AnalyticsEngine,
+    runtime: AnalyticsRuntime,
 }
 
 impl AnalyticsServiceImpl {
-    pub fn new(db_pool: PgPool, engine: AnalyticsEngine) -> Self {
-        Self { db_pool, engine }
+    pub fn new(runtime: AnalyticsRuntime) -> Self {
+        Self { runtime }
     }
 }
 
@@ -59,7 +57,11 @@ impl AnalyticsService for AnalyticsServiceImpl {
     ) -> Result<Response<GetAnalyticsCatalogResponse>, Status> {
         rbac::authorize(&request, resource::ANALYTICS, action::READ)?;
         let request = request.into_inner();
-        let tables = load_profile_catalog(&self.db_pool, &request.profile_name).await?;
+        let tables = self
+            .runtime
+            .catalog(&request.profile_name)
+            .await
+            .map_err(analytics_status)?;
         let response_tables = tables.iter().map(catalog_table).collect();
 
         Ok(Response::new(GetAnalyticsCatalogResponse {
@@ -74,38 +76,35 @@ impl AnalyticsService for AnalyticsServiceImpl {
     ) -> Result<Response<Self::ExecuteAnalyticsQueryStream>, Status> {
         rbac::authorize(&request, resource::ANALYTICS, action::READ)?;
         let request = request.into_inner();
-        // FUTURE INTERNAL ANALYTICS API: move the catalog loading plus query
-        // preparation below into AnalyticsRuntime::execute. Keep the RBAC
-        // check above and protobuf streaming below in this gRPC adapter. The
-        // proposed boundary is documented in docs/analytics_internal_api.md.
-        let tables = load_profile_catalog(&self.db_pool, &request.profile_name).await?;
         let prepared = self
-            .engine
-            .prepare_query(
+            .runtime
+            .execute(
                 &request.profile_name,
-                &tables,
                 &request.sql,
                 request.max_rows,
             )
-            .await?;
+            .await
+            .map_err(analytics_status)?;
         let (sender, receiver) = mpsc::channel(RESULT_CHANNEL_CAPACITY);
-        let timeout = prepared.timeout;
 
         tokio::spawn(async move {
-            let error_sender = sender.clone();
-            if tokio::time::timeout(timeout, stream_query(prepared, sender))
-                .await
-                .is_err()
-            {
-                let _ = error_sender
-                    .send(Err(Status::deadline_exceeded(
-                        "Analytics query execution timed out",
-                    )))
-                    .await;
-            }
+            stream_query(prepared, sender).await;
         });
 
         Ok(Response::new(Box::pin(ReceiverStream::new(receiver))))
+    }
+}
+
+fn analytics_status(error: AnalyticsError) -> Status {
+    let message = error.to_string();
+    match error {
+        AnalyticsError::InvalidArgument(_) => Status::invalid_argument(message),
+        AnalyticsError::PermissionDenied(_) => Status::permission_denied(message),
+        AnalyticsError::NotFound(_) => Status::not_found(message),
+        AnalyticsError::FailedPrecondition(_) => Status::failed_precondition(message),
+        AnalyticsError::Unavailable(_) => Status::unavailable(message),
+        AnalyticsError::DeadlineExceeded(_) => Status::deadline_exceeded(message),
+        AnalyticsError::Internal(_) => Status::internal(message),
     }
 }
 
@@ -155,7 +154,7 @@ async fn stream_query(
 ) {
     let started = Instant::now();
     let columns = prepared
-        .columns
+        .columns()
         .iter()
         .map(|(name, data_type)| AnalyticsResultColumn {
             name: name.clone(),
@@ -164,29 +163,17 @@ async fn stream_query(
         .collect::<Vec<_>>();
     let mut sent_columns = false;
     let mut row_count = 0usize;
-    let mut truncated = false;
 
-    while let Some(batch_result) = prepared.stream.next().await {
-        let batch = match batch_result {
-            Ok(batch) => batch,
+    loop {
+        let batch = match prepared.next_batch().await {
+            Ok(Some(batch)) => batch,
+            Ok(None) => break,
             Err(error) => {
-                let _ = sender
-                    .send(Err(Status::internal(format!(
-                        "Analytics execution failed: {}",
-                        error
-                    ))))
-                    .await;
+                let _ = sender.send(Err(analytics_status(error))).await;
                 return;
             }
         };
-        let available = prepared.max_rows.saturating_sub(row_count);
-        if batch.num_rows() > available {
-            truncated = true;
-        }
-        let rows_to_send = batch.num_rows().min(available);
-        if rows_to_send == 0 {
-            break;
-        }
+        let rows_to_send = batch.num_rows();
 
         let mut rows = Vec::with_capacity(rows_to_send.min(MAX_RESULT_BATCH_ROWS));
         let mut rows_bytes = 0usize;
@@ -246,11 +233,9 @@ async fn stream_query(
         {
             return;
         }
-        if truncated {
-            break;
-        }
     }
 
+    let truncated = prepared.truncated();
     let final_columns = if sent_columns { Vec::new() } else { columns };
     let _ = sender
         .send(Ok(AnalyticsResultBatch {
@@ -354,9 +339,34 @@ fn checked_bytes(value: &[u8]) -> Result<Kind, Status> {
 
 #[cfg(test)]
 mod tests {
-    use super::{analytics_value, Kind};
+    use super::{analytics_status, analytics_value, Kind};
+    use crate::analytics::error::AnalyticsError;
     use datafusion::arrow::array::{ArrayRef, Int64Array, StringArray};
     use std::sync::Arc;
+    use tonic::Code;
+
+    #[test]
+    fn maps_domain_errors_at_the_grpc_boundary() {
+        let cases = [
+            (AnalyticsError::InvalidArgument("invalid".to_string()), Code::InvalidArgument),
+            (AnalyticsError::PermissionDenied("denied".to_string()), Code::PermissionDenied),
+            (AnalyticsError::NotFound("missing".to_string()), Code::NotFound),
+            (
+                AnalyticsError::FailedPrecondition("catalog".to_string()),
+                Code::FailedPrecondition,
+            ),
+            (AnalyticsError::Unavailable("stopped".to_string()), Code::Unavailable),
+            (
+                AnalyticsError::DeadlineExceeded("timeout".to_string()),
+                Code::DeadlineExceeded,
+            ),
+            (AnalyticsError::Internal("failure".to_string()), Code::Internal),
+        ];
+
+        for (error, expected_code) in cases {
+            assert_eq!(analytics_status(error).code(), expected_code);
+        }
+    }
 
     #[test]
     fn converts_typed_values_and_nulls() {
