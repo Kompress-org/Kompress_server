@@ -5,6 +5,7 @@
 #![allow(clippy::uninlined_format_args)]
 
 pub mod auth;
+pub mod analytics;
 pub mod db;
 pub mod document_data;
 pub mod indexer;

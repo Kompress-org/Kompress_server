@@ -46,6 +46,7 @@ pub mod resource {
     pub const TABLE_VALIDATION: &str = "table_validation";
     pub const BACKUP: &str = "backup";
     pub const SEARCH: &str = "search";
+    pub const ANALYTICS: &str = "analytics";
 }
 
 /// Actions a role can perform on a resource.
@@ -58,7 +59,7 @@ pub mod action {
     pub const MANAGE: &str = "manage";
 }
 
-pub const KNOWN_RESOURCES: [&str; 7] = [
+pub const KNOWN_RESOURCES: [&str; 8] = [
     resource::TABLES_DATA,
     resource::TABLE_DEFINITION,
     resource::TABLE_SCRIPT,
@@ -66,6 +67,7 @@ pub const KNOWN_RESOURCES: [&str; 7] = [
     resource::TABLE_VALIDATION,
     resource::BACKUP,
     resource::SEARCH,
+    resource::ANALYTICS,
 ];
 
 pub const KNOWN_ACTIONS: [&str; 4] = [action::READ, action::WRITE, action::BULK, action::MANAGE];
@@ -237,6 +239,7 @@ mod tests {
     async fn viewer_reads_but_cannot_write() {
         ensure_init().await;
         assert!(enforce("viewer", resource::TABLES_DATA, action::READ).unwrap());
+        assert!(enforce("viewer", resource::ANALYTICS, action::READ).unwrap());
         assert!(!enforce("viewer", resource::TABLES_DATA, action::WRITE).unwrap());
     }
 

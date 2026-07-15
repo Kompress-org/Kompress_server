@@ -26,7 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db_pool = db::create_pool(&db_config).await?;
 
     match env::args().nth(1).as_deref() {
-        Some("server") => run_server(db_pool).await?,
+        Some("server") => run_server(db_pool, &db_config).await?,
         _ => info!("Usage: cargo run -- [server|client]"),
     }
 

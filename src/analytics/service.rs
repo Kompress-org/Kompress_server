@@ -1,0 +1,367 @@
+use crate::analytics::catalog::{load_profile_catalog, AnalyticsTableMetadata};
+use crate::analytics::engine::{AnalyticsEngine, PreparedAnalyticsQuery};
+use crate::auth::logic::rbac::{self, action, resource};
+use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsService;
+use common::proto::komp_ac::analytics::analytics_value::Kind;
+use common::proto::komp_ac::analytics::{
+    AnalyticsCatalogColumn, AnalyticsResultBatch, AnalyticsResultColumn, AnalyticsResultRow,
+    AnalyticsTable, AnalyticsTableLink, AnalyticsValue, ExecuteAnalyticsQueryRequest,
+    GetAnalyticsCatalogRequest, GetAnalyticsCatalogResponse,
+};
+use datafusion::arrow::array::{
+    Array, BinaryArray, BooleanArray, Float32Array, Float64Array, Int16Array, Int32Array,
+    Int64Array, Int8Array, LargeBinaryArray, LargeStringArray, StringArray, UInt16Array,
+    UInt32Array, UInt64Array, UInt8Array,
+};
+use datafusion::arrow::datatypes::DataType;
+use datafusion::arrow::util::display::array_value_to_string;
+use futures::StreamExt;
+use prost::Message;
+use prost_types::NullValue;
+use sqlx::PgPool;
+use std::pin::Pin;
+use std::time::Instant;
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::{Request, Response, Status};
+
+const RESULT_CHANNEL_CAPACITY: usize = 2;
+const MAX_CELL_BYTES: usize = 1024 * 1024;
+const MAX_RESULT_BATCH_BYTES: usize = 2 * 1024 * 1024;
+const MAX_RESULT_BATCH_ROWS: usize = 256;
+
+#[derive(Clone)]
+pub struct AnalyticsServiceImpl {
+    db_pool: PgPool,
+    engine: AnalyticsEngine,
+}
+
+impl AnalyticsServiceImpl {
+    pub fn new(db_pool: PgPool, engine: AnalyticsEngine) -> Self {
+        Self { db_pool, engine }
+    }
+}
+
+#[tonic::async_trait]
+impl AnalyticsService for AnalyticsServiceImpl {
+    type ExecuteAnalyticsQueryStream = Pin<
+        Box<dyn tokio_stream::Stream<Item = Result<AnalyticsResultBatch, Status>> + Send + 'static>,
+    >;
+
+    async fn get_analytics_catalog(
+        &self,
+        request: Request<GetAnalyticsCatalogRequest>,
+    ) -> Result<Response<GetAnalyticsCatalogResponse>, Status> {
+        rbac::authorize(&request, resource::ANALYTICS, action::READ)?;
+        let request = request.into_inner();
+        let tables = load_profile_catalog(&self.db_pool, &request.profile_name).await?;
+        let response_tables = tables.iter().map(catalog_table).collect();
+
+        Ok(Response::new(GetAnalyticsCatalogResponse {
+            profile_name: request.profile_name,
+            tables: response_tables,
+        }))
+    }
+
+    async fn execute_analytics_query(
+        &self,
+        request: Request<ExecuteAnalyticsQueryRequest>,
+    ) -> Result<Response<Self::ExecuteAnalyticsQueryStream>, Status> {
+        rbac::authorize(&request, resource::ANALYTICS, action::READ)?;
+        let request = request.into_inner();
+        let tables = load_profile_catalog(&self.db_pool, &request.profile_name).await?;
+        let prepared = self
+            .engine
+            .prepare_query(
+                &request.profile_name,
+                &tables,
+                &request.sql,
+                request.max_rows,
+            )
+            .await?;
+        let (sender, receiver) = mpsc::channel(RESULT_CHANNEL_CAPACITY);
+        let timeout = prepared.timeout;
+
+        tokio::spawn(async move {
+            let error_sender = sender.clone();
+            if tokio::time::timeout(timeout, stream_query(prepared, sender))
+                .await
+                .is_err()
+            {
+                let _ = error_sender
+                    .send(Err(Status::deadline_exceeded(
+                        "Analytics query execution timed out",
+                    )))
+                    .await;
+            }
+        });
+
+        Ok(Response::new(Box::pin(ReceiverStream::new(receiver))))
+    }
+}
+
+fn catalog_table(table: &AnalyticsTableMetadata) -> AnalyticsTable {
+    let mut columns = Vec::with_capacity(table.columns.len() + table.links.len() + 2);
+    columns.push(system_column("id", "bigint"));
+    columns.extend(table.columns.iter().map(|column| AnalyticsCatalogColumn {
+        name: column.display_name.clone(),
+        field_type: column.field_type.clone(),
+        is_system: false,
+        rounding: column.rounding.clone(),
+    }));
+    columns.extend(table.links.iter().map(|link| {
+        system_column(&format!("{}_id", link.linked_table), "bigint")
+    }));
+    columns.push(system_column("created_at", "timestamptz"));
+
+    AnalyticsTable {
+        table_definition_id: table.id,
+        name: table.table_name.clone(),
+        columns,
+        links: table
+            .links
+            .iter()
+            .map(|link| AnalyticsTableLink {
+                source_column: format!("{}_id", link.linked_table),
+                linked_table: link.linked_table.clone(),
+                required: link.required,
+            })
+            .collect(),
+        base_currency: table.base_currency.clone().unwrap_or_default(),
+    }
+}
+
+fn system_column(name: &str, field_type: &str) -> AnalyticsCatalogColumn {
+    AnalyticsCatalogColumn {
+        name: name.to_string(),
+        field_type: field_type.to_string(),
+        is_system: true,
+        rounding: String::new(),
+    }
+}
+
+async fn stream_query(
+    mut prepared: PreparedAnalyticsQuery,
+    sender: mpsc::Sender<Result<AnalyticsResultBatch, Status>>,
+) {
+    let started = Instant::now();
+    let columns = prepared
+        .columns
+        .iter()
+        .map(|(name, data_type)| AnalyticsResultColumn {
+            name: name.clone(),
+            data_type: data_type.clone(),
+        })
+        .collect::<Vec<_>>();
+    let mut sent_columns = false;
+    let mut row_count = 0usize;
+    let mut truncated = false;
+
+    while let Some(batch_result) = prepared.stream.next().await {
+        let batch = match batch_result {
+            Ok(batch) => batch,
+            Err(error) => {
+                let _ = sender
+                    .send(Err(Status::internal(format!(
+                        "Analytics execution failed: {}",
+                        error
+                    ))))
+                    .await;
+                return;
+            }
+        };
+        let available = prepared.max_rows.saturating_sub(row_count);
+        if batch.num_rows() > available {
+            truncated = true;
+        }
+        let rows_to_send = batch.num_rows().min(available);
+        if rows_to_send == 0 {
+            break;
+        }
+
+        let mut rows = Vec::with_capacity(rows_to_send.min(MAX_RESULT_BATCH_ROWS));
+        let mut rows_bytes = 0usize;
+        for row_index in 0..rows_to_send {
+            let mut values = Vec::with_capacity(batch.num_columns());
+            for array in batch.columns() {
+                match analytics_value(array.as_ref(), row_index) {
+                    Ok(value) => values.push(value),
+                    Err(status) => {
+                        let _ = sender.send(Err(status)).await;
+                        return;
+                    }
+                }
+            }
+            let row = AnalyticsResultRow { values };
+            let row_bytes = row.encoded_len();
+            if row_bytes > MAX_RESULT_BATCH_BYTES {
+                let _ = sender
+                    .send(Err(Status::resource_exhausted(format!(
+                        "Analytics row exceeds the {} byte result batch limit",
+                        MAX_RESULT_BATCH_BYTES
+                    ))))
+                    .await;
+                return;
+            }
+            if !rows.is_empty()
+                && (rows.len() >= MAX_RESULT_BATCH_ROWS
+                    || rows_bytes.saturating_add(row_bytes) > MAX_RESULT_BATCH_BYTES)
+            {
+                if !send_data_batch(
+                    &sender,
+                    &columns,
+                    &mut sent_columns,
+                    &mut row_count,
+                    std::mem::take(&mut rows),
+                    started,
+                )
+                .await
+                {
+                    return;
+                }
+                rows_bytes = 0;
+            }
+            rows_bytes = rows_bytes.saturating_add(row_bytes);
+            rows.push(row);
+        }
+        if !rows.is_empty()
+            && !send_data_batch(
+                &sender,
+                &columns,
+                &mut sent_columns,
+                &mut row_count,
+                rows,
+                started,
+            )
+            .await
+        {
+            return;
+        }
+        if truncated {
+            break;
+        }
+    }
+
+    let final_columns = if sent_columns { Vec::new() } else { columns };
+    let _ = sender
+        .send(Ok(AnalyticsResultBatch {
+            columns: final_columns,
+            rows: Vec::new(),
+            is_final: true,
+            truncated,
+            row_count: row_count as u64,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        }))
+        .await;
+}
+
+async fn send_data_batch(
+    sender: &mpsc::Sender<Result<AnalyticsResultBatch, Status>>,
+    columns: &[AnalyticsResultColumn],
+    sent_columns: &mut bool,
+    row_count: &mut usize,
+    rows: Vec<AnalyticsResultRow>,
+    started: Instant,
+) -> bool {
+    *row_count += rows.len();
+    let batch_columns = if *sent_columns {
+        Vec::new()
+    } else {
+        *sent_columns = true;
+        columns.to_vec()
+    };
+    sender
+        .send(Ok(AnalyticsResultBatch {
+            columns: batch_columns,
+            rows,
+            is_final: false,
+            truncated: false,
+            row_count: *row_count as u64,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        }))
+        .await
+        .is_ok()
+}
+
+fn analytics_value(array: &dyn Array, row: usize) -> Result<AnalyticsValue, Status> {
+    if array.is_null(row) {
+        return Ok(AnalyticsValue {
+            kind: Some(Kind::NullValue(NullValue::NullValue as i32)),
+        });
+    }
+
+    let kind = match array.data_type() {
+        DataType::Boolean => Kind::BoolValue(typed::<BooleanArray>(array)?.value(row)),
+        DataType::Int8 => Kind::Int64Value(typed::<Int8Array>(array)?.value(row) as i64),
+        DataType::Int16 => Kind::Int64Value(typed::<Int16Array>(array)?.value(row) as i64),
+        DataType::Int32 => Kind::Int64Value(typed::<Int32Array>(array)?.value(row) as i64),
+        DataType::Int64 => Kind::Int64Value(typed::<Int64Array>(array)?.value(row)),
+        DataType::UInt8 => Kind::Uint64Value(typed::<UInt8Array>(array)?.value(row) as u64),
+        DataType::UInt16 => Kind::Uint64Value(typed::<UInt16Array>(array)?.value(row) as u64),
+        DataType::UInt32 => Kind::Uint64Value(typed::<UInt32Array>(array)?.value(row) as u64),
+        DataType::UInt64 => Kind::Uint64Value(typed::<UInt64Array>(array)?.value(row)),
+        DataType::Float32 => Kind::DoubleValue(typed::<Float32Array>(array)?.value(row) as f64),
+        DataType::Float64 => Kind::DoubleValue(typed::<Float64Array>(array)?.value(row)),
+        DataType::Utf8 => checked_string(typed::<StringArray>(array)?.value(row))?,
+        DataType::LargeUtf8 => checked_string(typed::<LargeStringArray>(array)?.value(row))?,
+        DataType::Binary => checked_bytes(typed::<BinaryArray>(array)?.value(row))?,
+        DataType::LargeBinary => checked_bytes(typed::<LargeBinaryArray>(array)?.value(row))?,
+        _ => checked_string(
+            &array_value_to_string(array, row)
+                .map_err(|error| Status::internal(format!("Result conversion failed: {}", error)))?,
+        )?,
+    };
+    Ok(AnalyticsValue { kind: Some(kind) })
+}
+
+fn typed<T: Array + 'static>(array: &dyn Array) -> Result<&T, Status> {
+    array.as_any().downcast_ref::<T>().ok_or_else(|| {
+        Status::internal(format!(
+            "Unexpected Arrow array for data type {}",
+            array.data_type()
+        ))
+    })
+}
+
+fn checked_string(value: &str) -> Result<Kind, Status> {
+    if value.len() > MAX_CELL_BYTES {
+        return Err(Status::resource_exhausted(format!(
+            "Analytics cell exceeds the {} byte limit",
+            MAX_CELL_BYTES
+        )));
+    }
+    Ok(Kind::StringValue(value.to_string()))
+}
+
+fn checked_bytes(value: &[u8]) -> Result<Kind, Status> {
+    if value.len() > MAX_CELL_BYTES {
+        return Err(Status::resource_exhausted(format!(
+            "Analytics cell exceeds the {} byte limit",
+            MAX_CELL_BYTES
+        )));
+    }
+    Ok(Kind::BytesValue(value.to_vec()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{analytics_value, Kind};
+    use datafusion::arrow::array::{ArrayRef, Int64Array, StringArray};
+    use std::sync::Arc;
+
+    #[test]
+    fn converts_typed_values_and_nulls() {
+        let integers: ArrayRef = Arc::new(Int64Array::from(vec![Some(42), None]));
+        let strings: ArrayRef = Arc::new(StringArray::from(vec![Some("invoice"), None]));
+
+        assert_eq!(analytics_value(integers.as_ref(), 0).unwrap().kind, Some(Kind::Int64Value(42)));
+        assert_eq!(
+            analytics_value(strings.as_ref(), 0).unwrap().kind,
+            Some(Kind::StringValue("invoice".to_string()))
+        );
+        assert!(matches!(
+            analytics_value(integers.as_ref(), 1).unwrap().kind,
+            Some(Kind::NullValue(_))
+        ));
+    }
+}

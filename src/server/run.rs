@@ -2,7 +2,9 @@ use tonic::transport::Server;
 use tonic::service::interceptor::InterceptedService;
 use tonic_reflection::server::Builder as ReflectionBuilder;
 
+use crate::analytics::{AnalyticsEngine, AnalyticsServiceImpl};
 use crate::auth::logic::middleware::AuthInterceptor;
+use crate::db::DatabaseConfig;
 use crate::indexer::{indexer_task, IndexCommand};
 use tokio::sync::mpsc;
 
@@ -20,6 +22,7 @@ use crate::server::services::{
 use crate::table_validation::get::service::TableValidationSvc;
 use common::proto::komp_ac::FILE_DESCRIPTOR_SET;
 use common::proto::komp_ac::{
+    analytics::analytics_service_server::AnalyticsServiceServer,
     auth::auth_service_server::AuthServiceServer, search2::search2_server::Search2Server,
     backup::backup_service_server::BackupServiceServer,
     document_data::document_data_service_server::DocumentDataServiceServer,
@@ -33,7 +36,10 @@ use search::{SearcherServer, SearcherService};
 
 const TABLES_DATA_MAX_DECODING_MESSAGE_SIZE: usize = 128 * 1024 * 1024;
 
-pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error::Error>> {
+pub async fn run_server(
+    db_pool: sqlx::PgPool,
+    db_config: &DatabaseConfig,
+) -> Result<(), Box<dyn std::error::Error>> {
     // Initialize JWT for authentication
     crate::auth::logic::jwt::init_jwt()?;
 
@@ -76,6 +82,8 @@ pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error:
     let search2_service = Search2Service {
         db_pool: db_pool.clone(),
     };
+    let analytics_service =
+        AnalyticsServiceImpl::new(db_pool.clone(), AnalyticsEngine::new(db_config).await?);
 
     Server::builder()
         .add_service(TableStructureServiceServer::new(TableStructureHandler {
@@ -100,6 +108,10 @@ pub async fn run_server(db_pool: sqlx::PgPool) -> Result<(), Box<dyn std::error:
         ))
         .add_service(SearcherServer::new(search_service))
         .add_service(Search2Server::new(search2_service))
+        .add_service(InterceptedService::new(
+            AnalyticsServiceServer::new(analytics_service),
+            AuthInterceptor,
+        ))
         .add_service(reflection_service)
         .serve(addr)
         .await?;
