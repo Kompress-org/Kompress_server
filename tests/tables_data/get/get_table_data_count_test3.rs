@@ -317,7 +317,7 @@ async fn test_performance_stress_large_dataset(#[future] pool: PgPool) {
             },
             ColumnDefinition { rounding: 0,
                 name: "number".to_string(),
-                field_type: "integer".to_string(),
+                field_type: "int".to_string(),
             }
         ],
         indexes: vec!["number".to_string()], // Add index for better performance
@@ -535,7 +535,7 @@ async fn test_concurrent_insert_and_count(#[future] pool: PgPool) {
         columns: vec![
             ColumnDefinition { rounding: 0,
                 name: "value".to_string(),
-                field_type: "integer".to_string(),
+                field_type: "int".to_string(),
             }
         ],
         indexes: vec![],

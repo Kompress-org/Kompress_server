@@ -38,8 +38,8 @@ async fn create_data_type_test_table(
         columns: vec![
             TableColumnDefinition { rounding: 0, name: "my_text".into(), field_type: "text".into() },
             TableColumnDefinition { rounding: 0, name: "my_bool".into(), field_type: "boolean".into() },
-            TableColumnDefinition { rounding: 0, name: "my_timestamp".into(), field_type: "timestamp".into() },
-            TableColumnDefinition { rounding: 0, name: "my_bigint".into(), field_type: "integer".into() },
+            TableColumnDefinition { rounding: 0, name: "my_timestamp".into(), field_type: "timestamptz".into() },
+            TableColumnDefinition { rounding: 0, name: "my_bigint".into(), field_type: "int".into() },
             TableColumnDefinition { rounding: 0, name: "my_money".into(), field_type: "decimal(19,4)".into() },
             TableColumnDefinition { rounding: 0, name: "my_decimal".into(), field_type: "decimal(10,2)".into() },
         ],

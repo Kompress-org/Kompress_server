@@ -83,7 +83,7 @@ async fn table_definition(
                 },
                 TableColumnDefinition { rounding: 0,
                     name: "age".into(),
-                    field_type: "integer".into(),
+                    field_type: "int".into(),
                 },
                 TableColumnDefinition { rounding: 0,
                     name: "email".into(),

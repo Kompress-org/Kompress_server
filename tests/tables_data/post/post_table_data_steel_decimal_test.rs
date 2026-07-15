@@ -84,7 +84,7 @@ async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) 
             },
             ColumnDefinition { rounding: 0,
                 name: "quantity".to_string(),
-                field_type: "integer".to_string(),
+                field_type: "int".to_string(),
             },
             ColumnDefinition { rounding: 0,
                 name: "total".to_string(),

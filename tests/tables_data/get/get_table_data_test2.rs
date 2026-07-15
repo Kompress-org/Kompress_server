@@ -78,8 +78,8 @@ async fn create_comprehensive_data_table(pool: &PgPool, table_name: &str, schema
         columns: vec![
             TableColumnDefinition { rounding: 0, name: "text_field".into(), field_type: "text".into() },
             TableColumnDefinition { rounding: 0, name: "bool_field".into(), field_type: "boolean".into() },
-            TableColumnDefinition { rounding: 0, name: "int_field".into(), field_type: "integer".into() },
-            TableColumnDefinition { rounding: 0, name: "bigint_field".into(), field_type: "biginteger".into() },
+            TableColumnDefinition { rounding: 0, name: "int_field".into(), field_type: "int".into() },
+            TableColumnDefinition { rounding: 0, name: "bigint_field".into(), field_type: "bigint".into() },
             TableColumnDefinition { rounding: 0, name: "decimal_field".into(), field_type: "decimal(10,2)".into() },
             TableColumnDefinition { rounding: 0, name: "money_field".into(), field_type: "decimal(19,4)".into() },
             TableColumnDefinition { rounding: 0, name: "timestamp_field".into(), field_type: "timestamptz".into() },
@@ -206,7 +206,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
         profile_name: schema_name.into(),
         table_name: order_table.clone(),
         columns: vec![
-            TableColumnDefinition { rounding: 0, name: "quantity".into(), field_type: "integer".into() },
+            TableColumnDefinition { rounding: 0, name: "quantity".into(), field_type: "int".into() },
             TableColumnDefinition { rounding: 0, name: "notes".into(), field_type: "text".into() },
         ],
         indexes: vec![],

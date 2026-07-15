@@ -147,7 +147,7 @@ async fn test_column_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
         table_name: "orders".into(),
         columns: vec![ColumnDefinition { rounding: 0,
             name: "legacy_order_id".into(),
-            field_type: "integer".into(),
+            field_type: "int".into(),
         }],
         ..Default::default()
     };

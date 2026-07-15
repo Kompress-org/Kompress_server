@@ -71,7 +71,7 @@ async fn test_large_dataset_count(#[future] pool: PgPool) {
         columns: vec![
             ColumnDefinition { rounding: 0,
                 name: "value".to_string(),
-                field_type: "integer".to_string(),
+                field_type: "int".to_string(),
             }
         ],
         indexes: vec![],
@@ -282,7 +282,7 @@ async fn test_concurrent_count_requests(#[future] pool: PgPool) {
         columns: vec![
             ColumnDefinition { rounding: 0,
                 name: "counter".to_string(),
-                field_type: "integer".to_string(),
+                field_type: "int".to_string(),
             }
         ],
         indexes: vec![],
@@ -415,7 +415,7 @@ async fn test_numeric_column_types_count(#[future] pool: PgPool) {
             },
             ColumnDefinition { rounding: 0,
                 name: "small_number".to_string(),
-                field_type: "integer".to_string(),
+                field_type: "int".to_string(),
             },
             ColumnDefinition { rounding: 0,
                 name: "decimal_number".to_string(),

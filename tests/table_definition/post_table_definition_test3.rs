@@ -55,7 +55,7 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
         table_name: orders_table,
         columns: vec![ColumnDefinition { rounding: 0,
             name: fk_column_name.clone(),
-            field_type: "integer".into(),
+            field_type: "int".into(),
         }],
         links: vec![TableLink {
             linked_table_name: customers_table,
