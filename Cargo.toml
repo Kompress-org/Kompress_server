@@ -5,6 +5,7 @@ edition.workspace = true
 license = "AGPL-3.0-or-later"
 
 [dependencies]
+analytics-graphs = { path = "../graphs" }
 common = { path = "../common" }
 search = { path = "../search" }
 # steel-decimal = { path = "../../steel-decimal" }

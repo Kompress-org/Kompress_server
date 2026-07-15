@@ -89,6 +89,7 @@ pub async fn run_server(
         AnalyticsEngine::new(db_config).await?,
     );
     let analytics_service = AnalyticsServiceImpl::new(analytics_runtime);
+    let _analytics_graphs = analytics_graphs::spawn();
 
     Server::builder()
         .add_service(TableStructureServiceServer::new(TableStructureHandler {
