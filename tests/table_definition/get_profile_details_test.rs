@@ -80,7 +80,6 @@ async fn get_profile_details_returns_tables_and_scripts() {
             target_column: "computed".to_string(),
             script: r#"(get-var "name")"#.to_string(),
             description: "Computed value".to_string(),
-            recompute_on_dependency_change: false,
         },
     )
     .await

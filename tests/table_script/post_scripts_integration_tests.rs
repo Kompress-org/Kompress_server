@@ -128,7 +128,6 @@ impl TableScriptTestHelper {
             target_column: target_column.to_string(),
             script: script.to_string(),
             description: "Test script".to_string(),
-            recompute_on_dependency_change: false,
         };
 
         post_table_script(&self.pool, request).await

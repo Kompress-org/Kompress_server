@@ -129,7 +129,6 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
             target_column: "total".to_string(),
             script: r#"(* (steel_get_column "item" "price") $quantity)"#.to_string(),
             description: "Price multiplied by quantity".to_string(),
-            recompute_on_dependency_change: true,
         },
     )
     .await
@@ -248,7 +247,6 @@ async fn post_rejects_deleted_row_when_derived_recomputation_is_required(pool: P
             target_column: "total".to_string(),
             script: r#"(* $quantity 2)"#.to_string(),
             description: "Quantity doubled".to_string(),
-            recompute_on_dependency_change: true,
         },
     )
     .await

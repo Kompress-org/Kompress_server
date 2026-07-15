@@ -174,7 +174,6 @@ async fn test_steel_decimal_literal_operations(
         target_column: "result".to_string(),
         script,
         description: format!("Steel decimal {} with literals", operation), // Fixed: removed Some()
-        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -230,7 +229,6 @@ async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case]
         target_column: "result".to_string(),
         script,
         description: format!("Steel decimal {} with {} column", operation, column_type), // Fixed: removed Some()
-        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -293,7 +291,6 @@ async fn test_complex_financial_calculation(
         target_column: "compound_interest".to_string(),
         script: compound_script.to_string(),
         description: "Complex compound interest calculation".to_string(), // Fixed: removed Some()
-        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -343,7 +340,6 @@ async fn test_scientific_precision_calculations() {
         target_column: "scientific_result".to_string(),
         script: scientific_script.to_string(),
         description: "High precision scientific calculation".to_string(), // Fixed: removed Some()
-        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -383,7 +379,6 @@ async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] 
         target_column: "result".to_string(),
         script: script.to_string(),
         description: description.to_string(), // Fixed: removed Some()
-        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -433,7 +428,6 @@ async fn test_mixed_integer_and_numeric_operations() {
         target_column: "total_with_tax".to_string(),
         script: mixed_script.to_string(),
         description: "Mixed INTEGER and NUMERIC calculation".to_string(), // Fixed: removed Some()
-        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -489,7 +483,6 @@ async fn test_mathematical_edge_cases(
         target_column: "result".to_string(),
         script,
         description: description.to_string(), // Fixed: removed Some()
-        recompute_on_dependency_change: false,
     };
 
     // Note: These operations should either succeed (if steel_decimal handles them gracefully)
@@ -550,7 +543,6 @@ async fn test_comparison_operations_with_valid_types() {
             target_column: "comparison_result".to_string(),
             script,
             description: format!("Comparison operation: {}", operation), // Fixed: removed Some()
-            recompute_on_dependency_change: false,
         };
 
         let result = post_table_script(&pool, request).await;
@@ -606,7 +598,6 @@ async fn test_nested_mathematical_expressions() {
         target_column: "nested_result".to_string(),
         script: nested_script.to_string(),
         description: "Deeply nested mathematical expression".to_string(), // Fixed: removed Some()
-        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;

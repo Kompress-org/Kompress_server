@@ -145,7 +145,6 @@ async fn test_basic_arithmetic_validation_success(pool: PgPool) {
         target_column: "total".to_string(),
         script: "(* $price $quantity)".to_string(),
         description: "Total = Price × Quantity".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     let script_response = post_table_script(&pool, script_request).await.unwrap();
@@ -196,7 +195,6 @@ async fn test_basic_arithmetic_validation_failure(pool: PgPool) {
         target_column: "total".to_string(),
         script: "(* $price $quantity)".to_string(),
         description: "Total = Price × Quantity".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     post_table_script(&pool, script_request).await.unwrap();
@@ -256,7 +254,6 @@ async fn test_division_with_precision(pool: PgPool) {
         target_column: "percentage".to_string(),
         script: "(* (/ $total $price) 100.0)".to_string(),
         description: "Percentage = (Total / Price) × 100".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     post_table_script(&pool, script_request).await.unwrap();
@@ -307,7 +304,6 @@ async fn test_complex_formula_validation(pool: PgPool) {
         target_column: "total".to_string(),
         script: "(+ (* $price $quantity) (* (* $price $quantity) 0.08))".to_string(),
         description: "Total with 8% tax".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     post_table_script(&pool, script_request).await.unwrap();
@@ -356,7 +352,6 @@ async fn test_steel_decimal_function_calls_directly(pool: PgPool) {
         target_column: "total".to_string(),
         script: r#"(decimal-add (decimal-mul $price $quantity) "5.00")"#.to_string(),
         description: "Direct steel decimal functions".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     post_table_script(&pool, script_request).await.unwrap();
@@ -405,7 +400,6 @@ async fn test_scientific_notation_support(pool: PgPool) {
         target_column: "total".to_string(),
         script: "(+ $price 1e2)".to_string(), // Add 100 (1e2) to price
         description: "Scientific notation test".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     post_table_script(&pool, script_request).await.unwrap();
@@ -490,7 +484,6 @@ async fn test_advanced_math_functions(pool: PgPool) {
         target_column: "square_root".to_string(),
         script: "(sqrt $input)".to_string(),
         description: "Square root validation".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     post_table_script(&pool, sqrt_script).await.unwrap();
@@ -501,7 +494,6 @@ async fn test_advanced_math_functions(pool: PgPool) {
         target_column: "power_result".to_string(),
         script: "(^ $input 2.0)".to_string(),
         description: "Power function validation".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     post_table_script(&pool, power_script).await.unwrap();
@@ -598,7 +590,6 @@ async fn test_financial_calculations(pool: PgPool) {
         target_column: "compound_result".to_string(),
         script: "(* $principal (^ (+ 1.0 $rate) $time))".to_string(),
         description: "Compound interest calculation".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     post_table_script(&pool, compound_script).await.unwrap();
@@ -609,7 +600,6 @@ async fn test_financial_calculations(pool: PgPool) {
         target_column: "percentage_result".to_string(),
         script: "(* $principal $rate)".to_string(),
         description: "Percentage calculation".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     post_table_script(&pool, percentage_script).await.unwrap();
@@ -670,7 +660,6 @@ async fn test_precision_handling(pool: PgPool) {
         target_column: "total".to_string(),
         script: "(/ 1.0 3.0)".to_string(), // 1/3 should be handled with proper precision
         description: "Precision test".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     post_table_script(&pool, script_request).await.unwrap();
@@ -708,7 +697,6 @@ async fn test_multiple_script_validations(pool: PgPool) {
         target_column: "total".to_string(),
         script: "(* $price $quantity)".to_string(),
         description: "Basic multiplication".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     let script2 = PostTableScriptRequest {
@@ -716,7 +704,6 @@ async fn test_multiple_script_validations(pool: PgPool) {
         target_column: "percentage".to_string(),
         script: "(/ $total $price)".to_string(),
         description: "Percentage calculation".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     post_table_script(&pool, script1).await.unwrap();
@@ -772,7 +759,6 @@ async fn test_steel_script_error_handling(pool: PgPool) {
         target_column: "total".to_string(),
         script: "(/ $price 0.0)".to_string(), // Division by zero
         description: "Error test".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     post_table_script(&pool, script_request).await.unwrap();
@@ -816,7 +802,6 @@ async fn test_decimal_overflow_protection(pool: PgPool) {
         target_column: "total".to_string(),
         script: "(^ $price 100.0)".to_string(), // Large power operation
         description: "Overflow test".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     post_table_script(&pool, script_request).await.unwrap();

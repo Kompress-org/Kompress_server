@@ -229,7 +229,6 @@ async fn test_put_basic_arithmetic_validation_success(pool: PgPool) {
         target_column: "total".to_string(),
         script: "(* $price $quantity)".to_string(),
         description: "Total = Price × Quantity".to_string(),
-        recompute_on_dependency_change: false,
     };
     post_table_script(&pool, script_request).await.unwrap();
 
@@ -280,7 +279,6 @@ async fn test_put_basic_arithmetic_validation_failure(pool: PgPool) {
         target_column: "total".to_string(),
         script: "(* $price $quantity)".to_string(),
         description: "Total = Price × Quantity".to_string(),
-        recompute_on_dependency_change: false,
     };
     post_table_script(&pool, script_request).await.unwrap();
 
@@ -335,7 +333,6 @@ async fn test_put_complex_formula_validation(pool: PgPool) {
         target_column: "total".to_string(),
         script: "(+ (* $price $quantity) (* (* $price $quantity) 0.08))".to_string(),
         description: "Total with 8% tax".to_string(),
-        recompute_on_dependency_change: false,
     };
     post_table_script(&pool, script_request).await.unwrap();
 
@@ -384,7 +381,6 @@ async fn test_put_division_with_precision(pool: PgPool) {
         target_column: "percentage".to_string(),
         script: "(/ $total $price)".to_string(),
         description: "Percentage = Total / Price".to_string(),
-        recompute_on_dependency_change: false,
     };
     post_table_script(&pool, script_request).await.unwrap();
 
@@ -474,7 +470,6 @@ async fn test_put_advanced_math_functions(pool: PgPool) {
         target_column: "square_root".to_string(),
         script: "(sqrt $input)".to_string(),
         description: "Square root validation".to_string(),
-        recompute_on_dependency_change: false,
     };
     post_table_script(&pool, sqrt_script).await.unwrap();
 
@@ -483,7 +478,6 @@ async fn test_put_advanced_math_functions(pool: PgPool) {
         target_column: "power_result".to_string(),
         script: "(^ $input 2.0)".to_string(),
         description: "Power function validation".to_string(),
-        recompute_on_dependency_change: false,
     };
     post_table_script(&pool, power_script).await.unwrap();
 
@@ -604,7 +598,6 @@ async fn test_put_financial_calculations(pool: PgPool) {
         target_column: "compound_result".to_string(),
         script: "(* $principal (^ (+ 1.0 $rate) $time))".to_string(),
         description: "Compound interest calculation".to_string(),
-        recompute_on_dependency_change: false,
     };
     post_table_script(&pool, compound_script).await.unwrap();
 
@@ -613,7 +606,6 @@ async fn test_put_financial_calculations(pool: PgPool) {
         target_column: "percentage_result".to_string(),
         script: "(* $principal $rate)".to_string(),
         description: "Percentage calculation".to_string(),
-        recompute_on_dependency_change: false,
     };
     post_table_script(&pool, percentage_script).await.unwrap();
 
@@ -713,7 +705,6 @@ async fn test_put_partial_update_with_validation(pool: PgPool) {
         target_column: "total".to_string(),
         script: r#"( * (get-var "price") (get-var "quantity") )"#.to_string(),
         description: "Total = Price × Quantity".to_string(),
-        recompute_on_dependency_change: false,
     };
     post_table_script(&pool, script_request).await.unwrap();
 
@@ -840,7 +831,6 @@ async fn test_put_steel_script_error_handling(pool: PgPool) {
         target_column: "total".to_string(),
         script: "(/ $price 0.0)".to_string(),
         description: "Error test".to_string(),
-        recompute_on_dependency_change: false,
     };
     post_table_script(&pool, script_request).await.unwrap();
 
@@ -924,7 +914,6 @@ async fn test_decimal_precision_behavior(pool: PgPool) {
         target_column: "result".to_string(),
         script: "(/ $dividend $divisor)".to_string(),
         description: "Division test for precision".to_string(),
-        recompute_on_dependency_change: false,
     };
     post_table_script(&pool, script_request).await.unwrap();
 
@@ -1071,7 +1060,6 @@ async fn add_validation_script_via_handler(
         target_column: target_column.to_string(),
         script: script.to_string(),
         description: "Test validation script".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     let response = post_table_script(pool, request).await?;

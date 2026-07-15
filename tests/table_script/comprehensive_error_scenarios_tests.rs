@@ -217,7 +217,6 @@ async fn test_comprehensive_error_scenarios(
             target_column: target_column.to_string(),
             script: script.to_string(),
             description: description.to_string(), // Fixed: removed Some()
-            recompute_on_dependency_change: false,
         };
 
         let result = post_table_script(&pool, request).await;
@@ -256,7 +255,6 @@ async fn test_malformed_script_scenarios(#[case] script: &str, #[case] descripti
         target_column: "result".to_string(),
         script: script.to_string(),
         description: description.to_string(),
-        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -285,7 +283,6 @@ async fn test_advanced_validation_scenarios(#[case] script: &str, #[case] descri
         target_column: "result".to_string(),
         script: script.to_string(),
         description: description.to_string(),
-        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -359,7 +356,6 @@ async fn test_dependency_cycle_detection() {
         target_column: "result_a".to_string(),
         script: script_a.to_string(),
         description: "First dependency".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     let result_a = post_table_script(&pool, request_a).await;
@@ -372,7 +368,6 @@ async fn test_dependency_cycle_detection() {
         target_column: "result_b".to_string(),
         script: script_b.to_string(),
         description: "Circular dependency attempt".to_string(),
-        recompute_on_dependency_change: false,
     };
 
     let result_b = post_table_script(&pool, request_b).await;
@@ -417,7 +412,6 @@ async fn test_edge_case_identifiers(#[case] identifier: String, #[case] descript
         target_column: "result".to_string(),
         script,
         description: description.to_string(), // Fixed: removed Some()
-        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -463,7 +457,6 @@ async fn test_sql_injection_prevention() {
             target_column: "result".to_string(),
             script: script.to_string(),
             description: "SQL injection attempt".to_string(), // Fixed: removed Some()
-            recompute_on_dependency_change: false,
         };
 
         let result = post_table_script(&pool, request).await;
@@ -534,7 +527,6 @@ async fn test_performance_with_deeply_nested_expressions() {
         target_column: "performance_result".to_string(),
         script: deeply_nested_script.to_string(),
         description: "Performance test with deeply nested expressions".to_string(), // Fixed: removed Some()
-        recompute_on_dependency_change: false,
     };
 
     let start_time = std::time::Instant::now();
@@ -584,7 +576,6 @@ async fn test_concurrent_script_creation() {
                     target_column: "result1".to_string(),
                     script: r#"(+ (steel_get_column "concurrent_test" "value") "10")"#.to_string(),
                     description: "Concurrent script 1".to_string(), // Fixed: removed Some()
-                    recompute_on_dependency_change: false,
                 };
                 post_table_script(&pool, request).await
             }
@@ -597,7 +588,6 @@ async fn test_concurrent_script_creation() {
                     target_column: "result2".to_string(),
                     script: r#"(* (steel_get_column "concurrent_test" "value") "2")"#.to_string(),
                     description: "Concurrent script 2".to_string(), // Fixed: removed Some()
-                    recompute_on_dependency_change: false,
                 };
                 post_table_script(&pool, request).await
             }
@@ -610,7 +600,6 @@ async fn test_concurrent_script_creation() {
                     target_column: "result3".to_string(),
                     script: r#"(/ (steel_get_column "concurrent_test" "value") "3")"#.to_string(),
                     description: "Concurrent script 3".to_string(), // Fixed: removed Some()
-                    recompute_on_dependency_change: false,
                 };
                 post_table_script(&pool, request).await
             }
@@ -656,7 +645,6 @@ async fn test_error_message_localization_and_clarity() {
         target_column: "result".to_string(),
         script: script.to_string(),
         description: "Error message clarity test".to_string(), // Fixed: removed Some()
-        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
