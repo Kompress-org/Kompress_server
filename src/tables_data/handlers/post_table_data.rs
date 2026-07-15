@@ -23,6 +23,9 @@ use crate::table_validation::runtime::{load_runtime_validations, validate_post_i
 use crate::indexer::{BulkIndexCommandData, IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::money::{round_money, stored_rounding};
+use crate::tables_data::handlers::derived_recompute::{
+    propagate_derived_changes, reject_direct_recomputed_columns, FieldChange,
+};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
@@ -35,6 +38,12 @@ struct TableDefinitionDataRecord {
     id: i64,
     columns: serde_json::Value,
     base_currency: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct ScriptValidationRecord {
+    target_column: String,
+    script: String,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -130,6 +139,9 @@ async fn post_table_data_with_script_engine(
 
     let table_def = table_def.ok_or_else(|| Status::not_found("Table not found"))?;
 
+    reject_direct_recomputed_columns(db_pool, table_def.id, request.data.keys()).await?;
+    let changed_columns = request.data.keys().cloned().collect::<std::collections::HashSet<_>>();
+
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
@@ -216,10 +228,13 @@ async fn post_table_data_with_script_engine(
 
     // Execute validation scripts for computed columns
     let phase_start = Instant::now();
-    let scripts = sqlx::query!(
-        "SELECT target_column, script FROM table_scripts WHERE table_definitions_id = $1",
-        table_def.id
+    let scripts = sqlx::query_as::<_, ScriptValidationRecord>(
+        r#"SELECT target_column, script
+           FROM table_scripts
+           WHERE table_definitions_id = $1
+             AND recompute_on_dependency_change = FALSE"#,
     )
+    .bind(table_def.id)
     .fetch_all(db_pool)
     .await
     .map_err(|e| Status::internal(format!("Failed to fetch scripts: {}", e)))?;
@@ -569,9 +584,13 @@ async fn post_table_data_with_script_engine(
         placeholders.join(", ")
     );
 
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to start data transaction: {}", error)))?;
     let phase_start = Instant::now();
     let result = sqlx::query_scalar_with::<_, i64, _>(sqlx::AssertSqlSafe(sql), params)
-        .fetch_one(db_pool)
+        .fetch_one(&mut *tx)
         .await;
     if let Some(metrics) = bulk_metrics.as_deref_mut() {
         metrics.insert_ms += phase_start.elapsed().as_millis();
@@ -600,6 +619,24 @@ async fn post_table_data_with_script_engine(
         }
     };
 
+    let derived_rows = propagate_derived_changes(
+        &mut tx,
+        db_pool,
+        schema_id,
+        &profile_name,
+        FieldChange {
+            table_id: table_def.id,
+            table_name: table_name.clone(),
+            row_id: inserted_id,
+            columns: changed_columns,
+            initialize_derived_columns: true,
+        },
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to commit data transaction: {}", error)))?;
+
     if queue_index_update {
         // Queue record for search index update
         let command = IndexCommand::AddOrUpdate(IndexCommandData {
@@ -617,6 +654,17 @@ async fn post_table_data_with_script_engine(
         }
         if let Some(metrics) = bulk_metrics.as_deref_mut() {
             metrics.index_queue_ms += phase_start.elapsed().as_millis();
+        }
+    }
+
+    for row in derived_rows {
+        let command = IndexCommand::AddOrUpdate(IndexCommandData {
+            profile_name: profile_name.clone(),
+            table_name: row.table_name,
+            row_id: row.row_id,
+        });
+        if let Err(error) = indexer_tx.send(command).await {
+            error!("Failed to queue derived row for indexing: {}", error);
         }
     }
 

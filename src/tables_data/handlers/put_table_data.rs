@@ -17,10 +17,20 @@ use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::money::{round_money, stored_rounding};
 use crate::steel::server::execution::{self, Value};
+use crate::tables_data::handlers::derived_recompute::{
+    propagate_derived_changes, reject_direct_recomputed_columns, FieldChange,
+};
 use crate::table_definition::models::map_field_type;
 use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
 use tokio::sync::mpsc;
 use tracing::error;
+
+#[derive(sqlx::FromRow)]
+struct ScriptValidationRecord {
+    id: i64,
+    target_column: String,
+    script: String,
+}
 
 /// Updates table data with validation through associated scripts.
 ///
@@ -63,6 +73,9 @@ pub async fn put_table_data(
     .await
     .map_err(|e| Status::internal(format!("Table lookup error: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
+
+    reject_direct_recomputed_columns(db_pool, table_def.id, request.data.keys()).await?;
+    let changed_columns = request.data.keys().cloned().collect::<std::collections::HashSet<_>>();
 
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
@@ -111,10 +124,13 @@ pub async fn put_table_data(
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
     validate_put_input(&validations, &column_types, &request.data)?;
 
-    let scripts = sqlx::query!(
-        "SELECT id, target_column, script FROM table_scripts WHERE table_definitions_id = $1",
-        table_def.id
+    let scripts = sqlx::query_as::<_, ScriptValidationRecord>(
+        r#"SELECT id, target_column, script
+           FROM table_scripts
+           WHERE table_definitions_id = $1
+             AND recompute_on_dependency_change = FALSE"#,
     )
+    .bind(table_def.id)
     .fetch_all(db_pool)
     .await
     .map_err(|e| Status::internal(format!("Failed to fetch scripts: {}", e)))?;
@@ -190,13 +206,17 @@ pub async fn put_table_data(
         .join(", ");
 
     let select_sql = format!(
-        "SELECT {} FROM {} WHERE id = $1",
+        "SELECT {} FROM {} WHERE id = $1 FOR UPDATE",
         columns_clause, qualified_table
     );
 
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to start data transaction: {}", error)))?;
     let current_row = sqlx::query(sqlx::AssertSqlSafe(select_sql))
         .bind(record_id)
-        .fetch_optional(db_pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(|e| Status::internal(format!("Failed to fetch current row state: {}", e)))?
         .ok_or_else(|| Status::not_found("Record not found"))?;
@@ -659,7 +679,7 @@ pub async fn put_table_data(
         .map_err(|e| Status::internal(format!("Failed to add record_id parameter: {}", e)))?;
 
     let result = sqlx::query_scalar_with::<_, i64, _>(sqlx::AssertSqlSafe(sql), params)
-        .fetch_optional(db_pool)
+        .fetch_optional(&mut *tx)
         .await;
 
     let updated_id = match result {
@@ -680,6 +700,24 @@ pub async fn put_table_data(
         }
     };
 
+    let derived_rows = propagate_derived_changes(
+        &mut tx,
+        db_pool,
+        schema_id,
+        &profile_name,
+        FieldChange {
+            table_id: table_def.id,
+            table_name: table_name.clone(),
+            row_id: updated_id,
+            columns: changed_columns,
+            initialize_derived_columns: false,
+        },
+    )
+    .await?;
+    tx.commit()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to commit data transaction: {}", error)))?;
+
     // Queue record for search index update
     let command = IndexCommand::AddOrUpdate(IndexCommandData {
         profile_name: profile_name.clone(),
@@ -692,6 +730,17 @@ pub async fn put_table_data(
             "CRITICAL: DB update for table '{}' (id: {}) succeeded but failed to queue for indexing: {}. Search index is now inconsistent.",
             table_name, updated_id, e
         );
+    }
+
+    for row in derived_rows {
+        let command = IndexCommand::AddOrUpdate(IndexCommandData {
+            profile_name: profile_name.clone(),
+            table_name: row.table_name,
+            row_id: row.row_id,
+        });
+        if let Err(error) = indexer_tx.send(command).await {
+            error!("Failed to queue derived row for indexing: {}", error);
+        }
     }
 
     Ok(PutTableDataResponse {

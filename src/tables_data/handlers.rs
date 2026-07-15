@@ -1,5 +1,6 @@
 // server/src/tables_data/handlers.rs
 pub mod delete_table_data;
+pub mod derived_recompute;
 pub mod get_table_data;
 pub mod get_table_data_by_position;
 pub mod get_table_data_count;

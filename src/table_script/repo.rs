@@ -4,13 +4,14 @@ use sqlx::PgPool;
 
 use crate::table_script::handlers::dependency_analyzer::ScriptDependencyContext;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct TableScriptRecord {
     pub id: i64,
     pub target_column: String,
     pub target_column_type: String,
     pub script: String,
     pub description: Option<String>,
+    pub recompute_on_dependency_change: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -65,27 +66,18 @@ pub async fn get_scripts_for_table(
     schema_id: i64,
     table_name: &str,
 ) -> Result<Vec<TableScriptRecord>> {
-    let rows = sqlx::query!(
+    sqlx::query_as::<_, TableScriptRecord>(
         r#"
-        SELECT id, target_column, target_column_type, script, description
+        SELECT id, target_column, target_column_type, script, description,
+               recompute_on_dependency_change
         FROM table_scripts
         WHERE schema_id = $1 AND target_table = $2
         ORDER BY target_column
         "#,
-        schema_id,
-        table_name
     )
+    .bind(schema_id)
+    .bind(table_name)
     .fetch_all(db)
-    .await?;
-
-    Ok(rows
-        .into_iter()
-        .map(|row| TableScriptRecord {
-            id: row.id,
-            target_column: row.target_column,
-            target_column_type: row.target_column_type,
-            script: row.script,
-            description: row.description,
-        })
-        .collect())
+    .await
+    .map_err(Into::into)
 }

@@ -5,7 +5,7 @@ use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_script::{PostTableScriptRequest, TableScriptResponse};
 use regex::Regex;
 use serde_json::Value;
-use sqlx::{Error as SqlxError, PgPool};
+use sqlx::{Error as SqlxError, PgPool, Row};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use steel_decimal::SteelDecimal;
@@ -791,37 +791,63 @@ pub async fn post_table_script(
         .analyze_script_dependencies(&request.script, &table_def.table_name)
         .map_err(Status::from)?;
 
+    if request.recompute_on_dependency_change
+        && dependencies.iter().any(|dependency| {
+            matches!(
+                dependency.dependency_type,
+                crate::table_script::handlers::dependency_analyzer::DependencyType::SqlQuery { .. }
+            )
+        })
+    {
+        return Err(Status::invalid_argument(
+            "Derived scripts cannot use steel_query_sql because affected rows cannot be resolved safely",
+        ));
+    }
+
     // Check for circular dependencies BEFORE making any changes
     // Pass the transaction to ensure we see any existing dependencies
     analyzer
         .check_for_cycles(&mut tx, table_def.id, &dependencies)
         .await
         .map_err(Status::from)?;
+    if request.recompute_on_dependency_change {
+        analyzer
+            .check_derived_field_cycles(
+                &mut tx,
+                table_def.id,
+                &request.target_column,
+                &dependencies,
+            )
+            .await
+            .map_err(Status::from)?;
+    }
 
     // Transform the script using steel_decimal (this happens AFTER validation)
     let steel_decimal = SteelDecimal::new();
     let parsed_script = steel_decimal.transform(&request.script);
 
     // Insert or update the script
-    let script_record = sqlx::query!(
+    let script_record = sqlx::query(
         r#"INSERT INTO table_scripts
         (table_definitions_id, target_table, target_column,
-         target_column_type, script, description, schema_id)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+         target_column_type, script, description, schema_id, recompute_on_dependency_change)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
         ON CONFLICT (table_definitions_id, target_column)
         DO UPDATE SET
             script = EXCLUDED.script,
             description = EXCLUDED.description,
-            target_column_type = EXCLUDED.target_column_type
+            target_column_type = EXCLUDED.target_column_type,
+            recompute_on_dependency_change = EXCLUDED.recompute_on_dependency_change
         RETURNING id"#,
-        request.table_definition_id,
-        table_def.table_name,
-        request.target_column,
-        column_type,
-        parsed_script,
-        request.description,
-        table_def.schema_id
     )
+    .bind(request.table_definition_id)
+    .bind(&table_def.table_name)
+    .bind(&request.target_column)
+    .bind(&column_type)
+    .bind(&parsed_script)
+    .bind(&request.description)
+    .bind(table_def.schema_id)
+    .bind(request.recompute_on_dependency_change)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| match e {
@@ -836,7 +862,14 @@ pub async fn post_table_script(
 
     // Save the dependencies within the same transaction
     analyzer
-        .save_dependencies(&mut tx, script_record.id, table_def.id, &dependencies)
+        .save_dependencies(
+            &mut tx,
+            script_record
+                .try_get("id")
+                .map_err(|error| Status::internal(format!("Failed to read script id: {}", error)))?,
+            table_def.id,
+            &dependencies,
+        )
         .await
         .map_err(Status::from)?;
 
@@ -849,7 +882,9 @@ pub async fn post_table_script(
     let warnings = generate_warnings(&dependencies, &table_def.table_name);
 
     Ok(TableScriptResponse {
-        id: script_record.id,
+        id: script_record
+            .try_get("id")
+            .map_err(|error| Status::internal(format!("Failed to read script id: {}", error)))?,
         warnings,
     })
 }

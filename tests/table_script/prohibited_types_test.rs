@@ -141,6 +141,7 @@ async fn test_reject_bigint_target_column() {
         target_column: "big_number".to_string(), // This is BIGINT
         script: r#"(+ "10" "20")"#.to_string(),
         description: "Test script".to_string(),
+        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -183,6 +184,7 @@ async fn test_reject_date_target_column() {
         target_column: "event_date".to_string(), // This is DATE
         script: r#"(+ "10" "20")"#.to_string(),
         description: "Test script".to_string(),
+        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -225,6 +227,7 @@ async fn test_reject_timestamptz_target_column() {
         target_column: "created_time".to_string(), // This is TIMESTAMPTZ
         script: r#"(+ "10" "20")"#.to_string(),
         description: "Test script".to_string(),
+        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -273,6 +276,7 @@ async fn test_reject_text_in_mathematical_operations() {
         target_column: "result".to_string(),
         script: r#"(+ (steel_get_column "text_math_table" "description") "10")"#.to_string(),
         description: "Script that tries to use TEXT in math".to_string(),
+        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -321,6 +325,7 @@ async fn test_reject_boolean_in_mathematical_operations() {
         target_column: "result".to_string(),
         script: r#"(* (steel_get_column "boolean_math_table" "is_active") "5")"#.to_string(),
         description: "Script that tries to use BOOLEAN in math".to_string(),
+        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -365,6 +370,7 @@ async fn test_reject_bigint_in_mathematical_operations() {
         target_column: "result".to_string(),
         script: r#"(/ (steel_get_column "bigint_math_table" "big_value") "2")"#.to_string(),
         description: "Script that tries to use BIGINT in math".to_string(),
+        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -417,6 +423,7 @@ async fn test_allow_valid_script_with_allowed_types() {
         target_column: "computed_value".to_string(), // This is TEXT (allowed as target)
         script: r#"(steel_get_column "allowed_types_table" "name")"#.to_string(),
         description: "Valid script using allowed types".to_string(),
+        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -477,6 +484,7 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
                       (steel_get_column "math_allowed_table" "price"))"#
             .to_string(),
         description: "Valid mathematical operation with INTEGER and NUMERIC".to_string(),
+        recompute_on_dependency_change: false,
     };
 
     println!("About to call post_table_script");
@@ -537,6 +545,7 @@ async fn test_script_without_table_links_should_fail() {
         target_column: "result".to_string(),
         script: r#"(+ (steel_get_column "table_b" "value_b") "10")"#.to_string(),
         description: "Script trying to access unlinked table".to_string(),
+        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;
@@ -593,6 +602,7 @@ async fn test_script_with_table_links_should_succeed() {
         target_column: "result".to_string(),
         script: r#"(+ (steel_get_column "linked_table_b" "value_b") "10")"#.to_string(),
         description: "Script accessing properly linked table".to_string(),
+        recompute_on_dependency_change: false,
     };
 
     let result = post_table_script(&pool, request).await;

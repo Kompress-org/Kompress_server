@@ -104,6 +104,7 @@ impl TableScript for TableScriptService {
                 script: script.script,
                 description: script.description.unwrap_or_default(),
                 dependencies,
+                recompute_on_dependency_change: script.recompute_on_dependency_change,
             });
         }
 

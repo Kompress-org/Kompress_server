@@ -704,7 +704,8 @@ async fn copy_scripts(
             target_column,
             target_column_type,
             script,
-            description
+            description,
+            recompute_on_dependency_change
         FROM table_scripts
         WHERE schema_id = $1
         ORDER BY id
@@ -735,9 +736,10 @@ async fn copy_scripts(
                 target_column_type,
                 script,
                 description,
-                schema_id
+                schema_id,
+                recompute_on_dependency_change
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             RETURNING id
             "#,
         )
@@ -748,6 +750,7 @@ async fn copy_scripts(
         .bind(&script)
         .bind(row.get::<Option<String>, _>("description"))
         .bind(target_schema_id)
+        .bind(row.get::<bool, _>("recompute_on_dependency_change"))
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| Status::internal(format!("Failed to copy script: {}", e)))?

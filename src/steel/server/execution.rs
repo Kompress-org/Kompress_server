@@ -280,6 +280,7 @@ pub async fn create_steel_context_with_boolean_conversion(
     schema_name: String,
     mut row_data: HashMap<String, String>,
     db_pool: Arc<PgPool>,
+    value_overrides: HashMap<(String, i64, String), String>,
 ) -> Result<SteelContext, ExecutionError> {
     convert_row_data_for_steel(&db_pool, schema_id, &current_table, &mut row_data)
         .await
@@ -294,6 +295,7 @@ pub async fn create_steel_context_with_boolean_conversion(
         schema_name,
         row_data,
         db_pool,
+        value_overrides,
     })
 }
 
@@ -305,6 +307,29 @@ pub async fn execute_script(
     schema_name: String,
     current_table: String,
     row_data: HashMap<String, String>,
+) -> Result<Value, ExecutionError> {
+    execute_script_with_overrides(
+        script,
+        target_type,
+        db_pool,
+        schema_id,
+        schema_name,
+        current_table,
+        row_data,
+        HashMap::new(),
+    )
+    .await
+}
+
+pub async fn execute_script_with_overrides(
+    script: String,
+    target_type: &str,
+    db_pool: Arc<PgPool>,
+    schema_id: i64,
+    schema_name: String,
+    current_table: String,
+    row_data: HashMap<String, String>,
+    value_overrides: HashMap<(String, i64, String), String>,
 ) -> Result<Value, ExecutionError> {
     validate_script_is_read_only(&script).map_err(|e| {
         ExecutionError::RuntimeError(format!("Unsafe Steel script rejected: {}", e))
@@ -324,6 +349,7 @@ pub async fn execute_script(
         schema_name,
         current_table,
         row_data,
+        value_overrides,
     )
     .await
 }
@@ -353,6 +379,7 @@ pub(crate) async fn execute_script_with_engine_cache(
         schema_name,
         current_table,
         row_data,
+        HashMap::new(),
     )
     .await
 }
@@ -366,6 +393,7 @@ async fn execute_validated_script(
     schema_name: String,
     current_table: String,
     row_data: HashMap<String, String>,
+    value_overrides: HashMap<(String, i64, String), String>,
 ) -> Result<Value, ExecutionError> {
     // Upgrade to with_index based on FK presence in the posted data
     let script = auto_promote_with_index(&script, &current_table, &row_data);
@@ -376,6 +404,7 @@ async fn execute_validated_script(
         schema_name,
         row_data.clone(),
         db_pool.clone(),
+        value_overrides,
     )
     .await?;
 
@@ -522,6 +551,7 @@ mod tests {
             schema_name: "test_schema".to_string(),
             row_data,
             db_pool: Arc::new(pool),
+            value_overrides: HashMap::new(),
         })
     }
 

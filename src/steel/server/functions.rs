@@ -32,6 +32,7 @@ pub struct SteelContext {
     pub schema_name: String,
     pub row_data: HashMap<String, String>,
     pub db_pool: Arc<PgPool>,
+    pub value_overrides: HashMap<(String, i64, String), String>,
 }
 
 impl SteelContext {
@@ -174,6 +175,16 @@ impl SteelContext {
                 let column_type = self
                     .validate_column_type_and_get_type(table, column)
                     .await?;
+                let row_id = fk_value.parse::<i64>().map_err(|_| {
+                    FunctionError::DatabaseError("Invalid foreign key format".into())
+                })?;
+                if let Some(value) = self.value_overrides.get(&(
+                    table.to_string(),
+                    row_id,
+                    column.to_string(),
+                )) {
+                    return Ok(self.convert_value_to_steel_format(value, &column_type));
+                }
                 let physical_column = self.get_physical_column_name(table, column).await?;
 
                 // TODO SQL INJECTION cant figure it out now, user cant make mistake
@@ -181,9 +192,7 @@ impl SteelContext {
                     "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1",
                     physical_column, self.schema_name, table
                 )))
-                .bind(fk_value.parse::<i64>().map_err(|_| {
-                    FunctionError::DatabaseError("Invalid foreign key format".into())
-                })?)
+                .bind(row_id)
                 .fetch_one(&*self.db_pool)
                 .await
                 .map_err(|e| FunctionError::DatabaseError(e.to_string()))?;
@@ -213,6 +222,13 @@ impl SteelContext {
                     let column_type = self
                         .validate_column_type_and_get_type(table, column)
                         .await?;
+                    if let Some(value) = self.value_overrides.get(&(
+                        table.to_string(),
+                        index,
+                        column.to_string(),
+                    )) {
+                        return Ok(self.convert_value_to_steel_format(value, &column_type));
+                    }
                     let physical_column = self.get_physical_column_name(table, column).await?;
 
                     // TODO SQL INJECTION cant figure it out now, user cant make mistake

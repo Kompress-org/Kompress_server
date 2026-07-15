@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
 /// Represents the state of a node during dependency graph traversal.
@@ -165,8 +165,41 @@ impl DependencyAnalyzer {
         dependencies.extend(self.extract_function_calls(script)?);
         dependencies.extend(self.extract_sql_dependencies(script)?);
         dependencies.extend(self.extract_get_var_calls(script, current_table_name)?);
+        dependencies.extend(self.extract_dollar_variable_calls(script, current_table_name)?);
+
+        let mut seen = HashSet::new();
+        dependencies.retain(|dependency| {
+            let context = serde_json::to_string(&dependency.dependency_type.to_context())
+                .unwrap_or_default();
+            seen.insert((dependency.target_table.clone(), context))
+        });
 
         Ok(dependencies)
+    }
+
+    /// Extracts the `$column` shorthand before steel_decimal transforms it to
+    /// `(get-var "column")`.
+    fn extract_dollar_variable_calls(
+        &self,
+        script: &str,
+        current_table_name: &str,
+    ) -> Result<Vec<Dependency>, DependencyError> {
+        let variable_pattern = regex::Regex::new(r"\$([A-Za-z_][A-Za-z0-9_]*)").map_err(
+            |e: regex::Error| DependencyError::ScriptParseError {
+                error: e.to_string(),
+            },
+        )?;
+
+        Ok(variable_pattern
+            .captures_iter(script)
+            .map(|captures| Dependency {
+                target_table: current_table_name.to_string(),
+                dependency_type: DependencyType::ColumnAccess {
+                    column: captures[1].to_string(),
+                },
+                context: None,
+            })
+            .collect())
     }
 
     /// Extracts Steel function calls that create table dependencies.
@@ -393,6 +426,149 @@ impl DependencyAnalyzer {
         // Detect cycles using DFS algorithm
         self.detect_cycles_dfs(&graph, &table_names, table_id)?;
 
+        Ok(())
+    }
+
+    pub async fn check_derived_field_cycles(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        table_id: i64,
+        target_column: &str,
+        new_dependencies: &[Dependency],
+    ) -> Result<(), DependencyError> {
+        let rows = sqlx::query(
+            r#"SELECT ts.table_definitions_id, ts.target_column,
+                      sd.target_table_id, sd.context_info
+               FROM table_scripts ts
+               JOIN script_dependencies sd ON sd.script_id = ts.id
+               JOIN table_definitions td ON td.id = ts.table_definitions_id
+               WHERE td.schema_id = $1
+                 AND ts.recompute_on_dependency_change = TRUE
+                 AND sd.dependency_type IN ('column_access', 'indexed_access')
+                 AND NOT (ts.table_definitions_id = $2 AND ts.target_column = $3)"#,
+        )
+        .bind(self.schema_id)
+        .bind(table_id)
+        .bind(target_column)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|error| DependencyError::DatabaseError {
+            error: error.to_string(),
+        })?;
+
+        let mut graph: HashMap<String, Vec<String>> = HashMap::new();
+        for row in rows {
+            let owner_table_id: i64 = sqlx::Row::try_get(&row, "table_definitions_id")
+                .map_err(|error| DependencyError::DatabaseError {
+                    error: error.to_string(),
+                })?;
+            let owner_column: String = sqlx::Row::try_get(&row, "target_column")
+                .map_err(|error| DependencyError::DatabaseError {
+                    error: error.to_string(),
+                })?;
+            let dependency_table_id: i64 = sqlx::Row::try_get(&row, "target_table_id")
+                .map_err(|error| DependencyError::DatabaseError {
+                    error: error.to_string(),
+                })?;
+            let context: Value = sqlx::Row::try_get(&row, "context_info")
+                .map_err(|error| DependencyError::DatabaseError {
+                    error: error.to_string(),
+                })?;
+            let context = serde_json::from_value::<ScriptDependencyContext>(context)
+                .map_err(|error| DependencyError::DatabaseError {
+                    error: error.to_string(),
+                })?;
+            let dependency_column = match context {
+                ScriptDependencyContext::ColumnAccess { column }
+                | ScriptDependencyContext::IndexedAccess { column, .. } => column,
+                ScriptDependencyContext::SqlQuery { .. } => continue,
+            };
+            graph
+                .entry(format!("{}:{}", owner_table_id, owner_column))
+                .or_default()
+                .push(format!("{}:{}", dependency_table_id, dependency_column));
+        }
+
+        for dependency in new_dependencies {
+            let dependency_column = match &dependency.dependency_type {
+                DependencyType::ColumnAccess { column }
+                | DependencyType::IndexedAccess { column, .. } => column,
+                DependencyType::SqlQuery { .. } => continue,
+            };
+            let dependency_table_id = sqlx::query_scalar::<_, i64>(
+                "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
+            )
+            .bind(self.schema_id)
+            .bind(&dependency.target_table)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| DependencyError::DatabaseError {
+                error: error.to_string(),
+            })?;
+            graph
+                .entry(format!("{}:{}", table_id, target_column))
+                .or_default()
+                .push(format!("{}:{}", dependency_table_id, dependency_column));
+        }
+
+        let mut states = HashMap::new();
+        for node in graph.keys() {
+            states.insert(node.clone(), NodeState::Unvisited);
+        }
+        for dependencies in graph.values() {
+            for node in dependencies {
+                states.entry(node.clone()).or_insert(NodeState::Unvisited);
+            }
+        }
+        for node in states.keys().cloned().collect::<Vec<_>>() {
+            if states.get(&node) == Some(&NodeState::Unvisited) {
+                let mut path = Vec::new();
+                Self::visit_field_dependency(&node, &graph, &mut states, &mut path)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn visit_field_dependency(
+        node: &str,
+        graph: &HashMap<String, Vec<String>>,
+        states: &mut HashMap<String, NodeState>,
+        path: &mut Vec<String>,
+    ) -> Result<(), DependencyError> {
+        states.insert(node.to_string(), NodeState::Visiting);
+        path.push(node.to_string());
+        if let Some(dependencies) = graph.get(node) {
+            for dependency in dependencies {
+                match states
+                    .get(dependency)
+                    .copied()
+                    .unwrap_or(NodeState::Unvisited)
+                {
+                    NodeState::Visiting => {
+                        let start = path.iter().position(|item| item == dependency).ok_or_else(|| {
+                            DependencyError::InternalError {
+                                error: "Field dependency cycle path is inconsistent".to_string(),
+                            }
+                        })?;
+                        let cycle_path = path[start..]
+                            .iter()
+                            .cloned()
+                            .chain(std::iter::once(dependency.clone()))
+                            .collect();
+                        return Err(DependencyError::CircularDependency {
+                            cycle_path,
+                            involving_script: node.to_string(),
+                        });
+                    }
+                    NodeState::Unvisited => {
+                        Self::visit_field_dependency(dependency, graph, states, path)?;
+                    }
+                    NodeState::Visited => {}
+                }
+            }
+        }
+        path.pop();
+        states.insert(node.to_string(), NodeState::Visited);
         Ok(())
     }
 
