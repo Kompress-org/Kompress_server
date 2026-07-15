@@ -17,12 +17,6 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
-fn string_value(value: &str) -> Value {
-    Value {
-        kind: Some(Kind::StringValue(value.to_string())),
-    }
-}
-
 fn number_value(value: f64) -> Value {
     Value {
         kind: Some(Kind::NumberValue(value)),
@@ -75,8 +69,8 @@ async fn total(pool: &PgPool, profile: &str, row_id: i64) -> String {
 }
 
 #[sqlx::test]
-async fn derived_money_recomputes_for_local_and_linked_changes(pool: PgPool) {
-    let profile = "derived_money";
+async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
+    let profile = "derived_integer";
     let indexer_tx = indexer_channel();
 
     post_table_definition(
@@ -86,12 +80,12 @@ async fn derived_money_recomputes_for_local_and_linked_changes(pool: PgPool) {
             table_name: "item".to_string(),
             columns: vec![ColumnDefinition {
                 name: "price".to_string(),
-                field_type: "money".to_string(),
-                rounding: MoneyRounding::HalfUp.into(),
+                field_type: "int".to_string(),
+                rounding: MoneyRounding::None.into(),
             }],
             indexes: vec![],
             links: vec![],
-            base_currency: "EUR".to_string(),
+            base_currency: String::new(),
         },
     )
     .await
@@ -110,8 +104,8 @@ async fn derived_money_recomputes_for_local_and_linked_changes(pool: PgPool) {
                 },
                 ColumnDefinition {
                     name: "total".to_string(),
-                    field_type: "money".to_string(),
-                    rounding: MoneyRounding::HalfUp.into(),
+                    field_type: "int".to_string(),
+                    rounding: MoneyRounding::None.into(),
                 },
             ],
             indexes: vec![],
@@ -119,7 +113,7 @@ async fn derived_money_recomputes_for_local_and_linked_changes(pool: PgPool) {
                 linked_table_name: "item".to_string(),
                 required: true,
             }],
-            base_currency: "EUR".to_string(),
+            base_currency: String::new(),
         },
     )
     .await
@@ -143,7 +137,7 @@ async fn derived_money_recomputes_for_local_and_linked_changes(pool: PgPool) {
         PostTableDataRequest {
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
-            data: HashMap::from([("price".to_string(), string_value("10.00"))]),
+            data: HashMap::from([("price".to_string(), number_value(10.0))]),
         },
         &indexer_tx,
     )
@@ -164,7 +158,7 @@ async fn derived_money_recomputes_for_local_and_linked_changes(pool: PgPool) {
     )
     .await
     .unwrap();
-    assert_eq!(total(&pool, profile, line.inserted_id).await, "20.00");
+    assert_eq!(total(&pool, profile, line.inserted_id).await, "20");
 
     put_table_data(
         &pool,
@@ -172,13 +166,13 @@ async fn derived_money_recomputes_for_local_and_linked_changes(pool: PgPool) {
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
             id: item.inserted_id,
-            data: HashMap::from([("price".to_string(), string_value("12.50"))]),
+            data: HashMap::from([("price".to_string(), number_value(12.0))]),
         },
         &indexer_tx,
     )
     .await
     .unwrap();
-    assert_eq!(total(&pool, profile, line.inserted_id).await, "25.00");
+    assert_eq!(total(&pool, profile, line.inserted_id).await, "24");
 
     put_table_data(
         &pool,
@@ -192,7 +186,7 @@ async fn derived_money_recomputes_for_local_and_linked_changes(pool: PgPool) {
     )
     .await
     .unwrap();
-    assert_eq!(total(&pool, profile, line.inserted_id).await, "37.50");
+    assert_eq!(total(&pool, profile, line.inserted_id).await, "36");
 
     let error = put_table_data(
         &pool,
@@ -200,7 +194,7 @@ async fn derived_money_recomputes_for_local_and_linked_changes(pool: PgPool) {
             profile_name: profile.to_string(),
             table_name: "invoice_line".to_string(),
             id: line.inserted_id,
-            data: HashMap::from([("total".to_string(), string_value("1.00"))]),
+            data: HashMap::from([("total".to_string(), number_value(1.0))]),
         },
         &indexer_tx,
     )
@@ -227,13 +221,13 @@ async fn post_rejects_deleted_row_when_derived_recomputation_is_required(pool: P
                 },
                 ColumnDefinition {
                     name: "total".to_string(),
-                    field_type: "money".to_string(),
-                    rounding: MoneyRounding::HalfUp.into(),
+                    field_type: "int".to_string(),
+                    rounding: MoneyRounding::None.into(),
                 },
             ],
             indexes: vec![],
             links: vec![],
-            base_currency: "EUR".to_string(),
+            base_currency: String::new(),
         },
     )
     .await
