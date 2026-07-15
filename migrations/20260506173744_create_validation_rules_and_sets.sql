@@ -24,15 +24,35 @@ CREATE TABLE validation_sets (
 );
 
 CREATE TABLE validation_set_rules (
+    id BIGSERIAL PRIMARY KEY,
     set_id BIGINT NOT NULL
         REFERENCES validation_sets(id)
         ON DELETE CASCADE,
-    rule_id BIGINT NOT NULL
+    rule_id BIGINT
         REFERENCES validation_rule_definitions(id)
         ON DELETE CASCADE,
     position INT NOT NULL,
-    PRIMARY KEY (set_id, rule_id),
-    UNIQUE (set_id, position)
+    item_kind TEXT NOT NULL,
+    inline_name TEXT,
+    inline_description TEXT,
+    inline_config JSONB,
+    UNIQUE (set_id, position),
+    CONSTRAINT validation_set_rules_item_kind_check
+        CHECK (item_kind IN ('global_rule', 'inline_rule')),
+    CONSTRAINT validation_set_rules_item_source_check
+        CHECK (
+            (
+                item_kind = 'global_rule'
+                AND rule_id IS NOT NULL
+                AND inline_config IS NULL
+            )
+            OR
+            (
+                item_kind = 'inline_rule'
+                AND rule_id IS NULL
+                AND inline_config IS NOT NULL
+            )
+        )
 );
 
 CREATE INDEX idx_validation_rule_definitions_schema

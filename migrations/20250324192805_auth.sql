@@ -6,20 +6,18 @@ CREATE TABLE IF NOT EXISTS users (
     email VARCHAR(255) UNIQUE,
     password_hash VARCHAR(255),
     role VARCHAR(20) NOT NULL DEFAULT 'accountant',
-    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT valid_roles CHECK (role IN (
+        'superadmin',
+        'admin',
+        'moderator',
+        'accountant',
+        'viewer'
+    ))
 );
 
 -- Add an index for faster lookups
 CREATE INDEX idx_users_email_username ON users(email, username);
-
-ALTER TABLE users
-ADD CONSTRAINT valid_roles CHECK (role IN (
-    'superadmin',
-    'admin',
-    'moderator',
-    'accountant',
-    'viewer'
-));
 
 -- Create JWT sessions table
 CREATE TABLE user_sessions (
@@ -34,6 +32,5 @@ CREATE TABLE user_sessions (
 -- Add indexes
 CREATE INDEX idx_sessions_user ON user_sessions(user_id);
 CREATE INDEX idx_sessions_expires ON user_sessions(expires_at);
-
 
 
