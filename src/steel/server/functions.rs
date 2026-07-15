@@ -3,7 +3,6 @@
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use sqlx::PgPool;
-use sqlx::Row;
 use std::collections::HashMap;
 use std::sync::Arc;
 use steel::rvals::SteelVal;
@@ -216,45 +215,6 @@ impl SteelContext {
         }
     }
 
-    pub fn steel_query_sql(&self, query: &str) -> Result<SteelVal, SteelVal> {
-        if !is_read_only_query(query) {
-            return Err(SteelVal::StringV("Only SELECT queries are allowed".into()));
-        }
-
-        if contains_prohibited_column_access(query) {
-            return Err(SteelVal::StringV(
-                format!(
-                    "SQL query may access prohibited column types. Steel scripts cannot access columns of type: {}",
-                    PROHIBITED_TYPES.join(", ")
-                )
-                .into(),
-            ));
-        }
-
-        let pool = self.db_pool.clone();
-
-        let result = tokio::task::block_in_place(|| {
-            let handle = tokio::runtime::Handle::current();
-            handle.block_on(async {
-                let rows = sqlx::query(sqlx::AssertSqlSafe(query))
-                    .fetch_all(&*pool)
-                    .await
-                    .map_err(|e| SteelVal::StringV(e.to_string().into()))?;
-
-                let mut results = Vec::new();
-                for row in rows {
-                    let val: String = row
-                        .try_get(0)
-                        .map_err(|e| SteelVal::StringV(e.to_string().into()))?;
-                    results.push(val);
-                }
-
-                Ok(results.join(","))
-            })
-        });
-
-        result.map(|s| SteelVal::StringV(s.into()))
-    }
 }
 
 fn is_prohibited_type(data_type: &str) -> bool {
@@ -272,21 +232,4 @@ fn normalize_data_type(data_type: &str) -> String {
         .unwrap_or(data_type)
         .trim()
         .to_string()
-}
-
-fn contains_prohibited_column_access(query: &str) -> bool {
-    let query_upper = query.to_uppercase();
-    let patterns = [
-        "EXTRACT(",
-        "DATE_PART(",
-        "::DATE",
-        "::TIMESTAMPTZ",
-        "::BIGINT",
-    ];
-    patterns.iter().any(|p| query_upper.contains(p))
-}
-
-fn is_read_only_query(query: &str) -> bool {
-    let query = query.trim_start().to_uppercase();
-    query.starts_with("SELECT") || query.starts_with("SHOW") || query.starts_with("EXPLAIN")
 }

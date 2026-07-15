@@ -369,7 +369,7 @@ async fn execute_validated_script(
     }
 }
 
-/// Registers the column/SQL access functions on an engine. They read the
+/// Registers the column access functions on an engine. They read the
 /// request context from `STEEL_CONTEXT` rather than capturing it, so they can be
 /// registered without per-request data.
 fn register_context_functions(vm: &mut Engine) {
@@ -389,16 +389,6 @@ fn register_context_functions(vm: &mut Engine) {
         },
     );
 
-    vm.register_fn(
-        "steel_query_sql",
-        |query: String| -> Result<SteelVal, String> {
-            debug!("steel_query_sql called with query: '{}'", query);
-            current_context()?.steel_query_sql(&query).map_err(|e| {
-                error!("steel_query_sql failed: {:?}", e);
-                e.to_string()
-            })
-        },
-    );
 }
 
 /// Registers `get-var` / `has-var?`, reading row data from the active

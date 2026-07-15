@@ -15,9 +15,9 @@ CREATE TABLE script_dependencies (
     target_table_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
     
     -- What type of dependency (for better debugging)
-    dependency_type TEXT NOT NULL CHECK (dependency_type IN ('column_access', 'sql_query')),
+    dependency_type TEXT NOT NULL CHECK (dependency_type = 'column_access'),
     
-    -- Additional context (column name, query snippet, etc.)
+    -- Additional context for the referenced column
     context_info JSONB,
     
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP

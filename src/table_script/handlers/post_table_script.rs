@@ -620,40 +620,6 @@ fn validate_referenced_column_type(
     Ok(())
 }
 
-/// Parse Steel SQL queries to check for prohibited type usage (basic heuristic)
-fn validate_sql_queries_in_script(script: &str) -> Result<(), String> {
-    // Look for steel_query_sql calls
-    if let Ok(re) = Regex::new(r#"\(steel_query_sql\s+"([^"]+)"\)"#) {
-        for cap in re.captures_iter(script) {
-            if let Some(query) = cap.get(1) {
-                let sql = query.as_str().to_uppercase();
-
-                // Basic heuristic checks for prohibited type operations
-                let prohibited_patterns = [
-                    "EXTRACT(",
-                    "DATE_PART(",
-                    "::DATE",
-                    "::TIMESTAMPTZ",
-                    "::BIGINT",
-                    "CAST(", // Could be casting to prohibited types
-                ];
-
-                for pattern in &prohibited_patterns {
-                    if sql.contains(pattern) {
-                        return Err(format!(
-                            "Script contains SQL query with potentially prohibited type operations: '{}'. Steel scripts cannot use operations on types: {}",
-                            query.as_str(),
-                            PROHIBITED_TYPES.join(", ")
-                        ));
-                    }
-                }
-            }
-        }
-    }
-
-    Ok(())
-}
-
 /// Handles the creation of a new table script with dependency validation.
 pub async fn post_table_script(
     db_pool: &PgPool,
@@ -737,9 +703,6 @@ pub async fn post_table_script(
     // THEN general column validation (catches non-math prohibited access)
     validate_script_column_references(db_pool, table_def.schema_id, &request.script).await?;
 
-    // Validate SQL queries in script for prohibited type operations
-    validate_sql_queries_in_script(&request.script).map_err(Status::invalid_argument)?;
-
     // Create dependency analyzer for this schema
     let analyzer = DependencyAnalyzer::new(table_def.schema_id);
 
@@ -747,19 +710,6 @@ pub async fn post_table_script(
     let dependencies = analyzer
         .analyze_script_dependencies(&request.script, &table_def.table_name)
         .map_err(Status::from)?;
-
-    if request.recompute_on_dependency_change
-        && dependencies.iter().any(|dependency| {
-            matches!(
-                dependency.dependency_type,
-                crate::table_script::handlers::dependency_analyzer::DependencyType::SqlQuery { .. }
-            )
-        })
-    {
-        return Err(Status::invalid_argument(
-            "Derived scripts cannot use steel_query_sql because affected rows cannot be resolved safely",
-        ));
-    }
 
     // Check for circular dependencies BEFORE making any changes
     // Pass the transaction to ensure we see any existing dependencies
@@ -856,25 +806,6 @@ fn generate_warnings(
     // Check for self-references
     if dependencies.iter().any(|d| d.target_table == table_name) {
         warnings.push("Warning: Script references its own table, which may cause issues during initial population.".to_string());
-    }
-
-    // Check for complex SQL queries
-    let sql_deps_count = dependencies
-        .iter()
-        .filter(|d| {
-            matches!(
-                d.dependency_type,
-                crate::table_script::handlers::dependency_analyzer::DependencyType::SqlQuery { .. }
-            )
-        })
-        .count();
-
-    if sql_deps_count > 0 {
-        warnings.push(format!(
-            "Warning: Script contains {} raw SQL quer{}, ensure they are read-only and reference valid tables.",
-            sql_deps_count,
-            if sql_deps_count == 1 { "y" } else { "ies" }
-        ));
     }
 
     // Check for many dependencies

@@ -177,6 +177,7 @@ fn tokenize(script: &str) -> Result<Vec<String>, String> {
 }
 
 const FORBIDDEN_FORMS: &[&str] = &[
+    "steel_query_sql",
     "define",
     "define-syntax",
     "define-values",
@@ -246,8 +247,16 @@ mod tests {
 
     #[test]
     fn allows_forbidden_words_inside_strings() {
-        assert!(validate_script_is_read_only(r#"(steel_query_sql "select 'define' as word")"#)
+        assert!(validate_script_is_read_only(r#"(string-append "select 'define' as word" "")"#)
             .is_ok());
+    }
+
+    #[test]
+    fn rejects_raw_sql_access() {
+        let error = validate_script_is_read_only(r#"(steel_query_sql "SELECT 1")"#)
+            .expect_err("raw SQL access must be rejected");
+
+        assert!(error.contains("steel_query_sql"));
     }
 
     #[test]

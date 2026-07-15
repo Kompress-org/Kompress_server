@@ -170,7 +170,7 @@ pub async fn put_table_data(
                             }
                         }
                     }
-                    _ => {} // SQL queries handled differently
+                    _ => {}
                 }
             } else {
                 // Script references linked table - add foreign key column

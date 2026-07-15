@@ -352,7 +352,7 @@ async fn resolve_target_rows(
                 .await
                 .map_err(|error| Status::internal(format!("Failed to resolve derived rows: {}", error)))
         }
-        Some(ScriptDependencyContext::SqlQuery { .. }) | None => Ok(Vec::new()),
+        None => Ok(Vec::new()),
     }
 }
 

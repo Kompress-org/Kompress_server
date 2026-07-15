@@ -26,8 +26,6 @@ pub struct Dependency {
 pub enum DependencyType {
     /// Direct column access via steel_get_column
     ColumnAccess { column: String },
-    /// Raw SQL query access via steel_query_sql
-    SqlQuery { query_fragment: String },
 }
 
 impl DependencyType {
@@ -35,7 +33,6 @@ impl DependencyType {
     pub fn as_str(&self) -> &'static str {
         match self {
             DependencyType::ColumnAccess { .. } => "column_access",
-            DependencyType::SqlQuery { .. } => "sql_query",
         }
     }
 }
@@ -47,7 +44,6 @@ impl DependencyType {
 #[serde(untagged)]
 pub enum ScriptDependencyContext {
     ColumnAccess { column: String },
-    SqlQuery { query_fragment: String },
 }
 
 impl DependencyType {
@@ -56,9 +52,6 @@ impl DependencyType {
         match self {
             DependencyType::ColumnAccess { column } => ScriptDependencyContext::ColumnAccess {
                 column: column.clone(),
-            },
-            DependencyType::SqlQuery { query_fragment } => ScriptDependencyContext::SqlQuery {
-                query_fragment: query_fragment.clone(),
             },
         }
     }
@@ -133,7 +126,6 @@ impl DependencyAnalyzer {
     ///
     /// Uses regex patterns to identify function calls that create dependencies:
     /// - `steel_get_column` calls for direct column access
-    /// - `steel_query_sql` calls for raw SQL access
     /// - `get-var` calls in transformed scripts
     ///
     /// # Arguments
@@ -152,7 +144,6 @@ impl DependencyAnalyzer {
 
         // Extract different types of dependencies using regex patterns
         dependencies.extend(self.extract_function_calls(script)?);
-        dependencies.extend(self.extract_sql_dependencies(script)?);
         dependencies.extend(self.extract_get_var_calls(script, current_table_name)?);
         dependencies.extend(self.extract_dollar_variable_calls(script, current_table_name)?);
 
@@ -243,60 +234,6 @@ impl DependencyAnalyzer {
         }
 
         Ok(dependencies)
-    }
-
-    /// Extracts table references from SQL queries in steel_query_sql calls.
-    fn extract_sql_dependencies(&self, script: &str) -> Result<Vec<Dependency>, DependencyError> {
-        let mut dependencies = Vec::new();
-
-        // Pattern: (steel_query_sql "SELECT ... FROM table ...")
-        let sql_pattern = regex::Regex::new(r#"\(\s*steel_query_sql\s+"([^"]+)""#).map_err(
-            |e: regex::Error| DependencyError::ScriptParseError {
-                error: e.to_string(),
-            },
-        )?;
-
-        for caps in sql_pattern.captures_iter(script) {
-            let query = caps[1].to_string();
-            let table_refs = self.extract_table_references_from_sql(&query)?;
-
-            for table in table_refs {
-                dependencies.push(Dependency {
-                    target_table: table.clone(),
-                    dependency_type: DependencyType::SqlQuery {
-                        query_fragment: query.clone(),
-                    },
-                    context: None,
-                });
-            }
-        }
-
-        Ok(dependencies)
-    }
-
-    /// Extracts table names from SQL query text using regex patterns.
-    /// Looks for FROM and JOIN clauses to identify table references.
-    fn extract_table_references_from_sql(&self, sql: &str) -> Result<Vec<String>, DependencyError> {
-        let mut tables = Vec::new();
-
-        // Pattern: FROM table_name or JOIN table_name
-        let table_pattern = regex::Regex::new(r#"(?i)\b(?:FROM|JOIN)\s+(?:"([^"]+)"|(\w+))"#)
-            .map_err(|e: regex::Error| DependencyError::ScriptParseError {
-                error: e.to_string(),
-            })?;
-
-        for caps in table_pattern.captures_iter(sql) {
-            let table = caps
-                .get(1)
-                .or_else(|| caps.get(2))
-                .map(|m| m.as_str().to_string());
-
-            if let Some(table_name) = table {
-                tables.push(table_name);
-            }
-        }
-
-        Ok(tables)
     }
 
     /// Checks for circular dependencies in the dependency graph.
@@ -444,10 +381,7 @@ impl DependencyAnalyzer {
                 .map_err(|error| DependencyError::DatabaseError {
                     error: error.to_string(),
                 })?;
-            let dependency_column = match context {
-                ScriptDependencyContext::ColumnAccess { column } => column,
-                ScriptDependencyContext::SqlQuery { .. } => continue,
-            };
+            let ScriptDependencyContext::ColumnAccess { column: dependency_column } = context;
             graph
                 .entry(format!("{}:{}", owner_table_id, owner_column))
                 .or_default()
@@ -455,10 +389,8 @@ impl DependencyAnalyzer {
         }
 
         for dependency in new_dependencies {
-            let dependency_column = match &dependency.dependency_type {
-                DependencyType::ColumnAccess { column } => column,
-                DependencyType::SqlQuery { .. } => continue,
-            };
+            let DependencyType::ColumnAccess { column: dependency_column } =
+                &dependency.dependency_type;
             let dependency_table_id = sqlx::query_scalar::<_, i64>(
                 "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
             )
@@ -634,7 +566,6 @@ impl DependencyAnalyzer {
     /// # Access Rules
     /// - Self-references are always allowed (table can access its own columns)
     /// - Structured access (steel_get_column functions) requires explicit table links
-    /// - Raw SQL access (steel_query_sql) is unrestricted
     ///
     /// # Arguments
     /// * `tx` - Database transaction for querying table links
@@ -680,30 +611,24 @@ impl DependencyAnalyzer {
 
         // Validate each dependency
         for dep in dependencies {
-            match &dep.dependency_type {
-                DependencyType::ColumnAccess { column } => {
-                    // Allow self-references
-                    if dep.target_table == current_table_name {
-                        continue;
-                    }
+            let DependencyType::ColumnAccess { column } = &dep.dependency_type;
+            // Allow self-references
+            if dep.target_table == current_table_name {
+                continue;
+            }
 
-                    // Check if table is linked
-                    if !allowed_tables.contains(&dep.target_table) {
-                        return Err(DependencyError::InvalidTableReference {
-                            table_name: dep.target_table.clone(),
-                            script_context: format!(
-                                "Table '{}' is not linked to '{}'. Add a link in the table definition to access '{}' via steel_get_column functions. Column attempted: '{}'. Note: Self-references are always allowed.",
-                                dep.target_table,
-                                current_table_name,
-                                dep.target_table,
-                                column
-                            ),
-                        });
-                    }
-                }
-                DependencyType::SqlQuery { .. } => {
-                    // Raw SQL access is unrestricted
-                }
+            // Check if table is linked
+            if !allowed_tables.contains(&dep.target_table) {
+                return Err(DependencyError::InvalidTableReference {
+                    table_name: dep.target_table.clone(),
+                    script_context: format!(
+                        "Table '{}' is not linked to '{}'. Add a link in the table definition to access '{}' via steel_get_column functions. Column attempted: '{}'. Note: Self-references are always allowed.",
+                        dep.target_table,
+                        current_table_name,
+                        dep.target_table,
+                        column
+                    ),
+                });
             }
         }
 
