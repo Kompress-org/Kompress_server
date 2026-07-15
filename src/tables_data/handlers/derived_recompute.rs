@@ -129,6 +129,11 @@ pub async fn propagate_derived_changes(
             ));
         }
 
+        let rules = load_affected_rules(tx, &change).await?;
+        if rules.is_empty() {
+            continue;
+        }
+
         let source_meta = load_table_meta(tx, change.table_id).await?;
         let source_context = load_row_context(tx, schema_name, &source_meta, change.row_id).await?;
         add_context_overrides(
@@ -138,7 +143,6 @@ pub async fn propagate_derived_changes(
             &source_context,
         );
 
-        let rules = load_affected_rules(tx, &change).await?;
         let mut scheduled = HashSet::new();
 
         for rule in rules {
@@ -453,18 +457,34 @@ async fn load_row_context(
             table_name
         )
     }));
+    selections.push("deleted AS \"__derived_recompute_deleted\"".to_string());
 
     let sql = format!(
-        "SELECT {} FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE FOR UPDATE",
+        "SELECT {} FROM \"{}\".\"{}\" WHERE id = $1 FOR UPDATE",
         selections.join(", "),
         schema_name,
         table.name
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(row_id)
-        .fetch_one(&mut **tx)
+        .fetch_optional(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to load row for derived recomputation: {}", error)))?;
+        .map_err(|error| Status::internal(format!("Failed to load row for derived recomputation: {}", error)))?
+        .ok_or_else(|| {
+            Status::not_found(format!(
+                "Required row '{}.{}' no longer exists",
+                table.name, row_id
+            ))
+        })?;
+    let deleted: bool = row
+        .try_get("__derived_recompute_deleted")
+        .map_err(internal_row_error)?;
+    if deleted {
+        return Err(Status::failed_precondition(format!(
+            "Cannot recompute derived columns because required row '{}.{}' is deleted",
+            table.name, row_id
+        )));
+    }
 
     let mut context = HashMap::new();
     for column in &table.columns {

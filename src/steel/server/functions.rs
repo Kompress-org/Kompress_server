@@ -19,6 +19,8 @@ pub enum FunctionError {
     TableNotFound(String),
     #[error("Database error: {0}")]
     DatabaseError(String),
+    #[error("Required row '{table}.{row_id}' is deleted or does not exist")]
+    RequiredRowUnavailable { table: String, row_id: i64 },
     #[error("Prohibited data type access: {0}")]
     ProhibitedTypeAccess(String),
 }
@@ -189,13 +191,19 @@ impl SteelContext {
 
                 // TODO SQL INJECTION cant figure it out now, user cant make mistake
                 let raw_value = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
-                    "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1",
+                    "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE",
                     physical_column, self.schema_name, table
                 )))
                 .bind(row_id)
                 .fetch_one(&*self.db_pool)
                 .await
-                .map_err(|e| FunctionError::DatabaseError(e.to_string()))?;
+                .map_err(|error| match error {
+                    sqlx::Error::RowNotFound => FunctionError::RequiredRowUnavailable {
+                        table: table.to_string(),
+                        row_id,
+                    },
+                    _ => FunctionError::DatabaseError(error.to_string()),
+                })?;
 
                 let converted = self.convert_value_to_steel_format(&raw_value, &column_type);
                 Ok::<String, FunctionError>(converted)
@@ -233,13 +241,19 @@ impl SteelContext {
 
                     // TODO SQL INJECTION cant figure it out now, user cant make mistake
                     let raw_value = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
-                        "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1",
+                        "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE",
                         physical_column, self.schema_name, table
                     )))
                     .bind(index)
                     .fetch_one(&*self.db_pool)
                     .await
-                    .map_err(|e| FunctionError::DatabaseError(e.to_string()))?;
+                    .map_err(|error| match error {
+                        sqlx::Error::RowNotFound => FunctionError::RequiredRowUnavailable {
+                            table: table.to_string(),
+                            row_id: index,
+                        },
+                        _ => FunctionError::DatabaseError(error.to_string()),
+                    })?;
 
                     let converted = self.convert_value_to_steel_format(&raw_value, &column_type);
                     Ok::<String, FunctionError>(converted)

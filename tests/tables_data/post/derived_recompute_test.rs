@@ -29,6 +29,12 @@ fn number_value(value: f64) -> Value {
     }
 }
 
+fn bool_value(value: bool) -> Value {
+    Value {
+        kind: Some(Kind::BoolValue(value)),
+    }
+}
+
 fn indexer_channel() -> mpsc::Sender<IndexCommand> {
     let (tx, mut rx) = mpsc::channel(100);
     tokio::spawn(async move {
@@ -201,4 +207,67 @@ async fn derived_money_recomputes_for_local_and_linked_changes(pool: PgPool) {
     .await
     .unwrap_err();
     assert!(error.message().contains("cannot be written directly"));
+}
+
+#[sqlx::test]
+async fn post_rejects_deleted_row_when_derived_recomputation_is_required(pool: PgPool) {
+    let profile = "deleted_derived_source";
+    let indexer_tx = indexer_channel();
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.to_string(),
+            table_name: "line".to_string(),
+            columns: vec![
+                ColumnDefinition {
+                    name: "quantity".to_string(),
+                    field_type: "int".to_string(),
+                    rounding: MoneyRounding::None.into(),
+                },
+                ColumnDefinition {
+                    name: "total".to_string(),
+                    field_type: "money".to_string(),
+                    rounding: MoneyRounding::HalfUp.into(),
+                },
+            ],
+            indexes: vec![],
+            links: vec![],
+            base_currency: "EUR".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    post_table_script(
+        &pool,
+        PostTableScriptRequest {
+            table_definition_id: table_id(&pool, profile, "line").await,
+            target_column: "total".to_string(),
+            script: r#"(* $quantity 2)"#.to_string(),
+            description: "Quantity doubled".to_string(),
+            recompute_on_dependency_change: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let error = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.to_string(),
+            table_name: "line".to_string(),
+            data: HashMap::from([
+                ("quantity".to_string(), number_value(2.0)),
+                ("deleted".to_string(), bool_value(true)),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert!(error.message().contains("required row 'line."));
+    assert!(error.message().contains("is deleted"));
 }
