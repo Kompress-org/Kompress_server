@@ -49,6 +49,13 @@ struct LinkRow {
     is_required: bool,
 }
 
+/// Loads the runtime table definitions used to register a profile with
+/// DataFusion.
+///
+/// This is also the catalog-discovery primitive for the proposed in-process
+/// analytics facade. Before exposing that facade, replace `tonic::Status` with
+/// a transport-neutral analytics error as described in
+/// `docs/analytics_internal_api.md`.
 pub async fn load_profile_catalog(
     db_pool: &PgPool,
     profile_name: &str,

@@ -30,6 +30,11 @@ const MAX_CELL_BYTES: usize = 1024 * 1024;
 const MAX_RESULT_BATCH_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RESULT_BATCH_ROWS: usize = 256;
 
+/// gRPC transport adapter for the analytics engine.
+///
+/// In-process consumers should eventually use the Arrow-native facade marked
+/// in `docs/analytics_internal_api.md`; they should not call this service or a
+/// generated gRPC client from inside the server process.
 #[derive(Clone)]
 pub struct AnalyticsServiceImpl {
     db_pool: PgPool,
@@ -69,6 +74,10 @@ impl AnalyticsService for AnalyticsServiceImpl {
     ) -> Result<Response<Self::ExecuteAnalyticsQueryStream>, Status> {
         rbac::authorize(&request, resource::ANALYTICS, action::READ)?;
         let request = request.into_inner();
+        // FUTURE INTERNAL ANALYTICS API: move the catalog loading plus query
+        // preparation below into AnalyticsRuntime::execute. Keep the RBAC
+        // check above and protobuf streaming below in this gRPC adapter. The
+        // proposed boundary is documented in docs/analytics_internal_api.md.
         let tables = load_profile_catalog(&self.db_pool, &request.profile_name).await?;
         let prepared = self
             .engine

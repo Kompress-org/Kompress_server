@@ -29,6 +29,12 @@ const MAX_SQL_BYTES: usize = 64 * 1024;
 pub const DEFAULT_MAX_ROWS: usize = 1_000;
 pub const MAX_ROWS: usize = 10_000;
 
+/// Shared DataFusion execution core.
+///
+/// This type is transport-independent except for its current `tonic::Status`
+/// errors. A future in-process API should wrap one shared instance in the
+/// application facade described in `docs/analytics_internal_api.md`, rather
+/// than invoking the generated gRPC service internally.
 #[derive(Clone)]
 pub struct AnalyticsEngine {
     table_factory: Arc<PostgresTableFactory>,
@@ -36,6 +42,11 @@ pub struct AnalyticsEngine {
     concurrency: Arc<Semaphore>,
 }
 
+/// An Arrow-native query result and the limits governing its consumption.
+///
+/// This is the result boundary future internal consumers should use directly.
+/// Keep the value alive while consuming `stream`: dropping it releases the
+/// query's semaphore permit.
 pub struct PreparedAnalyticsQuery {
     pub columns: Vec<(String, String)>,
     pub stream: SendableRecordBatchStream,
@@ -68,6 +79,13 @@ impl AnalyticsEngine {
         })
     }
 
+    /// Prepares the validated, bounded Arrow stream used by the gRPC adapter.
+    ///
+    /// This is also the low-level primitive for a future internal facade. Do
+    /// not expose `SessionContext` instead: doing so would let callers bypass
+    /// the engine's read-only validation, row limit, timeout, and concurrency
+    /// controls. The remaining prerequisite is replacing `tonic::Status` with
+    /// a transport-neutral analytics error.
     pub async fn prepare_query(
         &self,
         profile_name: &str,
