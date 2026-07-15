@@ -163,7 +163,7 @@ pub async fn put_table_data(
             if dep.target_table == table_name {
                 // Script references this table - add specific columns it uses
                 match dep.dependency_type.as_str() {
-                    "column_access" | "indexed_access" => {
+                    "column_access" => {
                         if let Some(context) = dep.context_info {
                             if let Some(column) = context.get("column").and_then(|v| v.as_str()) {
                                 required_columns.insert(column.to_string());

@@ -177,8 +177,6 @@ impl MathValidator {
                 if let SExpr::Atom(func) = &elements[0] {
                     if func == "steel_get_column" && in_math_context {
                         self.extract_column_reference_from_steel_get_column(elements)?;
-                    } else if func == "steel_get_column_with_index" && in_math_context {
-                        self.extract_column_reference_from_steel_get_column_with_index(elements)?;
                     }
                 }
 
@@ -200,21 +198,6 @@ impl MathValidator {
         // (steel_get_column "table" "column")
         if elements.len() >= 3 {
             if let (SExpr::Atom(table), SExpr::Atom(column)) = (&elements[1], &elements[2]) {
-                let table_name = self.unquote_string(table)?;
-                let column_name = self.unquote_string(column)?;
-                self.column_references.push((table_name, column_name));
-            }
-        }
-        Ok(())
-    }
-
-    fn extract_column_reference_from_steel_get_column_with_index(
-        &mut self,
-        elements: &[SExpr],
-    ) -> Result<(), String> {
-        // (steel_get_column_with_index "table" index "column")
-        if elements.len() >= 4 {
-            if let (SExpr::Atom(table), SExpr::Atom(column)) = (&elements[1], &elements[3]) {
                 let table_name = self.unquote_string(table)?;
                 let column_name = self.unquote_string(column)?;
                 self.column_references.push((table_name, column_name));
@@ -327,21 +310,6 @@ fn validate_expr_no_target_self_reference(
                     "steel_get_column" if elements.len() >= 3 => {
                         if let (SExpr::Atom(table), SExpr::Atom(column)) =
                             (&elements[1], &elements[2])
-                        {
-                            let table_name = unquote_string(table)?;
-                            let column_name = unquote_string(column)?;
-
-                            if table_name == current_table_name && column_name == target_column {
-                                return Err(Status::invalid_argument(format!(
-                                    "Self-reference detected: script for column '{}' in table '{}' cannot reference its own target column",
-                                    target_column, current_table_name
-                                )));
-                            }
-                        }
-                    }
-                    "steel_get_column_with_index" if elements.len() >= 4 => {
-                        if let (SExpr::Atom(table), SExpr::Atom(column)) =
-                            (&elements[1], &elements[3])
                         {
                             let table_name = unquote_string(table)?;
                             let column_name = unquote_string(column)?;
@@ -545,8 +513,6 @@ fn extract_column_references_from_script(script: &str) -> Vec<(String, String)> 
     let patterns = [
         // (steel_get_column "table_name" "column_name")
         r#"\(steel_get_column\s+"([^"]+)"\s+"([^"]+)"\)"#,
-        // (steel_get_column_with_index "table_name" index "column_name")
-        r#"\(steel_get_column_with_index\s+"([^"]+)"\s+\d+\s+"([^"]+)"\)"#,
     ];
 
     for pattern in &patterns {
@@ -555,15 +521,6 @@ fn extract_column_references_from_script(script: &str) -> Vec<(String, String)> 
                 if let (Some(table), Some(column)) = (cap.get(1), cap.get(2)) {
                     references.push((table.as_str().to_string(), column.as_str().to_string()));
                 }
-            }
-        }
-    }
-
-    // Also check for steel_get_column_with_index pattern (table, column are in different positions)
-    if let Ok(re) = Regex::new(r#"\(steel_get_column_with_index\s+"([^"]+)"\s+\d+\s+"([^"]+)"\)"#) {
-        for cap in re.captures_iter(script) {
-            if let (Some(table), Some(column)) = (cap.get(1), cap.get(2)) {
-                references.push((table.as_str().to_string(), column.as_str().to_string()));
             }
         }
     }
@@ -932,8 +889,7 @@ fn generate_warnings(
     let structured_deps_count = dependencies.iter()
         .filter(|d| matches!(
             d.dependency_type,
-            crate::table_script::handlers::dependency_analyzer::DependencyType::ColumnAccess { .. } |
-            crate::table_script::handlers::dependency_analyzer::DependencyType::IndexedAccess { .. }
+            crate::table_script::handlers::dependency_analyzer::DependencyType::ColumnAccess { .. }
         ))
         .count();
 

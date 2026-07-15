@@ -74,24 +74,20 @@ impl TableScript for TableScriptService {
             let dependencies = deps
                 .into_iter()
                 .map(|dep| {
-                    let (column, index, query_fragment) = match dep.context {
+                    let (column, query_fragment) = match dep.context {
                         Some(ScriptDependencyContext::ColumnAccess { column }) => {
-                            (column, 0, String::new())
-                        }
-                        Some(ScriptDependencyContext::IndexedAccess { column, index }) => {
-                            (column, index, String::new())
+                            (column, String::new())
                         }
                         Some(ScriptDependencyContext::SqlQuery { query_fragment }) => {
-                            (String::new(), 0, query_fragment)
+                            (String::new(), query_fragment)
                         }
-                        None => (String::new(), 0, String::new()),
+                        None => (String::new(), String::new()),
                     };
 
                     ScriptDependency {
                         target_table: dep.target_table_name,
                         dependency_type: dep.dependency_type,
                         column,
-                        index,
                         query_fragment,
                     }
                 })

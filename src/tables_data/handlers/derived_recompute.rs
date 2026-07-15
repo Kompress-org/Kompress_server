@@ -302,9 +302,6 @@ async fn load_affected_rules(
                             .columns
                             .contains(&format!("{}_id", dependency_table_name)))
             }
-            (Some(ScriptDependencyContext::IndexedAccess { column, .. }), Some(dependency_table_name)) => {
-                dependency_table_name == change.table_name && change.columns.contains(column)
-            }
             _ => false,
             }
         };
@@ -354,19 +351,6 @@ async fn resolve_target_rows(
                 .fetch_all(&mut **tx)
                 .await
                 .map_err(|error| Status::internal(format!("Failed to resolve derived rows: {}", error)))
-        }
-        Some(ScriptDependencyContext::IndexedAccess { index, .. }) => {
-            if *index != change.row_id {
-                return Ok(Vec::new());
-            }
-            let sql = format!(
-                "SELECT id FROM \"{}\".\"{}\" WHERE deleted = FALSE ORDER BY id FOR UPDATE",
-                schema_name, rule.owner_table_name
-            );
-            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(|error| Status::internal(format!("Failed to resolve indexed derived rows: {}", error)))
         }
         Some(ScriptDependencyContext::SqlQuery { .. }) | None => Ok(Vec::new()),
     }

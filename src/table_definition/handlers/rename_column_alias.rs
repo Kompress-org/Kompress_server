@@ -268,7 +268,7 @@ async fn rewrite_affected_scripts(
               ts.table_definitions_id = $2
               OR (
                   sd.target_table_id = $2
-                  AND sd.dependency_type IN ('column_access', 'indexed_access')
+                  AND sd.dependency_type = 'column_access'
                   AND sd.context_info ->> 'column' = $3
               )
           )
@@ -374,12 +374,6 @@ fn rewrite_script_alias_references(
             Ok(regex) => regex,
             Err(_) => return script.to_string(),
         };
-    let steel_get_column_with_index_re = match Regex::new(
-        r#"\(\s*steel_get_column_with_index\s+"([^"]+)"\s+(\d+)\s+"([^"]+)"\s*\)"#,
-    ) {
-        Ok(regex) => regex,
-        Err(_) => return script.to_string(),
-    };
     let get_var_re = match Regex::new(r#"\(\s*get-var\s+"([^"]+)"\s*\)"#) {
         Ok(regex) => regex,
         Err(_) => return script.to_string(),
@@ -398,22 +392,6 @@ fn rewrite_script_alias_references(
             caps[0].to_string()
         }
     });
-
-    let rewritten =
-        steel_get_column_with_index_re.replace_all(&rewritten, |caps: &regex::Captures| {
-            let table_name = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            let index = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-            let column_name = caps.get(3).map(|m| m.as_str()).unwrap_or("");
-
-            if table_name == renamed_table_name && column_name == old_column_name {
-                format!(
-                    r#"(steel_get_column_with_index "{}" {} "{}")"#,
-                    table_name, index, new_column_name
-                )
-            } else {
-                caps[0].to_string()
-            }
-        });
 
     if !is_current_table {
         return rewritten.into_owned();

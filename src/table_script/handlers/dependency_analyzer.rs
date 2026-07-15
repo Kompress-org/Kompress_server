@@ -26,8 +26,6 @@ pub struct Dependency {
 pub enum DependencyType {
     /// Direct column access via steel_get_column
     ColumnAccess { column: String },
-    /// Indexed column access via steel_get_column_with_index
-    IndexedAccess { column: String, index: i64 },
     /// Raw SQL query access via steel_query_sql
     SqlQuery { query_fragment: String },
 }
@@ -37,7 +35,6 @@ impl DependencyType {
     pub fn as_str(&self) -> &'static str {
         match self {
             DependencyType::ColumnAccess { .. } => "column_access",
-            DependencyType::IndexedAccess { .. } => "indexed_access",
             DependencyType::SqlQuery { .. } => "sql_query",
         }
     }
@@ -50,7 +47,6 @@ impl DependencyType {
 #[serde(untagged)]
 pub enum ScriptDependencyContext {
     ColumnAccess { column: String },
-    IndexedAccess { column: String, index: i64 },
     SqlQuery { query_fragment: String },
 }
 
@@ -61,12 +57,6 @@ impl DependencyType {
             DependencyType::ColumnAccess { column } => ScriptDependencyContext::ColumnAccess {
                 column: column.clone(),
             },
-            DependencyType::IndexedAccess { column, index } => {
-                ScriptDependencyContext::IndexedAccess {
-                    column: column.clone(),
-                    index: *index,
-                }
-            }
             DependencyType::SqlQuery { query_fragment } => ScriptDependencyContext::SqlQuery {
                 query_fragment: query_fragment.clone(),
             },
@@ -143,7 +133,6 @@ impl DependencyAnalyzer {
     ///
     /// Uses regex patterns to identify function calls that create dependencies:
     /// - `steel_get_column` calls for direct column access
-    /// - `steel_get_column_with_index` calls for indexed access
     /// - `steel_query_sql` calls for raw SQL access
     /// - `get-var` calls in transformed scripts
     ///
@@ -218,29 +207,6 @@ impl DependencyAnalyzer {
             dependencies.push(Dependency {
                 target_table: table,
                 dependency_type: DependencyType::ColumnAccess { column },
-                context: None,
-            });
-        }
-
-        // Pattern: (steel_get_column_with_index "table" index "column")
-        let indexed_pattern = regex::Regex::new(
-            r#"\(\s*steel_get_column_with_index\s+"([^"]+)"\s+(\d+)\s+"([^"]+)""#,
-        )
-        .map_err(|e: regex::Error| DependencyError::ScriptParseError {
-            error: e.to_string(),
-        })?;
-
-        for caps in indexed_pattern.captures_iter(script) {
-            let table = caps[1].to_string();
-            let index: i64 = caps[2].parse().map_err(|e: std::num::ParseIntError| {
-                DependencyError::ScriptParseError {
-                    error: e.to_string(),
-                }
-            })?;
-            let column = caps[3].to_string();
-            dependencies.push(Dependency {
-                target_table: table,
-                dependency_type: DependencyType::IndexedAccess { column, index },
                 context: None,
             });
         }
@@ -444,7 +410,7 @@ impl DependencyAnalyzer {
                JOIN table_definitions td ON td.id = ts.table_definitions_id
                WHERE td.schema_id = $1
                  AND ts.recompute_on_dependency_change = TRUE
-                 AND sd.dependency_type IN ('column_access', 'indexed_access')
+                 AND sd.dependency_type = 'column_access'
                  AND NOT (ts.table_definitions_id = $2 AND ts.target_column = $3)"#,
         )
         .bind(self.schema_id)
@@ -479,8 +445,7 @@ impl DependencyAnalyzer {
                     error: error.to_string(),
                 })?;
             let dependency_column = match context {
-                ScriptDependencyContext::ColumnAccess { column }
-                | ScriptDependencyContext::IndexedAccess { column, .. } => column,
+                ScriptDependencyContext::ColumnAccess { column } => column,
                 ScriptDependencyContext::SqlQuery { .. } => continue,
             };
             graph
@@ -491,8 +456,7 @@ impl DependencyAnalyzer {
 
         for dependency in new_dependencies {
             let dependency_column = match &dependency.dependency_type {
-                DependencyType::ColumnAccess { column }
-                | DependencyType::IndexedAccess { column, .. } => column,
+                DependencyType::ColumnAccess { column } => column,
                 DependencyType::SqlQuery { .. } => continue,
             };
             let dependency_table_id = sqlx::query_scalar::<_, i64>(
@@ -717,8 +681,7 @@ impl DependencyAnalyzer {
         // Validate each dependency
         for dep in dependencies {
             match &dep.dependency_type {
-                DependencyType::ColumnAccess { column }
-                | DependencyType::IndexedAccess { column, .. } => {
+                DependencyType::ColumnAccess { column } => {
                     // Allow self-references
                     if dep.target_table == current_table_name {
                         continue;
