@@ -18,7 +18,7 @@ use crate::shared::column_mapping::{display_to_physical_map, load_table_column_m
 use crate::shared::money::{round_money, stored_rounding};
 use crate::steel::server::execution::{self, Value};
 use crate::tables_data::handlers::derived_recompute::{
-    propagate_derived_changes, reject_direct_recomputed_columns, FieldChange,
+    propagate_derived_changes, FieldChange,
 };
 use crate::table_definition::models::map_field_type;
 use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
@@ -74,7 +74,6 @@ pub async fn put_table_data(
     .map_err(|e| Status::internal(format!("Table lookup error: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
-    reject_direct_recomputed_columns(db_pool, table_def.id, request.data.keys()).await?;
     let changed_columns = request.data.keys().cloned().collect::<std::collections::HashSet<_>>();
 
     let stored_columns: Vec<ColumnDefinition> =
@@ -127,8 +126,7 @@ pub async fn put_table_data(
     let scripts = sqlx::query_as::<_, ScriptValidationRecord>(
         r#"SELECT id, target_column, script
            FROM table_scripts
-           WHERE table_definitions_id = $1
-             AND recompute_on_dependency_change = FALSE"#,
+           WHERE table_definitions_id = $1"#,
     )
     .bind(table_def.id)
     .fetch_all(db_pool)

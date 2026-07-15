@@ -167,43 +167,43 @@ async fn test_comprehensive_error_scenarios(
 
     // Create comprehensive error test table
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "valid_numeric".into(),
             field_type: "NUMERIC(10, 2)".into(),
         },
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "valid_integer".into(),
             field_type: "INTEGER".into(),
         },
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "text_col".into(),
             field_type: "TEXT".into(),
         },
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "boolean_col".into(),
             field_type: "BOOLEAN".into(),
         },
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "bigint_col".into(),
             field_type: "BIGINT".into(),
         },
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "date_col".into(),
             field_type: "DATE".into(),
         },
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "timestamp_col".into(),
             field_type: "TIMESTAMPTZ".into(),
         },
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "bigint_target".into(),
             field_type: "BIGINT".into(),
         },
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "date_target".into(),
             field_type: "DATE".into(),
         },
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "timestamp_target".into(),
             field_type: "TIMESTAMPTZ".into(),
         },
@@ -245,7 +245,7 @@ async fn test_malformed_script_scenarios(#[case] script: &str, #[case] descripti
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { rounding: 0,
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
         name: "result".into(),
         field_type: "NUMERIC(10, 2)".into(),
     }];
@@ -274,7 +274,7 @@ async fn test_advanced_validation_scenarios(#[case] script: &str, #[case] descri
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { rounding: 0,
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
         name: "result".into(),
         field_type: "NUMERIC(10, 2)".into(),
     }];
@@ -324,11 +324,11 @@ async fn test_dependency_cycle_detection() {
 
     // Create table_b first
     let table_b_columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "value_b".into(),
             field_type: "NUMERIC(10, 2)".into(),
         },
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "result_b".into(),
             field_type: "NUMERIC(10, 2)".into(),
         },
@@ -337,11 +337,11 @@ async fn test_dependency_cycle_detection() {
 
     // Create table_a
     let table_a_columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "value_a".into(),
             field_type: "NUMERIC(10, 2)".into(),
         },
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "result_a".into(),
             field_type: "NUMERIC(10, 2)".into(),
         },
@@ -403,7 +403,7 @@ async fn test_edge_case_identifiers(#[case] identifier: String, #[case] descript
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { rounding: 0,
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
         name: "result".into(),
         field_type: "NUMERIC(10, 2)".into(),
     }];
@@ -444,7 +444,7 @@ async fn test_sql_injection_prevention() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { rounding: 0,
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
         name: "result".into(),
         field_type: "NUMERIC(10, 2)".into(),
     }];
@@ -499,11 +499,11 @@ async fn test_performance_with_deeply_nested_expressions() {
     let schema_id = get_default_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "x".into(),
             field_type: "NUMERIC(15, 8)".into(),
         },
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "performance_result".into(),
             field_type: "NUMERIC(25, 12)".into(),
         },
@@ -555,19 +555,19 @@ async fn test_concurrent_script_creation() {
     let schema_id = get_default_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "value".into(),
             field_type: "NUMERIC(10, 2)".into(),
         },
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "result1".into(),
             field_type: "NUMERIC(10, 2)".into(),
         },
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "result2".into(),
             field_type: "NUMERIC(10, 2)".into(),
         },
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "result3".into(),
             field_type: "NUMERIC(10, 2)".into(),
         },
@@ -637,11 +637,11 @@ async fn test_error_message_localization_and_clarity() {
     let schema_id = get_default_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "text_col".into(),
             field_type: "TEXT".into(),
         },
-        ColumnDefinition { rounding: 0,
+        ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "result".into(),
             field_type: "NUMERIC(10, 2)".into(),
         },

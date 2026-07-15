@@ -82,6 +82,7 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
                 name: "price".to_string(),
                 field_type: "int".to_string(),
                 rounding: MoneyRounding::None.into(),
+                recompute_on_dependency_change: false,
             }],
             indexes: vec![],
             links: vec![],
@@ -101,11 +102,13 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
+                    recompute_on_dependency_change: false,
                 },
                 ColumnDefinition {
                     name: "total".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
+                    recompute_on_dependency_change: true,
                 },
             ],
             indexes: vec![],
@@ -151,6 +154,7 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
             table_name: "invoice_line".to_string(),
             data: HashMap::from([
                 ("quantity".to_string(), number_value(2.0)),
+                ("total".to_string(), number_value(20.0)),
                 ("item_id".to_string(), number_value(item.inserted_id as f64)),
             ]),
         },
@@ -180,7 +184,10 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
             profile_name: profile.to_string(),
             table_name: "invoice_line".to_string(),
             id: line.inserted_id,
-            data: HashMap::from([("quantity".to_string(), number_value(3.0))]),
+            data: HashMap::from([
+                ("quantity".to_string(), number_value(3.0)),
+                ("total".to_string(), number_value(36.0)),
+            ]),
         },
         &indexer_tx,
     )
@@ -188,19 +195,18 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
     .unwrap();
     assert_eq!(total(&pool, profile, line.inserted_id).await, "36");
 
-    let error = put_table_data(
+    put_table_data(
         &pool,
         PutTableDataRequest {
             profile_name: profile.to_string(),
             table_name: "invoice_line".to_string(),
             id: line.inserted_id,
-            data: HashMap::from([("total".to_string(), number_value(1.0))]),
+            data: HashMap::from([("total".to_string(), number_value(36.0))]),
         },
         &indexer_tx,
     )
     .await
-    .unwrap_err();
-    assert!(error.message().contains("cannot be written directly"));
+    .unwrap();
 }
 
 #[sqlx::test]
@@ -218,11 +224,13 @@ async fn post_rejects_deleted_row_when_derived_recomputation_is_required(pool: P
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
+                    recompute_on_dependency_change: false,
                 },
                 ColumnDefinition {
                     name: "total".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
+                    recompute_on_dependency_change: true,
                 },
             ],
             indexes: vec![],
@@ -253,6 +261,7 @@ async fn post_rejects_deleted_row_when_derived_recomputation_is_required(pool: P
             table_name: "line".to_string(),
             data: HashMap::from([
                 ("quantity".to_string(), number_value(2.0)),
+                ("total".to_string(), number_value(4.0)),
                 ("deleted".to_string(), bool_value(true)),
             ]),
         },

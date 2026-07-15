@@ -44,11 +44,11 @@ async fn setup_validation_table() -> ValidationTestContext {
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),
             columns: vec![
-                ColumnDefinition { rounding: 0,
+                ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
                     name: "code".into(),
                     field_type: "text".into(),
                 },
-                ColumnDefinition { rounding: 0,
+                ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
                     name: "status".into(),
                     field_type: "text".into(),
                 },

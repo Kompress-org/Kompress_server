@@ -175,6 +175,7 @@ fn prepare_table_definition(
             name: col_name,
             field_type: col_def.field_type,
             rounding: rounding.into(),
+            recompute_on_dependency_change: col_def.recompute_on_dependency_change,
         });
     }
 
@@ -564,6 +565,7 @@ mod tests {
                 name: "total".into(),
                 field_type: "money".into(),
                 rounding: MoneyRounding::None.into(),
+                recompute_on_dependency_change: false,
             }],
             ..Default::default()
         }
@@ -578,6 +580,7 @@ mod tests {
                     name: "total".into(),
                     field_type: "money".into(),
                     rounding: MoneyRounding::HalfUp.into(),
+                    recompute_on_dependency_change: false,
                 }],
                 ..money_request()
             },
@@ -598,5 +601,23 @@ mod tests {
             error.message(),
             "Base currency is required when the table has MONEY columns"
         );
+    }
+
+    #[test]
+    fn preserves_column_recomputation_policy() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "invoice".into(),
+            columns: vec![ColumnDefinition {
+                name: "total".into(),
+                field_type: "decimal(12,2)".into(),
+                rounding: MoneyRounding::None.into(),
+                recompute_on_dependency_change: true,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert!(prepared.stored_columns[0].recompute_on_dependency_change);
     }
 }

@@ -442,12 +442,12 @@ async fn validate_math_operations_column_types(
 }
 
 /// Validates the target column and ensures it is not a system column or prohibited type.
-/// Returns the column type if valid.
+/// Returns the column type and its table-definition recomputation policy if valid.
 fn validate_target_column(
     table_name: &str,
     target: &str,
     table_columns: &Value,
-) -> Result<String, String> {
+) -> Result<(String, bool), String> {
     if SYSTEM_COLUMNS.contains(&target) {
         return Err(format!("Cannot override system column: {}", target));
     }
@@ -456,16 +456,17 @@ fn validate_target_column(
     let columns: Vec<ColumnDefinition> = serde_json::from_value(table_columns.clone())
         .map_err(|e| format!("Invalid column data: {}", e))?;
 
-    let column_type = columns
+    let column = columns
         .iter()
         .find(|c| c.name == target)
-        .map(|c| c.field_type.clone())
         .ok_or_else(|| {
             format!(
                 "Target column '{}' not defined in table '{}'",
                 target, table_name
             )
         })?;
+    let column_type = column.field_type.clone();
+    let recompute_on_dependency_change = column.recompute_on_dependency_change;
 
     // Check if the target column type is prohibited
     if is_prohibited_type(&column_type) {
@@ -483,7 +484,7 @@ fn validate_target_column(
         tracing::info!("Target column '{}' is boolean type. Values will be converted to Steel format (#true/#false)", target);
     }
 
-    Ok(column_type)
+    Ok((column_type, recompute_on_dependency_change))
 }
 
 /// Check if a data type is prohibited for Steel scripts
@@ -651,7 +652,7 @@ pub async fn post_table_script(
     .ok_or_else(|| Status::not_found("Table definition not found"))?;
 
     // Validate the target column and get its type (includes prohibited type check)
-    let column_type = validate_target_column(
+    let (column_type, recompute_on_dependency_change) = validate_target_column(
         &table_def.table_name,
         &request.target_column,
         &table_def.columns,
@@ -717,7 +718,7 @@ pub async fn post_table_script(
         .check_for_cycles(&mut tx, table_def.id, &dependencies)
         .await
         .map_err(Status::from)?;
-    if request.recompute_on_dependency_change {
+    if recompute_on_dependency_change {
         analyzer
             .check_derived_field_cycles(
                 &mut tx,
@@ -754,7 +755,7 @@ pub async fn post_table_script(
     .bind(&parsed_script)
     .bind(&request.description)
     .bind(table_def.schema_id)
-    .bind(request.recompute_on_dependency_change)
+    .bind(recompute_on_dependency_change)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| match e {
@@ -837,7 +838,10 @@ fn generate_warnings(
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_no_target_column_self_reference, validate_script_is_read_only};
+    use super::{
+        validate_no_target_column_self_reference, validate_script_is_read_only,
+        validate_target_column,
+    };
 
     #[test]
     fn rejects_explicit_self_reference_via_steel_get_column() {
@@ -888,5 +892,21 @@ mod tests {
             validate_script_is_read_only(r#"(+ $amount (steel_get_column "orders" "tax"))"#);
 
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn target_column_uses_table_definition_recomputation_policy() {
+        let columns = serde_json::json!([{
+            "name": "total",
+            "field_type": "decimal(12,2)",
+            "rounding": 0,
+            "recompute_on_dependency_change": true
+        }]);
+
+        let (column_type, recompute_on_dependency_change) =
+            validate_target_column("invoice", "total", &columns).unwrap();
+
+        assert_eq!(column_type, "decimal(12,2)");
+        assert!(recompute_on_dependency_change);
     }
 }

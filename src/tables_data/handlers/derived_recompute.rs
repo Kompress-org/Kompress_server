@@ -73,42 +73,6 @@ impl StoredValue {
     }
 }
 
-pub async fn reject_direct_recomputed_columns(
-    db_pool: &PgPool,
-    table_definition_id: i64,
-    columns: impl Iterator<Item = &String>,
-) -> Result<(), Status> {
-    let supplied = columns.map(String::as_str).collect::<HashSet<_>>();
-    if supplied.is_empty() {
-        return Ok(());
-    }
-
-    let rows = sqlx::query(
-        r#"SELECT target_column
-           FROM table_scripts
-           WHERE table_definitions_id = $1
-             AND recompute_on_dependency_change = TRUE"#,
-    )
-    .bind(table_definition_id)
-    .fetch_all(db_pool)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to load recomputed columns: {}", error)))?;
-
-    for row in rows {
-        let target: String = row
-            .try_get("target_column")
-            .map_err(|error| Status::internal(format!("Failed to read recomputed column: {}", error)))?;
-        if supplied.contains(target.as_str()) {
-            return Err(Status::invalid_argument(format!(
-                "Column '{}' is recomputed from its dependencies and cannot be written directly",
-                target
-            )));
-        }
-    }
-
-    Ok(())
-}
-
 pub async fn propagate_derived_changes(
     tx: &mut Transaction<'_, Postgres>,
     db_pool: &PgPool,

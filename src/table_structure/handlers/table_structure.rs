@@ -118,6 +118,7 @@ pub async fn get_table_structure(
     .map_err(|e| Status::internal(format!("Failed to load table mappings: {}", e)))?;
 
     let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
+    let mut recompute_by_table = HashMap::<String, HashMap<String, bool>>::new();
     for row in mapping_rows {
         let table_definition_id: i64 = row
             .try_get("id")
@@ -130,6 +131,18 @@ pub async fn get_table_structure(
                 .map_err(|e| Status::internal(format!("Failed to read column metadata: {}", e)))?,
         )
         .map_err(|e| Status::internal(format!("Failed to parse column metadata: {}", e)))?;
+        recompute_by_table.insert(
+            table_name.clone(),
+            stored_columns
+                .iter()
+                .map(|column| {
+                    (
+                        column.name.clone(),
+                        column.recompute_on_dependency_change,
+                    )
+                })
+                .collect(),
+        );
         let mappings = load_table_column_mappings(db_pool, table_definition_id, &stored_columns)
             .await
             .map_err(|e| Status::internal(format!("Failed to load column mappings: {}", e)))?;
@@ -193,19 +206,26 @@ pub async fn get_table_structure(
 
     let mut columns_by_table = HashMap::<String, Vec<TableColumn>>::new();
     for db_col in db_columns {
+        let table_name = db_col.table_name.clone();
         let display_name = display_names_by_table
-            .get(&db_col.table_name)
+            .get(&table_name)
             .and_then(|mappings| mappings.get(&db_col.column_name))
             .cloned()
             .unwrap_or(db_col.column_name);
+        let recompute_on_dependency_change = recompute_by_table
+            .get(&table_name)
+            .and_then(|columns| columns.get(&display_name))
+            .copied()
+            .unwrap_or(false);
         columns_by_table
-            .entry(db_col.table_name)
+            .entry(table_name)
             .or_default()
             .push(TableColumn {
                 name: display_name,
                 data_type: db_col.formatted_data_type,
                 is_nullable: db_col.is_nullable,
                 is_primary_key: db_col.is_primary_key,
+                recompute_on_dependency_change,
             });
     }
 

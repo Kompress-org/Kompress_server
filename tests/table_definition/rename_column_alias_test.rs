@@ -28,11 +28,11 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![
-                ColumnDefinition { rounding: 0,
+                ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
                     name: "amount".to_string(),
                     field_type: "text".to_string(),
                 },
-                ColumnDefinition { rounding: 0,
+                ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
                     name: "status".to_string(),
                     field_type: "text".to_string(),
                 },

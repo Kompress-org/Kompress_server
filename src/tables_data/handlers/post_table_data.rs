@@ -24,7 +24,7 @@ use crate::indexer::{BulkIndexCommandData, IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::money::{round_money, stored_rounding};
 use crate::tables_data::handlers::derived_recompute::{
-    propagate_derived_changes, reject_direct_recomputed_columns, FieldChange,
+    propagate_derived_changes, FieldChange,
 };
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
@@ -139,7 +139,6 @@ async fn post_table_data_with_script_engine(
 
     let table_def = table_def.ok_or_else(|| Status::not_found("Table not found"))?;
 
-    reject_direct_recomputed_columns(db_pool, table_def.id, request.data.keys()).await?;
     let changed_columns = request.data.keys().cloned().collect::<std::collections::HashSet<_>>();
 
     let stored_columns: Vec<ColumnDefinition> =
@@ -231,8 +230,7 @@ async fn post_table_data_with_script_engine(
     let scripts = sqlx::query_as::<_, ScriptValidationRecord>(
         r#"SELECT target_column, script
            FROM table_scripts
-           WHERE table_definitions_id = $1
-             AND recompute_on_dependency_change = FALSE"#,
+           WHERE table_definitions_id = $1"#,
     )
     .bind(table_def.id)
     .fetch_all(db_pool)
