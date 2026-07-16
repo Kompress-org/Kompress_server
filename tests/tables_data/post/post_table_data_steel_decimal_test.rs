@@ -29,11 +29,13 @@ async fn discover_steel_decimal_output(
     // Execute steel script to get the calculated value
     let context = SteelContext {
         current_table: "test_table".to_string(),
+        current_row_id: None,
         schema_id: 1,
         schema_name: "test_schema".to_string(),
         row_data: input_data.clone(),
         db_pool: Arc::new(pool.clone()),
         value_overrides: HashMap::new(),
+        aggregate_values: HashMap::new(),
     };
 
     let script_result = execution::execute_script(
@@ -43,6 +45,7 @@ async fn discover_steel_decimal_output(
         1,
         "test_schema".to_string(),
         "test_table".to_string(),
+        None,
         input_data,
     )
     .await

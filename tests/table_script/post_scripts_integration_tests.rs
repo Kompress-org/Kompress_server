@@ -887,6 +887,7 @@ mod steel_decimal_integration_tests {
             helper.schema_id,
             helper.schema_name.clone(),
             "test_execution_table".to_string(),
+            None,
             row_data.clone(),
         )
         .await;
@@ -980,6 +981,7 @@ mod steel_decimal_integration_tests {
             helper.schema_id,
             helper.schema_name.clone(),
             "precision_test_table".to_string(),
+            None,
             row_data,
         )
         .await;
