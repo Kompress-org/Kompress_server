@@ -1,0 +1,144 @@
+Manual table-definition test for the recent table-script relationship changes
+==========================================================================
+
+This creates a small department -> project -> task hierarchy. The final script
+on department sums task.estimated_cost through project, even though department
+does not have a direct foreign key to task.
+
+Use a fresh profile name if you have already run this fixture. The table names
+below are logical names; use the same names in later requests.
+
+1. Create the tables, in dependency order
+------------------------------------------
+
+grpcurl -plaintext -d '{
+  "table_name": "department",
+  "profile_name": "relationship_manual_test",
+  "row_display_column": "name",
+  "columns": [
+    {"name": "name", "field_type": "text"},
+    {"name": "yearly_goal", "field_type": "decimal(12,2)"},
+    {"name": "task_total", "field_type": "decimal(12,2)", "recompute_on_dependency_change": true}
+  ],
+  "indexes": ["name"]
+}' localhost:50051 komp_ac.table_definition.TableDefinition/PostTableDefinition
+
+grpcurl -plaintext -d '{
+  "table_name": "project",
+  "profile_name": "relationship_manual_test",
+  "row_display_column": "name",
+  "links": [{"linked_table_name": "department", "required": true}],
+  "columns": [
+    {"name": "name", "field_type": "text"},
+    {"name": "budget", "field_type": "decimal(12,2)"}
+  ],
+  "indexes": ["name"]
+}' localhost:50051 komp_ac.table_definition.TableDefinition/PostTableDefinition
+
+grpcurl -plaintext -d '{
+  "table_name": "task",
+  "profile_name": "relationship_manual_test",
+  "row_display_column": "title",
+  "links": [{"linked_table_name": "project", "required": true}],
+  "columns": [
+    {"name": "title", "field_type": "text"},
+    {"name": "estimated_cost", "field_type": "decimal(12,2)"},
+    {"name": "done", "field_type": "boolean"}
+  ],
+  "indexes": ["title", "done"]
+}' localhost:50051 komp_ac.table_definition.TableDefinition/PostTableDefinition
+
+2. Confirm the tree and find the department definition id
+----------------------------------------------------------
+
+grpcurl -plaintext -d '{}' localhost:50051 komp_ac.table_definition.TableDefinition/GetProfileTree
+
+grpcurl -plaintext -d '{
+  "profile_name": "relationship_manual_test"
+}' localhost:50051 komp_ac.table_definition.TableDefinition/GetProfileDetails
+
+Copy the numeric `id` of `department` from the second response and replace
+DEPARTMENT_ID below.
+
+3. Add the derived column script
+--------------------------------
+
+This is the important call. `task` is not directly linked from `department`;
+the relationship is resolved through the `project` anchor.
+
+grpcurl -plaintext -d '{
+  "table_definition_id": DEPARTMENT_ID,
+  "target_column": "task_total",
+  "script": "(+ (steel_related_aggregate \"sum\" \"task\" \"estimated_cost\" \"project\") \"0\")",
+  "description": "Sum task estimates through projects"
+}' localhost:50051 komp_ac.table_script.TableScript/PostTableScript
+
+4. Insert sample data
+---------------------
+
+Insert the department first with a zero total. The total is refreshed when the
+later task rows are inserted.
+
+grpcurl -plaintext -d '{
+  "profile_name": "relationship_manual_test",
+  "table_name": "department",
+  "data": {
+    "name": "Product Engineering",
+    "yearly_goal": "150000.00",
+    "task_total": "0.00"
+  }
+}' localhost:50051 komp_ac.tables_data.TablesData/PostTableData
+
+grpcurl -plaintext -d '{
+  "profile_name": "relationship_manual_test",
+  "table_name": "project",
+  "data": {
+    "department_id": 1,
+    "name": "Mobile App",
+    "budget": "50000.00"
+  }
+}' localhost:50051 komp_ac.tables_data.TablesData/PostTableData
+
+grpcurl -plaintext -d '{
+  "profile_name": "relationship_manual_test",
+  "table_name": "task",
+  "data": {
+    "project_id": 1,
+    "title": "Login flow",
+    "estimated_cost": "1200.50",
+    "done": false
+  }
+}' localhost:50051 komp_ac.tables_data.TablesData/PostTableData
+
+grpcurl -plaintext -d '{
+  "profile_name": "relationship_manual_test",
+  "table_name": "task",
+  "data": {
+    "project_id": 1,
+    "title": "Offline mode",
+    "estimated_cost": "800.25",
+    "done": false
+  }
+}' localhost:50051 komp_ac.tables_data.TablesData/PostTableData
+
+5. Verify the result
+---------------------
+
+grpcurl -plaintext -d '{
+  "profile_name": "relationship_manual_test",
+  "table_name": "department",
+  "position": 1
+}' localhost:50051 komp_ac.tables_data.TablesData/GetTableDataByPosition
+
+The department row should show `task_total` equal to `2000.75`. Add another
+task and fetch the department again; the value should increase automatically.
+
+To test the client picker ordering change, set this in the client's config:
+
+[picker]
+default_order_by = "name asc"
+
+Open the project or task table in the client and use its picker. Rows should be
+shown in name/title order instead of the default position order. After testing,
+remove the profile with DeleteTable for `task`, then `project`, then
+`department` if you want to clean up.
