@@ -430,6 +430,7 @@ async fn test_update_valid_foreign_key_reference(
         table_name: context.product_table.clone(),
         id: product_response.inserted_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let result = put_table_data(&context.pool, update_request, &context.indexer_tx).await;
@@ -493,6 +494,7 @@ async fn test_update_nonexistent_foreign_key_reference(
         table_name: context.product_table.clone(),
         id: product_response.inserted_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let result = put_table_data(&context.pool, update_request, &context.indexer_tx).await;
@@ -557,6 +559,7 @@ async fn test_update_optional_foreign_key_to_null(
         table_name: context.order_table.clone(),
         id: order_response.inserted_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let result = put_table_data(&context.pool, update_request, &context.indexer_tx).await;
@@ -612,6 +615,7 @@ async fn test_update_decimal_precision_comprehensive(
             table_name: context.table_name.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let response = put_table_data(&context.pool, request, &context.indexer_tx)
@@ -660,6 +664,7 @@ async fn test_update_decimal_rounding_behavior(
             table_name: context.table_name.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let response = put_table_data(&context.pool, request, &context.indexer_tx)
@@ -707,6 +712,7 @@ async fn test_update_decimal_overflow_handling(
             table_name: context.table_name.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -754,6 +760,7 @@ async fn test_update_integer_boundary_values_comprehensive(
             table_name: context.integer_only_table.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -815,6 +822,7 @@ async fn test_update_bigint_boundary_values_comprehensive(
             table_name: context.bigint_only_table.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -874,6 +882,7 @@ async fn test_update_integer_overflow_rejection_i32(
             table_name: context.integer_only_table.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -914,6 +923,7 @@ async fn test_update_float_precision_edge_cases(
             table_name: context.integer_only_table.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -956,6 +966,7 @@ async fn test_update_mixed_integer_types_same_record(
             table_name: context.mixed_integer_table.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -1023,6 +1034,7 @@ async fn test_update_mixed_null_and_valid_data_comprehensive(
         table_name: context.table_name.clone(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let response = put_table_data(&context.pool, request, &context.indexer_tx).await.unwrap();

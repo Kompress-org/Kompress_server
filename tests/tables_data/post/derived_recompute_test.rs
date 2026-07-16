@@ -172,6 +172,7 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
             table_name: "item".to_string(),
             id: item.inserted_id,
             data: HashMap::from([("price".to_string(), number_value(12.0))]),
+            expected_revision: 1,
         },
         &indexer_tx,
     )
@@ -189,6 +190,7 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
                 ("quantity".to_string(), number_value(3.0)),
                 ("total".to_string(), number_value(36.0)),
             ]),
+            expected_revision: 1,
         },
         &indexer_tx,
     )
@@ -203,6 +205,7 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
             table_name: "invoice_line".to_string(),
             id: line.inserted_id,
             data: HashMap::from([("total".to_string(), number_value(36.0))]),
+            expected_revision: 1,
         },
         &indexer_tx,
     )

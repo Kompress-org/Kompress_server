@@ -333,6 +333,7 @@ async fn test_update_bigint_successful_roundtrip_values(
             table_name: context.bigint_only_table.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -400,6 +401,7 @@ async fn test_update_bigint_overflow_rejection_comprehensive(
             table_name: context.bigint_only_table.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -452,6 +454,7 @@ async fn test_update_wrong_type_for_mixed_integer_columns(
             table_name: context.mixed_integer_table.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -481,6 +484,7 @@ async fn test_update_wrong_type_for_mixed_integer_columns(
             table_name: context.mixed_integer_table.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -533,6 +537,7 @@ async fn test_update_concurrent_mixed_integer_updates(
                 table_name: context.mixed_integer_table.clone(),
                 id: record_id,
                 data: update_data,
+                expected_revision: 1,
             };
             put_table_data(&context.pool, request, &context.indexer_tx).await
         })
@@ -588,6 +593,7 @@ async fn test_update_ultra_high_precision_decimals(
             table_name: context.table_name.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let response = put_table_data(&context.pool, request, &context.indexer_tx)
@@ -639,6 +645,7 @@ async fn test_update_decimal_edge_case_rounding(
             table_name: context.table_name.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let response = put_table_data(&context.pool, request, &context.indexer_tx)
@@ -718,6 +725,7 @@ async fn test_update_rapid_integer_updates_stress(
             table_name: context.stress_table.clone(),
             id: *record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -792,6 +800,7 @@ async fn test_update_concurrent_stress_mixed_data_types(
                 table_name: context.stress_table.clone(),
                 id: record_id,
                 data: update_data,
+                expected_revision: 1,
             };
 
             put_table_data(&context.pool, request, &context.indexer_tx).await
@@ -879,6 +888,7 @@ async fn test_update_complex_mixed_data_type_combinations(
             table_name: context.mixed_integer_table.clone(),
             id: record_id,
             data: update_data.clone(),
+            expected_revision: 1,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;

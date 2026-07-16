@@ -19,24 +19,12 @@ pub async fn delete_table_data(
     request: DeleteTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<DeleteTableDataResponse, Status> {
-    delete_table_data_inner(db_pool, request, indexer_tx, None).await
-}
-
-pub async fn delete_table_data_checked(
-    db_pool: &PgPool,
-    request: DeleteTableDataRequest,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    expected_revision: i64,
-) -> Result<DeleteTableDataResponse, Status> {
-    delete_table_data_inner(db_pool, request, indexer_tx, Some(expected_revision)).await
-}
-
-async fn delete_table_data_inner(
-    db_pool: &PgPool,
-    request: DeleteTableDataRequest,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    expected_revision: Option<i64>,
-) -> Result<DeleteTableDataResponse, Status> {
+    let expected_revision = request.expected_revision;
+    if expected_revision < 1 {
+        return Err(Status::invalid_argument(
+            "Expected row revision must be positive",
+        ));
+    }
     // Lookup profile
     let schema = sqlx::query!(
         "SELECT id FROM schemas WHERE name = $1",
@@ -85,16 +73,14 @@ async fn delete_table_data_inner(
         .map_err(|error| Status::internal(format!("Failed to load deleted row context: {}", error)))?;
     let previous_json = previous_row.as_ref().map(|(row, _)| row.clone());
 
-    if expected_revision.is_some() && previous_row.is_none() {
+    if previous_row.is_none() {
         return Err(row_stale_status(format!(
             "Row {} was deleted after it was loaded. No data was changed.",
             request.record_id
         )));
     }
 
-    if let (Some(expected_revision), Some((_, current_revision))) =
-        (expected_revision, &previous_row)
-    {
+    if let Some((_, current_revision)) = &previous_row {
         if *current_revision != expected_revision {
             return Err(row_stale_status(format!(
                 "Row {} changed after it was loaded (loaded revision {}, current revision {}). No data was deleted.",

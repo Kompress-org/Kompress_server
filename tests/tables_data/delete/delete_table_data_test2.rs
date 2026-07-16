@@ -40,6 +40,7 @@ async fn test_soft_delete_does_not_break_foreign_key_references(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         record_id: category_id,
+        expected_revision: 1,
     };
     let delete_res = delete_table_data(&context.pool, delete_req).await.unwrap();
     assert!(delete_res.success);
@@ -87,6 +88,7 @@ async fn test_delete_does_not_send_indexer_command(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         record_id: category_id,
+        expected_revision: 1,
     };
     
     let delete_res = delete_table_data(&context.pool, delete_req).await.unwrap();
@@ -130,6 +132,7 @@ async fn test_concurrent_deletes_on_same_record(
             profile_name: context.profile_name.clone(),
             table_name: context.category_table.clone(),
             record_id: category_id,
+            expected_revision: 1,
         };
         tasks.push(tokio::spawn(async move {
             delete_table_data(&pool, req).await
@@ -163,6 +166,7 @@ async fn test_delete_fails_if_physical_table_is_missing(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         record_id: 1, // ID doesn't matter
+        expected_revision: 1,
     };
     let result = delete_table_data(&context.pool, delete_req).await;
 
@@ -201,6 +205,7 @@ async fn test_update_succeeds_on_soft_deleted_record(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         record_id: category_id,
+        expected_revision: 1,
     };
     delete_table_data(&context.pool, delete_req).await.unwrap();
 
@@ -212,6 +217,7 @@ async fn test_update_succeeds_on_soft_deleted_record(
         table_name: context.category_table.clone(),
         id: category_id,
         data: update_data,
+        expected_revision: 1,
     };
     let put_result = put_table_data(&context.pool, put_req, &context.indexer_tx).await;
 

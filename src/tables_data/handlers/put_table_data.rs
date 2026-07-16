@@ -34,11 +34,6 @@ struct ScriptValidationRecord {
     script: String,
 }
 
-pub struct CheckedPutResult {
-    pub response: PutTableDataResponse,
-    pub row_revision: i64,
-}
-
 /// Updates table data with validation through associated scripts.
 ///
 /// This function handles updating records in dynamically defined tables while:
@@ -51,29 +46,15 @@ pub async fn put_table_data(
     request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<PutTableDataResponse, Status> {
-    Ok(put_table_data_inner(db_pool, request, indexer_tx, None)
-        .await?
-        .response)
-}
-
-pub async fn put_table_data_checked(
-    db_pool: &PgPool,
-    request: PutTableDataRequest,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    expected_revision: i64,
-) -> Result<CheckedPutResult, Status> {
-    put_table_data_inner(db_pool, request, indexer_tx, Some(expected_revision)).await
-}
-
-async fn put_table_data_inner(
-    db_pool: &PgPool,
-    request: PutTableDataRequest,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    expected_revision: Option<i64>,
-) -> Result<CheckedPutResult, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
     let record_id = request.id;
+    let expected_revision = request.expected_revision;
+    if expected_revision < 1 {
+        return Err(Status::invalid_argument(
+            "Expected row revision must be positive",
+        ));
+    }
 
     // Fetch schema and table metadata
     let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
@@ -257,22 +238,20 @@ async fn put_table_data_inner(
         .get("row_revision")
         .and_then(|revision| revision.parse::<i64>().ok())
         .ok_or_else(|| Status::internal("Stored row revision is invalid"))?;
-    if let Some(expected_revision) = expected_revision {
-        if current_row_data
-            .get("deleted")
-            .is_some_and(|deleted| deleted == "true")
-        {
-            return Err(row_stale_status(format!(
-                "Row {} was deleted after it was loaded. Your changes were not applied.",
-                record_id
-            )));
-        }
-        if current_revision != expected_revision {
-            return Err(row_stale_status(format!(
-                "Row {} changed after it was loaded (loaded revision {}, current revision {}). Your changes were not applied.",
-                record_id, expected_revision, current_revision
-            )));
-        }
+    if current_row_data
+        .get("deleted")
+        .is_some_and(|deleted| deleted == "true")
+    {
+        return Err(row_stale_status(format!(
+            "Row {} was deleted after it was loaded. Your changes were not applied.",
+            record_id
+        )));
+    }
+    if current_revision != expected_revision {
+        return Err(row_stale_status(format!(
+            "Row {} changed after it was loaded (loaded revision {}, current revision {}). Your changes were not applied.",
+            record_id, expected_revision, current_revision
+        )));
     }
 
     // Extract update data from request without modifying user input
@@ -718,13 +697,11 @@ async fn put_table_data_inner(
     }
 
     if set_clauses.is_empty() {
-        return Ok(CheckedPutResult {
-            response: PutTableDataResponse {
-                success: true,
-                message: "No valid fields to update after processing.".into(),
-                updated_id: record_id,
-                recomputed_rows: Vec::new(),
-            },
+        return Ok(PutTableDataResponse {
+            success: true,
+            message: "No valid fields to update after processing.".into(),
+            updated_id: record_id,
+            recomputed_rows: Vec::new(),
             row_revision: current_revision,
         });
     }
@@ -814,13 +791,11 @@ async fn put_table_data_inner(
         }
     }
 
-    Ok(CheckedPutResult {
-        response: PutTableDataResponse {
-            success: true,
-            message: "Data updated successfully".into(),
-            updated_id,
-            recomputed_rows,
-        },
+    Ok(PutTableDataResponse {
+        success: true,
+        message: "Data updated successfully".into(),
+        updated_id,
+        recomputed_rows,
         row_revision,
     })
 }

@@ -261,6 +261,7 @@ async fn test_put_basic_arithmetic_validation_success(pool: PgPool) {
         table_name: "invoice".to_string(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let response = put_table_data(&pool, put_request, &indexer_tx)
@@ -311,6 +312,7 @@ async fn test_put_basic_arithmetic_validation_failure(pool: PgPool) {
         table_name: "invoice".to_string(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let result = put_table_data(&pool, put_request, &indexer_tx).await;
@@ -364,6 +366,7 @@ async fn test_put_complex_formula_validation(pool: PgPool) {
         table_name: "order".to_string(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let response = put_table_data(&pool, put_request, &indexer_tx)
@@ -415,6 +418,7 @@ async fn test_put_division_with_precision(pool: PgPool) {
         table_name: "calculation".to_string(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let response = put_table_data(&pool, put_request, &indexer_tx)
@@ -537,6 +541,7 @@ async fn test_put_advanced_math_functions(pool: PgPool) {
         table_name: "calculations".to_string(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let response = put_table_data(&pool, put_request, &indexer_tx)
@@ -690,6 +695,7 @@ async fn test_put_financial_calculations(pool: PgPool) {
         table_name: "finance".to_string(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let response = put_table_data(&pool, put_request, &indexer_tx)
@@ -726,6 +732,7 @@ async fn test_put_partial_update_with_validation(pool: PgPool) {
         table_name: "invoice".to_string(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     // This should fail because script would change total value (Case B: implicit change detection)
@@ -757,6 +764,7 @@ async fn test_put_partial_update_with_validation(pool: PgPool) {
         table_name: "invoice".to_string(),
         id: record_id,
         data: failing_update_data,
+        expected_revision: 1,
     };
 
     let result = put_table_data(&pool, failing_put_request, &indexer_tx).await;
@@ -782,6 +790,7 @@ async fn test_put_no_data_update(pool: PgPool) {
         table_name: "invoice".to_string(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let response = put_table_data(&pool, put_request, &indexer_tx)
@@ -809,6 +818,7 @@ async fn test_put_record_not_found(pool: PgPool) {
         table_name: "invoice".to_string(),
         id: 99999,
         data: update_data,
+        expected_revision: 1,
     };
 
     let result = put_table_data(&pool, put_request, &indexer_tx).await;
@@ -856,6 +866,7 @@ async fn test_put_steel_script_error_handling(pool: PgPool) {
         table_name: "error_test".to_string(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let result = put_table_data(&pool, put_request, &indexer_tx).await;
@@ -983,6 +994,7 @@ async fn test_decimal_precision_behavior(pool: PgPool) {
         table_name: "precision_test".to_string(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     // This will likely fail, but we'll see the actual calculated value in the error
@@ -1188,6 +1200,7 @@ async fn test_put_complex_formula_validation_via_handlers(pool: PgPool) {
         table_name: "order".to_string(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let response = put_table_data(&pool, put_request, &indexer_tx).await;
@@ -1264,6 +1277,7 @@ async fn test_put_basic_arithmetic_validation_via_handlers(pool: PgPool) {
         table_name: "invoice".to_string(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let response = put_table_data(&pool, put_request, &indexer_tx).await;
@@ -1334,6 +1348,7 @@ async fn test_put_arithmetic_validation_failure_via_handlers(pool: PgPool) {
         table_name: "invoice".to_string(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let response = put_table_data(&pool, put_request, &indexer_tx).await;

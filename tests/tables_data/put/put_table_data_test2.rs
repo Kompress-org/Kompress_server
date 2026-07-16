@@ -202,6 +202,7 @@ async fn test_update_unicode_special_characters_comprehensive(
             table_name: context.table_name.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let response = put_table_data(&context.pool, request, &context.indexer_tx)
@@ -251,6 +252,7 @@ async fn test_update_field_length_boundaries(#[future] test_context: TestContext
             table_name: context.table_name.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -294,6 +296,7 @@ async fn test_update_large_text_fields(#[future] test_context: TestContext) {
             table_name: context.table_name.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let response = put_table_data(&context.pool, request, &context.indexer_tx)
@@ -342,6 +345,7 @@ async fn test_update_correct_data_types_success(
         table_name: context.table_name.clone(),
         id: record_id,
         data,
+        expected_revision: 1,
     };
 
     let response = put_table_data(&context.pool, request, &context.indexer_tx)
@@ -398,6 +402,7 @@ async fn test_update_type_mismatch_string_for_boolean(
         table_name: context.table_name.clone(),
         id: record_id,
         data,
+        expected_revision: 1,
     };
 
     let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -426,6 +431,7 @@ async fn test_update_invalid_timestamp_format(
         table_name: context.table_name.clone(),
         id: record_id,
         data,
+        expected_revision: 1,
     };
 
     let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -454,6 +460,7 @@ async fn test_update_float_for_integer_field(
         table_name: context.table_name.clone(),
         id: record_id,
         data,
+        expected_revision: 1,
     };
 
     let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -487,6 +494,7 @@ async fn test_update_valid_decimal_string(
         table_name: context.table_name.clone(),
         id: record_id,
         data,
+        expected_revision: 1,
     };
 
     let response = put_table_data(&context.pool, request, &context.indexer_tx)
@@ -538,6 +546,7 @@ async fn test_update_decimal_from_number_fails(
         table_name: context.table_name.clone(),
         id: record_id,
         data,
+        expected_revision: 1,
     };
 
     let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -565,6 +574,7 @@ async fn test_update_invalid_decimal_string_fails(
         table_name: context.table_name.clone(),
         id: record_id,
         data,
+        expected_revision: 1,
     };
 
     let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -607,6 +617,7 @@ async fn test_update_integer_boundary_values(
             table_name: context.table_name.clone(),
             id: record_id,
             data,
+            expected_revision: 1,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -640,6 +651,7 @@ async fn test_update_integer_overflow_rejection(
             table_name: context.table_name.clone(),
             id: record_id,
             data,
+            expected_revision: 1,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -685,6 +697,7 @@ async fn test_update_rapid_sequential_operations(#[future] test_context: TestCon
             table_name: context.table_name.clone(),
             id: *record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let response = put_table_data(&context.pool, request, &context.indexer_tx)
@@ -731,6 +744,7 @@ async fn test_update_nonexistent_profile_error(#[future] test_context: TestConte
         table_name: context.table_name.clone(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let result = put_table_data(&context.pool, invalid_request, &context.indexer_tx).await;
@@ -759,6 +773,7 @@ async fn test_update_nonexistent_table_error(#[future] test_context: TestContext
         table_name: "nonexistent_table".into(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let result = put_table_data(&context.pool, invalid_request, &context.indexer_tx).await;
@@ -794,6 +809,7 @@ async fn test_update_null_values_for_all_types(
         table_name: context.table_name.clone(),
         id: record_id,
         data,
+        expected_revision: 1,
     };
 
     let response = put_table_data(&context.pool, request, &context.indexer_tx)
@@ -864,6 +880,7 @@ async fn test_update_valid_timestamp_formats(
             table_name: context.table_name.clone(),
             id: record_id,
             data,
+            expected_revision: 1,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -908,6 +925,7 @@ async fn test_update_indexer_command_generation(#[future] test_context: TestCont
         table_name: context.table_name.clone(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let update_response = put_table_data(&context.pool, update_request, &indexer_tx).await.unwrap();
@@ -968,6 +986,7 @@ async fn test_update_indexer_failure_resilience(#[future] test_context: TestCont
         table_name: context.table_name.clone(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     // Update should still succeed even if indexer fails
@@ -1028,6 +1047,7 @@ async fn test_update_empty_strings_become_null(#[future] test_context: TestConte
             table_name: context.table_name.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let response = put_table_data(&context.pool, request, &context.indexer_tx)
@@ -1082,6 +1102,7 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
         table_name: context.table_name.clone(),
         id: record_id,
         data: update_to_empty,
+        expected_revision: 1,
     };
 
     let response1 = put_table_data(&context.pool, request1, &context.indexer_tx).await.unwrap();
@@ -1116,6 +1137,7 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
         table_name: context.table_name.clone(),
         id: record_id,
         data: update_to_values,
+        expected_revision: 1,
     };
 
     let response2 = put_table_data(&context.pool, request2, &context.indexer_tx).await.unwrap();
@@ -1191,6 +1213,7 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
             table_name: context.table_name.clone(),
             id: record_id,
             data: update_data.clone(),
+            expected_revision: 1,
         };
 
         let response = put_table_data(&context.pool, request, &context.indexer_tx).await.unwrap();
@@ -1285,6 +1308,7 @@ async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: Test
             table_name: context.table_name.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let response = put_table_data(&context.pool, request, &indexer_tx)

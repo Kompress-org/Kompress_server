@@ -48,11 +48,6 @@ struct ScriptValidationRecord {
     script: String,
 }
 
-pub struct CheckedPostResult {
-    pub response: PostTableDataResponse,
-    pub row_revision: i64,
-}
-
 #[derive(Clone, Copy, Default)]
 struct BulkPostPerformanceMetrics {
     schema_lookup_ms: u128,
@@ -102,16 +97,6 @@ pub async fn post_table_data(
     request: PostTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<PostTableDataResponse, Status> {
-    Ok(post_table_data_with_script_engine(db_pool, request, indexer_tx, None, None, true)
-        .await?
-        .response)
-}
-
-pub async fn post_table_data_with_revision(
-    db_pool: &PgPool,
-    request: PostTableDataRequest,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-) -> Result<CheckedPostResult, Status> {
     post_table_data_with_script_engine(db_pool, request, indexer_tx, None, None, true).await
 }
 
@@ -122,7 +107,7 @@ async fn post_table_data_with_script_engine(
     mut script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
     mut bulk_metrics: Option<&mut BulkPostPerformanceMetrics>,
     queue_index_update: bool,
-) -> Result<CheckedPostResult, Status> {
+) -> Result<PostTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
 
@@ -714,13 +699,11 @@ async fn post_table_data_with_script_engine(
         }
     }
 
-    Ok(CheckedPostResult {
-        response: PostTableDataResponse {
-            success: true,
-            message: "Data inserted successfully".into(),
-            inserted_id,
-            recomputed_rows,
-        },
+    Ok(PostTableDataResponse {
+        success: true,
+        message: "Data inserted successfully".into(),
+        inserted_id,
+        recomputed_rows,
         row_revision,
     })
 }
@@ -781,7 +764,7 @@ pub async fn post_table_data_bulk(
         )
         .await
         {
-            Ok(result) => {
+            Ok(response) => {
                 let row_elapsed_ms = row_start.elapsed().as_millis();
                 let row_metrics = perf_metrics.diff(row_metrics_start);
                 if row_elapsed_ms > slowest_row_ms {
@@ -808,8 +791,8 @@ pub async fn post_table_data_bulk(
                     );
                 }
 
-                inserted_ids.push(result.response.inserted_id);
-                responses.push(result.response);
+                inserted_ids.push(response.inserted_id);
+                responses.push(response);
 
                 if responses.len() % BULK_POST_PROGRESS_LOG_ROWS == 0
                     || responses.len() == row_count

@@ -35,6 +35,7 @@ async fn test_update_table_data_database_error(
         table_name: context.table_name.clone(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
     let result =
         put_table_data(&context.pool, request, &context.indexer_tx).await;
@@ -102,6 +103,7 @@ async fn test_update_required_foreign_key_to_null_fails(
         table_name: context.product_table.clone(),
         id: product_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let result =
@@ -150,6 +152,7 @@ async fn test_update_type_mismatch_string_for_integer(
         table_name: context.table_name.clone(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let result =
@@ -183,6 +186,7 @@ async fn test_update_type_mismatch_number_for_boolean(
         table_name: context.table_name.clone(),
         id: record_id,
         data: update_data,
+        expected_revision: 1,
     };
 
     let result =
@@ -227,6 +231,7 @@ async fn test_update_with_various_valid_timestamp_formats(
             table_name: context.table_name.clone(),
             id: record_id,
             data: update_data,
+            expected_revision: 1,
         };
 
         let result =
