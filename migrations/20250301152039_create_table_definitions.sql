@@ -1,6 +1,6 @@
 -- Main table definitions
 
-CREATE FUNCTION public.bump_row_revision()
+CREATE OR REPLACE FUNCTION public.bump_row_revision()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$

@@ -164,7 +164,7 @@ async fn test_column_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
         assert_eq!(status.code(), tonic::Code::InvalidArgument);
         assert!(status
             .message()
-            .contains("Column name cannot be 'id', 'deleted', 'created_at' or end with '_id'"));
+            .contains("Column name cannot be 'id', 'deleted', 'created_at', 'row_revision' or end with '_id'"));
     }
 }
 
@@ -189,6 +189,6 @@ async fn test_table_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
     assert!(result.is_err(), "Table names ending with '_id' should be rejected");
     if let Err(status) = result {
         assert_eq!(status.code(), tonic::Code::InvalidArgument);
-        assert!(status.message().contains("Table name cannot be 'id', 'deleted', 'created_at' or end with '_id'"));
+        assert!(status.message().contains("Table name cannot be 'id', 'deleted', 'created_at', 'row_revision' or end with '_id'"));
     }
 }
