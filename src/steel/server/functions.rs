@@ -139,25 +139,10 @@ impl SteelContext {
 
     pub fn steel_get_column(&self, table: &str, column: &str) -> Result<SteelVal, SteelVal> {
         if table == self.current_table {
-            // current table
-            let column_type = tokio::task::block_in_place(|| {
-                let handle = tokio::runtime::Handle::current();
-                handle
-                    .block_on(async { self.validate_column_type_and_get_type(table, column).await })
-            });
-
-            let column_type = match column_type {
-                Ok(ct) => ct,
-                Err(e) => return Err(SteelVal::StringV(e.to_string().into())),
-            };
-
             return self
                 .row_data
                 .get(column)
-                .map(|v| {
-                    let converted = self.convert_value_to_steel_format(v, &column_type);
-                    SteelVal::StringV(converted.into())
-                })
+                .map(|value| SteelVal::StringV(value.clone().into()))
                 .ok_or_else(|| SteelVal::StringV(format!("Column {} not found", column).into()));
         }
 

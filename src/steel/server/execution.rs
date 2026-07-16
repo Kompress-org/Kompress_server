@@ -527,6 +527,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn steel_get_column_uses_prepared_row_data_for_current_table() {
+        let mut vm = get_fresh_engine().expect("engine should initialize");
+        let _guard = ContextGuard::enter(dummy_context(HashMap::from([
+            ("amount".to_string(), "42".to_string()),
+            ("approved".to_string(), "#true".to_string()),
+        ])));
+
+        assert_eq!(
+            single_string_result(
+                vm.compile_and_run_raw_program(
+                    r#"(steel_get_column "test_table" "amount")"#,
+                )
+                .expect("current-table access should read prepared row data")
+            ),
+            "42"
+        );
+        assert_eq!(
+            single_string_result(
+                vm.compile_and_run_raw_program(
+                    r#"(steel_get_column "test_table" "approved")"#,
+                )
+                .expect("prepared boolean values should be returned unchanged")
+            ),
+            "#true"
+        );
+    }
+
+    #[tokio::test]
     async fn sequential_requests_do_not_leak_between_engines() {
         let mut first = get_fresh_engine().expect("engine should initialize");
         {

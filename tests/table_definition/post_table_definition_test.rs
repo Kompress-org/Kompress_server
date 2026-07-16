@@ -124,7 +124,7 @@ async fn pool_with_preexisting_table(#[future] pool: PgPool) -> PgPool {
         }],
         indexes: vec!["customer_name".into()],
         links: vec![],
-        row_display_column: "invoice_number".to_string(),
+        row_display_column: "customer_name".to_string(),
     };
     post_table_definition(&pool, create_customers_req)
         .await
@@ -238,7 +238,7 @@ async fn test_create_table_success(#[future] pool: PgPool) {
         ],
         indexes: vec!["invoice_number".into()],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_column: "invoice_number".to_string(),
     };
 
     // Act
