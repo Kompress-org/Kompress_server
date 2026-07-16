@@ -25,10 +25,11 @@ pub struct FieldChange {
     pub deleted: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChangedRow {
     pub table_name: String,
     pub row_id: i64,
+    pub row_revision: i64,
 }
 
 pub fn recomputed_row_responses(rows: &[ChangedRow]) -> Vec<RecomputedRow> {
@@ -37,6 +38,7 @@ pub fn recomputed_row_responses(rows: &[ChangedRow]) -> Vec<RecomputedRow> {
         .map(|row| RecomputedRow {
             table_name: row.table_name.clone(),
             row_id: row.row_id,
+            row_revision: row.row_revision,
         })
         .collect::<Vec<_>>();
     responses.sort_by(|left, right| {
@@ -141,7 +143,7 @@ pub async fn propagate_derived_changes(
 ) -> Result<Vec<ChangedRow>, Status> {
     let mut queue = VecDeque::from([initial_change]);
     let mut overrides = HashMap::new();
-    let mut changed_rows = HashSet::new();
+    let mut changed_rows = HashMap::new();
     let mut processed = 0usize;
 
     while let Some(change) = queue.pop_front() {
@@ -259,7 +261,7 @@ pub async fn propagate_derived_changes(
                     }
                 }
 
-                update_derived_value(
+                let row_revision = update_derived_value(
                     tx,
                     schema_name,
                     &target_meta.name,
@@ -278,10 +280,14 @@ pub async fn propagate_derived_changes(
                     ),
                     context_value,
                 );
-                changed_rows.insert(ChangedRow {
-                    table_name: target_meta.name.clone(),
-                    row_id: target_row_id,
-                });
+                changed_rows.insert(
+                    (target_meta.name.clone(), target_row_id),
+                    ChangedRow {
+                        table_name: target_meta.name.clone(),
+                        row_id: target_row_id,
+                        row_revision,
+                    },
+                );
                 queue.push_back(FieldChange {
                     table_id: target_meta.id,
                     table_name: target_meta.name.clone(),
@@ -295,7 +301,7 @@ pub async fn propagate_derived_changes(
         }
     }
 
-    Ok(changed_rows.into_iter().collect())
+    Ok(changed_rows.into_values().collect())
 }
 
 async fn prepare_related_aggregate_values(
@@ -810,49 +816,46 @@ async fn update_derived_value(
     physical_column: &str,
     row_id: i64,
     value: &StoredValue,
-) -> Result<(), Status> {
+) -> Result<i64, Status> {
     let sql = format!(
-        "UPDATE \"{}\".\"{}\" SET \"{}\" = $1 WHERE id = $2",
+        "UPDATE \"{}\".\"{}\" SET \"{}\" = $1 WHERE id = $2 RETURNING row_revision",
         schema_name, table_name, physical_column
     );
     let result = match value {
         StoredValue::Null => {
             let sql = format!(
-                "UPDATE \"{}\".\"{}\" SET \"{}\" = NULL WHERE id = $1",
+                "UPDATE \"{}\".\"{}\" SET \"{}\" = NULL WHERE id = $1 RETURNING row_revision",
                 schema_name, table_name, physical_column
             );
-            sqlx::query(sqlx::AssertSqlSafe(sql))
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
                 .bind(row_id)
-                .execute(&mut **tx)
+                .fetch_optional(&mut **tx)
                 .await
         }
-        StoredValue::Text(value) => sqlx::query(sqlx::AssertSqlSafe(sql))
+        StoredValue::Text(value) => sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
             .bind(value)
             .bind(row_id)
-            .execute(&mut **tx)
+            .fetch_optional(&mut **tx)
             .await,
-        StoredValue::Boolean(value) => sqlx::query(sqlx::AssertSqlSafe(sql))
+        StoredValue::Boolean(value) => sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
             .bind(value)
             .bind(row_id)
-            .execute(&mut **tx)
+            .fetch_optional(&mut **tx)
             .await,
-        StoredValue::Integer(value) => sqlx::query(sqlx::AssertSqlSafe(sql))
+        StoredValue::Integer(value) => sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
             .bind(value)
             .bind(row_id)
-            .execute(&mut **tx)
+            .fetch_optional(&mut **tx)
             .await,
-        StoredValue::Decimal(value) => sqlx::query(sqlx::AssertSqlSafe(sql))
+        StoredValue::Decimal(value) => sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
             .bind(value)
             .bind(row_id)
-            .execute(&mut **tx)
+            .fetch_optional(&mut **tx)
             .await,
     }
     .map_err(|error| Status::internal(format!("Failed to store derived value: {}", error)))?;
 
-    if result.rows_affected() != 1 {
-        return Err(Status::not_found("Derived target row no longer exists"));
-    }
-    Ok(())
+    result.ok_or_else(|| Status::not_found("Derived target row no longer exists"))
 }
 
 fn add_context_overrides(

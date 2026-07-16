@@ -1,19 +1,18 @@
 // src/tables_data/handlers/delete_table_data.rs
 use crate::indexer::{IndexCommand, IndexCommandData};
-use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::tables_data::handlers::derived_recompute::{
     propagate_derived_changes, recomputed_row_responses, FieldChange,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
 use tonic::Status; // Import schema qualifier
 use tracing::error;
 
-use super::{row_stale_status, validate_expected_row};
+use super::row_stale_status;
 
 pub async fn delete_table_data(
     db_pool: &PgPool,
@@ -27,16 +26,16 @@ pub async fn delete_table_data_checked(
     db_pool: &PgPool,
     request: DeleteTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
-    expected_row: HashMap<String, String>,
+    expected_revision: i64,
 ) -> Result<DeleteTableDataResponse, Status> {
-    delete_table_data_inner(db_pool, request, indexer_tx, Some(expected_row)).await
+    delete_table_data_inner(db_pool, request, indexer_tx, Some(expected_revision)).await
 }
 
 async fn delete_table_data_inner(
     db_pool: &PgPool,
     request: DeleteTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
-    expected_row: Option<HashMap<String, String>>,
+    expected_revision: Option<i64>,
 ) -> Result<DeleteTableDataResponse, Status> {
     // Lookup profile
     let schema = sqlx::query!(
@@ -67,42 +66,6 @@ async fn delete_table_data_inner(
         .ok_or_else(|| Status::not_found("Table not found in profile"))?;
     let columns = serde_json::from_value::<Vec<ColumnDefinition>>(table_definition.columns)
         .map_err(|error| Status::internal(format!("Invalid table columns: {}", error)))?;
-    let column_mappings = load_table_column_mappings(db_pool, table_definition.id, &columns)
-        .await
-        .map_err(|error| Status::internal(format!("Column mapping lookup error: {}", error)))?;
-    let display_to_physical = display_to_physical_map(&column_mappings);
-    let linked_tables = sqlx::query_scalar::<_, String>(
-        r#"SELECT linked.table_name
-           FROM table_definition_links link
-           JOIN table_definitions linked ON linked.id = link.linked_table_id
-           WHERE link.source_table_id = $1"#,
-    )
-    .bind(table_definition.id)
-    .fetch_all(db_pool)
-    .await
-    .map_err(|error| Status::internal(format!("Foreign key lookup error: {}", error)))?;
-    if let Some(expected_row) = &expected_row {
-        let allowed_columns = display_to_physical
-            .keys()
-            .cloned()
-            .chain(["id".to_string(), "deleted".to_string()])
-            .chain(
-                linked_tables
-                    .into_iter()
-                    .map(|table_name| format!("{}_id", table_name)),
-            )
-            .collect::<HashSet<_>>();
-        if let Some(invalid) = expected_row
-            .keys()
-            .find(|column| !allowed_columns.contains(*column))
-        {
-            return Err(Status::invalid_argument(format!(
-                "Invalid expected row column: {}",
-                invalid
-            )));
-        }
-    }
-
     // Qualify table name with schema
     let qualified_table =
         qualify_table_name_for_data(db_pool, &request.profile_name, &request.table_name).await?;
@@ -111,62 +74,33 @@ async fn delete_table_data_inner(
         .begin()
         .await
         .map_err(|error| Status::internal(format!("Failed to start delete transaction: {}", error)))?;
-    let expected_columns = expected_row
-        .as_ref()
-        .map(|expected| {
-            expected
-                .keys()
-                .map(|display_name| {
-                    let physical_name = display_to_physical
-                        .get(display_name)
-                        .map(String::as_str)
-                        .unwrap_or(display_name);
-                    format!(
-                        "COALESCE(row_data.\"{}\"::TEXT, '') AS \"{}\"",
-                        physical_name, display_name
-                    )
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let expected_columns_sql = if expected_columns.is_empty() {
-        String::new()
-    } else {
-        format!(", {}", expected_columns.join(", "))
-    };
     let context_query = format!(
-        "SELECT to_jsonb(row_data) AS row_json{} FROM {} row_data WHERE id = $1 AND deleted = FALSE FOR UPDATE",
-        expected_columns_sql, qualified_table
+        "SELECT to_jsonb(row_data), row_revision FROM {} row_data WHERE id = $1 AND deleted = FALSE FOR UPDATE",
+        qualified_table
     );
-    let previous_row = sqlx::query(sqlx::AssertSqlSafe(context_query))
+    let previous_row = sqlx::query_as::<_, (serde_json::Value, i64)>(sqlx::AssertSqlSafe(context_query))
         .bind(request.record_id)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|error| Status::internal(format!("Failed to load deleted row context: {}", error)))?;
-    let previous_json = previous_row
-        .as_ref()
-        .map(|row| row.try_get::<serde_json::Value, _>("row_json"))
-        .transpose()
-        .map_err(|error| Status::internal(format!("Failed to read deleted row context: {}", error)))?;
+    let previous_json = previous_row.as_ref().map(|(row, _)| row.clone());
 
-    if expected_row.is_some() && previous_row.is_none() {
+    if expected_revision.is_some() && previous_row.is_none() {
         return Err(row_stale_status(format!(
             "Row {} was deleted after it was loaded. No data was changed.",
             request.record_id
         )));
     }
 
-    if let (Some(expected_row), Some(previous_row)) = (&expected_row, &previous_row) {
-        let current_row = expected_row
-            .keys()
-            .map(|column| {
-                previous_row
-                    .try_get::<String, _>(column.as_str())
-                    .map(|value| (column.clone(), value))
-            })
-            .collect::<Result<HashMap<_, _>, _>>()
-            .map_err(|error| Status::internal(format!("Failed to read current row: {}", error)))?;
-        validate_expected_row(expected_row, &current_row)?;
+    if let (Some(expected_revision), Some((_, current_revision))) =
+        (expected_revision, &previous_row)
+    {
+        if *current_revision != expected_revision {
+            return Err(row_stale_status(format!(
+                "Row {} changed after it was loaded (loaded revision {}, current revision {}). No data was deleted.",
+                request.record_id, expected_revision, current_revision
+            )));
+        }
     }
 
     // Perform soft delete using qualified table name

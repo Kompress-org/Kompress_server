@@ -211,7 +211,11 @@ fn project_for_index(raw: &Value) -> Value {
     let mut out = Map::new();
     for (key, value) in object {
         let normalized_key = normalize_column_name(key);
-        if normalized_key == "id" || normalized_key == "deleted" || normalized_key == "created_at" {
+        if normalized_key == "id"
+            || normalized_key == "deleted"
+            || normalized_key == "created_at"
+            || normalized_key == "row_revision"
+        {
             continue;
         }
 

@@ -1,5 +1,15 @@
 -- Main table definitions
 
+CREATE FUNCTION public.bump_row_revision()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    NEW.row_revision := OLD.row_revision + 1;
+    RETURN NEW;
+END;
+$$;
+
 CREATE TABLE table_definitions (
     id BIGSERIAL PRIMARY KEY,
     deleted BOOLEAN NOT NULL DEFAULT FALSE,

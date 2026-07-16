@@ -74,7 +74,11 @@ pub async fn get_table_data(
         foreign_key_columns.push(format!("{}_id", fk.table_name));
     }
 
-    let mut all_column_names = vec!["id".to_string(), "deleted".to_string()];
+    let mut all_column_names = vec![
+        "id".to_string(),
+        "deleted".to_string(),
+        "row_revision".to_string(),
+    ];
     all_column_names.extend(user_columns.clone());
     all_column_names.extend(foreign_key_columns);
 

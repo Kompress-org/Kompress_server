@@ -15,7 +15,7 @@ use crate::table_script::handlers::dependency_analyzer::DependencyAnalyzer;
 use crate::shared::table_data_state::table_column_has_data_in_tx;
 use crate::steel::server::script_safety::validate_script_is_read_only;
 
-const SYSTEM_COLUMNS: &[&str] = &["id", "deleted", "created_at"];
+const SYSTEM_COLUMNS: &[&str] = &["id", "deleted", "created_at", "row_revision"];
 
 // Define prohibited data types for Steel scripts (boolean is explicitly allowed)
 const PROHIBITED_TYPES: &[&str] = &["BIGINT", "DATE", "TIMESTAMPTZ"];

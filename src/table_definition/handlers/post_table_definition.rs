@@ -82,6 +82,7 @@ fn is_invalid_table_name(table_name: &str) -> bool {
         || table_name == "id"
         || table_name == "deleted"
         || table_name == "created_at"
+        || table_name == "row_revision"
 }
 
 pub(crate) fn is_reserved_schema(schema_name: &str) -> bool {
@@ -117,7 +118,7 @@ pub(crate) fn validate_table_identifier(
 
     if is_invalid_table_name(&table_name) {
         return Err(Status::invalid_argument(format!(
-            "{} cannot be 'id', 'deleted', 'created_at' or end with '_id'",
+            "{} cannot be 'id', 'deleted', 'created_at', 'row_revision' or end with '_id'",
             identifier_type
         )));
     }
@@ -463,6 +464,15 @@ async fn execute_table_definition(
         .await
         .map_err(|e| Status::internal(format!("Table creation failed: {}", e)))?;
 
+    let revision_trigger_sql = format!(
+        "CREATE TRIGGER bump_row_revision BEFORE UPDATE ON \"{}\".\"{}\" FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision()",
+        profile_name, table_name
+    );
+    sqlx::query(sqlx::AssertSqlSafe(revision_trigger_sql))
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Revision trigger creation failed: {}", e)))?;
+
     for sql in &index_sql {
         sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .execute(&mut **tx)
@@ -488,6 +498,7 @@ async fn generate_table_sql(
     let mut system_columns = vec![
         "id BIGSERIAL PRIMARY KEY".to_string(),
         "deleted BOOLEAN NOT NULL DEFAULT FALSE".to_string(),
+        "row_revision BIGINT NOT NULL DEFAULT 1".to_string(),
     ];
 
     for (linked_id, required) in links {

@@ -7,7 +7,7 @@ use tonic::{Request, Response, Status};
 use crate::auth::logic::jwt::Claims;
 use crate::tables_data::handlers::{
     delete_table_data_checked, get_table_data, get_table_data_by_position, get_table_data_count,
-    post_table_data, post_table_data_bulk, put_table_data_checked,
+    post_table_data_bulk, post_table_data_with_revision, put_table_data_checked,
 };
 use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
@@ -18,7 +18,6 @@ use common::proto::komp_ac::tables_data::{
     PutTableDataResponse,
 };
 use sqlx::PgPool;
-use std::collections::HashMap;
 
 #[derive(Debug)]
 pub struct TablesDataService {
@@ -56,15 +55,31 @@ fn authorize_admin<T>(request: &Request<T>) -> Result<(), Status> {
     Ok(())
 }
 
-fn expected_row<T>(request: &Request<T>) -> Result<HashMap<String, String>, Status> {
-    let encoded = request
+fn expected_revision<T>(request: &Request<T>) -> Result<i64, Status> {
+    let revision = request
         .metadata()
-        .get_bin(common::grpc_error::EXPECTED_ROW_METADATA_KEY)
-        .ok_or_else(|| Status::invalid_argument("Missing expected row state"))?
-        .to_bytes()
-        .map_err(|error| Status::invalid_argument(format!("Invalid expected row state: {}", error)))?;
-    serde_json::from_slice(&encoded)
-        .map_err(|error| Status::invalid_argument(format!("Invalid expected row state: {}", error)))
+        .get(common::grpc_error::EXPECTED_ROW_REVISION_METADATA_KEY)
+        .ok_or_else(|| Status::invalid_argument("Missing expected row revision"))?
+        .to_str()
+        .map_err(|error| Status::invalid_argument(format!("Invalid expected row revision: {}", error)))?
+        .parse::<i64>()
+        .map_err(|error| Status::invalid_argument(format!("Invalid expected row revision: {}", error)))?;
+    if revision < 1 {
+        return Err(Status::invalid_argument(
+            "Expected row revision must be positive",
+        ));
+    }
+    Ok(revision)
+}
+
+fn response_with_revision<T>(message: T, row_revision: i64) -> Result<Response<T>, Status> {
+    let mut response = Response::new(message);
+    response.metadata_mut().insert(
+        common::grpc_error::ROW_REVISION_METADATA_KEY,
+        tonic::metadata::MetadataValue::try_from(row_revision.to_string())
+            .map_err(|error| Status::internal(format!("Failed to encode row revision: {}", error)))?,
+    );
+    Ok(response)
 }
 
 #[tonic::async_trait]
@@ -75,8 +90,9 @@ impl TablesData for TablesDataService {
     ) -> Result<Response<PostTableDataResponse>, Status> {
         authorize_accountant(&request)?;
         let request = request.into_inner();
-        let response = post_table_data(&self.db_pool, request, &self.indexer_tx).await?;
-        Ok(Response::new(response))
+        let result =
+            post_table_data_with_revision(&self.db_pool, request, &self.indexer_tx).await?;
+        response_with_revision(result.response, result.row_revision)
     }
 
     // BULK api is for admin only from the import page of client
@@ -95,11 +111,16 @@ impl TablesData for TablesDataService {
         request: Request<PutTableDataRequest>,
     ) -> Result<Response<PutTableDataResponse>, Status> {
         authorize_accountant(&request)?;
-        let expected_row = expected_row(&request)?;
+        let expected_revision = expected_revision(&request)?;
         let request = request.into_inner();
-        let response =
-            put_table_data_checked(&self.db_pool, request, &self.indexer_tx, expected_row).await?;
-        Ok(Response::new(response))
+        let result = put_table_data_checked(
+            &self.db_pool,
+            request,
+            &self.indexer_tx,
+            expected_revision,
+        )
+        .await?;
+        response_with_revision(result.response, result.row_revision)
     }
 
     async fn delete_table_data(
@@ -107,10 +128,10 @@ impl TablesData for TablesDataService {
         request: Request<DeleteTableDataRequest>,
     ) -> Result<Response<DeleteTableDataResponse>, Status> {
         authorize_accountant(&request)?;
-        let expected_row = expected_row(&request)?;
+        let expected_revision = expected_revision(&request)?;
         let request = request.into_inner();
         let response =
-            delete_table_data_checked(&self.db_pool, request, &self.indexer_tx, expected_row)
+            delete_table_data_checked(&self.db_pool, request, &self.indexer_tx, expected_revision)
                 .await?;
         Ok(Response::new(response))
     }

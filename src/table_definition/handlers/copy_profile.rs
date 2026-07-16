@@ -565,6 +565,7 @@ async fn create_physical_table<'a>(
     let mut sql_columns = vec![
         "id BIGSERIAL PRIMARY KEY".to_string(),
         "deleted BOOLEAN NOT NULL DEFAULT FALSE".to_string(),
+        "row_revision BIGINT NOT NULL DEFAULT 1".to_string(),
     ];
 
     for link in links {
@@ -593,6 +594,15 @@ async fn create_physical_table<'a>(
         .execute(&mut **tx)
         .await
         .map_err(|e| Status::internal(format!("Failed to create copied table: {}", e)))?;
+
+    let revision_trigger_sql = format!(
+        r#"CREATE TRIGGER bump_row_revision BEFORE UPDATE ON "{}"."{}" FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision()"#,
+        profile_name, table_name
+    );
+    sqlx::query(sqlx::AssertSqlSafe(revision_trigger_sql))
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Failed to create revision trigger: {}", e)))?;
 
     Ok(())
 }

@@ -25,13 +25,18 @@ use crate::table_validation::runtime::{load_runtime_validations, validate_put_in
 use tokio::sync::mpsc;
 use tracing::error;
 
-use super::{computed_value_mismatch_status, row_stale_status, validate_expected_row};
+use super::{computed_value_mismatch_status, row_stale_status};
 
 #[derive(sqlx::FromRow)]
 struct ScriptValidationRecord {
     id: i64,
     target_column: String,
     script: String,
+}
+
+pub struct CheckedPutResult {
+    pub response: PutTableDataResponse,
+    pub row_revision: i64,
 }
 
 /// Updates table data with validation through associated scripts.
@@ -46,24 +51,26 @@ pub async fn put_table_data(
     request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<PutTableDataResponse, Status> {
-    put_table_data_inner(db_pool, request, indexer_tx, None).await
+    Ok(put_table_data_inner(db_pool, request, indexer_tx, None)
+        .await?
+        .response)
 }
 
 pub async fn put_table_data_checked(
     db_pool: &PgPool,
     request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
-    expected_row: HashMap<String, String>,
-) -> Result<PutTableDataResponse, Status> {
-    put_table_data_inner(db_pool, request, indexer_tx, Some(expected_row)).await
+    expected_revision: i64,
+) -> Result<CheckedPutResult, Status> {
+    put_table_data_inner(db_pool, request, indexer_tx, Some(expected_revision)).await
 }
 
 async fn put_table_data_inner(
     db_pool: &PgPool,
     request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
-    expected_row: Option<HashMap<String, String>>,
-) -> Result<PutTableDataResponse, Status> {
+    expected_revision: Option<i64>,
+) -> Result<CheckedPutResult, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
     let record_id = request.id;
@@ -131,20 +138,6 @@ async fn put_table_data_inner(
             return Err(Status::invalid_argument(format!("Invalid column: {}", key)));
         }
     }
-    if let Some(expected_row) = &expected_row {
-        for key in expected_row.keys() {
-            if key != "id"
-                && !system_columns_set.contains(key.as_str())
-                && !user_columns.contains(&key)
-            {
-                return Err(Status::invalid_argument(format!(
-                    "Invalid expected row column: {}",
-                    key
-                )));
-            }
-        }
-    }
-
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
     validate_put_input(&validations, &column_types, &request.data)?;
 
@@ -162,9 +155,7 @@ async fn put_table_data_inner(
 
     required_columns.insert("id".to_string());
     required_columns.insert("deleted".to_string());
-    if let Some(expected_row) = &expected_row {
-        required_columns.extend(expected_row.keys().cloned());
-    }
+    required_columns.insert("row_revision".to_string());
     for script_record in &scripts {
         required_columns.insert(script_record.target_column.clone());
     }
@@ -262,8 +253,11 @@ async fn put_table_data_inner(
         current_row_data.insert(col_name.clone(), value);
     }
 
-    if let Some(expected_row) = &expected_row {
-        validate_expected_row(expected_row, &current_row_data)?;
+    let current_revision = current_row_data
+        .get("row_revision")
+        .and_then(|revision| revision.parse::<i64>().ok())
+        .ok_or_else(|| Status::internal("Stored row revision is invalid"))?;
+    if let Some(expected_revision) = expected_revision {
         if current_row_data
             .get("deleted")
             .is_some_and(|deleted| deleted == "true")
@@ -271,6 +265,12 @@ async fn put_table_data_inner(
             return Err(row_stale_status(format!(
                 "Row {} was deleted after it was loaded. Your changes were not applied.",
                 record_id
+            )));
+        }
+        if current_revision != expected_revision {
+            return Err(row_stale_status(format!(
+                "Row {} changed after it was loaded (loaded revision {}, current revision {}). Your changes were not applied.",
+                record_id, expected_revision, current_revision
             )));
         }
     }
@@ -718,11 +718,14 @@ async fn put_table_data_inner(
     }
 
     if set_clauses.is_empty() {
-        return Ok(PutTableDataResponse {
-            success: true,
-            message: "No valid fields to update after processing.".into(),
-            updated_id: record_id,
-            recomputed_rows: Vec::new(),
+        return Ok(CheckedPutResult {
+            response: PutTableDataResponse {
+                success: true,
+                message: "No valid fields to update after processing.".into(),
+                updated_id: record_id,
+                recomputed_rows: Vec::new(),
+            },
+            row_revision: current_revision,
         });
     }
 
@@ -775,6 +778,12 @@ async fn put_table_data_inner(
         },
     )
     .await?;
+    let revision_sql = format!("SELECT row_revision FROM {} WHERE id = $1", qualified_table);
+    let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
+        .bind(updated_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to read updated row revision: {}", error)))?;
     tx.commit()
         .await
         .map_err(|error| Status::internal(format!("Failed to commit data transaction: {}", error)))?;
@@ -805,10 +814,13 @@ async fn put_table_data_inner(
         }
     }
 
-    Ok(PutTableDataResponse {
-        success: true,
-        message: "Data updated successfully".into(),
-        updated_id,
-        recomputed_rows,
+    Ok(CheckedPutResult {
+        response: PutTableDataResponse {
+            success: true,
+            message: "Data updated successfully".into(),
+            updated_id,
+            recomputed_rows,
+        },
+        row_revision,
     })
 }
