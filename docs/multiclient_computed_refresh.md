@@ -6,6 +6,11 @@ The server is authoritative when a mutation recomputes stored script columns. Th
 `GetScriptDependencyValues` to hydrate related aggregate inputs through DataFusion and then runs
 the same Steel expression for the displayed form. There is intentionally no polling.
 
+Insert, update and delete responses include every row changed by backend script propagation. The
+initiating client passes those identities to `schedule_recomputed_row_refreshes`, which refreshes
+matching open editor instances immediately. Multi-client delivery should reuse that client entry
+point.
+
 ## Add server-pushed invalidation later
 
 Add a server-streaming subscription for row changes. The event should invalidate a row; it should
@@ -34,7 +39,8 @@ by an editor:
 
 1. Coalesce duplicate events for that row during a short UI-cycle window.
 2. Ignore an event when its revision is not newer than the last applied revision for that row.
-3. Call the existing `schedule_full_computed_refresh` path.
+3. Pass the event row to `schedule_recomputed_row_refreshes`, which calls the existing
+   `schedule_full_computed_refresh_for_instance` path for matching editors.
 4. That path calls `GetScriptDependencyValues`, replaces the aggregate cache, reruns Steel and
    redraws only if the displayed values changed.
 

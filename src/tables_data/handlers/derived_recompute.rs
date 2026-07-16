@@ -1,4 +1,5 @@
 use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::komp_ac::tables_data::RecomputedRow;
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -28,6 +29,22 @@ pub struct FieldChange {
 pub struct ChangedRow {
     pub table_name: String,
     pub row_id: i64,
+}
+
+pub fn recomputed_row_responses(rows: &[ChangedRow]) -> Vec<RecomputedRow> {
+    let mut responses = rows
+        .iter()
+        .map(|row| RecomputedRow {
+            table_name: row.table_name.clone(),
+            row_id: row.row_id,
+        })
+        .collect::<Vec<_>>();
+    responses.sort_by(|left, right| {
+        left.table_name
+            .cmp(&right.table_name)
+            .then(left.row_id.cmp(&right.row_id))
+    });
+    responses
 }
 
 // TODO(multiclient-computed-refresh): After their transaction commits, mutation handlers can

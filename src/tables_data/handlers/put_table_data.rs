@@ -18,7 +18,7 @@ use crate::shared::column_mapping::{display_to_physical_map, load_table_column_m
 use crate::shared::money::{round_money, stored_rounding};
 use crate::steel::server::execution::{self, Value};
 use crate::tables_data::handlers::derived_recompute::{
-    propagate_derived_changes, FieldChange,
+    propagate_derived_changes, recomputed_row_responses, FieldChange,
 };
 use crate::table_definition::models::map_field_type;
 use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
@@ -53,6 +53,7 @@ pub async fn put_table_data(
             success: true,
             message: "No fields to update.".into(),
             updated_id: record_id,
+            recomputed_rows: Vec::new(),
         });
     }
 
@@ -666,6 +667,7 @@ pub async fn put_table_data(
             success: true,
             message: "No valid fields to update after processing.".into(),
             updated_id: record_id,
+            recomputed_rows: Vec::new(),
         });
     }
 
@@ -721,6 +723,7 @@ pub async fn put_table_data(
     tx.commit()
         .await
         .map_err(|error| Status::internal(format!("Failed to commit data transaction: {}", error)))?;
+    let recomputed_rows = recomputed_row_responses(&derived_rows);
 
     // Queue record for search index update
     let command = IndexCommand::AddOrUpdate(IndexCommandData {
@@ -751,5 +754,6 @@ pub async fn put_table_data(
         success: true,
         message: "Data updated successfully".into(),
         updated_id,
+        recomputed_rows,
     })
 }

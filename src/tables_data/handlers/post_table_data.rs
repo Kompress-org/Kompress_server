@@ -24,7 +24,7 @@ use crate::indexer::{BulkIndexCommandData, IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::money::{round_money, stored_rounding};
 use crate::tables_data::handlers::derived_recompute::{
-    propagate_derived_changes, FieldChange,
+    propagate_derived_changes, recomputed_row_responses, FieldChange,
 };
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
@@ -638,6 +638,7 @@ async fn post_table_data_with_script_engine(
     tx.commit()
         .await
         .map_err(|error| Status::internal(format!("Failed to commit data transaction: {}", error)))?;
+    let recomputed_rows = recomputed_row_responses(&derived_rows);
 
     if queue_index_update {
         // Queue record for search index update
@@ -674,6 +675,7 @@ async fn post_table_data_with_script_engine(
         success: true,
         message: "Data inserted successfully".into(),
         inserted_id,
+        recomputed_rows,
     })
 }
 

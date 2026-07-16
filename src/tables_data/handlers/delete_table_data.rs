@@ -2,7 +2,7 @@
 use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::tables_data::handlers::derived_recompute::{
-    propagate_derived_changes, FieldChange,
+    propagate_derived_changes, recomputed_row_responses, FieldChange,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
@@ -144,6 +144,7 @@ pub async fn delete_table_data(
     tx.commit()
         .await
         .map_err(|error| Status::internal(format!("Failed to commit delete transaction: {}", error)))?;
+    let recomputed_rows = recomputed_row_responses(&derived_rows);
 
     if success {
         let command = IndexCommand::Delete(IndexCommandData {
@@ -170,5 +171,8 @@ pub async fn delete_table_data(
         }
     }
 
-    Ok(DeleteTableDataResponse { success })
+    Ok(DeleteTableDataResponse {
+        success,
+        recomputed_rows,
+    })
 }
