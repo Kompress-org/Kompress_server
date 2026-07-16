@@ -25,7 +25,7 @@ use crate::table_validation::runtime::{load_runtime_validations, validate_put_in
 use tokio::sync::mpsc;
 use tracing::error;
 
-use super::computed_value_mismatch_status;
+use super::{computed_value_mismatch_status, row_stale_status, validate_expected_row};
 
 #[derive(sqlx::FromRow)]
 struct ScriptValidationRecord {
@@ -46,18 +46,27 @@ pub async fn put_table_data(
     request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<PutTableDataResponse, Status> {
+    put_table_data_inner(db_pool, request, indexer_tx, None).await
+}
+
+pub async fn put_table_data_checked(
+    db_pool: &PgPool,
+    request: PutTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    expected_row: HashMap<String, String>,
+) -> Result<PutTableDataResponse, Status> {
+    put_table_data_inner(db_pool, request, indexer_tx, Some(expected_row)).await
+}
+
+async fn put_table_data_inner(
+    db_pool: &PgPool,
+    request: PutTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    expected_row: Option<HashMap<String, String>>,
+) -> Result<PutTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
     let record_id = request.id;
-
-    if request.data.is_empty() {
-        return Ok(PutTableDataResponse {
-            success: true,
-            message: "No fields to update.".into(),
-            updated_id: record_id,
-            recomputed_rows: Vec::new(),
-        });
-    }
 
     // Fetch schema and table metadata
     let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
@@ -122,6 +131,19 @@ pub async fn put_table_data(
             return Err(Status::invalid_argument(format!("Invalid column: {}", key)));
         }
     }
+    if let Some(expected_row) = &expected_row {
+        for key in expected_row.keys() {
+            if key != "id"
+                && !system_columns_set.contains(key.as_str())
+                && !user_columns.contains(&key)
+            {
+                return Err(Status::invalid_argument(format!(
+                    "Invalid expected row column: {}",
+                    key
+                )));
+            }
+        }
+    }
 
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
     validate_put_input(&validations, &column_types, &request.data)?;
@@ -139,6 +161,10 @@ pub async fn put_table_data(
     let mut required_columns = std::collections::HashSet::new();
 
     required_columns.insert("id".to_string());
+    required_columns.insert("deleted".to_string());
+    if let Some(expected_row) = &expected_row {
+        required_columns.extend(expected_row.keys().cloned());
+    }
     for script_record in &scripts {
         required_columns.insert(script_record.target_column.clone());
     }
@@ -234,6 +260,19 @@ pub async fn put_table_data(
             ))
         })?;
         current_row_data.insert(col_name.clone(), value);
+    }
+
+    if let Some(expected_row) = &expected_row {
+        validate_expected_row(expected_row, &current_row_data)?;
+        if current_row_data
+            .get("deleted")
+            .is_some_and(|deleted| deleted == "true")
+        {
+            return Err(row_stale_status(format!(
+                "Row {} was deleted after it was loaded. Your changes were not applied.",
+                record_id
+            )));
+        }
     }
 
     // Extract update data from request without modifying user input

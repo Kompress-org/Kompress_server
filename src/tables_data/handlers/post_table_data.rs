@@ -29,7 +29,7 @@ use crate::tables_data::handlers::derived_recompute::{
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
-use super::computed_value_mismatch_status;
+use super::{computed_value_mismatch_status, row_id_conflict_status};
 
 const MAX_BULK_POST_TABLE_DATA_ROWS: usize = 10_000;
 const BULK_POST_PROGRESS_LOG_ROWS: usize = 1_000;
@@ -624,6 +624,16 @@ async fn post_table_data_with_script_engine(
                     return Err(Status::internal(format!(
                         "Table '{}' is defined but does not physically exist in the database as {}",
                         table_name, qualified_table
+                    )));
+                }
+                if db_err.code() == Some(std::borrow::Cow::Borrowed("23505"))
+                    && db_err
+                        .constraint()
+                        .is_some_and(|constraint| constraint.ends_with("_pkey"))
+                {
+                    return Err(row_id_conflict_status(format!(
+                        "The generated row ID is already occupied in table '{}'. No data was inserted.",
+                        table_name
                     )));
                 }
             }
