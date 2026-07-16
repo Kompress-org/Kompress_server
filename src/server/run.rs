@@ -68,9 +68,6 @@ pub async fn run_server(
         db_pool: db_pool.clone(),
         indexer_tx: indexer_tx.clone(),
     };
-    let table_script_service = TableScriptService {
-        db_pool: db_pool.clone(),
-    };
     let auth_service = AuthServiceImpl {
         db_pool: db_pool.clone(),
     };
@@ -88,6 +85,10 @@ pub async fn run_server(
         db_pool.clone(),
         AnalyticsEngine::new(db_config).await?,
     );
+    let table_script_service = TableScriptService {
+        db_pool: db_pool.clone(),
+        analytics: analytics_runtime.clone(),
+    };
     let analytics_service = AnalyticsServiceImpl::new(analytics_runtime);
     let _analytics_graphs = analytics_graphs::spawn();
 

@@ -30,6 +30,10 @@ pub struct ChangedRow {
     pub row_id: i64,
 }
 
+// TODO(multiclient-computed-refresh): After their transaction commits, mutation handlers can
+// publish the directly changed row plus these derived rows as invalidations. See
+// docs/multiclient_computed_refresh.md; never publish from inside propagation before commit.
+
 #[derive(Clone)]
 struct ColumnMeta {
     physical_name: String,
