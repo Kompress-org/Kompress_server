@@ -25,6 +25,8 @@ use crate::table_validation::runtime::{load_runtime_validations, validate_put_in
 use tokio::sync::mpsc;
 use tracing::error;
 
+use super::computed_value_mismatch_status;
+
 #[derive(sqlx::FromRow)]
 struct ScriptValidationRecord {
     id: i64,
@@ -367,7 +369,10 @@ pub async fn put_table_data(
             };
 
             if !values_match {
-                return Err(Status::invalid_argument(format!("Validation failed for column '{}': Script calculated '{}', but user provided '{}'", target_column, script_output, user_value)));
+                return Err(computed_value_mismatch_status(format!(
+                    "Validation failed for column '{}': Script calculated '{}', but user provided '{}'",
+                    target_column, script_output, user_value
+                )));
             }
         } else {
             let current_value = current_row_data
@@ -443,7 +448,10 @@ pub async fn put_table_data(
             };
 
             if !values_match {
-                return Err(Status::failed_precondition(format!("Script for column '{}' was triggered and would change its value from '{}' to '{}'. To apply this change, please include '{}' in your update request.", target_column, current_value, script_output, target_column)));
+                return Err(computed_value_mismatch_status(format!(
+                    "Script for column '{}' was triggered and would change its value from '{}' to '{}'. To apply this change, please include '{}' in your update request.",
+                    target_column, current_value, script_output, target_column
+                )));
             }
         }
     }

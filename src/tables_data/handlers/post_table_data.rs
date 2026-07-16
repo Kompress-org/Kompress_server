@@ -29,6 +29,8 @@ use crate::tables_data::handlers::derived_recompute::{
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
+use super::computed_value_mismatch_status;
+
 const MAX_BULK_POST_TABLE_DATA_ROWS: usize = 10_000;
 const BULK_POST_PROGRESS_LOG_ROWS: usize = 1_000;
 const BULK_POST_SLOW_ROW_LOG_MS: u128 = 250;
@@ -328,7 +330,7 @@ async fn post_table_data_with_script_engine(
         };
 
         if user_decimal != expected_decimal {
-            return Err(Status::invalid_argument(format!(
+            return Err(computed_value_mismatch_status(format!(
                 "Validation failed for column '{}': Script calculated '{}', but user provided '{}'",
                 target_column, expected_value, user_value
             )));

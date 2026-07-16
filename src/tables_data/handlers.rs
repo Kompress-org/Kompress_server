@@ -7,6 +7,17 @@ pub mod get_table_data_count;
 pub mod post_table_data;
 pub mod put_table_data;
 
+fn computed_value_mismatch_status(message: String) -> tonic::Status {
+    let mut status = tonic::Status::failed_precondition(message);
+    status.metadata_mut().insert(
+        common::grpc_error::ERROR_REASON_METADATA_KEY,
+        tonic::metadata::MetadataValue::from_static(
+            common::grpc_error::COMPUTED_VALUE_MISMATCH_REASON,
+        ),
+    );
+    status
+}
+
 pub use delete_table_data::delete_table_data;
 pub use get_table_data::get_table_data;
 pub use get_table_data_by_position::get_table_data_by_position;
