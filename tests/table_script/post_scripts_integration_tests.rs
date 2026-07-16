@@ -849,14 +849,14 @@ mod steel_decimal_integration_tests {
         row_data.insert("quantity".to_string(), "5".to_string());
         row_data.insert("tax_rate".to_string(), "0.0825".to_string());
 
-        // Script with proper $-prefixed variables (steel_decimal syntax)
+        // Script with current-table column access
         let script = r#"
             (+
-                (* $amount $quantity)
-                (* $amount $tax_rate))
+                (* (steel_get_column "test_execution_table" "amount") (steel_get_column "test_execution_table" "quantity"))
+                (* (steel_get_column "test_execution_table" "amount") (steel_get_column "test_execution_table" "tax_rate")))
         "#;
 
-        println!("Script with $-prefixed variables: {}", script);
+        println!("Script with current-table columns: {}", script);
 
         // STEP 1: Create the script via post_table_script (this transforms it)
         let script_creation_result = helper.create_script(table_id, "result", script).await;
@@ -946,10 +946,10 @@ mod steel_decimal_integration_tests {
         row_data.insert("precise_value".to_string(), "123.456789012345".to_string());
         row_data.insert("multiplier".to_string(), "2.718281828459045".to_string());
 
-        // Script with proper $-prefixed variables
-        let script = r#"(* $precise_value $multiplier)"#;
+        // Script with current-table column access
+        let script = r#"(* (steel_get_column "precision_test_table" "precise_value") (steel_get_column "precision_test_table" "multiplier"))"#;
 
-        println!("Precision script with $-prefixed variables: {}", script);
+        println!("Precision script with current-table columns: {}", script);
 
         // STEP 1: Create the script via post_table_script (this transforms it)
         let script_creation_result = helper.create_script(table_id, "result", script).await;

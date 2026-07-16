@@ -144,7 +144,7 @@ async fn test_basic_arithmetic_validation_success(pool: PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: "(* $price $quantity)".to_string(),
+        script: r#"(* (steel_get_column "invoice" "price") (steel_get_column "invoice" "quantity"))"#.to_string(),
         description: "Total = Price × Quantity".to_string(),
     };
 
@@ -194,7 +194,7 @@ async fn test_basic_arithmetic_validation_failure(pool: PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: "(* $price $quantity)".to_string(),
+        script: r#"(* (steel_get_column "invoice" "price") (steel_get_column "invoice" "quantity"))"#.to_string(),
         description: "Total = Price × Quantity".to_string(),
     };
 
@@ -253,7 +253,7 @@ async fn test_division_with_precision(pool: PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "percentage".to_string(),
-        script: "(* (/ $total $price) 100.0)".to_string(),
+        script: r#"(* (/ (steel_get_column "calculation" "total") (steel_get_column "calculation" "price")) 100.0)"#.to_string(),
         description: "Percentage = (Total / Price) × 100".to_string(),
     };
 
@@ -303,7 +303,7 @@ async fn test_complex_formula_validation(pool: PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: "(+ (* $price $quantity) (* (* $price $quantity) 0.08))".to_string(),
+        script: r#"(+ (* (steel_get_column "order" "price") (steel_get_column "order" "quantity")) (* (* (steel_get_column "order" "price") (steel_get_column "order" "quantity")) 0.08))"#.to_string(),
         description: "Total with 8% tax".to_string(),
     };
 
@@ -351,7 +351,7 @@ async fn test_steel_decimal_function_calls_directly(pool: PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: r#"(decimal-add (decimal-mul $price $quantity) "5.00")"#.to_string(),
+        script: r#"(decimal-add (decimal-mul (steel_get_column "test" "price") (steel_get_column "test" "quantity")) "5.00")"#.to_string(),
         description: "Direct steel decimal functions".to_string(),
     };
 
@@ -399,7 +399,7 @@ async fn test_scientific_notation_support(pool: PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: "(+ $price 1e2)".to_string(), // Add 100 (1e2) to price
+        script: r#"(+ (steel_get_column "scientific" "price") 1e2)"#.to_string(), // Add 100 (1e2) to price
         description: "Scientific notation test".to_string(),
     };
 
@@ -484,7 +484,7 @@ async fn test_advanced_math_functions(pool: PgPool) {
     let sqrt_script = PostTableScriptRequest {
         table_definition_id: table_row.id,
         target_column: "square_root".to_string(),
-        script: "(sqrt $input)".to_string(),
+        script: r#"(sqrt (steel_get_column "calculations" "input"))"#.to_string(),
         description: "Square root validation".to_string(),
     };
 
@@ -494,7 +494,7 @@ async fn test_advanced_math_functions(pool: PgPool) {
     let power_script = PostTableScriptRequest {
         table_definition_id: table_row.id,
         target_column: "power_result".to_string(),
-        script: "(^ $input 2.0)".to_string(),
+        script: r#"(^ (steel_get_column "calculations" "input") 2.0)"#.to_string(),
         description: "Power function validation".to_string(),
     };
 
@@ -591,7 +591,7 @@ async fn test_financial_calculations(pool: PgPool) {
     let compound_script = PostTableScriptRequest {
         table_definition_id: table_row.id,
         target_column: "compound_result".to_string(),
-        script: "(* $principal (^ (+ 1.0 $rate) $time))".to_string(),
+        script: r#"(* (steel_get_column "finance" "principal") (^ (+ 1.0 (steel_get_column "finance" "rate")) (steel_get_column "finance" "time")))"#.to_string(),
         description: "Compound interest calculation".to_string(),
     };
 
@@ -601,7 +601,7 @@ async fn test_financial_calculations(pool: PgPool) {
     let percentage_script = PostTableScriptRequest {
         table_definition_id: table_row.id,
         target_column: "percentage_result".to_string(),
-        script: "(* $principal $rate)".to_string(),
+        script: r#"(* (steel_get_column "finance" "principal") (steel_get_column "finance" "rate"))"#.to_string(),
         description: "Percentage calculation".to_string(),
     };
 
@@ -698,14 +698,14 @@ async fn test_multiple_script_validations(pool: PgPool) {
     let script1 = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: "(* $price $quantity)".to_string(),
+        script: r#"(* (steel_get_column "multi_validation" "price") (steel_get_column "multi_validation" "quantity"))"#.to_string(),
         description: "Basic multiplication".to_string(),
     };
 
     let script2 = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "percentage".to_string(),
-        script: "(/ $total $price)".to_string(),
+        script: r#"(/ (steel_get_column "multi_validation" "total") (steel_get_column "multi_validation" "price"))"#.to_string(),
         description: "Percentage calculation".to_string(),
     };
 
@@ -760,7 +760,7 @@ async fn test_steel_script_error_handling(pool: PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: "(/ $price 0.0)".to_string(), // Division by zero
+        script: r#"(/ (steel_get_column "error_test" "price") 0.0)"#.to_string(), // Division by zero
         description: "Error test".to_string(),
     };
 
@@ -803,7 +803,7 @@ async fn test_decimal_overflow_protection(pool: PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: "(^ $price 100.0)".to_string(), // Large power operation
+        script: r#"(^ (steel_get_column "overflow_test" "price") 100.0)"#.to_string(), // Large power operation
         description: "Overflow test".to_string(),
     };
 

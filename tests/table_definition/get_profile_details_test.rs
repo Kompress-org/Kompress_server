@@ -79,7 +79,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
         PostTableScriptRequest {
             table_definition_id: table_id,
             target_column: "computed".to_string(),
-            script: r#"(get-var "name")"#.to_string(),
+            script: r#"(steel_get_column "customers" "name")"#.to_string(),
             description: "Computed value".to_string(),
         },
     )

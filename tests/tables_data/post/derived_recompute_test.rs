@@ -129,7 +129,7 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
         PostTableScriptRequest {
             table_definition_id: table_id(&pool, profile, "invoice_line").await,
             target_column: "total".to_string(),
-            script: r#"(* (steel_get_column "item" "price") $quantity)"#.to_string(),
+            script: r#"(* (steel_get_column "item" "price") (steel_get_column "invoice_line" "quantity"))"#.to_string(),
             description: "Price multiplied by quantity".to_string(),
         },
     )
@@ -248,7 +248,7 @@ async fn post_rejects_deleted_row_when_derived_recomputation_is_required(pool: P
         PostTableScriptRequest {
             table_definition_id: table_id(&pool, profile, "line").await,
             target_column: "total".to_string(),
-            script: r#"(* $quantity 2)"#.to_string(),
+            script: r#"(* (steel_get_column "line" "quantity") 2)"#.to_string(),
             description: "Quantity doubled".to_string(),
         },
     )

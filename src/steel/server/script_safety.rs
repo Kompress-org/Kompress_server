@@ -240,7 +240,7 @@ mod tests {
     #[test]
     fn allows_normal_math_and_variable_access() {
         assert!(validate_script_is_read_only(
-            r#"(+ (get-var "amount") (steel_get_column "orders" "tax"))"#
+            r#"(+ (steel_get_column "orders" "amount") (steel_get_column "tax_rates" "tax"))"#
         )
         .is_ok());
     }

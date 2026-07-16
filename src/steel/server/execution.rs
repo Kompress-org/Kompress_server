@@ -31,7 +31,7 @@ fn build_script_engine() -> Engine {
     let mut engine = Engine::new();
     register_decimal_math_functions(&mut engine);
     register_context_functions(&mut engine);
-    register_context_variables(&mut engine);
+    register_context_predicates(&mut engine);
     engine
 }
 
@@ -391,19 +391,8 @@ fn register_context_functions(vm: &mut Engine) {
 
 }
 
-/// Registers `get-var` / `has-var?`, reading row data from the active
-/// `STEEL_CONTEXT`. Replaces the per-request `FunctionRegistry::register_variables`
-/// and the injected `(define …)` lines.
-fn register_context_variables(vm: &mut Engine) {
-    vm.register_fn("get-var", |name: String| -> Result<String, String> {
-        let context = current_context()?;
-        context
-            .row_data
-            .get(&name)
-            .cloned()
-            .ok_or_else(|| format!("Variable '{}' not found", name))
-    });
-
+/// Registers predicates backed by row data from the active `STEEL_CONTEXT`.
+fn register_context_predicates(vm: &mut Engine) {
     vm.register_fn("has-var?", |name: String| -> bool {
         current_context()
             .map(|context| context.row_data.contains_key(&name))
@@ -479,14 +468,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_var_is_scoped_to_the_active_context() {
+    async fn context_functions_are_scoped_to_the_active_context() {
         let mut vm = get_fresh_engine().expect("engine should initialize");
 
-        // No context active -> get-var must fail rather than read stale data.
         assert!(
-            vm.compile_and_run_raw_program(r#"(get-var "amount")"#)
+            vm.compile_and_run_raw_program(r#"(steel_get_column "test_table" "amount")"#)
                 .is_err(),
-            "get-var must fail when no request context is active"
+            "steel_get_column must fail when no request context is active"
         );
 
         {
@@ -497,8 +485,10 @@ mod tests {
 
             assert_eq!(
                 single_string_result(
-                    vm.compile_and_run_raw_program(r#"(get-var "amount")"#)
-                        .expect("get-var should read the active context")
+                    vm.compile_and_run_raw_program(
+                        r#"(steel_get_column "test_table" "amount")"#
+                    )
+                    .expect("steel_get_column should read the active context")
                 ),
                 "42"
             );
@@ -518,11 +508,10 @@ mod tests {
             );
         }
 
-        // Guard dropped -> context cleared, nothing bleeds into the next run.
         assert!(
-            vm.compile_and_run_raw_program(r#"(get-var "amount")"#)
+            vm.compile_and_run_raw_program(r#"(steel_get_column "test_table" "amount")"#)
                 .is_err(),
-            "request variables must not survive past their context guard"
+            "request context must not survive past its guard"
         );
     }
 
@@ -565,7 +554,9 @@ mod tests {
             assert_eq!(
                 single_string_result(
                     first
-                        .compile_and_run_raw_program(r#"(get-var "value")"#)
+                        .compile_and_run_raw_program(
+                            r#"(steel_get_column "test_table" "value")"#,
+                        )
                         .expect("first request should read its own context")
                 ),
                 "first"
@@ -581,7 +572,9 @@ mod tests {
             assert_eq!(
                 single_string_result(
                     second
-                        .compile_and_run_raw_program(r#"(get-var "value")"#)
+                        .compile_and_run_raw_program(
+                            r#"(steel_get_column "test_table" "value")"#,
+                        )
                         .expect("second request should read its own context")
                 ),
                 "second"
@@ -593,8 +586,10 @@ mod tests {
     async fn read_only_decimal_scripts_are_scoped_between_engines() {
         let mut first = get_fresh_engine().expect("engine should initialize");
         let first_result = {
-            validate_script_is_read_only(r#"(decimal-add (get-var "left") (get-var "right"))"#)
-                .expect("normal decimal script should be accepted");
+            validate_script_is_read_only(
+                r#"(decimal-add (steel_get_column "test_table" "left") (steel_get_column "test_table" "right"))"#,
+            )
+            .expect("normal decimal script should be accepted");
             let _guard = ContextGuard::enter(dummy_context(HashMap::from([
                 ("left".to_string(), "1".to_string()),
                 ("right".to_string(), "2".to_string()),
@@ -603,7 +598,7 @@ mod tests {
             single_string_result(
                 first
                     .compile_and_run_raw_program(
-                        r#"(decimal-add (get-var "left") (get-var "right"))"#,
+                        r#"(decimal-add (steel_get_column "test_table" "left") (steel_get_column "test_table" "right"))"#,
                     )
                     .expect("first read-only script should run"),
             )
@@ -619,7 +614,7 @@ mod tests {
             single_string_result(
                 second
                     .compile_and_run_raw_program(
-                        r#"(decimal-add (get-var "left") (get-var "right"))"#,
+                        r#"(decimal-add (steel_get_column "test_table" "left") (steel_get_column "test_table" "right"))"#,
                     )
                     .expect("second read-only script should run"),
             )

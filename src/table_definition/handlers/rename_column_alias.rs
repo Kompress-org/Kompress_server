@@ -15,7 +15,6 @@ struct ScriptRewriteCandidate {
     id: i64,
     script: String,
     table_definitions_id: i64,
-    source_table_name: String,
 }
 
 pub async fn rename_column_alias(
@@ -264,10 +263,8 @@ async fn rewrite_affected_scripts(
         SELECT DISTINCT
             ts.id,
             ts.script,
-            ts.table_definitions_id,
-            td.table_name AS source_table_name
+            ts.table_definitions_id
         FROM table_scripts ts
-        JOIN table_definitions td ON td.id = ts.table_definitions_id
         LEFT JOIN script_dependencies sd ON sd.script_id = ts.id
         WHERE ts.schema_id = $1
           AND (
@@ -298,7 +295,6 @@ async fn rewrite_affected_scripts(
             renamed_table_name,
             old_column_name,
             new_column_name,
-            source_table_id == renamed_table_id,
         );
 
         if rewritten == script_record.script {
@@ -319,7 +315,7 @@ async fn rewrite_affected_scripts(
         .map_err(|e| Status::internal(format!("Failed to update rewritten script: {}", e)))?;
 
         let dependencies = analyzer
-            .analyze_script_dependencies(&rewritten, &script_record.source_table_name)
+            .analyze_script_dependencies(&rewritten)
             .map_err(Status::from)?;
 
         analyzer
@@ -373,41 +369,22 @@ fn rewrite_script_alias_references(
     renamed_table_name: &str,
     old_column_name: &str,
     new_column_name: &str,
-    is_current_table: bool,
 ) -> String {
     let steel_get_column_re =
         match Regex::new(r#"\(\s*steel_get_column\s+"([^"]+)"\s+"([^"]+)"\s*\)"#) {
             Ok(regex) => regex,
             Err(_) => return script.to_string(),
         };
-    let get_var_re = match Regex::new(r#"\(\s*get-var\s+"([^"]+)"\s*\)"#) {
-        Ok(regex) => regex,
-        Err(_) => return script.to_string(),
-    };
+    steel_get_column_re
+        .replace_all(script, |caps: &regex::Captures| {
+            let table_name = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+            let column_name = caps.get(2).map(|m| m.as_str()).unwrap_or("");
 
-    let rewritten = steel_get_column_re.replace_all(script, |caps: &regex::Captures| {
-        let table_name = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-        let column_name = caps.get(2).map(|m| m.as_str()).unwrap_or("");
-
-        if table_name == renamed_table_name && column_name == old_column_name {
-            format!(
-                r#"(steel_get_column "{}" "{}")"#,
-                table_name, new_column_name
-            )
-        } else {
-            caps[0].to_string()
-        }
-    });
-
-    if !is_current_table {
-        return rewritten.into_owned();
-    }
-
-    get_var_re
-        .replace_all(&rewritten, |caps: &regex::Captures| {
-            let variable_name = caps.get(1).map(|m| m.as_str()).unwrap_or("");
-            if variable_name == old_column_name {
-                format!(r#"(get-var "{}")"#, new_column_name)
+            if table_name == renamed_table_name && column_name == old_column_name {
+                format!(
+                    r#"(steel_get_column "{}" "{}")"#,
+                    table_name, new_column_name
+                )
             } else {
                 caps[0].to_string()
             }
@@ -424,21 +401,21 @@ mod tests {
         let script = r#"(steel_get_column "orders" "amount")"#;
 
         let rewritten =
-            rewrite_script_alias_references(script, "orders", "amount", "total_amount", false);
+            rewrite_script_alias_references(script, "orders", "amount", "total_amount");
 
         assert_eq!(rewritten, r#"(steel_get_column "orders" "total_amount")"#);
     }
 
     #[test]
-    fn rewrites_current_table_get_var_access() {
-        let script = r#"(+ (get-var "amount") (steel_get_column "orders" "amount"))"#;
+    fn rewrites_all_matching_column_access() {
+        let script = r#"(+ (steel_get_column "orders" "amount") (steel_get_column "invoices" "amount"))"#;
 
         let rewritten =
-            rewrite_script_alias_references(script, "orders", "amount", "total_amount", true);
+            rewrite_script_alias_references(script, "orders", "amount", "total_amount");
 
         assert_eq!(
             rewritten,
-            r#"(+ (get-var "total_amount") (steel_get_column "orders" "total_amount"))"#
+            r#"(+ (steel_get_column "orders" "total_amount") (steel_get_column "invoices" "amount"))"#
         );
     }
 }

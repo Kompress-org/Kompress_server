@@ -760,7 +760,7 @@ async fn copy_scripts(
         .get::<i64, _>("id");
 
         let dependencies = analyzer
-            .analyze_script_dependencies(&script, &target_table)
+            .analyze_script_dependencies(&script)
             .map_err(Status::from)?;
         analyzer
             .save_dependencies(tx, new_script_id, target_table_id, &dependencies)

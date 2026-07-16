@@ -293,17 +293,7 @@ fn validate_expr_no_target_self_reference(
     target_column: &str,
 ) -> Result<(), Status> {
     match expr {
-        SExpr::Atom(atom) => {
-            let target_variable = format!("${}", target_column);
-            if atom == &target_variable {
-                return Err(Status::invalid_argument(format!(
-                    "Self-reference detected: script for column '{}' in table '{}' cannot reference its own target column",
-                    target_column, current_table_name
-                )));
-            }
-
-            Ok(())
-        }
+        SExpr::Atom(_) => Ok(()),
         SExpr::List(elements) => {
             if let Some(SExpr::Atom(func)) = elements.first() {
                 match func.as_str() {
@@ -315,18 +305,6 @@ fn validate_expr_no_target_self_reference(
                             let column_name = unquote_string(column)?;
 
                             if table_name == current_table_name && column_name == target_column {
-                                return Err(Status::invalid_argument(format!(
-                                    "Self-reference detected: script for column '{}' in table '{}' cannot reference its own target column",
-                                    target_column, current_table_name
-                                )));
-                            }
-                        }
-                    }
-                    "get-var" if elements.len() >= 2 => {
-                        if let SExpr::Atom(variable) = &elements[1] {
-                            let variable_name = unquote_string(variable)?;
-
-                            if variable_name == target_column {
                                 return Err(Status::invalid_argument(format!(
                                     "Self-reference detected: script for column '{}' in table '{}' cannot reference its own target column",
                                     target_column, current_table_name
@@ -709,7 +687,7 @@ pub async fn post_table_script(
 
     // Analyze script dependencies
     let dependencies = analyzer
-        .analyze_script_dependencies(&request.script, &table_def.table_name)
+        .analyze_script_dependencies(&request.script)
         .map_err(Status::from)?;
 
     // Check for circular dependencies BEFORE making any changes
@@ -819,10 +797,13 @@ fn generate_warnings(
 
     // Count structured access dependencies
     let structured_deps_count = dependencies.iter()
-        .filter(|d| matches!(
-            d.dependency_type,
-            crate::table_script::handlers::dependency_analyzer::DependencyType::ColumnAccess { .. }
-        ))
+        .filter(|d| {
+            d.target_table != table_name
+                && matches!(
+                    d.dependency_type,
+                    crate::table_script::handlers::dependency_analyzer::DependencyType::ColumnAccess { .. }
+                )
+        })
         .count();
 
     if structured_deps_count > 0 {
@@ -856,18 +837,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_explicit_self_reference_via_get_var() {
-        let result = validate_no_target_column_self_reference(
-            r#"(+ (get-var "total") (get-var "amount"))"#,
-            "orders",
-            "total",
-        );
-
-        assert!(result.is_err());
-        assert!(result.unwrap_err().message().contains("Self-reference"));
-    }
-
-    #[test]
     fn allows_same_table_reference_to_other_columns() {
         let result = validate_no_target_column_self_reference(
             r#"(+ (steel_get_column "orders" "amount") (steel_get_column "orders" "tax"))"#,
@@ -889,7 +858,7 @@ mod tests {
     #[test]
     fn accepts_normal_math_table_script_shape() {
         let result =
-            validate_script_is_read_only(r#"(+ $amount (steel_get_column "orders" "tax"))"#);
+            validate_script_is_read_only(r#"(+ (steel_get_column "orders" "amount") (steel_get_column "orders" "tax"))"#);
 
         assert!(result.is_ok());
     }

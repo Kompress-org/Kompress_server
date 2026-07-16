@@ -126,26 +126,20 @@ impl DependencyAnalyzer {
     ///
     /// Uses regex patterns to identify function calls that create dependencies:
     /// - `steel_get_column` calls for direct column access
-    /// - `get-var` calls in transformed scripts
     ///
     /// # Arguments
     /// * `script` - The Steel script code to analyze
-    /// * `current_table_name` - Name of the table this script belongs to (for self-references)
-    ///
     /// # Returns
     /// * `Ok(Vec<Dependency>)` - List of identified dependencies
     /// * `Err(DependencyError)` - If script parsing fails
     pub fn analyze_script_dependencies(
         &self,
         script: &str,
-        current_table_name: &str,
     ) -> Result<Vec<Dependency>, DependencyError> {
         let mut dependencies = Vec::new();
 
         // Extract different types of dependencies using regex patterns
         dependencies.extend(self.extract_function_calls(script)?);
-        dependencies.extend(self.extract_get_var_calls(script, current_table_name)?);
-        dependencies.extend(self.extract_dollar_variable_calls(script, current_table_name)?);
 
         let mut seen = HashSet::new();
         dependencies.retain(|dependency| {
@@ -155,31 +149,6 @@ impl DependencyAnalyzer {
         });
 
         Ok(dependencies)
-    }
-
-    /// Extracts the `$column` shorthand before steel_decimal transforms it to
-    /// `(get-var "column")`.
-    fn extract_dollar_variable_calls(
-        &self,
-        script: &str,
-        current_table_name: &str,
-    ) -> Result<Vec<Dependency>, DependencyError> {
-        let variable_pattern = regex::Regex::new(r"\$([A-Za-z_][A-Za-z0-9_]*)").map_err(
-            |e: regex::Error| DependencyError::ScriptParseError {
-                error: e.to_string(),
-            },
-        )?;
-
-        Ok(variable_pattern
-            .captures_iter(script)
-            .map(|captures| Dependency {
-                target_table: current_table_name.to_string(),
-                dependency_type: DependencyType::ColumnAccess {
-                    column: captures[1].to_string(),
-                },
-                context: None,
-            })
-            .collect())
     }
 
     /// Extracts Steel function calls that create table dependencies.
@@ -198,37 +167,6 @@ impl DependencyAnalyzer {
             dependencies.push(Dependency {
                 target_table: table,
                 dependency_type: DependencyType::ColumnAccess { column },
-                context: None,
-            });
-        }
-
-        Ok(dependencies)
-    }
-
-    /// Extracts get-var calls as dependencies for transformed scripts.
-    /// These represent self-references to the current table.
-    fn extract_get_var_calls(
-        &self,
-        script: &str,
-        current_table_name: &str,
-    ) -> Result<Vec<Dependency>, DependencyError> {
-        let mut dependencies = Vec::new();
-
-        // Pattern: (get-var "variable")
-        let get_var_pattern =
-            regex::Regex::new(r#"\(get-var\s+"([^"]+)"\)"#).map_err(|e: regex::Error| {
-                DependencyError::ScriptParseError {
-                    error: e.to_string(),
-                }
-            })?;
-
-        for caps in get_var_pattern.captures_iter(script) {
-            let variable_name = caps[1].to_string();
-            dependencies.push(Dependency {
-                target_table: current_table_name.to_string(),
-                dependency_type: DependencyType::ColumnAccess {
-                    column: variable_name,
-                },
                 context: None,
             });
         }
