@@ -1,8 +1,13 @@
 // src/tables_data/handlers/delete_table_data.rs
 use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
+use crate::tables_data::handlers::derived_recompute::{
+    propagate_derived_changes, FieldChange,
+};
+use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
 use sqlx::PgPool;
+use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
 use tonic::Status; // Import schema qualifier
 use tracing::error;
@@ -27,8 +32,8 @@ pub async fn delete_table_data(
     };
 
     // Verify table exists in profile
-    let table_exists = sqlx::query!(
-        "SELECT 1 AS exists FROM table_definitions
+    let table_definition = sqlx::query!(
+        "SELECT id, columns FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2",
         schema_id,
         request.table_name
@@ -37,13 +42,28 @@ pub async fn delete_table_data(
     .await
     .map_err(|e| Status::internal(format!("Table verification error: {}", e)))?;
 
-    if table_exists.is_none() {
-        return Err(Status::not_found("Table not found in profile"));
-    }
+    let table_definition = table_definition
+        .ok_or_else(|| Status::not_found("Table not found in profile"))?;
+    let columns = serde_json::from_value::<Vec<ColumnDefinition>>(table_definition.columns)
+        .map_err(|error| Status::internal(format!("Invalid table columns: {}", error)))?;
 
     // Qualify table name with schema
     let qualified_table =
         qualify_table_name_for_data(db_pool, &request.profile_name, &request.table_name).await?;
+
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to start delete transaction: {}", error)))?;
+    let context_query = format!(
+        "SELECT to_jsonb(row_data) FROM {} row_data WHERE id = $1 AND deleted = FALSE FOR UPDATE",
+        qualified_table
+    );
+    let previous_json = sqlx::query_scalar::<_, serde_json::Value>(sqlx::AssertSqlSafe(context_query))
+        .bind(request.record_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to load deleted row context: {}", error)))?;
 
     // Perform soft delete using qualified table name
     let query = format!(
@@ -55,7 +75,7 @@ pub async fn delete_table_data(
 
     let result = sqlx::query(sqlx::AssertSqlSafe(query))
         .bind(request.record_id)
-        .execute(db_pool)
+        .execute(&mut *tx)
         .await;
 
     let rows_affected = match result {
@@ -76,6 +96,55 @@ pub async fn delete_table_data(
 
     let success = rows_affected > 0;
 
+    let mut derived_rows = Vec::new();
+    if success {
+        let previous_context = previous_json.map(|value| {
+            value
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(key, value)| {
+                    let value = value
+                        .as_str()
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| value.to_string());
+                    (key.clone(), value)
+                })
+                .collect::<HashMap<_, _>>()
+        });
+        let mut changed_columns = columns
+            .into_iter()
+            .map(|column| column.name)
+            .collect::<HashSet<_>>();
+        if let Some(context) = &previous_context {
+            changed_columns.extend(
+                context
+                    .keys()
+                    .filter(|key| key.ends_with("_id"))
+                    .cloned(),
+            );
+        }
+        derived_rows = propagate_derived_changes(
+            &mut tx,
+            db_pool,
+            schema_id,
+            &request.profile_name,
+            FieldChange {
+                table_id: table_definition.id,
+                table_name: request.table_name.clone(),
+                row_id: request.record_id,
+                columns: changed_columns,
+                initialize_derived_columns: false,
+                previous_context,
+                deleted: true,
+            },
+        )
+        .await?;
+    }
+    tx.commit()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to commit delete transaction: {}", error)))?;
+
     if success {
         let command = IndexCommand::Delete(IndexCommandData {
             profile_name: request.profile_name.clone(),
@@ -88,6 +157,16 @@ pub async fn delete_table_data(
                 "CRITICAL: DB delete for table '{}' in profile '{}' (id: {}) succeeded but failed to queue index delete: {}. Search index is now inconsistent.",
                 request.table_name, request.profile_name, request.record_id, e
             );
+        }
+        for row in derived_rows {
+            let command = IndexCommand::AddOrUpdate(IndexCommandData {
+                profile_name: request.profile_name.clone(),
+                table_name: row.table_name,
+                row_id: row.row_id,
+            });
+            if let Err(error) = indexer_tx.send(command).await {
+                error!("Failed to queue aggregate-derived row for indexing: {}", error);
+            }
         }
     }
 

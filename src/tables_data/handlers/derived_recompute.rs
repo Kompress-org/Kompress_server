@@ -20,6 +20,8 @@ pub struct FieldChange {
     pub row_id: i64,
     pub columns: HashSet<String>,
     pub initialize_derived_columns: bool,
+    pub previous_context: Option<HashMap<String, String>>,
+    pub deleted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -99,7 +101,13 @@ pub async fn propagate_derived_changes(
         }
 
         let source_meta = load_table_meta(tx, change.table_id).await?;
-        let source_context = load_row_context(tx, schema_name, &source_meta, change.row_id).await?;
+        let source_context = match load_row_context(tx, schema_name, &source_meta, change.row_id).await {
+            Ok(context) => context,
+            Err(error) => match &change.previous_context {
+                Some(context) => context.clone(),
+                None => return Err(error),
+            },
+        };
         add_context_overrides(
             &mut overrides,
             &source_meta.name,
@@ -125,6 +133,16 @@ pub async fn propagate_derived_changes(
                     &mut target_context,
                 );
 
+                let aggregate_values = prepare_related_aggregate_values(
+                    tx,
+                    schema_name,
+                    rule.id,
+                    &rule.owner_table_name,
+                    target_row_id,
+                    &target_context,
+                )
+                .await?;
+
                 let Value::Strings(mut output) = execution::execute_script_with_overrides(
                     rule.script.clone(),
                     "STRINGS",
@@ -132,8 +150,10 @@ pub async fn propagate_derived_changes(
                     schema_id,
                     schema_name.to_string(),
                     rule.owner_table_name.clone(),
+                    Some(target_row_id),
                     target_context.clone(),
                     overrides.clone(),
+                    aggregate_values,
                 )
                 .await
                 .map_err(|error| {
@@ -208,12 +228,127 @@ pub async fn propagate_derived_changes(
                     row_id: target_row_id,
                     columns: HashSet::from([rule.target_column.clone()]),
                     initialize_derived_columns: false,
+                    previous_context: None,
+                    deleted: false,
                 });
             }
         }
     }
 
     Ok(changed_rows.into_iter().collect())
+}
+
+async fn prepare_related_aggregate_values(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_name: &str,
+    script_id: i64,
+    owner_table: &str,
+    owner_row_id: i64,
+    owner_context: &HashMap<String, String>,
+) -> Result<HashMap<(String, String, String, String), String>, Status> {
+    let rows = sqlx::query(
+        r#"SELECT target.table_name, dependency.context_info
+           FROM script_dependencies dependency
+           JOIN table_definitions target ON target.id = dependency.target_table_id
+           WHERE dependency.script_id = $1
+             AND dependency.dependency_type = 'related_aggregate'"#,
+    )
+    .bind(script_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load aggregate dependencies: {}", error)))?;
+
+    let mut values = HashMap::new();
+    for row in rows {
+        let table: String = row.try_get("table_name").map_err(internal_row_error)?;
+        let context: serde_json::Value = row.try_get("context_info").map_err(internal_row_error)?;
+        let ScriptDependencyContext::RelatedAggregate {
+            operation,
+            column,
+            via_table,
+        } = serde_json::from_value(context)
+            .map_err(|error| Status::internal(format!("Invalid aggregate dependency: {}", error)))?
+        else {
+            continue;
+        };
+        let relation_id = if via_table == owner_table {
+            owner_row_id
+        } else {
+            owner_context
+                .get(&format!("{}_id", via_table))
+                .ok_or_else(|| {
+                    Status::failed_precondition(format!(
+                        "Related aggregate requires '{}_id' on '{}.{}'",
+                        via_table, owner_table, owner_row_id
+                    ))
+                })?
+                .parse::<i64>()
+                .map_err(|_| Status::invalid_argument("Invalid aggregate relationship id"))?
+        };
+
+        let expression = match (operation.as_str(), column.as_deref()) {
+            ("count_rows", None) => "COUNT(*)::TEXT".to_string(),
+            ("exists", None) => "COUNT(*)::TEXT".to_string(),
+            (operation, Some(column)) => {
+                let physical = sqlx::query_scalar::<_, String>(
+                    r#"SELECT column_meta.physical_name
+                       FROM table_definition_columns column_meta
+                       JOIN table_definitions table_meta ON table_meta.id = column_meta.table_definition_id
+                       JOIN schemas schema_meta ON schema_meta.id = table_meta.schema_id
+                       WHERE schema_meta.name = $1
+                         AND table_meta.table_name = $2
+                         AND column_meta.display_name = $3"#,
+                )
+                .bind(schema_name)
+                .bind(&table)
+                .bind(column)
+                .fetch_one(&mut **tx)
+                .await
+                .map_err(|error| Status::internal(format!("Failed to resolve aggregate column: {}", error)))?;
+                match operation {
+                    "sum" => format!("COALESCE(SUM(\"{}\"), 0)::TEXT", physical),
+                    "min" => format!("MIN(\"{}\")::TEXT", physical),
+                    "max" => format!("MAX(\"{}\")::TEXT", physical),
+                    "count" => format!("COUNT(\"{}\")::TEXT", physical),
+                    "count_distinct" => format!("COUNT(DISTINCT \"{}\")::TEXT", physical),
+                    "any" => format!("BOOL_OR(\"{}\")::TEXT", physical),
+                    "all" => format!("BOOL_AND(\"{}\")::TEXT", physical),
+                    _ => return Err(Status::invalid_argument(format!(
+                        "Unsupported related aggregate operation '{}'",
+                        operation
+                    ))),
+                }
+            }
+            _ => return Err(Status::invalid_argument(format!(
+                "Aggregate '{}' has invalid column arguments",
+                operation
+            ))),
+        };
+        let sql = format!(
+            "SELECT {} FROM \"{}\".\"{}\" WHERE \"{}_id\" = $1 AND deleted = FALSE",
+            expression, schema_name, table, via_table
+        );
+        let raw_value = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
+            .bind(relation_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| Status::internal(format!("Related aggregate failed: {}", error)))?;
+        let value = match operation.as_str() {
+            "exists" => (raw_value.as_deref().unwrap_or("0") != "0").to_string(),
+            "min" | "max" | "any" | "all" => raw_value.ok_or_else(|| {
+                Status::failed_precondition(format!(
+                    "Aggregate '{}' has no non-null values for table '{}'",
+                    operation, table
+                ))
+            })?,
+            _ => raw_value.unwrap_or_else(|| "0".to_string()),
+        };
+        values.insert(
+            (operation, table, column.unwrap_or_default(), via_table),
+            value,
+        );
+    }
+    Ok(values)
 }
 
 async fn load_affected_rules(
@@ -252,7 +387,9 @@ async fn load_affected_rules(
             .try_get("table_definitions_id")
             .map_err(internal_row_error)?;
 
-        let dependency_changed = if change.initialize_derived_columns
+        let dependency_changed = if change.deleted && owner_table_id == change.table_id {
+            false
+        } else if change.initialize_derived_columns
             && owner_table_id == change.table_id
         {
             true
@@ -265,6 +402,28 @@ async fn load_affected_rules(
                         && change
                             .columns
                             .contains(&format!("{}_id", dependency_table_name)))
+            }
+            (
+                Some(ScriptDependencyContext::RelatedAggregate {
+                    operation,
+                    column,
+                    via_table,
+                }),
+                Some(dependency_table_name),
+            ) => {
+                if owner_table_id == change.table_id {
+                    change.initialize_derived_columns
+                        || change.columns.contains(&format!("{}_id", via_table))
+                } else if dependency_table_name == change.table_name {
+                    change.initialize_derived_columns
+                        || column
+                            .as_ref()
+                            .is_some_and(|column| change.columns.contains(column))
+                        || matches!(operation.as_str(), "count_rows" | "exists")
+                        || change.columns.contains(&format!("{}_id", via_table))
+                } else {
+                    false
+                }
             }
             _ => false,
             }
@@ -315,6 +474,48 @@ async fn resolve_target_rows(
                 .fetch_all(&mut **tx)
                 .await
                 .map_err(|error| Status::internal(format!("Failed to resolve derived rows: {}", error)))
+        }
+        Some(ScriptDependencyContext::RelatedAggregate { via_table, .. }) => {
+            let relation_sql = format!(
+                "SELECT \"{}_id\" FROM \"{}\".\"{}\" WHERE id = $1",
+                via_table, schema_name, change.table_name
+            );
+            let current_relation_id = sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(relation_sql))
+                .bind(change.row_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(|error| Status::internal(format!("Failed to resolve aggregate relationship: {}", error)))?
+                .flatten();
+            let previous_relation_id = change
+                .previous_context
+                .as_ref()
+                .and_then(|context| context.get(&format!("{}_id", via_table)))
+                .and_then(|value| value.parse::<i64>().ok());
+            let relation_ids = [current_relation_id, previous_relation_id]
+                .into_iter()
+                .flatten()
+                .collect::<HashSet<_>>();
+            if relation_ids.is_empty() {
+                return Err(Status::failed_precondition(format!(
+                    "Related aggregate requires '{}_id' on '{}.{}'",
+                    via_table, change.table_name, change.row_id
+                )));
+            }
+
+            if via_table == &rule.owner_table_name {
+                Ok(relation_ids.into_iter().collect())
+            } else {
+                let sql = format!(
+                    "SELECT id FROM \"{}\".\"{}\" WHERE \"{}_id\" = ANY($1) AND deleted = FALSE ORDER BY id FOR UPDATE",
+                    schema_name, rule.owner_table_name, via_table
+                );
+                let relation_ids = relation_ids.into_iter().collect::<Vec<_>>();
+                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+                    .bind(&relation_ids)
+                    .fetch_all(&mut **tx)
+                    .await
+                    .map_err(|error| Status::internal(format!("Failed to resolve aggregate owner rows: {}", error)))
+            }
         }
         None => Ok(Vec::new()),
     }

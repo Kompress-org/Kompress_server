@@ -158,6 +158,19 @@ pub async fn put_table_data(
         .map_err(|e| Status::internal(format!("Failed to fetch script dependencies: {}", e)))?;
 
         for dep in dependencies {
+            if dep.dependency_type == "related_aggregate" {
+                if let Some(via_table) = dep
+                    .context_info
+                    .as_ref()
+                    .and_then(|context| context.get("via_table"))
+                    .and_then(|value| value.as_str())
+                {
+                    if via_table != table_name {
+                        required_columns.insert(format!("{}_id", via_table));
+                    }
+                }
+                continue;
+            }
             if dep.target_table == table_name {
                 // Script references this table - add specific columns it uses
                 match dep.dependency_type.as_str() {
@@ -272,6 +285,7 @@ pub async fn put_table_data(
             schema_id,
             profile_name.clone(),
             table_name.clone(),
+            Some(record_id),
             final_context_data.clone(),
         )
         .await
@@ -709,6 +723,8 @@ pub async fn put_table_data(
             row_id: updated_id,
             columns: changed_columns,
             initialize_derived_columns: false,
+            previous_context: Some(current_row_data),
+            deleted: false,
         },
     )
     .await?;

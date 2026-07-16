@@ -375,7 +375,7 @@ fn rewrite_script_alias_references(
             Ok(regex) => regex,
             Err(_) => return script.to_string(),
         };
-    steel_get_column_re
+    let rewritten = steel_get_column_re
         .replace_all(script, |caps: &regex::Captures| {
             let table_name = caps.get(1).map(|m| m.as_str()).unwrap_or("");
             let column_name = caps.get(2).map(|m| m.as_str()).unwrap_or("");
@@ -384,6 +384,26 @@ fn rewrite_script_alias_references(
                 format!(
                     r#"(steel_get_column "{}" "{}")"#,
                     table_name, new_column_name
+                )
+            } else {
+                caps[0].to_string()
+            }
+        })
+        .into_owned();
+    let Ok(aggregate_re) = Regex::new(
+        r#"\(\s*steel_related_aggregate\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)"\s*\)"#,
+    ) else {
+        return rewritten;
+    };
+    aggregate_re
+        .replace_all(&rewritten, |caps: &regex::Captures| {
+            let operation = caps.get(1).map(|match_| match_.as_str()).unwrap_or("");
+            let table_name = caps.get(2).map(|match_| match_.as_str()).unwrap_or("");
+            let column_name = caps.get(3).map(|match_| match_.as_str()).unwrap_or("");
+            if table_name == renamed_table_name && column_name == old_column_name {
+                format!(
+                    r#"(steel_related_aggregate "{}" "{}" "{}")"#,
+                    operation, table_name, new_column_name
                 )
             } else {
                 caps[0].to_string()

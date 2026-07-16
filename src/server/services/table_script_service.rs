@@ -74,11 +74,16 @@ impl TableScript for TableScriptService {
             let dependencies = deps
                 .into_iter()
                 .map(|dep| {
-                    let column = match dep.context {
+                    let (column, operation, via_table) = match dep.context {
                         Some(ScriptDependencyContext::ColumnAccess { column }) => {
-                            column
+                            (column, String::new(), String::new())
                         }
-                        None => String::new(),
+                        Some(ScriptDependencyContext::RelatedAggregate {
+                            operation,
+                            column,
+                            via_table,
+                        }) => (column.unwrap_or_default(), operation, via_table),
+                        None => (String::new(), String::new(), String::new()),
                     };
 
                     ScriptDependency {
@@ -86,6 +91,8 @@ impl TableScript for TableScriptService {
                         dependency_type: dep.dependency_type,
                         column,
                         query_fragment: String::new(),
+                        operation,
+                        via_table,
                     }
                 })
                 .collect();

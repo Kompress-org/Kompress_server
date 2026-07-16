@@ -13,6 +13,46 @@ enum NodeState {
     Visited,  // Completely processed
 }
 
+#[cfg(test)]
+mod tests {
+    use super::{DependencyAnalyzer, DependencyType};
+
+    #[test]
+    fn extracts_related_collection_aggregates() {
+        let analyzer = DependencyAnalyzer::new(1);
+        let dependencies = analyzer
+            .analyze_script_dependencies(
+                r#"(+ (steel_related_aggregate "sum" "c" "amount") (steel_related_count_rows "c") (steel_related_exists "d"))"#,
+            )
+            .expect("aggregate dependencies should parse");
+
+        assert_eq!(dependencies.len(), 3);
+        assert!(dependencies.iter().any(|dependency| {
+            dependency.target_table == "c"
+                && matches!(
+                    &dependency.dependency_type,
+                    DependencyType::RelatedAggregate { operation, column, .. }
+                        if operation == "sum" && column.as_deref() == Some("amount")
+                )
+        }));
+        assert!(dependencies.iter().any(|dependency| {
+            matches!(
+                &dependency.dependency_type,
+                DependencyType::RelatedAggregate { operation, column, .. }
+                    if operation == "count_rows" && column.is_none()
+            )
+        }));
+        assert!(dependencies.iter().any(|dependency| {
+            dependency.target_table == "d"
+                && matches!(
+                    &dependency.dependency_type,
+                    DependencyType::RelatedAggregate { operation, column, .. }
+                        if operation == "exists" && column.is_none()
+                )
+        }));
+    }
+}
+
 /// Represents a dependency relationship between tables in Steel scripts.
 #[derive(Debug, Clone)]
 pub struct Dependency {
@@ -26,6 +66,11 @@ pub struct Dependency {
 pub enum DependencyType {
     /// Direct column access via steel_get_column
     ColumnAccess { column: String },
+    RelatedAggregate {
+        operation: String,
+        column: Option<String>,
+        via_table: String,
+    },
 }
 
 impl DependencyType {
@@ -33,6 +78,7 @@ impl DependencyType {
     pub fn as_str(&self) -> &'static str {
         match self {
             DependencyType::ColumnAccess { .. } => "column_access",
+            DependencyType::RelatedAggregate { .. } => "related_aggregate",
         }
     }
 }
@@ -43,6 +89,11 @@ impl DependencyType {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ScriptDependencyContext {
+    RelatedAggregate {
+        operation: String,
+        column: Option<String>,
+        via_table: String,
+    },
     ColumnAccess { column: String },
 }
 
@@ -52,6 +103,15 @@ impl DependencyType {
         match self {
             DependencyType::ColumnAccess { column } => ScriptDependencyContext::ColumnAccess {
                 column: column.clone(),
+            },
+            DependencyType::RelatedAggregate {
+                operation,
+                column,
+                via_table,
+            } => ScriptDependencyContext::RelatedAggregate {
+                operation: operation.clone(),
+                column: column.clone(),
+                via_table: via_table.clone(),
             },
         }
     }
@@ -171,7 +231,119 @@ impl DependencyAnalyzer {
             });
         }
 
+        let aggregate_pattern = regex::Regex::new(
+            r#"\(\s*steel_related_aggregate\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)""#,
+        )
+        .map_err(|e: regex::Error| DependencyError::ScriptParseError {
+            error: e.to_string(),
+        })?;
+        for caps in aggregate_pattern.captures_iter(script) {
+            dependencies.push(Dependency {
+                target_table: caps[2].to_string(),
+                dependency_type: DependencyType::RelatedAggregate {
+                    operation: caps[1].to_string(),
+                    column: Some(caps[3].to_string()),
+                    via_table: String::new(),
+                },
+                context: None,
+            });
+        }
+
+        let row_aggregate_pattern = regex::Regex::new(
+            r#"\(\s*steel_related_(count_rows|exists)\s+"([^"]+)""#,
+        )
+        .map_err(|e: regex::Error| DependencyError::ScriptParseError {
+            error: e.to_string(),
+        })?;
+        for caps in row_aggregate_pattern.captures_iter(script) {
+            dependencies.push(Dependency {
+                target_table: caps[2].to_string(),
+                dependency_type: DependencyType::RelatedAggregate {
+                    operation: caps[1].to_string(),
+                    column: None,
+                    via_table: String::new(),
+                },
+                context: None,
+            });
+        }
+
         Ok(dependencies)
+    }
+
+    pub async fn resolve_related_aggregate_paths(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        source_table_id: i64,
+        dependencies: &mut [Dependency],
+    ) -> Result<(), DependencyError> {
+        let source_table = sqlx::query_scalar::<_, String>(
+            "SELECT table_name FROM table_definitions WHERE id = $1 AND schema_id = $2",
+        )
+        .bind(source_table_id)
+        .bind(self.schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| DependencyError::DatabaseError {
+            error: error.to_string(),
+        })?;
+
+        for dependency in dependencies {
+            let DependencyType::RelatedAggregate { via_table, .. } = &mut dependency.dependency_type else {
+                continue;
+            };
+            let candidates = sqlx::query_scalar::<_, String>(
+                r#"SELECT via.table_name
+                   FROM table_definition_links target_link
+                   JOIN table_definitions target ON target.id = target_link.source_table_id
+                   JOIN table_definitions via ON via.id = target_link.linked_table_id
+                   WHERE target.schema_id = $1
+                     AND target.table_name = $2
+                     AND (
+                         via.table_name = $3
+                         OR EXISTS (
+                             SELECT 1
+                             FROM table_definition_links source_link
+                             WHERE source_link.source_table_id = $4
+                               AND source_link.linked_table_id = via.id
+                         )
+                     )
+                   ORDER BY via.table_name"#,
+            )
+            .bind(self.schema_id)
+            .bind(&dependency.target_table)
+            .bind(&source_table)
+            .bind(source_table_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|error| DependencyError::DatabaseError {
+                error: error.to_string(),
+            })?;
+
+            match candidates.as_slice() {
+                [candidate] => *via_table = candidate.clone(),
+                [] => {
+                    return Err(DependencyError::InvalidTableReference {
+                        table_name: dependency.target_table.clone(),
+                        script_context: format!(
+                            "No child or shared-parent relationship from '{}' to '{}'",
+                            source_table, dependency.target_table
+                        ),
+                    });
+                }
+                _ => {
+                    return Err(DependencyError::InvalidTableReference {
+                        table_name: dependency.target_table.clone(),
+                        script_context: format!(
+                            "Relationship from '{}' to '{}' is ambiguous through: {}",
+                            source_table,
+                            dependency.target_table,
+                            candidates.join(", ")
+                        ),
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Checks for circular dependencies in the dependency graph.
@@ -319,7 +491,13 @@ impl DependencyAnalyzer {
                 .map_err(|error| DependencyError::DatabaseError {
                     error: error.to_string(),
                 })?;
-            let ScriptDependencyContext::ColumnAccess { column: dependency_column } = context;
+            let dependency_column = match context {
+                ScriptDependencyContext::ColumnAccess { column } => Some(column),
+                ScriptDependencyContext::RelatedAggregate { column, .. } => column,
+            };
+            let Some(dependency_column) = dependency_column else {
+                continue;
+            };
             graph
                 .entry(format!("{}:{}", owner_table_id, owner_column))
                 .or_default()
@@ -327,8 +505,13 @@ impl DependencyAnalyzer {
         }
 
         for dependency in new_dependencies {
-            let DependencyType::ColumnAccess { column: dependency_column } =
-                &dependency.dependency_type;
+            let dependency_column = match &dependency.dependency_type {
+                DependencyType::ColumnAccess { column } => Some(column),
+                DependencyType::RelatedAggregate { column, .. } => column.as_ref(),
+            };
+            let Some(dependency_column) = dependency_column else {
+                continue;
+            };
             let dependency_table_id = sqlx::query_scalar::<_, i64>(
                 "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
             )
@@ -549,7 +732,9 @@ impl DependencyAnalyzer {
 
         // Validate each dependency
         for dep in dependencies {
-            let DependencyType::ColumnAccess { column } = &dep.dependency_type;
+            let DependencyType::ColumnAccess { column } = &dep.dependency_type else {
+                continue;
+            };
             // Allow self-references
             if dep.target_table == current_table_name {
                 continue;

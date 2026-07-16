@@ -564,6 +564,68 @@ async fn validate_script_column_references(
     Ok(())
 }
 
+async fn validate_related_aggregates(
+    db_pool: &PgPool,
+    schema_id: i64,
+    script: &str,
+) -> Result<(), Status> {
+    let pattern = Regex::new(
+        r#"\(\s*steel_related_aggregate\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)""#,
+    )
+    .map_err(|error| Status::internal(format!("Aggregate parser failed: {}", error)))?;
+
+    for captures in pattern.captures_iter(script) {
+        let operation = &captures[1];
+        let table = &captures[2];
+        let column = &captures[3];
+        if !matches!(
+            operation,
+            "sum" | "min" | "max" | "count" | "count_distinct" | "any" | "all"
+        ) {
+            return Err(Status::invalid_argument(format!(
+                "Unsupported related aggregate operation '{}'",
+                operation
+            )));
+        }
+
+        let columns = sqlx::query_scalar::<_, serde_json::Value>(
+            "SELECT columns FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
+        )
+        .bind(schema_id)
+        .bind(table)
+        .fetch_optional(db_pool)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to load aggregate column: {}", error)))?
+        .ok_or_else(|| Status::invalid_argument(format!("Table '{}' does not exist", table)))?;
+        let columns = serde_json::from_value::<Vec<ColumnDefinition>>(columns)
+            .map_err(|error| Status::internal(format!("Invalid column metadata: {}", error)))?;
+        let field_type = columns
+            .iter()
+            .find(|definition| definition.name == column)
+            .map(|definition| definition.field_type.to_lowercase())
+            .ok_or_else(|| {
+                Status::invalid_argument(format!("Column '{}.{}' does not exist", table, column))
+            })?;
+
+        if matches!(operation, "sum" | "min" | "max")
+            && field_type != "int"
+            && !field_type.starts_with("decimal(")
+        {
+            return Err(Status::invalid_argument(format!(
+                "Aggregate '{}' requires an int or decimal column, got '{}' for '{}.{}'",
+                operation, field_type, table, column
+            )));
+        }
+        if matches!(operation, "any" | "all") && field_type != "boolean" {
+            return Err(Status::invalid_argument(format!(
+                "Aggregate '{}' requires a boolean column, got '{}' for '{}.{}'",
+                operation, field_type, table, column
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Validate that a referenced column doesn't have a prohibited type
 fn validate_referenced_column_type(
     table_name: &str,
@@ -681,14 +743,33 @@ pub async fn post_table_script(
 
     // THEN general column validation (catches non-math prohibited access)
     validate_script_column_references(db_pool, table_def.schema_id, &request.script).await?;
+    validate_related_aggregates(db_pool, table_def.schema_id, &request.script).await?;
 
     // Create dependency analyzer for this schema
     let analyzer = DependencyAnalyzer::new(table_def.schema_id);
 
     // Analyze script dependencies
-    let dependencies = analyzer
+    let mut dependencies = analyzer
         .analyze_script_dependencies(&request.script)
         .map_err(Status::from)?;
+    analyzer
+        .resolve_related_aggregate_paths(&mut tx, table_def.id, &mut dependencies)
+        .await
+        .map_err(Status::from)?;
+    let aggregate_count = dependencies
+        .iter()
+        .filter(|dependency| {
+            matches!(
+                dependency.dependency_type,
+                crate::table_script::handlers::dependency_analyzer::DependencyType::RelatedAggregate { .. }
+            )
+        })
+        .count();
+    if aggregate_count > 16 {
+        return Err(Status::invalid_argument(
+            "A table script may contain at most 16 distinct related aggregates",
+        ));
+    }
 
     // Check for circular dependencies BEFORE making any changes
     // Pass the transaction to ensure we see any existing dependencies
@@ -811,6 +892,23 @@ fn generate_warnings(
             "Script uses {} linked table{} via steel_get_column functions.",
             structured_deps_count,
             if structured_deps_count == 1 { "" } else { "s" }
+        ));
+    }
+
+    let aggregate_count = dependencies
+        .iter()
+        .filter(|dependency| {
+            matches!(
+                dependency.dependency_type,
+                crate::table_script::handlers::dependency_analyzer::DependencyType::RelatedAggregate { .. }
+            )
+        })
+        .count();
+    if aggregate_count > 0 {
+        warnings.push(format!(
+            "Script uses {} related collection aggregate{}.",
+            aggregate_count,
+            if aggregate_count == 1 { "" } else { "s" }
         ));
     }
 

@@ -217,11 +217,13 @@ pub async fn convert_row_data_for_steel(
 
 pub async fn create_steel_context_with_boolean_conversion(
     current_table: String,
+    current_row_id: Option<i64>,
     schema_id: i64,
     schema_name: String,
     mut row_data: HashMap<String, String>,
     db_pool: Arc<PgPool>,
     value_overrides: HashMap<(String, i64, String), String>,
+    aggregate_values: HashMap<(String, String, String, String), String>,
 ) -> Result<SteelContext, ExecutionError> {
     convert_row_data_for_steel(&db_pool, schema_id, &current_table, &mut row_data)
         .await
@@ -232,11 +234,13 @@ pub async fn create_steel_context_with_boolean_conversion(
 
     Ok(SteelContext {
         current_table,
+        current_row_id,
         schema_id,
         schema_name,
         row_data,
         db_pool,
         value_overrides,
+        aggregate_values,
     })
 }
 
@@ -247,6 +251,7 @@ pub async fn execute_script(
     schema_id: i64,
     schema_name: String,
     current_table: String,
+    current_row_id: Option<i64>,
     row_data: HashMap<String, String>,
 ) -> Result<Value, ExecutionError> {
     execute_script_with_overrides(
@@ -256,7 +261,9 @@ pub async fn execute_script(
         schema_id,
         schema_name,
         current_table,
+        current_row_id,
         row_data,
+        HashMap::new(),
         HashMap::new(),
     )
     .await
@@ -269,8 +276,10 @@ pub async fn execute_script_with_overrides(
     schema_id: i64,
     schema_name: String,
     current_table: String,
+    current_row_id: Option<i64>,
     row_data: HashMap<String, String>,
     value_overrides: HashMap<(String, i64, String), String>,
+    aggregate_values: HashMap<(String, String, String, String), String>,
 ) -> Result<Value, ExecutionError> {
     validate_script_is_read_only(&script).map_err(|e| {
         ExecutionError::RuntimeError(format!("Unsafe Steel script rejected: {}", e))
@@ -289,8 +298,10 @@ pub async fn execute_script_with_overrides(
         schema_id,
         schema_name,
         current_table,
+        current_row_id,
         row_data,
         value_overrides,
+        aggregate_values,
     )
     .await
 }
@@ -303,6 +314,7 @@ pub(crate) async fn execute_script_with_engine_cache(
     schema_id: i64,
     schema_name: String,
     current_table: String,
+    current_row_id: Option<i64>,
     row_data: HashMap<String, String>,
 ) -> Result<Value, ExecutionError> {
     validate_script_is_read_only(&script).map_err(|e| {
@@ -319,7 +331,9 @@ pub(crate) async fn execute_script_with_engine_cache(
         schema_id,
         schema_name,
         current_table,
+        current_row_id,
         row_data,
+        HashMap::new(),
         HashMap::new(),
     )
     .await
@@ -333,16 +347,20 @@ async fn execute_validated_script(
     schema_id: i64,
     schema_name: String,
     current_table: String,
+    current_row_id: Option<i64>,
     row_data: HashMap<String, String>,
     value_overrides: HashMap<(String, i64, String), String>,
+    aggregate_values: HashMap<(String, String, String, String), String>,
 ) -> Result<Value, ExecutionError> {
     let context = create_steel_context_with_boolean_conversion(
         current_table.clone(),
+        current_row_id,
         schema_id,
         schema_name,
         row_data.clone(),
         db_pool.clone(),
         value_overrides,
+        aggregate_values,
     )
     .await?;
 
@@ -386,6 +404,33 @@ fn register_context_functions(vm: &mut Engine) {
                 error!("steel_get_column failed: {:?}", e);
                 e.to_string()
             })
+        },
+    );
+
+    vm.register_fn(
+        "steel_related_aggregate",
+        |operation: String, table: String, column: String| -> Result<SteelVal, String> {
+            current_context()?
+                .steel_related_aggregate(&operation, &table, &column)
+                .map_err(|error| error.to_string())
+        },
+    );
+
+    vm.register_fn(
+        "steel_related_count_rows",
+        |table: String| -> Result<SteelVal, String> {
+            current_context()?
+                .steel_related_count_rows(&table)
+                .map_err(|error| error.to_string())
+        },
+    );
+
+    vm.register_fn(
+        "steel_related_exists",
+        |table: String| -> Result<SteelVal, String> {
+            current_context()?
+                .steel_related_exists(&table)
+                .map_err(|error| error.to_string())
         },
     );
 
@@ -448,11 +493,13 @@ mod tests {
             .expect("lazy pool should construct without connecting");
         Arc::new(SteelContext {
             current_table: "test_table".to_string(),
+            current_row_id: Some(1),
             schema_id: 0,
             schema_name: "test_schema".to_string(),
             row_data,
             db_pool: Arc::new(pool),
             value_overrides: HashMap::new(),
+            aggregate_values: HashMap::new(),
         })
     }
 
@@ -639,6 +686,7 @@ mod tests {
             0,
             "test_schema".to_string(),
             "test_table".to_string(),
+            None,
             HashMap::new(),
         )
         .await

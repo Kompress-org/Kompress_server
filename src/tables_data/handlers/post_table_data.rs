@@ -262,6 +262,7 @@ async fn post_table_data_with_script_engine(
                 schema_id,
                 profile_name.clone(),
                 table_name.clone(),
+                None,
                 string_data_for_scripts.clone(),
             )
             .await
@@ -273,6 +274,7 @@ async fn post_table_data_with_script_engine(
                 schema_id,
                 profile_name.clone(),
                 table_name.clone(),
+                None,
                 string_data_for_scripts.clone(),
             )
             .await
@@ -628,6 +630,8 @@ async fn post_table_data_with_script_engine(
             row_id: inserted_id,
             columns: changed_columns,
             initialize_derived_columns: true,
+            previous_context: None,
+            deleted: false,
         },
     )
     .await?;
