@@ -113,6 +113,7 @@ fn reachable_rows_sql(
 }
 
 enum StoredValue {
+    Null,
     Text(String),
     Boolean(bool),
     Integer(i32),
@@ -122,6 +123,7 @@ enum StoredValue {
 impl StoredValue {
     fn as_context_string(&self) -> String {
         match self {
+            StoredValue::Null => String::new(),
             StoredValue::Text(value) => value.clone(),
             StoredValue::Boolean(value) => value.to_string(),
             StoredValue::Integer(value) => value.to_string(),
@@ -242,6 +244,9 @@ pub async fn propagate_derived_changes(
                     .get(&rule.target_column)
                     .cloned()
                     .unwrap_or_default();
+                if current_value.is_empty() && matches!(&new_value, StoredValue::Null) {
+                    continue;
+                }
                 if !current_value.is_empty() {
                     let current_value = normalize_value(
                         &current_value,
@@ -347,7 +352,7 @@ async fn prepare_related_aggregate_values(
                 .await
                 .map_err(|error| Status::internal(format!("Failed to resolve aggregate column: {}", error)))?;
                 let expression = match operation {
-                    "sum" => "COALESCE(SUM(value), 0)::TEXT".to_string(),
+                    "sum" => "SUM(value)::TEXT".to_string(),
                     "min" => "MIN(value)::TEXT".to_string(),
                     "max" => "MAX(value)::TEXT".to_string(),
                     "count" => "COUNT(value)::TEXT".to_string(),
@@ -379,14 +384,18 @@ async fn prepare_related_aggregate_values(
             .await
             .map_err(|error| Status::internal(format!("Related aggregate failed: {}", error)))?;
         let value = match operation.as_str() {
-            "exists" => (raw_value.as_deref().unwrap_or("0") != "0").to_string(),
-            "min" | "max" | "any" | "all" => raw_value.ok_or_else(|| {
-                Status::failed_precondition(format!(
-                    "Aggregate '{}' has no non-null values for table '{}'",
+            "exists" => (raw_value
+                .as_deref()
+                .ok_or_else(|| Status::internal("Exists aggregate returned no value"))?
+                != "0")
+                .to_string(),
+            "sum" | "min" | "max" | "any" | "all" => raw_value.unwrap_or_default(),
+            _ => raw_value.ok_or_else(|| {
+                Status::internal(format!(
+                    "Aggregate '{}' returned no value for table '{}'",
                     operation, table
                 ))
             })?,
-            _ => raw_value.unwrap_or_else(|| "0".to_string()),
         };
         values.insert(
             (operation, table, column.unwrap_or_default(), via_table),
@@ -753,6 +762,9 @@ fn normalize_value(
     column: &ColumnMeta,
     base_currency: Option<&str>,
 ) -> Result<StoredValue, Status> {
+    if value.is_empty() {
+        return Ok(StoredValue::Null);
+    }
     match sql_type {
         "TEXT" => Ok(StoredValue::Text(value.to_string())),
         "BOOLEAN" => match value {
@@ -804,6 +816,16 @@ async fn update_derived_value(
         schema_name, table_name, physical_column
     );
     let result = match value {
+        StoredValue::Null => {
+            let sql = format!(
+                "UPDATE \"{}\".\"{}\" SET \"{}\" = NULL WHERE id = $1",
+                schema_name, table_name, physical_column
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(row_id)
+                .execute(&mut **tx)
+                .await
+        }
         StoredValue::Text(value) => sqlx::query(sqlx::AssertSqlSafe(sql))
             .bind(value)
             .bind(row_id)

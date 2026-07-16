@@ -306,7 +306,10 @@ pub async fn put_table_data(
             })?;
 
             // Perform type-aware comparison based on SQL column type
-            let values_match = match target_sql_type {
+            let values_match = if user_value.is_empty() || script_output.is_empty() {
+                user_value == &script_output
+            } else {
+                match target_sql_type {
                 s if s.starts_with("NUMERIC") => {
                     let user_decimal = Decimal::from_str(user_value).map_err(|_| {
                         Status::invalid_argument(format!(
@@ -366,6 +369,7 @@ pub async fn put_table_data(
                     user_bool == script_bool
                 }
                 _ => user_value == &script_output,
+                }
             };
 
             if !values_match {
@@ -385,7 +389,10 @@ pub async fn put_table_data(
                     ))
                 })?;
 
-            let values_match = match target_sql_type {
+            let values_match = if current_value.is_empty() || script_output.is_empty() {
+                current_value == script_output
+            } else {
+                match target_sql_type {
                 s if s.starts_with("NUMERIC") => {
                     let current_decimal = Decimal::from_str(&current_value).map_err(|_| {
                         Status::internal(format!(
@@ -445,6 +452,7 @@ pub async fn put_table_data(
                     current_bool == script_bool
                 }
                 _ => current_value == script_output,
+                }
             };
 
             if !values_match {

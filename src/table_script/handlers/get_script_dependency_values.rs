@@ -129,6 +129,7 @@ pub async fn get_script_dependency_values(
         for (column_index, request_index) in query_indexes.into_iter().enumerate() {
             let array = batch.column(column_index);
             if array.is_null(0) {
+                resolved.insert(request_index, String::new());
                 continue;
             }
             let value = array_value_to_string(array.as_ref(), 0)
@@ -174,26 +175,17 @@ fn aggregate_expression(
         (request.row_id, request.table_name.as_str(), aggregate.path.as_slice())
     } else {
         let Some(first) = aggregate.path.first() else {
-            return Ok(match empty_aggregate_value(aggregate) {
-                Some(value) => AggregateExpression::Immediate(value),
-                None => AggregateExpression::Missing,
-            });
+            return Ok(AggregateExpression::Missing);
         };
         if first.fk_source_table != first.from_table {
-            return Ok(match empty_aggregate_value(aggregate) {
-                Some(value) => AggregateExpression::Immediate(value),
-                None => AggregateExpression::Missing,
-            });
+            return Ok(AggregateExpression::Missing);
         }
         let Some(start_value) = request
             .row_data
             .get(&first.fk_column)
             .filter(|value| !value.is_empty())
         else {
-            return Ok(match empty_aggregate_value(aggregate) {
-                Some(value) => AggregateExpression::Immediate(value),
-                None => AggregateExpression::Missing,
-            });
+            return Ok(AggregateExpression::Missing);
         };
         let start_id = start_value
             .parse::<i64>()
@@ -231,7 +223,7 @@ fn aggregate_expression(
     reachable.push_str(&format!(" WHERE t0.id = {}", start_id));
 
     let expression = match aggregate.operation.as_str() {
-        "sum" => "COALESCE(SUM(value), 0)",
+        "sum" => "SUM(value)",
         "min" => "MIN(value)",
         "max" => "MAX(value)",
         "count" => "COUNT(value)",
@@ -269,21 +261,13 @@ fn pending_current_row_value(
         .and_then(|column| request.row_data.get(column))
         .filter(|value| !value.is_empty());
     match aggregate.operation.as_str() {
-        "sum" => Ok(Some(value.cloned().unwrap_or_else(|| "0".to_string()))),
+        "sum" => Ok(value.cloned()),
         "count" | "count_distinct" => Ok(Some(if value.is_some() { "1" } else { "0" }.to_string())),
         "min" | "max" | "any" | "all" => Ok(value.cloned()),
         operation => Err(Status::invalid_argument(format!(
             "Unsupported aggregate operation '{}'",
             operation
         ))),
-    }
-}
-
-fn empty_aggregate_value(aggregate: &RequestedAggregate) -> Option<String> {
-    match aggregate.operation.as_str() {
-        "sum" | "count" | "count_distinct" | "count_rows" => Some("0".to_string()),
-        "exists" => Some("false".to_string()),
-        _ => None,
     }
 }
 

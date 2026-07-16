@@ -216,7 +216,7 @@ async fn post_table_data_with_script_engine(
             Some(Kind::StringValue(s)) => s.to_string(),
             Some(Kind::NumberValue(n)) => n.to_string(),
             Some(Kind::BoolValue(b)) => b.to_string(),
-            Some(Kind::NullValue(_)) | None => continue,
+            Some(Kind::NullValue(_)) | None => String::new(),
             Some(Kind::StructValue(_)) | Some(Kind::ListValue(_)) => {
                 return Err(Status::invalid_argument(format!(
                     "Unsupported type for script validation in column '{}'",
@@ -296,6 +296,16 @@ async fn post_table_data_with_script_engine(
         let expected_value = script_output
             .pop()
             .ok_or_else(|| Status::internal("Script returned no values"))?;
+
+        if user_value.is_empty() || expected_value.is_empty() {
+            if user_value != &expected_value {
+                return Err(computed_value_mismatch_status(format!(
+                    "Validation failed for column '{}': Script calculated '{}', but user provided '{}'",
+                    target_column, expected_value, user_value
+                )));
+            }
+            continue;
+        }
 
         // Perform numeric comparison for decimal values to handle equivalent representations
         // (e.g., "76.5" should equal "76.50")

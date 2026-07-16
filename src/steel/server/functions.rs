@@ -25,12 +25,6 @@ pub enum FunctionError {
     RequiredRowUnavailable { table: String, row_id: i64 },
     #[error("Prohibited data type access: {0}")]
     ProhibitedTypeAccess(String),
-    #[error("Aggregate '{operation}' has no non-null values for '{table}.{column}'")]
-    EmptyAggregate {
-        operation: String,
-        table: String,
-        column: String,
-    },
 }
 
 const PROHIBITED_TYPES: &[&str] = &["BIGINT", "DATE", "TIMESTAMPTZ"];
@@ -222,7 +216,9 @@ impl SteelContext {
             (key.0 == operation && key.1 == table && key.2 == column && key.3 == anchor)
                 .then_some(value)
         }) {
-            return if matches!(operation, "any" | "all") {
+            return if value.is_empty() {
+                Ok(SteelVal::StringV(String::new().into()))
+            } else if matches!(operation, "any" | "all") {
                 Ok(SteelVal::BoolV(value == "true" || value == "t" || value == "1"))
             } else {
                 Ok(SteelVal::StringV(value.clone().into()))
@@ -237,7 +233,9 @@ impl SteelContext {
 
         result
             .map(|value| {
-                if matches!(operation, "any" | "all") {
+                if value.is_empty() {
+                    SteelVal::StringV(String::new().into())
+                } else if matches!(operation, "any" | "all") {
                     SteelVal::BoolV(value == "true" || value == "t" || value == "1")
                 } else {
                     SteelVal::StringV(value.into())
@@ -343,15 +341,10 @@ impl SteelContext {
     ) -> Result<String, FunctionError> {
         let path = self.resolve_relationship_path(table, anchor).await?;
         let Some((start_row_id, start_table, query_path)) = self.aggregate_query_start(&path)? else {
-            return if matches!(operation, "sum" | "count" | "count_distinct") {
-                Ok("0".to_string())
-            } else {
-                Err(FunctionError::EmptyAggregate {
-                    operation: operation.to_string(),
-                    table: table.to_string(),
-                    column: column.to_string(),
-                })
-            };
+            return Err(FunctionError::ForeignKeyNotFound(format!(
+                "Cannot resolve aggregate path from pending '{}' row",
+                self.current_table
+            )));
         };
 
         let column_type = self.get_column_type(table, column).await?;
@@ -382,7 +375,7 @@ impl SteelContext {
 
         let physical_column = self.get_physical_column_name(table, column).await?;
         let expression = match operation {
-            "sum" => format!("COALESCE(SUM(\"{}\"), 0)::TEXT", physical_column),
+            "sum" => format!("SUM(\"{}\")::TEXT", physical_column),
             "min" => format!("MIN(\"{}\")::TEXT", physical_column),
             "max" => format!("MAX(\"{}\")::TEXT", physical_column),
             "count" => format!("COUNT(\"{}\")::TEXT", physical_column),
@@ -401,13 +394,7 @@ impl SteelContext {
             .await
             .map_err(|error| FunctionError::DatabaseError(error.to_string()))?;
 
-        value.ok_or_else(|| {
-            FunctionError::EmptyAggregate {
-                operation: operation.to_string(),
-                table: table.to_string(),
-                column: column.to_string(),
-            }
-        })
+        Ok(value.unwrap_or_default())
     }
 
     pub fn steel_related_count_rows(
@@ -423,7 +410,12 @@ impl SteelContext {
         let result = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
                 let path = self.resolve_relationship_path(table, anchor).await?;
-                let Some((row_id, start_table, query_path)) = self.aggregate_query_start(&path)? else { return Ok("0".to_string()) };
+                let Some((row_id, start_table, query_path)) = self.aggregate_query_start(&path)? else {
+                    return Err(FunctionError::ForeignKeyNotFound(format!(
+                        "Cannot resolve aggregate path from pending '{}' row",
+                        self.current_table
+                    )));
+                };
                 let sql = format!("SELECT COUNT(*)::TEXT FROM ({}) reachable", self.reachable_rows_sql(start_table, table, None, query_path));
                 sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
                     .bind(row_id)
@@ -446,7 +438,12 @@ impl SteelContext {
         let result = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
                 let path = self.resolve_relationship_path(table, anchor).await?;
-                let Some((row_id, start_table, query_path)) = self.aggregate_query_start(&path)? else { return Ok(false) };
+                let Some((row_id, start_table, query_path)) = self.aggregate_query_start(&path)? else {
+                    return Err(FunctionError::ForeignKeyNotFound(format!(
+                        "Cannot resolve aggregate path from pending '{}' row",
+                        self.current_table
+                    )));
+                };
                 let sql = format!("SELECT EXISTS(SELECT 1 FROM ({}) reachable)", self.reachable_rows_sql(start_table, table, None, query_path));
                 sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
                     .bind(row_id)
