@@ -47,6 +47,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
             ],
             indexes: vec!["name".to_string()],
             links: vec![],
+            row_display_column: "name".to_string(),
         },
     )
     .await
@@ -104,6 +105,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
     assert_eq!(table.columns.len(), 2);
     assert_eq!(table.columns[0].name, "name");
     assert_eq!(table.columns[1].name, "computed");
+    assert_eq!(table.row_display_column, "name");
     assert_eq!(table.scripts.len(), 1);
     assert_eq!(table.scripts[0].target_column, "computed");
     assert_eq!(table.scripts[0].description, "Computed value");

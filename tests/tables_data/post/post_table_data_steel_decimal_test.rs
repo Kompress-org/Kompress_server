@@ -98,6 +98,7 @@ async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) 
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     let response = post_table_definition(pool, request).await.unwrap();
@@ -454,6 +455,7 @@ async fn test_advanced_math_functions(pool: PgPool) {
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     let response = post_table_definition(&pool, request).await.unwrap();
@@ -562,6 +564,7 @@ async fn test_financial_calculations(pool: PgPool) {
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     let response = post_table_definition(&pool, request).await.unwrap();

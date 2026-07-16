@@ -135,6 +135,7 @@ async fn existing_table(
         }],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(&pool, table_def_request)
@@ -230,6 +231,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         }],
         links: vec![],
         indexes: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(&pool, category_def).await.unwrap();
 
@@ -246,6 +248,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
             required: true,
         }],
         indexes: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(&pool, product_def).await.unwrap();
 

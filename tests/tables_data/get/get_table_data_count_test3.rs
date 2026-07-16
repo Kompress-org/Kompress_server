@@ -21,6 +21,7 @@ async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(&pool, parent_request).await.unwrap();
@@ -43,6 +44,7 @@ async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
                 required: false,
             }
         ],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(&pool, child_request).await.unwrap();
@@ -125,6 +127,7 @@ async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
             ],
             indexes: vec![],
             links: vec![],
+            row_display_column: "id".to_string(),
         };
         post_table_definition(&pool, request).await.unwrap();
     }
@@ -155,6 +158,7 @@ async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
                 required: false,
             }
         ],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(&pool, child_request).await.unwrap();
@@ -230,6 +234,7 @@ async fn test_required_vs_optional_foreign_keys(#[future] pool: PgPool) {
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(&pool, parent_request).await.unwrap();
 
@@ -251,6 +256,7 @@ async fn test_required_vs_optional_foreign_keys(#[future] pool: PgPool) {
                 required: true, // Required foreign key
             }
         ],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(&pool, child_request).await.unwrap();
     let company_name_column =
@@ -322,6 +328,7 @@ async fn test_performance_stress_large_dataset(#[future] pool: PgPool) {
         ],
         indexes: vec!["number".to_string()], // Add index for better performance
         links: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(&pool, request).await.unwrap();
     let physical_columns =
@@ -394,6 +401,7 @@ async fn test_maximum_identifier_lengths(#[future] pool: PgPool) {
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(&pool, request).await.unwrap();
@@ -447,6 +455,7 @@ async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(&pool, request_a).await.unwrap();
 
@@ -469,6 +478,7 @@ async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
                     required: true,
                 }
             ],
+            row_display_column: "id".to_string(),
         };
         post_table_definition(&pool, request).await.unwrap();
     }
@@ -540,6 +550,7 @@ async fn test_concurrent_insert_and_count(#[future] pool: PgPool) {
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(&pool, request).await.unwrap();
     let value_column = resolve_db_column_name(&pool, &profile_name, table_name, "value").await;
@@ -643,6 +654,7 @@ async fn test_edge_case_all_records_deleted(#[future] pool: PgPool) {
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(&pool, request).await.unwrap();
     let data_column = resolve_db_column_name(&pool, &profile_name, table_name, "data").await;
@@ -702,6 +714,7 @@ async fn test_cross_schema_isolation(#[future] pool: PgPool) {
             ],
             indexes: vec![],
             links: vec![],
+            row_display_column: "id".to_string(),
         };
         post_table_definition(&pool, request).await.unwrap();
     }

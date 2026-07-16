@@ -28,6 +28,7 @@ async fn test_field_type_mapping_various_casing(#[future] pool: PgPool) {
                 name: "col".into(),
                 field_type: input.into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
         let resp = post_table_definition(&pool, req).await.unwrap();
@@ -74,6 +75,7 @@ async fn test_fail_on_invalid_index_names(#[future] pool: PgPool) {
                 field_type: "text".into(),
             }],
             indexes: vec![idx.into()],
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
         let result = post_table_definition(&pool, req).await;
@@ -105,6 +107,7 @@ async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
             base_currency: String::new(),
             profile_name: "default".into(),
             table_name: name.into(),
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
         let result = post_table_definition(&pool, req).await;
@@ -141,6 +144,7 @@ async fn test_name_sanitization(#[future] pool: PgPool) {
             name: "user_name".into(),
             field_type: "text".into(),
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
 
@@ -166,6 +170,7 @@ async fn test_create_minimal_table(#[future] pool: PgPool) {
         base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: "minimal".into(),
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
     let resp = post_table_definition(&pool, req).await.unwrap();
@@ -210,6 +215,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
             name: "name".into(),
             field_type: "text".into(),
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
     post_table_definition(&pool, customers_req)
@@ -225,6 +231,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
             name: "name".into(),
             field_type: "text".into(),
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
     post_table_definition(&pool, suppliers_req)
@@ -250,6 +257,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
                 required: false, // Optional link
             },
         ],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
 
@@ -309,6 +317,7 @@ async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
         columns: vec![],
         links: vec![],
         indexes: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(&pool, prereq_req)
         .await
@@ -331,6 +340,7 @@ async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
                 required: false,
             },
         ],
+        row_display_column: "id".to_string(),
     };
     let err = post_table_definition(&pool, req).await.unwrap_err();
     assert_eq!(err.code(), Code::InvalidArgument);
@@ -351,6 +361,7 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
             base_currency: String::new(),
             profile_name: "default".into(),
             table_name: "selfref".into(),
+            row_display_column: "id".to_string(),
             ..Default::default()
         },
     )
@@ -366,6 +377,7 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
                 linked_table_name: "selfref".into(),
                 required: true,
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         },
     )
@@ -395,6 +407,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
                 name: "col".into(),
                 field_type: "text".into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         },
     )
@@ -412,6 +425,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
                 name: "col".into(),
                 field_type: "text".into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         },
     )
@@ -428,6 +442,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
                 name: "col".into(),
                 field_type: "text".into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         },
     )
@@ -449,6 +464,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
                 linked_table_name: "bar".into(),
                 required: false,
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         },
     )
@@ -470,6 +486,7 @@ async fn test_sql_injection_sanitization(#[future] pool: PgPool) {
             name: "col_drop".into(),
             field_type: "text".into(),
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
 
@@ -499,6 +516,7 @@ async fn test_reserved_column_shadowing(#[future] pool: PgPool) {
                 name: (*col).into(),
                 field_type: "text".into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
         let err = post_table_definition(&pool, req).await.unwrap_err();
@@ -520,6 +538,7 @@ async fn test_long_identifier_length(#[future] pool: PgPool) {
             name: long.clone(),
             field_type: "text".into(),
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
     let err = post_table_definition(&pool, req).await.unwrap_err();
@@ -539,6 +558,7 @@ async fn test_decimal_precision_overflow(#[future] pool: PgPool) {
             name: "amount".into(),
             field_type: "decimal(9999999999,1)".into(),
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
     let err = post_table_definition(&pool, req).await.unwrap_err();
@@ -562,6 +582,7 @@ async fn test_repeated_profile_insertion(#[future] pool: PgPool) {
             base_currency: String::new(),
             profile_name: prof.into(),
             table_name: "t1".into(),
+            row_display_column: "id".to_string(),
             ..Default::default()
         },
     )
@@ -573,6 +594,7 @@ async fn test_repeated_profile_insertion(#[future] pool: PgPool) {
             base_currency: String::new(),
             profile_name: prof.into(),
             table_name: "t2".into(),
+            row_display_column: "id".to_string(),
             ..Default::default()
         },
     )

@@ -72,6 +72,7 @@ async fn create_advanced_data_type_table(
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(pool, table_def_request).await?;
@@ -96,6 +97,7 @@ async fn create_foreign_key_test_tables(
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(pool, category_def).await?;
 
@@ -112,6 +114,7 @@ async fn create_foreign_key_test_tables(
         links: vec![
             TableLink { linked_table_name: category_table.into(), required: true },
         ],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(pool, product_def).await?;
 
@@ -129,6 +132,7 @@ async fn create_foreign_key_test_tables(
             TableLink { linked_table_name: product_table.into(), required: true },
             TableLink { linked_table_name: category_table.into(), required: false },
         ],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(pool, order_def).await?;
 
@@ -156,6 +160,7 @@ async fn create_integer_robustness_tables(
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(pool, mixed_def).await?;
 
@@ -171,6 +176,7 @@ async fn create_integer_robustness_tables(
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(pool, bigint_def).await?;
 
@@ -186,6 +192,7 @@ async fn create_integer_robustness_tables(
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(pool, integer_def).await?;
 
@@ -209,6 +216,7 @@ async fn create_financial_update_table(
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(pool, table_def_request).await?;

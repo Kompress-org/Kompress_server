@@ -27,23 +27,32 @@ pub async fn get_table_data(
         .id;
 
     // Lookup table_definition
-    let table_def = sqlx::query!(
-        r#"SELECT id, columns FROM table_definitions
+    let table_def = sqlx::query(
+        r#"SELECT id, columns, row_display_column FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2"#,
-        schema_id,
-        table_name
     )
+    .bind(schema_id)
+    .bind(&table_name)
     .fetch_optional(db_pool)
     .await
     .map_err(|e| Status::internal(format!("Table lookup error: {}", e)))?;
 
     let table_def = table_def.ok_or_else(|| Status::not_found("Table not found"))?;
+    let table_def_id: i64 = table_def
+        .try_get("id")
+        .map_err(|e| Status::internal(format!("Table id read error: {}", e)))?;
+    let stored_columns_json: serde_json::Value = table_def
+        .try_get("columns")
+        .map_err(|e| Status::internal(format!("Column metadata read error: {}", e)))?;
+    let row_display_column: String = table_def
+        .try_get("row_display_column")
+        .map_err(|e| Status::internal(format!("Row display column read error: {}", e)))?;
 
     // Parse user-defined columns from JSON
     let stored_columns: Vec<ColumnDefinition> =
-        serde_json::from_value(table_def.columns.clone())
+        serde_json::from_value(stored_columns_json)
             .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
-    let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
+    let column_mappings = load_table_column_mappings(db_pool, table_def_id, &stored_columns)
         .await
         .map_err(|e| Status::internal(format!("Column mapping lookup error: {}", e)))?;
 
@@ -54,7 +63,7 @@ pub async fn get_table_data(
         FROM table_definition_links tdl
         JOIN table_definitions ltd ON tdl.linked_table_id = ltd.id
         WHERE tdl.source_table_id = $1"#,
-        table_def.id
+        table_def_id
     )
     .fetch_all(db_pool)
     .await
@@ -122,5 +131,14 @@ pub async fn get_table_data(
         data.insert(column_name.clone(), value);
     }
 
-    Ok(GetTableDataResponse { data })
+    let row_display_value = data
+        .get(&row_display_column)
+        .cloned()
+        .unwrap_or_default();
+
+    Ok(GetTableDataResponse {
+        data,
+        row_display_value,
+        row_display_column,
+    })
 }

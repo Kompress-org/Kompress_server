@@ -96,6 +96,7 @@ async fn table_definition(
             ],
             indexes: vec![],
             links: vec![],
+            row_display_column: "id".to_string(),
         },
     )
     .await

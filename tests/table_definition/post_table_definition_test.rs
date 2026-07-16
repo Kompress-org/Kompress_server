@@ -124,6 +124,7 @@ async fn pool_with_preexisting_table(#[future] pool: PgPool) -> PgPool {
         }],
         indexes: vec!["customer_name".into()],
         links: vec![],
+        row_display_column: "invoice_number".to_string(),
     };
     post_table_definition(&pool, create_customers_req)
         .await
@@ -237,6 +238,7 @@ async fn test_create_table_success(#[future] pool: PgPool) {
         ],
         indexes: vec!["invoice_number".into()],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     // Act
@@ -252,6 +254,21 @@ async fn test_create_table_success(#[future] pool: PgPool) {
     assert!(response
         .sql
         .contains("CREATE INDEX \"idx_invoices_invoice_number\""));
+
+    let row_display_column: String = sqlx::query_scalar(
+        r#"
+        SELECT td.row_display_column
+        FROM table_definitions td
+        JOIN schemas s ON s.id = td.schema_id
+        WHERE s.name = $1 AND td.table_name = $2
+        "#,
+    )
+    .bind("default")
+    .bind("invoices")
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row_display_column, "invoice_number");
 
     // Verify actual DB state - FIXED: Added schema parameter
     assert_table_structure_is_correct(
@@ -289,6 +306,7 @@ async fn test_fail_on_invalid_decimal_format(#[future] pool: PgPool) {
                 name: "amount".into(),
                 field_type: invalid_type.into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
 
@@ -313,6 +331,7 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPo
             linked_table_name: "customers".into(),
             required: true,
         }],
+        row_display_column: "id".to_string(),
     };
 
     // Act
@@ -346,6 +365,7 @@ async fn test_fail_on_duplicate_table_name(#[future] pool: PgPool) {
         base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "reused_name".into(),
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
     // Create it once
@@ -368,6 +388,7 @@ async fn test_fail_on_invalid_table_name(#[future] pool: PgPool) {
         base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "ends_with_id".into(), // Invalid name
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
 
@@ -392,6 +413,7 @@ async fn test_fail_on_invalid_column_type(#[future] pool: PgPool) {
             name: "some_col".into(),
             field_type: "super_string_9000".into(), // Invalid type
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
 
@@ -418,6 +440,7 @@ async fn test_fail_on_index_for_nonexistent_column(#[future] pool: PgPool) {
             field_type: "text".into(),
         }],
         indexes: vec!["fake_column".into()], // Index on a column not in the list
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
 
@@ -444,6 +467,7 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: PgPool) {
             linked_table_name: "i_do_not_exist".into(),
             required: false,
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
 
@@ -467,6 +491,7 @@ async fn test_database_error_on_closed_pool(#[future] closed_pool: PgPool) {
         base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "wont_be_created".into(),
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
 
@@ -498,6 +523,7 @@ async fn test_valid_decimal_variants(#[future] pool: PgPool) {
                 name: "amount".into(),
                 field_type: typ.into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
         let resp = post_table_definition(&pool, request).await.unwrap();
@@ -533,6 +559,7 @@ async fn test_fail_on_malformed_decimal_inputs(#[future] pool: PgPool) {
                 name: "amt".into(),
                 field_type: typ.into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
         let err = post_table_definition(&pool, request).await.unwrap_err();
@@ -556,6 +583,7 @@ async fn test_fail_on_invalid_column_names(#[future] pool: PgPool) {
                 name: name.into(),
                 field_type: "text".into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
         let err = post_table_definition(&pool, request).await.unwrap_err();
@@ -577,6 +605,7 @@ async fn test_fail_on_column_name_suffix_id(#[future] pool: PgPool) {
             name: "invalid_column_id".into(), // FIXED: Test invalid COLUMN name
             field_type: "text".into(),
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
     let result = post_table_definition(&pool, request).await;
@@ -602,6 +631,7 @@ async fn test_invalid_characters_are_rejected(#[future] pool: PgPool) {
             name: "col".into(),
             field_type: "text".into(),
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
     // CHANGED: Now expects error instead of sanitization
@@ -628,6 +658,7 @@ async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
             name: "col_normal".into(), // Valid name
             field_type: "text".into(),
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
     // CHANGED: Now expects error instead of sanitization
@@ -653,6 +684,7 @@ async fn test_sql_injection_attempts_are_rejected(#[future] pool: PgPool) {
             name: "col_normal".into(), // Valid name
             field_type: "text".into(),
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
     // CHANGED: Now expects error instead of sanitization

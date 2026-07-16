@@ -7,6 +7,7 @@ CREATE TABLE table_definitions (
     columns JSONB NOT NULL,
     indexes JSONB NOT NULL,
     base_currency TEXT,
+    row_display_column TEXT NOT NULL DEFAULT 'id',
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     schema_id BIGINT NOT NULL REFERENCES schemas(id)
 );

@@ -20,6 +20,7 @@ async fn test_decimal_negative_values_rejected(#[future] pool: PgPool) {
                 name: "amount".into(),
                 field_type: negative_type.into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
 
@@ -43,6 +44,7 @@ async fn test_decimal_postgresql_limits(#[future] pool: PgPool) {
             name: "amount".into(),
             field_type: "decimal(1000, 0)".into(),
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
     
@@ -60,6 +62,7 @@ async fn test_decimal_postgresql_limits(#[future] pool: PgPool) {
             name: "amount".into(),
             field_type: "decimal(1001, 0)".into(),
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
     
@@ -93,6 +96,7 @@ async fn test_decimal_leading_zeros_and_signs(#[future] pool: PgPool) {
                 name: "amount".into(),
                 field_type: field_type.into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
 
@@ -133,6 +137,7 @@ async fn test_decimal_extra_parameters_rejected(#[future] pool: PgPool) {
                 name: "amount".into(),
                 field_type: invalid_case.into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
 
@@ -162,6 +167,7 @@ async fn test_decimal_floating_point_inputs_rejected(#[future] pool: PgPool) {
                 name: "amount".into(),
                 field_type: floating_case.into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
 
@@ -192,6 +198,7 @@ async fn test_decimal_whitespace_variations(#[future] pool: PgPool) {
                 name: "amount".into(),
                 field_type: case.into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
 
@@ -224,6 +231,7 @@ async fn test_decimal_boundary_scale_values(#[future] pool: PgPool) {
                 name: "amount".into(),
                 field_type: case.into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
 
@@ -256,6 +264,7 @@ async fn test_decimal_case_insensitive_variations(#[future] pool: PgPool) {
                 name: "amount".into(),
                 field_type: case_variant.into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
 
@@ -290,6 +299,7 @@ async fn test_decimal_u32_overflow_protection(#[future] pool: PgPool) {
                 name: "amount".into(),
                 field_type: overflow_case.into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
 

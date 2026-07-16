@@ -41,6 +41,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
             ],
             indexes: vec![],
             links: vec![],
+            row_display_column: "id".to_string(),
         },
     )
     .await

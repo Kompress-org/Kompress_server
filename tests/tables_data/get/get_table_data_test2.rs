@@ -87,6 +87,7 @@ async fn create_comprehensive_data_table(pool: &PgPool, table_name: &str, schema
         ],
         indexes: vec!["text_field".into()],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     let response = post_table_definition(pool, table_def_request).await?;
@@ -181,6 +182,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(pool, category_def).await?;
 
@@ -197,6 +199,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
         links: vec![
             TableLink { linked_table_name: category_table.clone(), required: true },
         ],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(pool, product_def).await?;
 
@@ -214,6 +217,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
             TableLink { linked_table_name: product_table.clone(), required: true },
             TableLink { linked_table_name: category_table.clone(), required: false },
         ],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(pool, order_def).await?;
 
@@ -291,6 +295,7 @@ async fn create_large_data_context(pool: &PgPool, schema_name: &str) -> Result<L
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(pool, table_def).await?;
 
@@ -874,6 +879,7 @@ async fn test_retrieve_deleted_record() {
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(&pool, table_def).await.unwrap();
 

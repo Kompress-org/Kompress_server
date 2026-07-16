@@ -43,6 +43,7 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
         }],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(pool, request).await.unwrap();

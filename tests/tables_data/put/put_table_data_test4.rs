@@ -56,6 +56,7 @@ async fn create_comprehensive_integer_tables(
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(pool, mixed_def).await?;
 
@@ -72,6 +73,7 @@ async fn create_comprehensive_integer_tables(
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(pool, bigint_def).await?;
 
@@ -88,6 +90,7 @@ async fn create_comprehensive_integer_tables(
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
     post_table_definition(pool, integer_def).await?;
 
@@ -123,6 +126,7 @@ async fn create_advanced_decimal_table(
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(pool, table_def_request).await?;
@@ -150,6 +154,7 @@ async fn create_performance_stress_table(
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(pool, table_def_request).await?;

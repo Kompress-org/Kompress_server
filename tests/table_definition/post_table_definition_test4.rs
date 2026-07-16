@@ -9,6 +9,7 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
         base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "team1_users".into(),
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
     post_table_definition(&pool, req1).await.unwrap();
@@ -17,6 +18,7 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
         base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "team2_users".into(),
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
     post_table_definition(&pool, req2).await.unwrap();
@@ -35,6 +37,7 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
                 required: false,
             },
         ],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
 
@@ -74,6 +77,7 @@ async fn test_sql_reserved_keywords_as_identifiers_are_allowed(#[future] pool: P
                 name: keyword.into(),
                 field_type: "text".into(),
             }],
+            row_display_column: "id".to_string(),
             ..Default::default()
         };
 
@@ -105,6 +109,7 @@ async fn test_sanitization_of_unicode_and_special_chars(#[future] pool: PgPool) 
             name: "col_with_unicode".into(),
             field_type: "text".into(),
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
 
@@ -124,6 +129,7 @@ async fn test_fail_gracefully_if_schema_is_missing(#[future] pool: PgPool) {
         base_currency: String::new(),
         profile_name: "invalid-schema-name!@#".into(),
         table_name: "this_will_fail".into(),
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
 
@@ -149,6 +155,7 @@ async fn test_column_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
             name: "legacy_order_id".into(),
             field_type: "int".into(),
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
     let result = post_table_definition(&pool, request).await;
@@ -174,6 +181,7 @@ async fn test_table_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
             name: "customer_name".into(),
             field_type: "text".into(),
         }],
+        row_display_column: "id".to_string(),
         ..Default::default()
     };
 

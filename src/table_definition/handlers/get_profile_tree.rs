@@ -6,7 +6,7 @@ use common::proto::komp_ac::{
         ProfileTreeResponse,
     },
 };
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use tonic::{Request, Response, Status};
 
 pub async fn get_profile_tree(
@@ -21,11 +21,12 @@ pub async fn get_profile_tree(
         .map_err(|e| Status::internal(format!("Failed to fetch schemas: {}", e)))?;
 
     for schema in schema_records {
-        let tables = sqlx::query!(
+        let tables = sqlx::query(
             r#"
             SELECT
                 td.id as table_id,
                 td.table_name,
+                td.row_display_column,
                 COALESCE(
                     json_agg(
                         json_build_object(
@@ -39,11 +40,11 @@ pub async fn get_profile_tree(
             LEFT JOIN table_definition_links tdl ON td.id = tdl.source_table_id
             LEFT JOIN table_definitions ltd ON tdl.linked_table_id = ltd.id
             WHERE td.schema_id = $1
-            GROUP BY td.id, td.table_name
+            GROUP BY td.id, td.table_name, td.row_display_column
             ORDER BY td.table_name
             "#,
-            schema.id
         )
+        .bind(schema.id)
         .fetch_all(db_pool)
         .await
         .map_err(|e| Status::internal(format!("Failed to fetch tables: {}", e)))?;
@@ -51,25 +52,34 @@ pub async fn get_profile_tree(
         let proto_tables = tables
             .into_iter()
             .map(|record| -> Result<Table, Status> {
+                let table_name: String = record.try_get("table_name").map_err(|e| {
+                    Status::internal(format!("Failed to read table name: {}", e))
+                })?;
                 let dependencies = record
-                    .dependencies
+                    .try_get::<Option<serde_json::Value>, _>("dependencies")
+                    .map_err(|e| Status::internal(format!("Failed to read dependencies: {}", e)))?
                     .map(serde_json::from_value::<Vec<serde_json::Value>>)
                     .transpose()
                     .map_err(|e| {
                         Status::internal(format!(
                             "Failed to parse dependencies for table '{}': {}",
-                            record.table_name, e
+                            table_name, e
                         ))
                     })?
                     .unwrap_or_default();
 
                 Ok(Table {
-                    id: record.table_id,
-                    name: record.table_name,
+                    id: record.try_get("table_id").map_err(|e| {
+                        Status::internal(format!("Failed to read table id: {}", e))
+                    })?,
+                    name: table_name,
                     depends_on: dependencies
                         .into_iter()
                         .filter_map(|d| d["linked_name"].as_str().map(|s| s.to_string()))
                         .collect(),
+                    row_display_column: record.try_get("row_display_column").map_err(|e| {
+                        Status::internal(format!("Failed to read row display column: {}", e))
+                    })?,
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;

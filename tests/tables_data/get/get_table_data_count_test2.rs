@@ -20,6 +20,7 @@ async fn test_schema_with_special_characters(#[future] pool: PgPool) {
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(&pool, request).await.unwrap();
@@ -76,6 +77,7 @@ async fn test_large_dataset_count(#[future] pool: PgPool) {
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(&pool, request).await.unwrap();
@@ -143,6 +145,7 @@ async fn test_mixed_deleted_states(#[future] pool: PgPool) {
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(&pool, request).await.unwrap();
@@ -223,6 +226,7 @@ async fn test_case_sensitivity_in_names(#[future] pool: PgPool) {
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(&pool, request).await.unwrap();
@@ -287,6 +291,7 @@ async fn test_concurrent_count_requests(#[future] pool: PgPool) {
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(&pool, request).await.unwrap();
@@ -360,6 +365,7 @@ async fn test_table_without_physical_existence(#[future] pool: PgPool) {
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(&pool, request).await.unwrap();
@@ -428,6 +434,7 @@ async fn test_numeric_column_types_count(#[future] pool: PgPool) {
         ],
         indexes: vec![],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(&pool, request).await.unwrap();
@@ -513,6 +520,7 @@ async fn test_indexed_columns_count(#[future] pool: PgPool) {
         ],
         indexes: vec!["searchable_field".to_string(), "category".to_string()],
         links: vec![],
+        row_display_column: "id".to_string(),
     };
 
     post_table_definition(&pool, request).await.unwrap();

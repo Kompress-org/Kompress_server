@@ -26,12 +26,18 @@ impl Search2 for Search2Service {
     ) -> Result<Response<Search2Response>, Status> {
         let req = request.into_inner();
 
-        let (sql, bind_values, count_sql, column_mappings) =
+        let (sql, bind_values, count_sql, column_mappings, row_display_column) =
             build_search_query(&self.db_pool, &req)
                 .await
                 .map_err(|e| Status::invalid_argument(format!("Query build error: {}", e)))?;
 
-        let rows = execute_query(&self.db_pool, &sql, &bind_values, &column_mappings)
+        let rows = execute_query(
+            &self.db_pool,
+            &sql,
+            &bind_values,
+            &column_mappings,
+            &row_display_column,
+        )
             .await
             .map_err(|e| Status::internal(format!("Database error: {}", e)))?;
 
@@ -45,6 +51,8 @@ impl Search2 for Search2Service {
                 id: row.id,
                 content_json: row.content_json,
                 match_info: Some(format!("SQL search on table: {}", req.table_name)),
+                row_display_value: row.row_display_value,
+                row_display_column: row.row_display_column,
             })
             .collect();
 
@@ -56,12 +64,23 @@ impl Search2 for Search2Service {
 struct QueryRow {
     id: i64,
     content_json: String,
+    row_display_value: String,
+    row_display_column: String,
 }
 
 async fn build_search_query(
     db_pool: &PgPool,
     request: &Search2Request,
-) -> Result<(String, Vec<String>, String, Vec<TableColumnMapping>), String> {
+) -> Result<
+    (
+        String,
+        Vec<String>,
+        String,
+        Vec<TableColumnMapping>,
+        String,
+    ),
+    String,
+> {
     let profile_name = request.profile_name.trim();
     if profile_name.is_empty() {
         return Err("profile_name is required".to_string());
@@ -77,7 +96,7 @@ async fn build_search_query(
         .map_err(|e| format!("Profile lookup error: {}", e))?;
     let table_def = sqlx::query(
         r#"
-        SELECT id, columns
+        SELECT id, columns, row_display_column
         FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2
         "#,
@@ -91,6 +110,9 @@ async fn build_search_query(
     let table_definition_id: i64 = table_def
         .try_get("id")
         .map_err(|e| format!("Table id read error: {}", e))?;
+    let row_display_column: String = table_def
+        .try_get("row_display_column")
+        .map_err(|e| format!("Row display column read error: {}", e))?;
     let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(
         table_def
             .try_get("columns")
@@ -150,7 +172,7 @@ async fn build_search_query(
         qualified_table, where_clause
     );
 
-    Ok((sql, bind_values, count_sql, column_mappings))
+    Ok((sql, bind_values, count_sql, column_mappings, row_display_column))
 }
 
 fn build_filter_condition(
@@ -225,6 +247,7 @@ async fn execute_query(
     sql: &str,
     bind_values: &[String],
     column_mappings: &[TableColumnMapping],
+    row_display_column: &str,
 ) -> Result<Vec<QueryRow>, sqlx::Error> {
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
 
@@ -239,9 +262,20 @@ async fn execute_query(
         .map(|row| -> Result<QueryRow, sqlx::Error> {
             let raw_json = row.try_get::<serde_json::Value, _>("data")?;
             let remapped_json = remap_row_json_to_display_names(raw_json, column_mappings);
+            let row_display_value = remapped_json
+                .get(row_display_column)
+                .map(|v| match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    serde_json::Value::Number(n) => n.to_string(),
+                    serde_json::Value::Bool(b) => b.to_string(),
+                    _ => String::new(),
+                })
+                .unwrap_or_default();
             Ok(QueryRow {
                 id: row.try_get("id")?,
                 content_json: remapped_json.to_string(),
+                row_display_value,
+                row_display_column: row_display_column.to_string(),
             })
         })
         .collect::<Result<Vec<_>, _>>()?;

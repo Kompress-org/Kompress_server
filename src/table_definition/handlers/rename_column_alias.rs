@@ -142,15 +142,21 @@ async fn execute_rename_column_alias(
     let columns_json = serde_json::to_value(&columns)
         .map_err(|e| Status::internal(format!("Failed to serialize updated columns: {}", e)))?;
 
-    sqlx::query!(
+    sqlx::query(
         r#"
         UPDATE table_definitions
-        SET columns = $1
+        SET columns = $1,
+            row_display_column = CASE
+                WHEN row_display_column = $3 THEN $4
+                ELSE row_display_column
+            END
         WHERE id = $2
         "#,
-        columns_json,
-        table_def.id
     )
+    .bind(columns_json)
+    .bind(table_def.id)
+    .bind(&old_column_name)
+    .bind(&new_column_name)
     .execute(&mut **tx)
     .await
     .map_err(|e| Status::internal(format!("Failed to update table definition: {}", e)))?;

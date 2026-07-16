@@ -21,6 +21,7 @@ struct PreparedTableDefinition {
     indexes: Vec<String>,
     links: Vec<(String, bool)>,
     base_currency: Option<String>,
+    row_display_column: String,
 }
 
 struct SqlColumnDefinition {
@@ -128,6 +129,7 @@ fn prepare_table_definition(
     request: PostTableDefinitionRequest,
 ) -> Result<PreparedTableDefinition, Status> {
     let base_currency = request.base_currency.clone();
+    let row_display_column = request.row_display_column.clone();
     let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
 
     if is_reserved_schema(&profile_name) {
@@ -177,6 +179,13 @@ fn prepare_table_definition(
             rounding: rounding.into(),
             recompute_on_dependency_change: col_def.recompute_on_dependency_change,
         });
+    }
+
+    if row_display_column != "id" && !seen_columns.contains(&row_display_column) {
+        return Err(Status::invalid_argument(format!(
+            "Row display column '{}' does not exist in the table definition",
+            row_display_column
+        )));
     }
 
     let base_currency = if has_money {
@@ -242,6 +251,7 @@ fn prepare_table_definition(
         indexes,
         links,
         base_currency,
+        row_display_column,
     })
 }
 
@@ -290,6 +300,7 @@ async fn execute_table_definition(
         indexes,
         links,
         base_currency,
+        row_display_column,
     } = prepared;
 
     let existing_schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", &profile_name)
@@ -360,8 +371,8 @@ async fn execute_table_definition(
 
     let table_def_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO table_definitions
-           (schema_id, table_name, columns, indexes, base_currency)
-           VALUES ($1, $2, $3, $4, $5)
+           (schema_id, table_name, columns, indexes, base_currency, row_display_column)
+           VALUES ($1, $2, $3, $4, $5, $6)
            RETURNING id"#,
     )
     .bind(schema_id)
@@ -369,6 +380,7 @@ async fn execute_table_definition(
     .bind(stored_columns_json)
     .bind(stored_indexes_json)
     .bind(base_currency)
+    .bind(row_display_column)
     .fetch_one(&mut **tx)
     .await
     .map_err(|e| {
@@ -561,6 +573,7 @@ mod tests {
         PostTableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "invoice".into(),
+            row_display_column: "id".into(),
             columns: vec![ColumnDefinition {
                 name: "total".into(),
                 field_type: "money".into(),
@@ -608,6 +621,7 @@ mod tests {
         let prepared = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "invoice".into(),
+            row_display_column: "id".into(),
             columns: vec![ColumnDefinition {
                 name: "total".into(),
                 field_type: "decimal(12,2)".into(),
@@ -619,5 +633,46 @@ mod tests {
         .unwrap();
 
         assert!(prepared.stored_columns[0].recompute_on_dependency_change);
+    }
+
+    #[test]
+    fn accepts_an_existing_user_column_as_the_row_display_column() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "customer".into(),
+            row_display_column: "name".into(),
+            columns: vec![ColumnDefinition {
+                name: "name".into(),
+                field_type: "text".into(),
+                rounding: MoneyRounding::None.into(),
+                recompute_on_dependency_change: false,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(prepared.row_display_column, "name");
+    }
+
+    #[test]
+    fn rejects_a_missing_row_display_column() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "customer".into(),
+            row_display_column: "missing".into(),
+            columns: vec![ColumnDefinition {
+                name: "name".into(),
+                field_type: "text".into(),
+                rounding: MoneyRounding::None.into(),
+                recompute_on_dependency_change: false,
+            }],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(
+            error.message(),
+            "Row display column 'missing' does not exist in the table definition"
+        );
     }
 }

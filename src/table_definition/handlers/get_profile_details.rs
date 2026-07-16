@@ -14,6 +14,7 @@ struct TableRecord {
     table_name: String,
     columns: serde_json::Value,
     base_currency: Option<String>,
+    row_display_column: String,
 }
 
 pub async fn get_profile_details(
@@ -34,7 +35,7 @@ pub async fn get_profile_details(
 
     let table_records = sqlx::query_as::<_, TableRecord>(
         r#"
-        SELECT id, table_name, columns, base_currency
+        SELECT id, table_name, columns, base_currency, row_display_column
         FROM table_definitions
         WHERE schema_id = $1
         ORDER BY table_name
@@ -94,6 +95,7 @@ pub async fn get_profile_details(
                 columns,
                 scripts,
                 base_currency: rec.base_currency.unwrap_or_default(),
+                row_display_column: rec.row_display_column,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
