@@ -9,7 +9,7 @@ use tonic::Status;
 use crate::shared::money::{round_money, stored_rounding};
 use crate::steel::server::execution::{self, Value};
 use crate::table_definition::models::map_field_type;
-use crate::table_script::handlers::dependency_analyzer::ScriptDependencyContext;
+use crate::table_script::handlers::dependency_analyzer::{RelationshipHop, ScriptDependencyContext};
 
 const MAX_PROPAGATED_CHANGES: usize = 10_000;
 
@@ -55,6 +55,40 @@ struct DerivedRule {
     script: String,
     dependency_table_name: Option<String>,
     context: Option<ScriptDependencyContext>,
+}
+
+fn reachable_rows_sql(
+    schema_name: &str,
+    owner_table: &str,
+    path: &[RelationshipHop],
+    physical_column: Option<&str>,
+) -> String {
+    let mut sql = format!(
+        "SELECT DISTINCT t{}.id{} FROM \"{}\".\"{}\" t0",
+        path.len(),
+        physical_column
+            .map(|column| format!(", t{}.\"{}\" AS value", path.len(), column))
+            .unwrap_or_default(),
+        schema_name,
+        owner_table
+    );
+    for (index, hop) in path.iter().enumerate() {
+        let condition = if hop.fk_source_table == hop.from_table {
+            format!("t{}.id = t{}.\"{}\"", index + 1, index, hop.fk_column)
+        } else {
+            format!("t{}.\"{}\" = t{}.id", index + 1, hop.fk_column, index)
+        };
+        sql.push_str(&format!(
+            " JOIN \"{}\".\"{}\" t{} ON {} AND t{}.deleted = FALSE",
+            schema_name,
+            hop.to_table,
+            index + 1,
+            condition,
+            index + 1
+        ));
+    }
+    sql.push_str(" WHERE t0.id = $1 AND t0.deleted = FALSE");
+    sql
 }
 
 enum StoredValue {
@@ -244,7 +278,7 @@ async fn prepare_related_aggregate_values(
     script_id: i64,
     owner_table: &str,
     owner_row_id: i64,
-    owner_context: &HashMap<String, String>,
+    _owner_context: &HashMap<String, String>,
 ) -> Result<HashMap<(String, String, String, String), String>, Status> {
     let rows = sqlx::query(
         r#"SELECT target.table_name, dependency.context_info
@@ -266,29 +300,15 @@ async fn prepare_related_aggregate_values(
             operation,
             column,
             via_table,
+            path,
         } = serde_json::from_value(context)
             .map_err(|error| Status::internal(format!("Invalid aggregate dependency: {}", error)))?
         else {
             continue;
         };
-        let relation_id = if via_table == owner_table {
-            owner_row_id
-        } else {
-            owner_context
-                .get(&format!("{}_id", via_table))
-                .ok_or_else(|| {
-                    Status::failed_precondition(format!(
-                        "Related aggregate requires '{}_id' on '{}.{}'",
-                        via_table, owner_table, owner_row_id
-                    ))
-                })?
-                .parse::<i64>()
-                .map_err(|_| Status::invalid_argument("Invalid aggregate relationship id"))?
-        };
-
-        let expression = match (operation.as_str(), column.as_deref()) {
-            ("count_rows", None) => "COUNT(*)::TEXT".to_string(),
-            ("exists", None) => "COUNT(*)::TEXT".to_string(),
+        let (expression, physical_column) = match (operation.as_str(), column.as_deref()) {
+            ("count_rows", None) => ("COUNT(*)::TEXT".to_string(), None),
+            ("exists", None) => ("COUNT(*)::TEXT".to_string(), None),
             (operation, Some(column)) => {
                 let physical = sqlx::query_scalar::<_, String>(
                     r#"SELECT column_meta.physical_name
@@ -305,31 +325,35 @@ async fn prepare_related_aggregate_values(
                 .fetch_one(&mut **tx)
                 .await
                 .map_err(|error| Status::internal(format!("Failed to resolve aggregate column: {}", error)))?;
-                match operation {
-                    "sum" => format!("COALESCE(SUM(\"{}\"), 0)::TEXT", physical),
-                    "min" => format!("MIN(\"{}\")::TEXT", physical),
-                    "max" => format!("MAX(\"{}\")::TEXT", physical),
-                    "count" => format!("COUNT(\"{}\")::TEXT", physical),
-                    "count_distinct" => format!("COUNT(DISTINCT \"{}\")::TEXT", physical),
-                    "any" => format!("BOOL_OR(\"{}\")::TEXT", physical),
-                    "all" => format!("BOOL_AND(\"{}\")::TEXT", physical),
+                let expression = match operation {
+                    "sum" => "COALESCE(SUM(value), 0)::TEXT".to_string(),
+                    "min" => "MIN(value)::TEXT".to_string(),
+                    "max" => "MAX(value)::TEXT".to_string(),
+                    "count" => "COUNT(value)::TEXT".to_string(),
+                    "count_distinct" => "COUNT(DISTINCT value)::TEXT".to_string(),
+                    "any" => "BOOL_OR(value)::TEXT".to_string(),
+                    "all" => "BOOL_AND(value)::TEXT".to_string(),
                     _ => return Err(Status::invalid_argument(format!(
                         "Unsupported related aggregate operation '{}'",
                         operation
                     ))),
-                }
+                };
+                (expression, Some(physical))
             }
             _ => return Err(Status::invalid_argument(format!(
                 "Aggregate '{}' has invalid column arguments",
                 operation
             ))),
         };
-        let sql = format!(
-            "SELECT {} FROM \"{}\".\"{}\" WHERE \"{}_id\" = $1 AND deleted = FALSE",
-            expression, schema_name, table, via_table
+        let reachable = reachable_rows_sql(
+            schema_name,
+            owner_table,
+            &path,
+            physical_column.as_deref(),
         );
+        let sql = format!("SELECT {} FROM ({}) reachable", expression, reachable);
         let raw_value = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
-            .bind(relation_id)
+            .bind(owner_row_id)
             .fetch_one(&mut **tx)
             .await
             .map_err(|error| Status::internal(format!("Related aggregate failed: {}", error)))?;
@@ -363,10 +387,19 @@ async fn load_affected_rules(
            LEFT JOIN script_dependencies sd ON sd.script_id = ts.id
            LEFT JOIN table_definitions dependency_table ON dependency_table.id = sd.target_table_id
            WHERE ts.recompute_on_dependency_change = TRUE
-             AND (sd.target_table_id = $1 OR ts.table_definitions_id = $1)
+             AND (
+                 sd.target_table_id = $1
+                 OR ts.table_definitions_id = $1
+                 OR EXISTS (
+                     SELECT 1
+                     FROM jsonb_array_elements(COALESCE(sd.context_info->'path', '[]'::jsonb)) hop
+                     WHERE hop->>'from_table' = $2 OR hop->>'to_table' = $2
+                 )
+             )
            ORDER BY ts.id"#,
     )
     .bind(change.table_id)
+    .bind(&change.table_name)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to load derived dependencies: {}", error)))?;
@@ -407,20 +440,31 @@ async fn load_affected_rules(
                 Some(ScriptDependencyContext::RelatedAggregate {
                     operation,
                     column,
-                    via_table,
+                    path,
+                    ..
                 }),
                 Some(dependency_table_name),
             ) => {
+                let table_is_on_path = path.iter().any(|hop| {
+                    hop.from_table == change.table_name || hop.to_table == change.table_name
+                });
                 if owner_table_id == change.table_id {
                     change.initialize_derived_columns
-                        || change.columns.contains(&format!("{}_id", via_table))
+                        || path.first().is_some_and(|hop| change.columns.contains(&hop.fk_column))
                 } else if dependency_table_name == change.table_name {
                     change.initialize_derived_columns
                         || column
                             .as_ref()
                             .is_some_and(|column| change.columns.contains(column))
                         || matches!(operation.as_str(), "count_rows" | "exists")
-                        || change.columns.contains(&format!("{}_id", via_table))
+                        || path.last().is_some_and(|hop| change.columns.contains(&hop.fk_column))
+                } else if table_is_on_path {
+                    change.deleted
+                        || change.initialize_derived_columns
+                        || path.iter().any(|hop| {
+                            hop.fk_source_table == change.table_name
+                                && change.columns.contains(&hop.fk_column)
+                        })
                 } else {
                     false
                 }
@@ -475,47 +519,77 @@ async fn resolve_target_rows(
                 .await
                 .map_err(|error| Status::internal(format!("Failed to resolve derived rows: {}", error)))
         }
-        Some(ScriptDependencyContext::RelatedAggregate { via_table, .. }) => {
-            let relation_sql = format!(
-                "SELECT \"{}_id\" FROM \"{}\".\"{}\" WHERE id = $1",
-                via_table, schema_name, change.table_name
-            );
-            let current_relation_id = sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(relation_sql))
-                .bind(change.row_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(|error| Status::internal(format!("Failed to resolve aggregate relationship: {}", error)))?
-                .flatten();
-            let previous_relation_id = change
-                .previous_context
-                .as_ref()
-                .and_then(|context| context.get(&format!("{}_id", via_table)))
-                .and_then(|value| value.parse::<i64>().ok());
-            let relation_ids = [current_relation_id, previous_relation_id]
-                .into_iter()
-                .flatten()
-                .collect::<HashSet<_>>();
-            if relation_ids.is_empty() {
+        Some(ScriptDependencyContext::RelatedAggregate { path, .. }) => {
+            let tables = std::iter::once(rule.owner_table_name.as_str())
+                .chain(path.iter().map(|hop| hop.to_table.as_str()))
+                .collect::<Vec<_>>();
+            let positions = tables
+                .iter()
+                .enumerate()
+                .filter_map(|(index, table)| (**table == change.table_name).then_some(index))
+                .collect::<Vec<_>>();
+            let [position] = positions.as_slice() else {
                 return Err(Status::failed_precondition(format!(
-                    "Related aggregate requires '{}_id' on '{}.{}'",
-                    via_table, change.table_name, change.row_id
+                    "Stored aggregate path does not uniquely contain table '{}'",
+                    change.table_name
                 )));
+            };
+            if *position == 0 {
+                return Ok(vec![change.row_id]);
             }
 
-            if via_table == &rule.owner_table_name {
-                Ok(relation_ids.into_iter().collect())
-            } else {
-                let sql = format!(
-                    "SELECT id FROM \"{}\".\"{}\" WHERE \"{}_id\" = ANY($1) AND deleted = FALSE ORDER BY id FOR UPDATE",
-                    schema_name, rule.owner_table_name, via_table
-                );
-                let relation_ids = relation_ids.into_iter().collect::<Vec<_>>();
-                sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-                    .bind(&relation_ids)
-                    .fetch_all(&mut **tx)
-                    .await
-                    .map_err(|error| Status::internal(format!("Failed to resolve aggregate owner rows: {}", error)))
+            let query_owners = |start_table: &str, prefix: &[RelationshipHop]| {
+                let mut sql = format!("SELECT DISTINCT t{}.id FROM \"{}\".\"{}\" t0", prefix.len(), schema_name, start_table);
+                for (index, hop) in prefix.iter().rev().enumerate() {
+                    let condition = if hop.fk_source_table == hop.from_table {
+                        format!("t{}.\"{}\" = t{}.id", index + 1, hop.fk_column, index)
+                    } else {
+                        format!("t{}.id = t{}.\"{}\"", index + 1, index, hop.fk_column)
+                    };
+                    sql.push_str(&format!(
+                        " JOIN \"{}\".\"{}\" t{} ON {} AND t{}.deleted = FALSE",
+                        schema_name,
+                        hop.from_table,
+                        index + 1,
+                        condition,
+                        index + 1
+                    ));
+                }
+                sql.push_str(" WHERE t0.id = $1 ORDER BY 1");
+                sql
+            };
+
+            let prefix = &path[..*position];
+            let sql = query_owners(&change.table_name, prefix);
+            let mut owners = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+                .bind(change.row_id)
+                .fetch_all(&mut **tx)
+                .await
+                .map_err(|error| Status::internal(format!("Failed to resolve aggregate owner rows: {}", error)))?
+                .into_iter()
+                .collect::<HashSet<_>>();
+
+            let previous_hop = &path[*position - 1];
+            if previous_hop.fk_source_table == change.table_name {
+                if let Some(previous_id) = change.previous_context.as_ref()
+                    .and_then(|context| context.get(&previous_hop.fk_column))
+                    .and_then(|value| value.parse::<i64>().ok())
+                {
+                    if *position == 1 {
+                        owners.insert(previous_id);
+                    } else {
+                        let sql = query_owners(&previous_hop.from_table, &path[..*position - 1]);
+                        owners.extend(
+                            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+                                .bind(previous_id)
+                                .fetch_all(&mut **tx)
+                                .await
+                                .map_err(|error| Status::internal(format!("Failed to resolve previous aggregate owners: {}", error)))?,
+                        );
+                    }
+                }
             }
+            Ok(owners.into_iter().collect())
         }
         None => Ok(Vec::new()),
     }

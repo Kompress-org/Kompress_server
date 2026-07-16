@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use tonic::Status;
 
 /// Represents the state of a node during dependency graph traversal.
@@ -15,14 +15,36 @@ enum NodeState {
 
 #[cfg(test)]
 mod tests {
-    use super::{DependencyAnalyzer, DependencyType};
+    use super::{
+        resolve_anchored_relationship_path, DependencyAnalyzer, DependencyType, RelationshipLink,
+    };
+
+    #[test]
+    fn resolves_general_fk_path_through_required_anchor() {
+        let links = [("b", "a"), ("a", "m"), ("c", "m"), ("d", "c")]
+            .into_iter()
+            .map(|(source_table, target_table)| RelationshipLink {
+                source_table: source_table.to_string(),
+                target_table: target_table.to_string(),
+            })
+            .collect::<Vec<_>>();
+
+        let path = resolve_anchored_relationship_path("b", "d", "m", &links)
+            .expect("the anchored path should resolve");
+        assert_eq!(
+            path.iter()
+                .map(|hop| (hop.from_table.as_str(), hop.to_table.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("b", "a"), ("a", "m"), ("m", "c"), ("c", "d")]
+        );
+    }
 
     #[test]
     fn extracts_related_collection_aggregates() {
         let analyzer = DependencyAnalyzer::new(1);
         let dependencies = analyzer
             .analyze_script_dependencies(
-                r#"(+ (steel_related_aggregate "sum" "c" "amount") (steel_related_count_rows "c") (steel_related_exists "d"))"#,
+                r#"(+ (steel_related_aggregate "sum" "c" "amount" "m") (steel_related_count_rows "c" "m") (steel_related_exists "d" "m"))"#,
             )
             .expect("aggregate dependencies should parse");
 
@@ -70,6 +92,7 @@ pub enum DependencyType {
         operation: String,
         column: Option<String>,
         via_table: String,
+        path: Vec<RelationshipHop>,
     },
 }
 
@@ -93,6 +116,7 @@ pub enum ScriptDependencyContext {
         operation: String,
         column: Option<String>,
         via_table: String,
+        path: Vec<RelationshipHop>,
     },
     ColumnAccess { column: String },
 }
@@ -108,13 +132,105 @@ impl DependencyType {
                 operation,
                 column,
                 via_table,
+                path,
             } => ScriptDependencyContext::RelatedAggregate {
                 operation: operation.clone(),
                 column: column.clone(),
                 via_table: via_table.clone(),
+                path: path.clone(),
             },
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RelationshipHop {
+    pub from_table: String,
+    pub to_table: String,
+    pub fk_source_table: String,
+    pub fk_column: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RelationshipLink {
+    pub source_table: String,
+    pub target_table: String,
+}
+
+pub fn resolve_anchored_relationship_path(
+    source: &str,
+    target: &str,
+    anchor: &str,
+    links: &[RelationshipLink],
+) -> Result<Vec<RelationshipHop>, String> {
+    fn shortest(
+        start: &str,
+        end: &str,
+        links: &[RelationshipLink],
+    ) -> Result<Vec<RelationshipHop>, String> {
+        if start == end {
+            return Ok(Vec::new());
+        }
+        let mut queue = VecDeque::from([(start.to_string(), Vec::new())]);
+        let mut best_depth: HashMap<String, usize> = HashMap::from([(start.to_string(), 0)]);
+        let mut matches = Vec::new();
+        let mut match_depth = None;
+
+        while let Some((table, path)) = queue.pop_front() {
+            if match_depth.is_some_and(|depth| path.len() >= depth) {
+                continue;
+            }
+            for link in links {
+                let next = if link.source_table == table {
+                    Some(link.target_table.as_str())
+                } else if link.target_table == table {
+                    Some(link.source_table.as_str())
+                } else {
+                    None
+                };
+                let Some(next) = next else { continue };
+                if path.iter().any(|hop: &RelationshipHop| hop.from_table == next)
+                    || next == start
+                {
+                    continue;
+                }
+                let mut next_path = path.clone();
+                next_path.push(RelationshipHop {
+                    from_table: table.clone(),
+                    to_table: next.to_string(),
+                    fk_source_table: link.source_table.clone(),
+                    fk_column: format!("{}_id", link.target_table),
+                });
+                if next == end {
+                    match_depth = Some(next_path.len());
+                    matches.push(next_path);
+                    continue;
+                }
+                let depth = next_path.len();
+                if best_depth.get(next).is_none_or(|known| depth <= *known) {
+                    best_depth.insert(next.to_string(), depth);
+                    queue.push_back((next.to_string(), next_path));
+                }
+            }
+        }
+
+        match matches.as_slice() {
+            [path] => Ok(path.clone()),
+            [] => Err(format!("No FK path from '{}' to '{}'", start, end)),
+            _ => Err(format!("Multiple equally short FK paths from '{}' to '{}'", start, end)),
+        }
+    }
+
+    let mut path = shortest(source, anchor, links)?;
+    path.extend(shortest(anchor, target, links)?);
+    let mut tables = HashSet::from([source.to_string()]);
+    if path.iter().any(|hop| !tables.insert(hop.to_table.clone())) {
+        return Err(format!(
+            "The FK route from '{}' to '{}' via '{}' revisits a table",
+            source, target, anchor
+        ));
+    }
+    Ok(path)
 }
 
 /// Errors that can occur during dependency analysis.
@@ -232,7 +348,7 @@ impl DependencyAnalyzer {
         }
 
         let aggregate_pattern = regex::Regex::new(
-            r#"\(\s*steel_related_aggregate\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)""#,
+            r#"\(\s*steel_related_aggregate\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)""#,
         )
         .map_err(|e: regex::Error| DependencyError::ScriptParseError {
             error: e.to_string(),
@@ -243,14 +359,15 @@ impl DependencyAnalyzer {
                 dependency_type: DependencyType::RelatedAggregate {
                     operation: caps[1].to_string(),
                     column: Some(caps[3].to_string()),
-                    via_table: String::new(),
+                    via_table: caps[4].to_string(),
+                    path: Vec::new(),
                 },
                 context: None,
             });
         }
 
         let row_aggregate_pattern = regex::Regex::new(
-            r#"\(\s*steel_related_(count_rows|exists)\s+"([^"]+)""#,
+            r#"\(\s*steel_related_(count_rows|exists)\s+"([^"]+)"\s+"([^"]+)""#,
         )
         .map_err(|e: regex::Error| DependencyError::ScriptParseError {
             error: e.to_string(),
@@ -261,7 +378,8 @@ impl DependencyAnalyzer {
                 dependency_type: DependencyType::RelatedAggregate {
                     operation: caps[1].to_string(),
                     column: None,
-                    via_table: String::new(),
+                    via_table: caps[3].to_string(),
+                    path: Vec::new(),
                 },
                 context: None,
             });
@@ -287,61 +405,40 @@ impl DependencyAnalyzer {
             error: error.to_string(),
         })?;
 
+        let links = sqlx::query_as::<_, (String, String)>(
+            r#"SELECT source.table_name, target.table_name
+               FROM table_definition_links link
+               JOIN table_definitions source ON source.id = link.source_table_id
+               JOIN table_definitions target ON target.id = link.linked_table_id
+               WHERE source.schema_id = $1 AND target.schema_id = $1"#,
+        )
+        .bind(self.schema_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|error| DependencyError::DatabaseError {
+            error: error.to_string(),
+        })?
+        .into_iter()
+        .map(|(source_table, target_table)| RelationshipLink {
+            source_table,
+            target_table,
+        })
+        .collect::<Vec<_>>();
+
         for dependency in dependencies {
-            let DependencyType::RelatedAggregate { via_table, .. } = &mut dependency.dependency_type else {
+            let DependencyType::RelatedAggregate { via_table, path, .. } = &mut dependency.dependency_type else {
                 continue;
             };
-            let candidates = sqlx::query_scalar::<_, String>(
-                r#"SELECT via.table_name
-                   FROM table_definition_links target_link
-                   JOIN table_definitions target ON target.id = target_link.source_table_id
-                   JOIN table_definitions via ON via.id = target_link.linked_table_id
-                   WHERE target.schema_id = $1
-                     AND target.table_name = $2
-                     AND (
-                         via.table_name = $3
-                         OR EXISTS (
-                             SELECT 1
-                             FROM table_definition_links source_link
-                             WHERE source_link.source_table_id = $4
-                               AND source_link.linked_table_id = via.id
-                         )
-                     )
-                   ORDER BY via.table_name"#,
+            *path = resolve_anchored_relationship_path(
+                &source_table,
+                &dependency.target_table,
+                via_table,
+                &links,
             )
-            .bind(self.schema_id)
-            .bind(&dependency.target_table)
-            .bind(&source_table)
-            .bind(source_table_id)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(|error| DependencyError::DatabaseError {
-                error: error.to_string(),
+            .map_err(|message| DependencyError::InvalidTableReference {
+                table_name: dependency.target_table.clone(),
+                script_context: message,
             })?;
-
-            match candidates.as_slice() {
-                [candidate] => *via_table = candidate.clone(),
-                [] => {
-                    return Err(DependencyError::InvalidTableReference {
-                        table_name: dependency.target_table.clone(),
-                        script_context: format!(
-                            "No child or shared-parent relationship from '{}' to '{}'",
-                            source_table, dependency.target_table
-                        ),
-                    });
-                }
-                _ => {
-                    return Err(DependencyError::InvalidTableReference {
-                        table_name: dependency.target_table.clone(),
-                        script_context: format!(
-                            "Relationship from '{}' to '{}' is ambiguous through: {}",
-                            source_table,
-                            dependency.target_table,
-                            candidates.join(", ")
-                        ),
-                    });
-                }
-            }
         }
         Ok(())
     }

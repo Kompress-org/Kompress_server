@@ -570,7 +570,7 @@ async fn validate_related_aggregates(
     script: &str,
 ) -> Result<(), Status> {
     let pattern = Regex::new(
-        r#"\(\s*steel_related_aggregate\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)""#,
+        r#"\(\s*steel_related_aggregate\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)""#,
     )
     .map_err(|error| Status::internal(format!("Aggregate parser failed: {}", error)))?;
 

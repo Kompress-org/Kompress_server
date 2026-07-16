@@ -409,27 +409,27 @@ fn register_context_functions(vm: &mut Engine) {
 
     vm.register_fn(
         "steel_related_aggregate",
-        |operation: String, table: String, column: String| -> Result<SteelVal, String> {
+        |operation: String, table: String, column: String, anchor: String| -> Result<SteelVal, String> {
             current_context()?
-                .steel_related_aggregate(&operation, &table, &column)
+                .steel_related_aggregate(&operation, &table, &column, &anchor)
                 .map_err(|error| error.to_string())
         },
     );
 
     vm.register_fn(
         "steel_related_count_rows",
-        |table: String| -> Result<SteelVal, String> {
+        |table: String, anchor: String| -> Result<SteelVal, String> {
             current_context()?
-                .steel_related_count_rows(&table)
+                .steel_related_count_rows(&table, &anchor)
                 .map_err(|error| error.to_string())
         },
     );
 
     vm.register_fn(
         "steel_related_exists",
-        |table: String| -> Result<SteelVal, String> {
+        |table: String, anchor: String| -> Result<SteelVal, String> {
             current_context()?
-                .steel_related_exists(&table)
+                .steel_related_exists(&table, &anchor)
                 .map_err(|error| error.to_string())
         },
     );

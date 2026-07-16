@@ -82,6 +82,7 @@ impl TableScript for TableScriptService {
                             operation,
                             column,
                             via_table,
+                            ..
                         }) => (column.unwrap_or_default(), operation, via_table),
                         None => (String::new(), String::new(), String::new()),
                     };

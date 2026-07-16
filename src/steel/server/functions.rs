@@ -1,6 +1,9 @@
 // src/steel/server/functions.rs
 
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
+use crate::table_script::handlers::dependency_analyzer::{
+    resolve_anchored_relationship_path, RelationshipHop, RelationshipLink,
+};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -213,9 +216,11 @@ impl SteelContext {
         operation: &str,
         table: &str,
         column: &str,
+        anchor: &str,
     ) -> Result<SteelVal, SteelVal> {
         if let Some(value) = self.aggregate_values.iter().find_map(|(key, value)| {
-            (key.0 == operation && key.1 == table && key.2 == column).then_some(value)
+            (key.0 == operation && key.1 == table && key.2 == column && key.3 == anchor)
+                .then_some(value)
         }) {
             return if matches!(operation, "any" | "all") {
                 Ok(SteelVal::BoolV(value == "true" || value == "t" || value == "1"))
@@ -226,8 +231,7 @@ impl SteelContext {
 
         let result = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
-                let via_table = self.infer_related_via_table(table).await?;
-                self.resolve_related_aggregate(operation, table, column, &via_table).await
+                self.resolve_related_aggregate(operation, table, column, anchor).await
             })
         });
 
@@ -242,47 +246,92 @@ impl SteelContext {
             .map_err(|error| SteelVal::StringV(error.to_string().into()))
     }
 
-    async fn infer_related_via_table(&self, table: &str) -> Result<String, FunctionError> {
-        let candidates = sqlx::query_scalar::<_, String>(
-            r#"SELECT via.table_name
-               FROM table_definition_links target_link
-               JOIN table_definitions target ON target.id = target_link.source_table_id
-               JOIN table_definitions via ON via.id = target_link.linked_table_id
-               WHERE target.schema_id = $1
-                 AND target.table_name = $2
-                 AND (
-                     via.table_name = $3
-                     OR EXISTS (
-                         SELECT 1
-                         FROM table_definition_links current_link
-                         JOIN table_definitions current_table ON current_table.id = current_link.source_table_id
-                         WHERE current_table.schema_id = $1
-                           AND current_table.table_name = $3
-                           AND current_link.linked_table_id = via.id
-                     )
-                 )
-               ORDER BY via.table_name"#,
+    async fn resolve_relationship_path(
+        &self,
+        table: &str,
+        anchor: &str,
+    ) -> Result<Vec<RelationshipHop>, FunctionError> {
+        let links = sqlx::query_as::<_, (String, String)>(
+            r#"SELECT source.table_name, target.table_name
+               FROM table_definition_links link
+               JOIN table_definitions source ON source.id = link.source_table_id
+               JOIN table_definitions target ON target.id = link.linked_table_id
+               WHERE source.schema_id = $1 AND target.schema_id = $1"#,
         )
         .bind(self.schema_id)
-        .bind(table)
-        .bind(&self.current_table)
         .fetch_all(&*self.db_pool)
         .await
-        .map_err(|error| FunctionError::DatabaseError(error.to_string()))?;
+        .map_err(|error| FunctionError::DatabaseError(error.to_string()))?
+        .into_iter()
+        .map(|(source_table, target_table)| RelationshipLink {
+            source_table,
+            target_table,
+        })
+        .collect::<Vec<_>>();
 
-        match candidates.as_slice() {
-            [via_table] => Ok(via_table.clone()),
-            [] => Err(FunctionError::ForeignKeyNotFound(format!(
-                "No child or shared-parent relationship from '{}' to '{}'",
-                self.current_table, table
-            ))),
-            _ => Err(FunctionError::ForeignKeyNotFound(format!(
-                "Relationship from '{}' to '{}' is ambiguous through: {}",
-                self.current_table,
-                table,
-                candidates.join(", ")
-            ))),
+        resolve_anchored_relationship_path(&self.current_table, table, anchor, &links)
+            .map_err(FunctionError::ForeignKeyNotFound)
+    }
+
+    fn reachable_rows_sql(
+        &self,
+        start_table: &str,
+        target_table: &str,
+        target_column: Option<&str>,
+        path: &[RelationshipHop],
+    ) -> String {
+        let mut sql = format!(
+            "SELECT DISTINCT t{}.id{} FROM \"{}\".\"{}\" t0",
+            path.len(),
+            target_column
+                .map(|column| format!(", t{}.\"{}\" AS value", path.len(), column))
+                .unwrap_or_default(),
+            self.schema_name,
+            start_table
+        );
+        for (index, hop) in path.iter().enumerate() {
+            let current = format!("t{}", index);
+            let next = format!("t{}", index + 1);
+            let condition = if hop.fk_source_table == hop.from_table {
+                format!("{}.id = {}.\"{}\"", next, current, hop.fk_column)
+            } else {
+                format!("{}.\"{}\" = {}.id", next, hop.fk_column, current)
+            };
+            sql.push_str(&format!(
+                " JOIN \"{}\".\"{}\" {} ON {} AND {}.deleted = FALSE",
+                self.schema_name, hop.to_table, next, condition, next
+            ));
         }
+        sql.push_str(" WHERE t0.id = $1 AND t0.deleted = FALSE");
+        debug_assert_eq!(path.last().map(|hop| hop.to_table.as_str()).unwrap_or(start_table), target_table);
+        sql
+    }
+
+    fn aggregate_query_start<'a>(
+        &'a self,
+        path: &'a [RelationshipHop],
+    ) -> Result<Option<(i64, &'a str, &'a [RelationshipHop])>, FunctionError> {
+        if let Some(row_id) = self.current_row_id {
+            return Ok(Some((row_id, &self.current_table, path)));
+        }
+        let Some(first) = path.first() else {
+            return Ok(None);
+        };
+        if first.fk_source_table != first.from_table {
+            return Ok(None);
+        }
+        let row_id = self
+            .row_data
+            .get(&first.fk_column)
+            .ok_or_else(|| {
+                FunctionError::ForeignKeyNotFound(format!(
+                    "Foreign key column '{}' not found on pending '{}' row",
+                    first.fk_column, self.current_table
+                ))
+            })?
+            .parse::<i64>()
+            .map_err(|_| FunctionError::DatabaseError("Invalid foreign key format".into()))?;
+        Ok(Some((row_id, first.to_table.as_str(), &path[1..])))
     }
 
     async fn resolve_related_aggregate(
@@ -290,84 +339,20 @@ impl SteelContext {
         operation: &str,
         table: &str,
         column: &str,
-        via_table: &str,
+        anchor: &str,
     ) -> Result<String, FunctionError> {
-        let relation_id = if via_table == self.current_table {
-            match self.current_row_id {
-                Some(row_id) => row_id,
-                None if matches!(operation, "sum" | "count" | "count_distinct") => {
-                    return Ok("0".to_string());
-                }
-                None => {
-                    return Err(FunctionError::EmptyAggregate {
-                        operation: operation.to_string(),
-                        table: table.to_string(),
-                        column: column.to_string(),
-                    });
-                }
-            }
-        } else {
-            self.row_data
-                .get(&format!("{}_id", via_table))
-                .ok_or_else(|| {
-                    FunctionError::ForeignKeyNotFound(format!(
-                        "Foreign key column '{}_id' not found on '{}'",
-                        via_table, self.current_table
-                    ))
-                })?
-                .parse::<i64>()
-                .map_err(|_| FunctionError::DatabaseError("Invalid foreign key format".into()))?
+        let path = self.resolve_relationship_path(table, anchor).await?;
+        let Some((start_row_id, start_table, query_path)) = self.aggregate_query_start(&path)? else {
+            return if matches!(operation, "sum" | "count" | "count_distinct") {
+                Ok("0".to_string())
+            } else {
+                Err(FunctionError::EmptyAggregate {
+                    operation: operation.to_string(),
+                    table: table.to_string(),
+                    column: column.to_string(),
+                })
+            };
         };
-
-        let target_links_via = sqlx::query_scalar::<_, bool>(
-            r#"SELECT EXISTS(
-                SELECT 1
-                FROM table_definition_links target_link
-                JOIN table_definitions target ON target.id = target_link.source_table_id
-                JOIN table_definitions via ON via.id = target_link.linked_table_id
-                WHERE target.schema_id = $1
-                  AND target.table_name = $2
-                  AND via.table_name = $3
-            )"#,
-        )
-        .bind(self.schema_id)
-        .bind(table)
-        .bind(via_table)
-        .fetch_one(&*self.db_pool)
-        .await
-        .map_err(|error| FunctionError::DatabaseError(error.to_string()))?;
-        if !target_links_via {
-            return Err(FunctionError::ForeignKeyNotFound(format!(
-                "Table '{}' does not link to '{}'",
-                table, via_table
-            )));
-        }
-
-        if via_table != self.current_table {
-            let current_links_via = sqlx::query_scalar::<_, bool>(
-                r#"SELECT EXISTS(
-                    SELECT 1
-                    FROM table_definition_links current_link
-                    JOIN table_definitions current_table ON current_table.id = current_link.source_table_id
-                    JOIN table_definitions via ON via.id = current_link.linked_table_id
-                    WHERE current_table.schema_id = $1
-                      AND current_table.table_name = $2
-                      AND via.table_name = $3
-                )"#,
-            )
-            .bind(self.schema_id)
-            .bind(&self.current_table)
-            .bind(via_table)
-            .fetch_one(&*self.db_pool)
-            .await
-            .map_err(|error| FunctionError::DatabaseError(error.to_string()))?;
-            if !current_links_via {
-                return Err(FunctionError::ForeignKeyNotFound(format!(
-                    "Tables '{}' and '{}' do not share relationship '{}'",
-                    self.current_table, table, via_table
-                )));
-            }
-        }
 
         let column_type = self.get_column_type(table, column).await?;
         let normalized_type = normalize_data_type(&column_type);
@@ -408,12 +393,10 @@ impl SteelContext {
             "all" => format!("BOOL_AND(\"{}\")::TEXT", physical_column),
             _ => unreachable!(),
         };
-        let sql = format!(
-            "SELECT {} FROM \"{}\".\"{}\" WHERE \"{}_id\" = $1 AND deleted = FALSE",
-            expression, self.schema_name, table, via_table
-        );
+        let reachable = self.reachable_rows_sql(start_table, table, Some(&physical_column), query_path);
+        let sql = format!("SELECT {} FROM ({}) reachable", expression.replace(&format!("\"{}\"", physical_column), "value"), reachable);
         let value = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
-            .bind(relation_id)
+            .bind(start_row_id)
             .fetch_one(&*self.db_pool)
             .await
             .map_err(|error| FunctionError::DatabaseError(error.to_string()))?;
@@ -430,38 +413,20 @@ impl SteelContext {
     pub fn steel_related_count_rows(
         &self,
         table: &str,
+        anchor: &str,
     ) -> Result<SteelVal, SteelVal> {
         if let Some(value) = self.aggregate_values.iter().find_map(|(key, value)| {
-            (key.0 == "count_rows" && key.1 == table).then_some(value)
+            (key.0 == "count_rows" && key.1 == table && key.3 == anchor).then_some(value)
         }) {
             return Ok(SteelVal::StringV(value.clone().into()));
         }
         let result = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
-                let via_table = self.infer_related_via_table(table).await?;
-                let relation_id = if via_table == self.current_table {
-                    match self.current_row_id {
-                        Some(row_id) => row_id,
-                        None => return Ok("0".to_string()),
-                    }
-                } else {
-                    self.row_data
-                        .get(&format!("{}_id", via_table))
-                        .ok_or_else(|| {
-                            FunctionError::ForeignKeyNotFound(format!(
-                                "Foreign key column '{}_id' not found",
-                                via_table
-                            ))
-                        })?
-                        .parse::<i64>()
-                        .map_err(|_| FunctionError::DatabaseError("Invalid foreign key format".into()))?
-                };
-                let sql = format!(
-                    "SELECT COUNT(*)::TEXT FROM \"{}\".\"{}\" WHERE \"{}_id\" = $1 AND deleted = FALSE",
-                    self.schema_name, table, via_table
-                );
+                let path = self.resolve_relationship_path(table, anchor).await?;
+                let Some((row_id, start_table, query_path)) = self.aggregate_query_start(&path)? else { return Ok("0".to_string()) };
+                let sql = format!("SELECT COUNT(*)::TEXT FROM ({}) reachable", self.reachable_rows_sql(start_table, table, None, query_path));
                 sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
-                    .bind(relation_id)
+                    .bind(row_id)
                     .fetch_one(&*self.db_pool)
                     .await
                     .map_err(|error| FunctionError::DatabaseError(error.to_string()))
@@ -472,38 +437,19 @@ impl SteelContext {
             .map_err(|error| SteelVal::StringV(error.to_string().into()))
     }
 
-    pub fn steel_related_exists(&self, table: &str) -> Result<SteelVal, SteelVal> {
+    pub fn steel_related_exists(&self, table: &str, anchor: &str) -> Result<SteelVal, SteelVal> {
         if let Some(value) = self.aggregate_values.iter().find_map(|(key, value)| {
-            (key.0 == "exists" && key.1 == table).then_some(value)
+            (key.0 == "exists" && key.1 == table && key.3 == anchor).then_some(value)
         }) {
             return Ok(SteelVal::BoolV(value == "true"));
         }
         let result = tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
-                let via_table = self.infer_related_via_table(table).await?;
-                let relation_id = if via_table == self.current_table {
-                    match self.current_row_id {
-                        Some(row_id) => row_id,
-                        None => return Ok(false),
-                    }
-                } else {
-                    self.row_data
-                        .get(&format!("{}_id", via_table))
-                        .ok_or_else(|| {
-                            FunctionError::ForeignKeyNotFound(format!(
-                                "Foreign key column '{}_id' not found",
-                                via_table
-                            ))
-                        })?
-                        .parse::<i64>()
-                        .map_err(|_| FunctionError::DatabaseError("Invalid foreign key format".into()))?
-                };
-                let sql = format!(
-                    "SELECT EXISTS(SELECT 1 FROM \"{}\".\"{}\" WHERE \"{}_id\" = $1 AND deleted = FALSE)",
-                    self.schema_name, table, via_table
-                );
+                let path = self.resolve_relationship_path(table, anchor).await?;
+                let Some((row_id, start_table, query_path)) = self.aggregate_query_start(&path)? else { return Ok(false) };
+                let sql = format!("SELECT EXISTS(SELECT 1 FROM ({}) reachable)", self.reachable_rows_sql(start_table, table, None, query_path));
                 sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
-                    .bind(relation_id)
+                    .bind(row_id)
                     .fetch_one(&*self.db_pool)
                     .await
                     .map_err(|error| FunctionError::DatabaseError(error.to_string()))

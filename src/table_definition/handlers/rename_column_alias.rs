@@ -391,7 +391,7 @@ fn rewrite_script_alias_references(
         })
         .into_owned();
     let Ok(aggregate_re) = Regex::new(
-        r#"\(\s*steel_related_aggregate\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)"\s*\)"#,
+        r#"\(\s*steel_related_aggregate\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)"\s*\)"#,
     ) else {
         return rewritten;
     };
@@ -400,10 +400,11 @@ fn rewrite_script_alias_references(
             let operation = caps.get(1).map(|match_| match_.as_str()).unwrap_or("");
             let table_name = caps.get(2).map(|match_| match_.as_str()).unwrap_or("");
             let column_name = caps.get(3).map(|match_| match_.as_str()).unwrap_or("");
+            let anchor = caps.get(4).map(|match_| match_.as_str()).unwrap_or("");
             if table_name == renamed_table_name && column_name == old_column_name {
                 format!(
-                    r#"(steel_related_aggregate "{}" "{}" "{}")"#,
-                    operation, table_name, new_column_name
+                    r#"(steel_related_aggregate "{}" "{}" "{}" "{}")"#,
+                    operation, table_name, new_column_name, anchor
                 )
             } else {
                 caps[0].to_string()

@@ -159,16 +159,6 @@ pub async fn put_table_data(
 
         for dep in dependencies {
             if dep.dependency_type == "related_aggregate" {
-                if let Some(via_table) = dep
-                    .context_info
-                    .as_ref()
-                    .and_then(|context| context.get("via_table"))
-                    .and_then(|value| value.as_str())
-                {
-                    if via_table != table_name {
-                        required_columns.insert(format!("{}_id", via_table));
-                    }
-                }
                 continue;
             }
             if dep.target_table == table_name {
