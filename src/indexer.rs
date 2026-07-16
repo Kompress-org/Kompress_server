@@ -69,7 +69,13 @@ async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::
     let raw_json: Value = row.try_get("data")?;
 
     let (mut writer, _schema, fields) = get_index_writer(&data.profile_name)?;
-    let indexed = add_row_to_writer(&mut writer, &fields, &data.table_name, data.row_id, &raw_json)?;
+    let indexed = add_row_to_writer(
+        &mut writer,
+        &fields,
+        &data.table_name,
+        data.row_id,
+        &raw_json,
+    )?;
     writer.commit()?;
     if !indexed {
         info!(
@@ -85,7 +91,10 @@ async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::
     Ok(())
 }
 
-async fn handle_bulk_add_or_update(pool: &PgPool, data: BulkIndexCommandData) -> anyhow::Result<()> {
+async fn handle_bulk_add_or_update(
+    pool: &PgPool,
+    data: BulkIndexCommandData,
+) -> anyhow::Result<()> {
     if data.row_ids.is_empty() {
         return Ok(());
     }
@@ -202,7 +211,7 @@ fn project_for_index(raw: &Value) -> Value {
     let mut out = Map::new();
     for (key, value) in object {
         let normalized_key = normalize_column_name(key);
-        if normalized_key == "id" || normalized_key == "deleted" {
+        if normalized_key == "id" || normalized_key == "deleted" || normalized_key == "created_at" {
             continue;
         }
 
@@ -264,9 +273,7 @@ mod tests {
         (index, fields)
     }
 
-    fn index_rows_with_single_row_commits(
-        rows: &[(i64, Value)],
-    ) -> (tantivy::Index, SchemaFields) {
+    fn index_rows_with_single_row_commits(rows: &[(i64, Value)]) -> (tantivy::Index, SchemaFields) {
         let (index, fields) = build_test_index();
         for (row_id, raw_json) in rows {
             let mut writer = index.writer(50_000_000).expect("test writer should open");
