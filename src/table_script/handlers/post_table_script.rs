@@ -819,6 +819,13 @@ fn infer_money_expression_type(
             Ok(ScriptValueType::Money(currency))
         }
         "money-abs" => Ok(ScriptValueType::Money(require_money(0)?)),
+        "money-amount" => {
+            if elements.len() != 2 {
+                return Err("money-amount requires exactly one money argument".to_string());
+            }
+            require_money(0)?;
+            Ok(ScriptValueType::Decimal)
+        }
         "money-eq" | "money-gt" | "money-gte" | "money-lt" | "money-lte" => {
             require_same_money()?;
             Ok(ScriptValueType::Boolean)
@@ -1306,5 +1313,22 @@ mod tests {
 
         let error = infer_money_expression_type(&expressions[0], &columns).unwrap_err();
         assert!(error.contains("explicit money-*"));
+    }
+
+    #[test]
+    fn money_type_inference_allows_decimal_arithmetic_after_amount_extraction() {
+        let mut parser = Parser::new(
+            r#"(decimal-add (money-amount (steel_get_column "invoice" "price")) "1")"#,
+        );
+        let expressions = parser.parse().unwrap();
+        let columns = HashMap::from([(
+            ("invoice".to_string(), "price".to_string()),
+            ScriptValueType::Money("EUR".to_string()),
+        )]);
+
+        assert_eq!(
+            infer_money_expression_type(&expressions[0], &columns).unwrap(),
+            ScriptValueType::Decimal
+        );
     }
 }

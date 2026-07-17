@@ -2,8 +2,8 @@
 
 use super::functions::SteelContext;
 use super::money::{
-    money_abs, money_add, money_div, money_eq, money_gt, money_gte, money_lt, money_lte,
-    money_mul, money_new, money_sub, SteelMoney,
+    money_abs, money_add, money_amount, money_div, money_eq, money_gt, money_gte, money_lt,
+    money_lte, money_mul, money_new, money_sub, SteelMoney,
 };
 use super::script_safety::validate_script_is_read_only;
 use std::cell::RefCell;
@@ -302,6 +302,7 @@ fn register_money_functions(vm: &mut Engine) {
     vm.register_fn("money-mul", money_mul);
     vm.register_fn("money-div", money_div);
     vm.register_fn("money-abs", money_abs);
+    vm.register_fn("money-amount", money_amount);
     vm.register_fn("money-eq", money_eq);
     vm.register_fn("money-gt", money_gt);
     vm.register_fn("money-gte", money_gte);
@@ -427,6 +428,18 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn money_amount_can_feed_decimal_arithmetic() {
+        let mut vm = get_fresh_engine().expect("engine should initialize");
+        let results = vm
+            .compile_and_run_raw_program(
+                r#"(decimal-add (money-amount (money-new "EUR" "10")) "2.5")"#,
+            )
+            .expect("money amount should feed decimal arithmetic");
+
+        assert_eq!(single_string_result(results), "12.5");
     }
 
     #[tokio::test]

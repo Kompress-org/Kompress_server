@@ -81,6 +81,10 @@ pub fn money_abs(money: SteelMoney) -> SteelMoney {
     }
 }
 
+pub fn money_amount(money: SteelMoney) -> String {
+    money.as_money().amount().to_string()
+}
+
 pub fn money_eq(left: SteelMoney, right: SteelMoney) -> Result<bool, String> {
     left.as_money().eq(&right.as_money()).map_err(|error| error.to_string())
 }
