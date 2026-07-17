@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, Error as DecimalError};
 use sqlx::{Postgres, Row, Transaction};
 use std::str::FromStr;
 use tonic::Status;
@@ -405,9 +405,12 @@ pub(crate) async fn aggregate_dependency_value(
         if value.is_empty() {
             return Ok(ScriptValue::Plain(value));
         }
-        let amount = Decimal::from_str(&value).map_err(|_| {
-            Status::internal(format!("Invalid related money aggregate result: {}", value))
-        })?;
+        let amount = parse_money_aggregate_amount(
+            &value,
+            operation,
+            target_table,
+            column.unwrap_or_default(),
+        )?;
         return SteelMoney::new(amount, currency_code)
             .map(ScriptValue::Money)
             .map_err(Status::failed_precondition);
@@ -427,6 +430,33 @@ pub(crate) async fn aggregate_dependency_value(
             ))
         }),
     }
+}
+
+fn parse_money_aggregate_amount(
+    value: &str,
+    operation: &str,
+    target_table: &str,
+    column: &str,
+) -> Result<Decimal, Status> {
+    Decimal::from_str(value).map_err(|error| {
+        if matches!(
+            error,
+            DecimalError::ExceedsMaximumPossibleValue
+                | DecimalError::LessThanMinimumPossibleValue
+                | DecimalError::Underflow
+                | DecimalError::ScaleExceedsMaximumPrecision(_)
+        ) {
+            Status::out_of_range(format!(
+                "Money aggregate '{}' on '{}.{}' is outside the supported MONEY range",
+                operation, target_table, column
+            ))
+        } else {
+            Status::internal(format!(
+                "Money aggregate '{}' on '{}.{}' returned an invalid numeric result",
+                operation, target_table, column
+            ))
+        }
+    })
 }
 
 fn pending_current_row_aggregate_value(
@@ -708,5 +738,30 @@ mod tests {
         assert_eq!(exists, "false");
         assert_eq!(sum.amount(), Decimal::ZERO);
         assert_eq!(sum.currency_code(), "EUR");
+    }
+
+    #[test]
+    fn oversized_postgres_money_aggregate_is_reported_as_out_of_range() {
+        let maximum = parse_money_aggregate_amount(
+            "79228162514264337593543950335",
+            "sum",
+            "line_item",
+            "amount",
+        )
+        .expect("rust_decimal maximum must remain supported");
+        let error = parse_money_aggregate_amount(
+            "79228162514264337593543950336",
+            "sum",
+            "line_item",
+            "amount",
+        )
+        .expect_err("value above rust_decimal maximum must be rejected");
+
+        assert_eq!(maximum, Decimal::MAX);
+        assert_eq!(error.code(), tonic::Code::OutOfRange);
+        assert_eq!(
+            error.message(),
+            "Money aggregate 'sum' on 'line_item.amount' is outside the supported MONEY range"
+        );
     }
 }
