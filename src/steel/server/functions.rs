@@ -29,6 +29,15 @@ pub enum FunctionError {
 
 const PROHIBITED_TYPES: &[&str] = &["BIGINT", "DATE", "TIMESTAMPTZ"];
 
+/// Bridges the synchronous Steel callbacks into async DB work.
+///
+/// Scripts always run on a blocking thread (see `execute_validated_script`),
+/// where `Handle::block_on` is allowed on every runtime flavor. `block_in_place`
+/// must not be used here: it panics on a single-threaded runtime.
+fn block_on_db<F: std::future::Future>(future: F) -> F::Output {
+    tokio::runtime::Handle::current().block_on(future)
+}
+
 #[derive(Clone)]
 pub struct SteelContext {
     pub current_table: String,
@@ -152,51 +161,48 @@ impl SteelContext {
         }
 
         // Cross-table via FK: use exact table name FK convention: "<table>_id"
-        let result = tokio::task::block_in_place(|| {
-            let handle = tokio::runtime::Handle::current();
-            handle.block_on(async {
-                let fk_column = format!("{}_id", table);
-                let fk_value = self.row_data.get(&fk_column).ok_or_else(|| {
-                    FunctionError::ForeignKeyNotFound(format!(
-                        "Foreign key column '{}' not found on '{}'",
-                        fk_column, self.current_table
-                    ))
-                })?;
+        let result = block_on_db(async {
+            let fk_column = format!("{}_id", table);
+            let fk_value = self.row_data.get(&fk_column).ok_or_else(|| {
+                FunctionError::ForeignKeyNotFound(format!(
+                    "Foreign key column '{}' not found on '{}'",
+                    fk_column, self.current_table
+                ))
+            })?;
 
-                let column_type = self
-                    .validate_column_type_and_get_type(table, column)
-                    .await?;
-                let row_id = fk_value.parse::<i64>().map_err(|_| {
-                    FunctionError::DatabaseError("Invalid foreign key format".into())
-                })?;
-                if let Some(value) = self.value_overrides.get(&(
-                    table.to_string(),
+            let column_type = self
+                .validate_column_type_and_get_type(table, column)
+                .await?;
+            let row_id = fk_value.parse::<i64>().map_err(|_| {
+                FunctionError::DatabaseError("Invalid foreign key format".into())
+            })?;
+            if let Some(value) = self.value_overrides.get(&(
+                table.to_string(),
+                row_id,
+                column.to_string(),
+            )) {
+                return Ok(self.convert_value_to_steel_format(value, &column_type));
+            }
+            let physical_column = self.get_physical_column_name(table, column).await?;
+
+            // TODO SQL INJECTION cant figure it out now, user cant make mistake
+            let raw_value = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+                "SELECT \"{}\"::TEXT FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE",
+                physical_column, self.schema_name, table
+            )))
+            .bind(row_id)
+            .fetch_one(&*self.db_pool)
+            .await
+            .map_err(|error| match error {
+                sqlx::Error::RowNotFound => FunctionError::RequiredRowUnavailable {
+                    table: table.to_string(),
                     row_id,
-                    column.to_string(),
-                )) {
-                    return Ok(self.convert_value_to_steel_format(value, &column_type));
-                }
-                let physical_column = self.get_physical_column_name(table, column).await?;
+                },
+                _ => FunctionError::DatabaseError(error.to_string()),
+            })?;
 
-                // TODO SQL INJECTION cant figure it out now, user cant make mistake
-                let raw_value = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
-                    "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE",
-                    physical_column, self.schema_name, table
-                )))
-                .bind(row_id)
-                .fetch_one(&*self.db_pool)
-                .await
-                .map_err(|error| match error {
-                    sqlx::Error::RowNotFound => FunctionError::RequiredRowUnavailable {
-                        table: table.to_string(),
-                        row_id,
-                    },
-                    _ => FunctionError::DatabaseError(error.to_string()),
-                })?;
-
-                let converted = self.convert_value_to_steel_format(&raw_value, &column_type);
-                Ok::<String, FunctionError>(converted)
-            })
+            let converted = self.convert_value_to_steel_format(&raw_value, &column_type);
+            Ok::<String, FunctionError>(converted)
         });
 
         match result {
@@ -225,10 +231,8 @@ impl SteelContext {
             };
         }
 
-        let result = tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async {
-                self.resolve_related_aggregate(operation, table, column, anchor).await
-            })
+        let result = block_on_db(async {
+            self.resolve_related_aggregate(operation, table, column, anchor).await
         });
 
         result
@@ -407,22 +411,20 @@ impl SteelContext {
         }) {
             return Ok(SteelVal::StringV(value.clone().into()));
         }
-        let result = tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async {
-                let path = self.resolve_relationship_path(table, anchor).await?;
-                let Some((row_id, start_table, query_path)) = self.aggregate_query_start(&path)? else {
-                    return Err(FunctionError::ForeignKeyNotFound(format!(
-                        "Cannot resolve aggregate path from pending '{}' row",
-                        self.current_table
-                    )));
-                };
-                let sql = format!("SELECT COUNT(*)::TEXT FROM ({}) reachable", self.reachable_rows_sql(start_table, table, None, query_path));
-                sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
-                    .bind(row_id)
-                    .fetch_one(&*self.db_pool)
-                    .await
-                    .map_err(|error| FunctionError::DatabaseError(error.to_string()))
-            })
+        let result = block_on_db(async {
+            let path = self.resolve_relationship_path(table, anchor).await?;
+            let Some((row_id, start_table, query_path)) = self.aggregate_query_start(&path)? else {
+                return Err(FunctionError::ForeignKeyNotFound(format!(
+                    "Cannot resolve aggregate path from pending '{}' row",
+                    self.current_table
+                )));
+            };
+            let sql = format!("SELECT COUNT(*)::TEXT FROM ({}) reachable", self.reachable_rows_sql(start_table, table, None, query_path));
+            sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
+                .bind(row_id)
+                .fetch_one(&*self.db_pool)
+                .await
+                .map_err(|error| FunctionError::DatabaseError(error.to_string()))
         });
         result
             .map(|value| SteelVal::StringV(value.into()))
@@ -435,22 +437,20 @@ impl SteelContext {
         }) {
             return Ok(SteelVal::BoolV(value == "true"));
         }
-        let result = tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async {
-                let path = self.resolve_relationship_path(table, anchor).await?;
-                let Some((row_id, start_table, query_path)) = self.aggregate_query_start(&path)? else {
-                    return Err(FunctionError::ForeignKeyNotFound(format!(
-                        "Cannot resolve aggregate path from pending '{}' row",
-                        self.current_table
-                    )));
-                };
-                let sql = format!("SELECT EXISTS(SELECT 1 FROM ({}) reachable)", self.reachable_rows_sql(start_table, table, None, query_path));
-                sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
-                    .bind(row_id)
-                    .fetch_one(&*self.db_pool)
-                    .await
-                    .map_err(|error| FunctionError::DatabaseError(error.to_string()))
-            })
+        let result = block_on_db(async {
+            let path = self.resolve_relationship_path(table, anchor).await?;
+            let Some((row_id, start_table, query_path)) = self.aggregate_query_start(&path)? else {
+                return Err(FunctionError::ForeignKeyNotFound(format!(
+                    "Cannot resolve aggregate path from pending '{}' row",
+                    self.current_table
+                )));
+            };
+            let sql = format!("SELECT EXISTS(SELECT 1 FROM ({}) reachable)", self.reachable_rows_sql(start_table, table, None, query_path));
+            sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+                .bind(row_id)
+                .fetch_one(&*self.db_pool)
+                .await
+                .map_err(|error| FunctionError::DatabaseError(error.to_string()))
         });
         result
             .map(SteelVal::BoolV)

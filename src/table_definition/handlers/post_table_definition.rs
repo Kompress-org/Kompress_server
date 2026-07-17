@@ -13,6 +13,7 @@ use tonic::Status;
 
 const MAX_IDENTIFIER_LENGTH: usize = 63;
 
+#[derive(Debug)]
 struct PreparedTableDefinition {
     profile_name: String,
     table_name: String,
@@ -24,6 +25,7 @@ struct PreparedTableDefinition {
     row_display_column: String,
 }
 
+#[derive(Debug)]
 struct SqlColumnDefinition {
     ordinal: i32,
     display_name: String,

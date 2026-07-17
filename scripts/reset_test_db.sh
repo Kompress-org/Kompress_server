@@ -23,9 +23,13 @@ fi
 
 # Force drop database without confirmation
 echo "Dropping database..."
-sqlx database drop --database-url "$DATABASE_URL" --yes 2>/dev/null || {
-    # Fallback: use psql to force drop
-    psql "postgres://$DB_USER@$DB_HOST:$DB_PORT/postgres" -c "DROP DATABASE IF EXISTS \"$DB_NAME\";" 2>/dev/null || true
+sqlx database drop --database-url "$DATABASE_URL" -y -f || {
+    # Fallback: use psql to force drop (reuse the full credentials, only swap the DB name)
+    ADMIN_URL=$(echo "$DATABASE_URL" | sed "s|/$DB_NAME\$|/postgres|")
+    psql "$ADMIN_URL" -c "DROP DATABASE IF EXISTS \"$DB_NAME\" WITH (FORCE);" || {
+        echo "❌ Failed to drop $DB_NAME" >&2
+        exit 1
+    }
 }
 
 # Create database

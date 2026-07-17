@@ -365,26 +365,36 @@ async fn execute_validated_script(
     .await?;
 
     let context = Arc::new(context);
+    let target_type = target_type.to_string();
 
-    let _precision_guard = PrecisionGuard::enter();
+    // The VM is synchronous and its column/aggregate functions bridge into
+    // async DB calls with `Handle::block_on`, which must not run on a runtime
+    // worker thread. Running the whole script on a dedicated blocking thread
+    // keeps that bridge legal on every runtime flavor, including the
+    // single-threaded runtime `#[sqlx::test]` uses.
+    tokio::task::spawn_blocking(move || {
+        let _precision_guard = PrecisionGuard::enter();
 
-    // Expose this request's context to the base-registered functions for the
-    // duration of the run. The guard clears it again on drop.
-    let _context_guard = ContextGuard::enter(context.clone());
+        // Expose this request's context to the base-registered functions for
+        // the duration of the run. The guard clears it again on drop.
+        let _context_guard = ContextGuard::enter(context.clone());
 
-    let results = vm
-        .compile_and_run_raw_program(script.clone())
-        .map_err(|e| {
-            error!("Steel script execution failed: {}", e);
-            error!("Script was: {}", script);
-            error!("Available variables were: {:?}", context.row_data);
-            ExecutionError::RuntimeError(e.to_string())
-        })?;
+        let results = vm
+            .compile_and_run_raw_program(script.clone())
+            .map_err(|e| {
+                error!("Steel script execution failed: {}", e);
+                error!("Script was: {}", script);
+                error!("Available variables were: {:?}", context.row_data);
+                ExecutionError::RuntimeError(e.to_string())
+            })?;
 
-    match target_type {
-        "STRINGS" => process_string_results(results),
-        _ => Err(ExecutionError::UnsupportedType(target_type.into())),
-    }
+        match target_type.as_str() {
+            "STRINGS" => process_string_results(results),
+            _ => Err(ExecutionError::UnsupportedType(target_type)),
+        }
+    })
+    .await
+    .map_err(|e| ExecutionError::RuntimeError(format!("Steel execution thread failed: {}", e)))?
 }
 
 /// Registers the column access functions on an engine. They read the
