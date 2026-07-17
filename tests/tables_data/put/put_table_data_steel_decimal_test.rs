@@ -319,7 +319,14 @@ async fn test_put_basic_arithmetic_validation_failure(pool: PgPool) {
     assert!(result.is_err());
 
     let error = result.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(
+        error
+            .metadata()
+            .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
+            .and_then(|value| value.to_str().ok()),
+        Some(common::grpc_error::COMPUTED_VALUE_MISMATCH_REASON)
+    );
     let msg = error.message();
     assert!(msg.contains("Validation failed for column 'total'"));
     assert!(msg.contains("Script calculated '76.50'"));
@@ -770,7 +777,14 @@ async fn test_put_partial_update_with_validation(pool: PgPool) {
     let result = put_table_data(&pool, failing_put_request, &indexer_tx).await;
     assert!(result.is_err());
     let error = result.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(
+        error
+            .metadata()
+            .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
+            .and_then(|value| value.to_str().ok()),
+        Some(common::grpc_error::COMPUTED_VALUE_MISMATCH_REASON)
+    );
     let msg = error.message();
     assert!(msg.contains("Script calculated '30.00'"));
     assert!(msg.contains("but user provided '99.99'"));
@@ -1355,7 +1369,14 @@ async fn test_put_arithmetic_validation_failure_via_handlers(pool: PgPool) {
 
     assert!(response.is_err());
     let error = response.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(
+        error
+            .metadata()
+            .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
+            .and_then(|value| value.to_str().ok()),
+        Some(common::grpc_error::COMPUTED_VALUE_MISMATCH_REASON)
+    );
     let error_msg = error.message();
     assert!(error_msg.contains("Validation failed"));
     assert!(error_msg.contains("Script calculated '76.50'"));

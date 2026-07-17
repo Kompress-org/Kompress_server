@@ -186,7 +186,7 @@ async fn test_delete_fails_if_physical_table_is_missing(
 
 #[rstest]
 #[tokio::test]
-async fn test_update_succeeds_on_soft_deleted_record(
+async fn test_update_fails_on_soft_deleted_record(
     #[future] advanced_delete_context: AdvancedDeleteContext,
 ) {
     // Arrange: Create and then soft-delete a record.
@@ -205,7 +205,7 @@ async fn test_update_succeeds_on_soft_deleted_record(
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         record_id: category_id,
-        expected_revision: 1,
+        expected_revision: category_res.row_revision,
     };
     delete_table_data(&context.pool, delete_req).await.unwrap();
 
@@ -221,13 +221,15 @@ async fn test_update_succeeds_on_soft_deleted_record(
     };
     let put_result = put_table_data(&context.pool, put_req, &context.indexer_tx).await;
 
-    // Assert: This test is crucial as it verifies your requirement to "freeze operations".
-    // Currently, the PUT handler does NOT check the deleted flag, so it will succeed.
-    // This test documents that behavior. To make it fail, you would need to add a check
-    // in `put_table_data` to see if the record is already deleted.
-    assert!(put_result.is_ok(), "PUT should succeed on a soft-deleted record (current behavior).");
-    let put_res = put_result.unwrap();
-    assert!(put_res.success);
+    let error = put_result.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(
+        error
+            .metadata()
+            .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
+            .and_then(|value| value.to_str().ok()),
+        Some(common::grpc_error::ROW_STALE_REASON)
+    );
     let name_column =
         db_column_for(&context.pool, &context.profile_name, &context.category_table, "name").await;
 
@@ -244,6 +246,6 @@ async fn test_update_succeeds_on_soft_deleted_record(
     let name: String = row.get("name");
     let deleted: bool = row.get("deleted");
 
-    assert_eq!(name, "Updated After Delete");
-    assert!(deleted, "Record should remain soft-deleted after an update.");
+    assert_eq!(name, "Original Name");
+    assert!(deleted, "Record should remain soft-deleted after a rejected update.");
 }

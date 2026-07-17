@@ -699,7 +699,7 @@ pub async fn put_table_data(
     if set_clauses.is_empty() {
         return Ok(PutTableDataResponse {
             success: true,
-            message: "No valid fields to update after processing.".into(),
+            message: "No fields to update.".into(),
             updated_id: record_id,
             recomputed_rows: Vec::new(),
             row_revision: current_revision,

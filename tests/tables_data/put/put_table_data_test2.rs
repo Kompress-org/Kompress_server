@@ -1280,6 +1280,7 @@ async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: Test
         .await
         .unwrap();
     let record_id = response.inserted_id;
+    let mut revision = response.row_revision;
 
     // Consume the initial create command
     let _create_command = tokio::time::timeout(
@@ -1308,13 +1309,14 @@ async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: Test
             table_name: context.table_name.clone(),
             id: record_id,
             data: update_data,
-            expected_revision: 1,
+            expected_revision: revision,
         };
 
         let response = put_table_data(&context.pool, request, &indexer_tx)
             .await
             .unwrap();
         assert!(response.success, "Rapid update {} should succeed", i);
+        revision = response.row_revision;
     }
 
     // Verify all update commands were sent to indexer

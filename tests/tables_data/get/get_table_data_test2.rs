@@ -596,7 +596,7 @@ async fn test_retrieve_category_no_foreign_keys() {
     assert_eq!(response.data["description"], "Electronic devices and accessories");
 
     // Verify no foreign key columns (category is the root table)
-    let expected_columns = vec!["id", "deleted", "name", "description"];
+    let expected_columns = vec!["id", "deleted", "row_revision", "name", "description"];
     assert_eq!(response.data.len(), expected_columns.len());
 
     for column in expected_columns {

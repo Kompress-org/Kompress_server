@@ -234,7 +234,14 @@ async fn test_basic_arithmetic_validation_failure(pool: PgPool) {
     assert!(result.is_err());
 
     let error = result.unwrap_err();
-    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(
+        error
+            .metadata()
+            .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
+            .and_then(|value| value.to_str().ok()),
+        Some(common::grpc_error::COMPUTED_VALUE_MISMATCH_REASON)
+    );
 
     // --- START OF FIX ---
     // The old assertion was looking for "Expected '...'".

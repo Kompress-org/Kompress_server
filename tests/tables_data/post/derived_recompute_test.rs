@@ -165,22 +165,28 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
     .unwrap();
     assert_eq!(total(&pool, profile, line.inserted_id).await, "20");
 
-    put_table_data(
+    let item_update = put_table_data(
         &pool,
         PutTableDataRequest {
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
             id: item.inserted_id,
             data: HashMap::from([("price".to_string(), number_value(12.0))]),
-            expected_revision: 1,
+            expected_revision: item.row_revision,
         },
         &indexer_tx,
     )
     .await
     .unwrap();
+    let line_revision = item_update
+        .recomputed_rows
+        .iter()
+        .find(|row| row.table_name == "invoice_line" && row.row_id == line.inserted_id)
+        .map(|row| row.row_revision)
+        .expect("Item update should return the recomputed invoice line revision");
     assert_eq!(total(&pool, profile, line.inserted_id).await, "24");
 
-    put_table_data(
+    let line_update = put_table_data(
         &pool,
         PutTableDataRequest {
             profile_name: profile.to_string(),
@@ -190,7 +196,7 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
                 ("quantity".to_string(), number_value(3.0)),
                 ("total".to_string(), number_value(36.0)),
             ]),
-            expected_revision: 1,
+            expected_revision: line_revision,
         },
         &indexer_tx,
     )
@@ -205,7 +211,7 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
             table_name: "invoice_line".to_string(),
             id: line.inserted_id,
             data: HashMap::from([("total".to_string(), number_value(36.0))]),
-            expected_revision: 1,
+            expected_revision: line_update.row_revision,
         },
         &indexer_tx,
     )
