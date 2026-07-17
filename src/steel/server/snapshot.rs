@@ -1,7 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
 use rust_decimal::Decimal;
-use rusty_money::{iso, Money};
 use sqlx::{Postgres, Row, Transaction};
 use std::str::FromStr;
 use tonic::Status;
@@ -230,10 +229,9 @@ async fn prepare_aggregate_value(
     field_type: Option<&str>,
     base_currency: Option<&str>,
 ) -> Result<ScriptValue, Status> {
-    let (expression, physical_column) = match (operation, column) {
-        ("count_rows", None) => ("COUNT(*)::TEXT".to_string(), None),
-        ("exists", None) => ("COUNT(*)::TEXT".to_string(), None),
-        (operation, Some(column)) => {
+    let physical_column = match (operation, column) {
+        ("count_rows" | "exists", None) => None,
+        (_, Some(column)) => {
             let physical = sqlx::query_scalar::<_, String>(
                 r#"SELECT column_meta.physical_name
                    FROM table_definition_columns column_meta
@@ -255,26 +253,78 @@ async fn prepare_aggregate_value(
                     target_table, column, error
                 ))
             })?;
-            let expression = match operation {
-                "sum" => "SUM(value)::TEXT",
-                "min" => "MIN(value)::TEXT",
-                "max" => "MAX(value)::TEXT",
-                "count" => "COUNT(value)::TEXT",
-                "count_distinct" => "COUNT(DISTINCT value)::TEXT",
-                "any" => "BOOL_OR(value)::TEXT",
-                "all" => "BOOL_AND(value)::TEXT",
-                _ => {
-                    return Err(Status::invalid_argument(format!(
-                        "Unsupported related aggregate operation '{}'",
-                        operation
-                    )))
-                }
-            };
-            (expression.to_string(), Some(physical))
+            Some(physical)
         }
         _ => {
             return Err(Status::invalid_argument(format!(
                 "Aggregate '{}' has invalid column arguments",
+                operation
+            )))
+        }
+    };
+
+    aggregate_dependency_value(
+        tx,
+        schema_name,
+        current_table,
+        current_row_id,
+        row_data,
+        target_table,
+        operation,
+        column,
+        path,
+        field_type,
+        base_currency,
+        physical_column.as_deref(),
+    )
+    .await
+}
+
+pub(crate) async fn aggregate_dependency_value(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_name: &str,
+    current_table: &str,
+    current_row_id: Option<i64>,
+    row_data: &HashMap<String, String>,
+    target_table: &str,
+    operation: &str,
+    column: Option<&str>,
+    path: &[RelationshipHop],
+    field_type: Option<&str>,
+    base_currency: Option<&str>,
+    physical_column: Option<&str>,
+) -> Result<ScriptValue, Status> {
+    let is_money_aggregate = field_type
+        .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
+        && matches!(operation, "sum" | "min" | "max");
+    let expression = match (operation, column, physical_column) {
+        ("count_rows" | "exists", None, None) => "COUNT(*)::TEXT",
+        ("sum", Some(_), Some(_)) if is_money_aggregate => {
+            "COALESCE(SUM(value), 0)::TEXT"
+        }
+        ("sum", Some(_), Some(_)) => "SUM(value)::TEXT",
+        ("min", Some(_), Some(_)) => "MIN(value)::TEXT",
+        ("max", Some(_), Some(_)) => "MAX(value)::TEXT",
+        ("count", Some(_), Some(_)) => "COUNT(value)::TEXT",
+        ("count_distinct", Some(_), Some(_)) => "COUNT(DISTINCT value)::TEXT",
+        ("any", Some(_), Some(_)) => "BOOL_OR(value)::TEXT",
+        ("all", Some(_), Some(_)) => "BOOL_AND(value)::TEXT",
+        ("count_rows" | "exists", _, _) => {
+            return Err(Status::invalid_argument(format!(
+                "Aggregate '{}' does not accept a column",
+                operation
+            )))
+        }
+        (_, Some(_), None) => {
+            return Err(Status::failed_precondition(format!(
+                "Aggregate input '{}.{}' has no physical column mapping",
+                target_table,
+                column.unwrap_or_default()
+            )))
+        }
+        _ => {
+            return Err(Status::invalid_argument(format!(
+                "Unsupported related aggregate operation '{}'",
                 operation
             )))
         }
@@ -321,9 +371,7 @@ async fn prepare_aggregate_value(
         physical_column.as_deref(),
     )?;
 
-    if field_type.is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
-        && matches!(operation, "sum" | "min" | "max")
-    {
+    let money_currency = if is_money_aggregate {
         let currency_code = base_currency.ok_or_else(|| {
             Status::failed_precondition(format!(
                 "Money aggregate input '{}.{}' has no base currency",
@@ -331,72 +379,12 @@ async fn prepare_aggregate_value(
                 column.unwrap_or_default()
             ))
         })?;
-        let currency = iso::find(currency_code).ok_or_else(|| {
-            Status::failed_precondition(format!(
-                "Money aggregate input has invalid base currency '{}'",
-                currency_code
-            ))
-        })?;
-        let sql = format!("SELECT value::TEXT FROM ({}) reachable WHERE value IS NOT NULL", reachable);
-        let values = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
-            .bind(start_row_id)
-            .fetch_all(&mut **tx)
-            .await
-            .map_err(|error| Status::internal(format!("Related money aggregate failed: {}", error)))?;
-        let mut monies = values
-            .into_iter()
-            .map(|value| {
-                Decimal::from_str(&value)
-                    .map(|amount| Money::from_decimal(amount, currency))
-                    .map_err(|_| Status::internal(format!("Invalid stored money amount: {}", value)))
-            })
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter();
-
-        let result = match operation {
-            "sum" => {
-                let mut total = Money::from_decimal(Decimal::ZERO, currency);
-                for value in monies {
-                    total = total
-                        .add(value)
-                        .map_err(|error| Status::invalid_argument(error.to_string()))?;
-                }
-                total
-            }
-            "min" => {
-                let Some(mut minimum) = monies.next() else {
-                    return Ok(ScriptValue::Plain(String::new()));
-                };
-                for value in monies {
-                    if value
-                        .lt(&minimum)
-                        .map_err(|error| Status::invalid_argument(error.to_string()))?
-                    {
-                        minimum = value;
-                    }
-                }
-                minimum
-            }
-            "max" => {
-                let Some(mut maximum) = monies.next() else {
-                    return Ok(ScriptValue::Plain(String::new()));
-                };
-                for value in monies {
-                    if value
-                        .gt(&maximum)
-                        .map_err(|error| Status::invalid_argument(error.to_string()))?
-                    {
-                        maximum = value;
-                    }
-                }
-                maximum
-            }
-            _ => unreachable!(),
-        };
-        return SteelMoney::new(*result.amount(), currency_code)
-            .map(ScriptValue::Money)
-            .map_err(Status::failed_precondition);
-    }
+        SteelMoney::new(Decimal::ZERO, currency_code)
+            .map_err(Status::failed_precondition)?;
+        Some(currency_code)
+    } else {
+        None
+    };
 
     let sql = format!("SELECT {} FROM ({}) reachable", expression, reachable);
     let raw_value = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
@@ -404,6 +392,19 @@ async fn prepare_aggregate_value(
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| Status::internal(format!("Related aggregate failed: {}", error)))?;
+
+    if let Some(currency_code) = money_currency {
+        let value = raw_value.unwrap_or_default();
+        if value.is_empty() {
+            return Ok(ScriptValue::Plain(value));
+        }
+        let amount = Decimal::from_str(&value).map_err(|_| {
+            Status::internal(format!("Invalid related money aggregate result: {}", value))
+        })?;
+        return SteelMoney::new(amount, currency_code)
+            .map(ScriptValue::Money)
+            .map_err(Status::failed_precondition);
+    }
 
     match operation {
         "exists" => Ok(ScriptValue::Plain(
@@ -538,4 +539,49 @@ fn ensure_identifier(identifier: &str, kind: &str) -> Result<(), Status> {
 
 fn internal_row_error(error: sqlx::Error) -> Status {
     Status::internal(format!("Failed to read script dependency: {}", error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aggregate_reachability_uses_physical_columns_and_filters_deleted_rows() {
+        let path = vec![RelationshipHop {
+            from_table: "invoice".to_string(),
+            to_table: "item".to_string(),
+            fk_source_table: "item".to_string(),
+            fk_column: "invoice_id".to_string(),
+        }];
+
+        let sql = reachable_rows_sql(
+            "finance",
+            "invoice",
+            "item",
+            &path,
+            Some("column_2"),
+        )
+        .expect("valid relationship path should produce SQL");
+
+        assert!(sql.contains("\"finance\".\"invoice\" t0"));
+        assert!(sql.contains("t1.\"column_2\" AS value"));
+        assert!(sql.contains("t1.deleted = FALSE"));
+        assert!(sql.contains("t0.deleted = FALSE"));
+        assert!(sql.contains("t1.\"invoice_id\" = t0.id"));
+    }
+
+    #[test]
+    fn aggregate_reachability_rejects_a_path_ending_at_another_table() {
+        let path = vec![RelationshipHop {
+            from_table: "invoice".to_string(),
+            to_table: "item".to_string(),
+            fk_source_table: "item".to_string(),
+            fk_column: "invoice_id".to_string(),
+        }];
+
+        let error = reachable_rows_sql("finance", "invoice", "payment", &path, None)
+            .expect_err("wrong terminal table must be rejected");
+
+        assert_eq!(error.message(), "Stored aggregate path ends at the wrong table");
+    }
 }

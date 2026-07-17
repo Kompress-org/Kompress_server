@@ -3,9 +3,9 @@
 ## Current boundary
 
 The server is authoritative when a mutation recomputes stored script columns. The client uses
-`HydrateScriptDependencies` to fetch a complete dependency snapshot: related columns are batched
-through SQLx and related aggregates run through DataFusion. The client then runs the same Steel
-expression for the displayed form. There is intentionally no polling.
+`HydrateScriptDependencies` to fetch a complete dependency snapshot: related columns and related
+aggregates are read through SQLx in one read-only PostgreSQL snapshot. The client then runs the
+same Steel expression for the displayed form. There is intentionally no polling.
 
 Insert, update and delete responses include every row changed by backend script propagation and
 its committed `row_revision`. The initiating client passes those identities and revisions to
@@ -15,7 +15,7 @@ Multi-client delivery should reuse that client entry point.
 ## Add server-pushed invalidation later
 
 Add a server-streaming subscription for row changes. The event should invalidate a row; it should
-not carry aggregate values or duplicate the DataFusion/Steel calculation.
+not carry aggregate values or duplicate the SQLx/Steel calculation.
 
 Suggested event payload:
 

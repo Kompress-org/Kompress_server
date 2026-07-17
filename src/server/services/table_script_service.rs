@@ -12,7 +12,6 @@ use tonic::{Request, Response, Status};
 
 pub struct TableScriptService {
     pub db_pool: PgPool,
-    pub analytics: crate::analytics::AnalyticsRuntime,
 }
 
 #[tonic::async_trait]
@@ -21,12 +20,7 @@ impl TableScript for TableScriptService {
         &self,
         request: Request<HydrateScriptDependenciesRequest>,
     ) -> Result<Response<HydrateScriptDependenciesResponse>, Status> {
-        let response = hydrate_script_dependencies(
-            &self.db_pool,
-            &self.analytics,
-            request.into_inner(),
-        )
-        .await?;
+        let response = hydrate_script_dependencies(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 
