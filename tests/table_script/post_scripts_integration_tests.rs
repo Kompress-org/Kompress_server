@@ -814,16 +814,18 @@ mod integration_tests {
 mod steel_decimal_integration_tests {
     use super::*;
     use server::steel::server::execution::execute_script;
-    use server::steel::server::functions::SteelContext;
+    use server::steel::server::functions::{ScriptValue, SteelContext};
     use std::collections::HashMap;
 
     fn script_context(table: &str, row_data: HashMap<String, String>) -> SteelContext {
         let present_variables = row_data.keys().cloned().collect();
         let column_values = row_data
             .into_iter()
-            .map(|(column, value)| ((table.to_string(), column), value))
+            .map(|(column, value)| {
+                ((table.to_string(), column), ScriptValue::Plain(value))
+            })
             .collect();
-        SteelContext::new(column_values, HashMap::new(), present_variables)
+        SteelContext::new(column_values, HashMap::new(), present_variables, None)
     }
 
     #[tokio::test]

@@ -13,7 +13,7 @@ use tokio::sync::mpsc;
 
 use server::indexer::IndexCommand;
 use server::steel::server::execution::{self, Value};
-use server::steel::server::functions::SteelContext;
+use server::steel::server::functions::{ScriptValue, SteelContext};
 use server::table_definition::handlers::post_table_definition::post_table_definition;
 use server::table_script::handlers::post_table_script::post_table_script;
 use server::tables_data::handlers::post_table_data::post_table_data;
@@ -29,12 +29,18 @@ async fn discover_steel_decimal_output(
     let present_variables = input_data.keys().cloned().collect();
     let column_values = input_data
         .into_iter()
-        .map(|(column, value)| (("test_table".to_string(), column), value))
+        .map(|(column, value)| {
+            (
+                ("test_table".to_string(), column),
+                ScriptValue::Plain(value),
+            )
+        })
         .collect();
     let context = SteelContext::new(
         column_values,
         HashMap::new(),
         present_variables,
+        None,
     );
 
     let script_result = execution::execute_script(

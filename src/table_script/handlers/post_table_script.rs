@@ -989,15 +989,6 @@ pub async fn post_table_script(
     )
     .map_err(Status::invalid_argument)?;
 
-    validate_money_expression(
-        db_pool,
-        table_def.schema_id,
-        &request.script,
-        &column_type,
-        table_def.base_currency.as_deref(),
-    )
-    .await?;
-
     let target_physical_column = sqlx::query_scalar::<_, Option<String>>(
         r#"
         SELECT physical_name
@@ -1043,6 +1034,14 @@ pub async fn post_table_script(
     // THEN general column validation (catches non-math prohibited access)
     validate_script_column_references(db_pool, table_def.schema_id, &request.script).await?;
     validate_related_aggregates(db_pool, table_def.schema_id, &request.script).await?;
+    validate_money_expression(
+        db_pool,
+        table_def.schema_id,
+        &request.script,
+        &column_type,
+        table_def.base_currency.as_deref(),
+    )
+    .await?;
 
     // Create dependency analyzer for this schema
     let analyzer = DependencyAnalyzer::new(table_def.schema_id);
