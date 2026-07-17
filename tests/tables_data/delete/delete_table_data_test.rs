@@ -333,8 +333,8 @@ async fn test_delete_table_data_record_not_found(
         record_id: 9999,
         expected_revision: 1,
     };
-    let response = delete_table_data(&pool, request).await.unwrap();
-    assert!(!response.success);
+    let error = delete_table_data(&pool, request).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::NotFound);
 }
 
 #[rstest]
@@ -349,8 +349,9 @@ async fn test_delete_table_data_already_deleted(
         record_id,
         expected_revision: 1,
     };
-    let response = delete_table_data(&pool, request).await.unwrap();
-    assert!(!response.success);
+    let error = delete_table_data(&pool, request).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    assert!(error.message().contains("was deleted after it was loaded"));
 }
 
 #[rstest]

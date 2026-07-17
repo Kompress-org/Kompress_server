@@ -16,8 +16,8 @@ async fn test_delete_with_negative_record_id(
         record_id: -1,
         expected_revision: 1,
     };
-    let response = delete_table_data(&pool, request).await.unwrap();
-    assert!(!response.success, "Delete with negative ID should fail gracefully");
+    let error = delete_table_data(&pool, request).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
 }
 
 #[rstest]
@@ -32,8 +32,8 @@ async fn test_delete_with_zero_record_id(
         record_id: 0,
         expected_revision: 1,
     };
-    let response = delete_table_data(&pool, request).await.unwrap();
-    assert!(!response.success, "Delete with zero ID should fail gracefully");
+    let error = delete_table_data(&pool, request).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
 }
 
 #[rstest]
@@ -48,8 +48,8 @@ async fn test_delete_with_max_int64_record_id(
         record_id: i64::MAX,
         expected_revision: 1,
     };
-    let response = delete_table_data(&pool, request).await.unwrap();
-    assert!(!response.success, "Delete with max int64 ID should fail gracefully");
+    let error = delete_table_data(&pool, request).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::NotFound);
 }
 
 // ========================================================================

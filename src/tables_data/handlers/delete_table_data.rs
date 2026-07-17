@@ -19,6 +19,10 @@ pub async fn delete_table_data(
     request: DeleteTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<DeleteTableDataResponse, Status> {
+    if request.record_id <= 0 {
+        return Err(Status::invalid_argument("Record ID must be positive"));
+    }
+
     let expected_revision = request.expected_revision;
     if expected_revision < 1 {
         return Err(Status::invalid_argument(
@@ -63,30 +67,45 @@ pub async fn delete_table_data(
         .await
         .map_err(|error| Status::internal(format!("Failed to start delete transaction: {}", error)))?;
     let context_query = format!(
-        "SELECT to_jsonb(row_data), row_revision FROM {} row_data WHERE id = $1 AND deleted = FALSE FOR UPDATE",
+        "SELECT to_jsonb(row_data), row_revision, deleted FROM {} row_data WHERE id = $1 FOR UPDATE",
         qualified_table
     );
-    let previous_row = sqlx::query_as::<_, (serde_json::Value, i64)>(sqlx::AssertSqlSafe(context_query))
+    let previous_row = sqlx::query_as::<_, (serde_json::Value, i64, bool)>(sqlx::AssertSqlSafe(context_query))
         .bind(request.record_id)
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to load deleted row context: {}", error)))?;
-    let previous_json = previous_row.as_ref().map(|(row, _)| row.clone());
+        .map_err(|error| {
+            if error
+                .as_database_error()
+                .is_some_and(|db_error| db_error.code() == Some(std::borrow::Cow::Borrowed("42P01")))
+            {
+                return Status::internal(format!(
+                    "Table '{}' is defined but does not physically exist in the database as {}",
+                    request.table_name, qualified_table
+                ));
+            }
+            Status::internal(format!("Failed to load deleted row context: {}", error))
+        })?;
 
-    if previous_row.is_none() {
+    let Some((previous_json, current_revision, deleted)) = previous_row else {
+        return Err(Status::not_found(format!(
+            "Row {} was not found",
+            request.record_id
+        )));
+    };
+
+    if deleted {
         return Err(row_stale_status(format!(
             "Row {} was deleted after it was loaded. No data was changed.",
             request.record_id
         )));
     }
 
-    if let Some((_, current_revision)) = &previous_row {
-        if *current_revision != expected_revision {
-            return Err(row_stale_status(format!(
-                "Row {} changed after it was loaded (loaded revision {}, current revision {}). No data was deleted.",
-                request.record_id, expected_revision, current_revision
-            )));
-        }
+    if current_revision != expected_revision {
+        return Err(row_stale_status(format!(
+            "Row {} changed after it was loaded (loaded revision {}, current revision {}). No data was deleted.",
+            request.record_id, expected_revision, current_revision
+        )));
     }
 
     // Perform soft delete using qualified table name
@@ -122,8 +141,8 @@ pub async fn delete_table_data(
 
     let mut derived_rows = Vec::new();
     if success {
-        let previous_context = previous_json.map(|value| {
-            value
+        let previous_context = Some(
+            previous_json
                 .as_object()
                 .into_iter()
                 .flatten()
@@ -134,8 +153,8 @@ pub async fn delete_table_data(
                         .unwrap_or_else(|| value.to_string());
                     (key.clone(), value)
                 })
-                .collect::<HashMap<_, _>>()
-        });
+                .collect::<HashMap<_, _>>(),
+        );
         let mut changed_columns = columns
             .into_iter()
             .map(|column| column.name)
