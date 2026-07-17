@@ -114,6 +114,7 @@ async fn get_default_schema_id(pool: &PgPool) -> i64 {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_reject_bigint_target_column() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -156,6 +157,7 @@ async fn test_reject_bigint_target_column() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_reject_date_target_column() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -198,6 +200,7 @@ async fn test_reject_date_target_column() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_reject_timestamptz_target_column() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -240,6 +243,7 @@ async fn test_reject_timestamptz_target_column() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_reject_text_in_mathematical_operations() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -288,6 +292,7 @@ async fn test_reject_text_in_mathematical_operations() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_reject_boolean_in_mathematical_operations() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -336,6 +341,7 @@ async fn test_reject_boolean_in_mathematical_operations() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_reject_bigint_in_mathematical_operations() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -380,6 +386,7 @@ async fn test_reject_bigint_in_mathematical_operations() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_allow_valid_script_with_allowed_types() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -431,6 +438,7 @@ async fn test_allow_valid_script_with_allowed_types() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_allow_integer_and_numeric_in_math_operations() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -497,6 +505,7 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_script_without_table_links_should_fail() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -552,6 +561,7 @@ async fn test_script_without_table_links_should_fail() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_script_with_table_links_should_succeed() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;

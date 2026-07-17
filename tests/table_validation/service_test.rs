@@ -69,6 +69,7 @@ async fn setup_validation_table() -> ValidationTestContext {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn update_field_validation_persists_and_get_returns_canonical_config() {
     let ctx = setup_validation_table().await;
     let svc = TableValidationSvc {
@@ -161,6 +162,7 @@ async fn update_field_validation_persists_and_get_returns_canonical_config() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn replace_table_validation_removes_omitted_fields() {
     let ctx = setup_validation_table().await;
     let svc = TableValidationSvc {
@@ -253,6 +255,7 @@ async fn replace_table_validation_removes_omitted_fields() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn update_field_validation_rejects_unknown_column() {
     let ctx = setup_validation_table().await;
     let svc = TableValidationSvc {
@@ -290,6 +293,7 @@ async fn update_field_validation_rejects_unknown_column() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn validation_set_applies_resolved_rules_to_field() {
     let ctx = setup_validation_table().await;
     let svc = TableValidationSvc {
@@ -449,6 +453,7 @@ async fn validation_set_applies_resolved_rules_to_field() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn inline_validation_set_applies_without_listing_inline_rule_globally() {
     let ctx = setup_validation_table().await;
     let svc = TableValidationSvc {
@@ -548,6 +553,7 @@ async fn inline_validation_set_applies_without_listing_inline_rule_globally() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn mixed_validation_set_resolves_global_updates_and_private_inline_updates() {
     let ctx = setup_validation_table().await;
     let svc = TableValidationSvc {

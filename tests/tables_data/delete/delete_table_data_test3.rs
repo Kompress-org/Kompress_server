@@ -6,6 +6,7 @@
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_with_negative_record_id(
     #[future] existing_table: (PgPool, String, i64, String),
 ) {
@@ -22,6 +23,7 @@ async fn test_delete_with_negative_record_id(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_with_zero_record_id(
     #[future] existing_table: (PgPool, String, i64, String),
 ) {
@@ -38,6 +40,7 @@ async fn test_delete_with_zero_record_id(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_with_max_int64_record_id(
     #[future] existing_table: (PgPool, String, i64, String),
 ) {
@@ -58,6 +61,7 @@ async fn test_delete_with_max_int64_record_id(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_with_empty_profile_name(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = DeleteTableDataRequest {
@@ -73,6 +77,7 @@ async fn test_delete_with_empty_profile_name(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_with_whitespace_only_profile_name(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = DeleteTableDataRequest {
@@ -88,6 +93,7 @@ async fn test_delete_with_whitespace_only_profile_name(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_with_empty_table_name(
     #[future] existing_profile: (PgPool, String, i64),
 ) {
@@ -105,6 +111,7 @@ async fn test_delete_with_empty_table_name(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_with_sql_injection_attempt(
     #[future] existing_profile: (PgPool, String, i64),
 ) {
@@ -126,6 +133,7 @@ async fn test_delete_with_sql_injection_attempt(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_only_affects_target_record(
     #[future] existing_table: (PgPool, String, i64, String),
 ) {
@@ -174,6 +182,7 @@ async fn test_delete_only_affects_target_record(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_preserves_all_other_fields(
     #[future] advanced_delete_context: AdvancedDeleteContext,
 ) {
@@ -243,6 +252,7 @@ async fn test_delete_preserves_all_other_fields(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_count_verification(
     #[future] existing_table: (PgPool, String, i64, String),
 ) {
@@ -295,6 +305,7 @@ async fn test_delete_count_verification(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_then_post_same_data(
     #[future] advanced_delete_context: AdvancedDeleteContext,
 ) {
@@ -344,6 +355,7 @@ async fn test_delete_then_post_same_data(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_multiple_deletes_then_recreate_pattern(
     #[future] advanced_delete_context: AdvancedDeleteContext,
 ) {
@@ -396,6 +408,7 @@ async fn test_multiple_deletes_then_recreate_pattern(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_performance_with_many_records(
     #[future] advanced_delete_context: AdvancedDeleteContext,
 ) {
@@ -438,6 +451,7 @@ async fn test_delete_performance_with_many_records(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_rapid_sequential_deletes(
     #[future] advanced_delete_context: AdvancedDeleteContext,
 ) {
@@ -490,6 +504,7 @@ async fn test_rapid_sequential_deletes(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_error_messages_are_descriptive(#[future] pool: PgPool) {
     let pool = pool.await;
     
@@ -509,6 +524,7 @@ async fn test_error_messages_are_descriptive(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_table_not_found_error_message(
     #[future] existing_profile: (PgPool, String, i64),
 ) {
@@ -532,6 +548,7 @@ async fn test_table_not_found_error_message(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_maintains_foreign_key_constraints(
     #[future] advanced_delete_context: AdvancedDeleteContext,
 ) {

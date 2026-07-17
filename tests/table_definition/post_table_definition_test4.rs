@@ -2,6 +2,7 @@
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
     let pool = pool.await;
 
@@ -60,6 +61,7 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_sql_reserved_keywords_as_identifiers_are_allowed(#[future] pool: PgPool) {
     // NOTE: This test confirms that the system currently allows SQL reserved keywords
     // as column names because they are correctly quoted. This is technically correct,
@@ -99,6 +101,7 @@ async fn test_sql_reserved_keywords_as_identifiers_are_allowed(#[future] pool: P
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_sanitization_of_unicode_and_special_chars(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
@@ -122,6 +125,7 @@ async fn test_sanitization_of_unicode_and_special_chars(#[future] pool: PgPool) 
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_gracefully_if_schema_is_missing(#[future] pool: PgPool) {
     let pool = pool.await;
 
@@ -145,6 +149,7 @@ async fn test_fail_gracefully_if_schema_is_missing(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[serial(db)]
 async fn test_column_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
@@ -170,6 +175,7 @@ async fn test_column_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_table_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
 

@@ -219,6 +219,7 @@ async fn assert_table_does_not_exist(pool: &PgPool, schema_name: &str, table_nam
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_create_table_success(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
@@ -288,6 +289,7 @@ async fn test_create_table_success(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_invalid_decimal_format(#[future] pool: PgPool) {
     let pool = pool.await;
     let invalid_types = vec![
@@ -317,6 +319,7 @@ async fn test_fail_on_invalid_decimal_format(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPool) {
     // Arrange
     let pool = pool_with_preexisting_table.await;
@@ -358,6 +361,7 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPo
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_duplicate_table_name(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
@@ -382,6 +386,7 @@ async fn test_fail_on_duplicate_table_name(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_invalid_table_name(#[future] pool: PgPool) {
     let pool = pool.await;
     let mut request = PostTableDefinitionRequest {
@@ -402,6 +407,7 @@ async fn test_fail_on_invalid_table_name(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_invalid_column_type(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
@@ -428,6 +434,7 @@ async fn test_fail_on_invalid_column_type(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_index_for_nonexistent_column(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
@@ -455,6 +462,7 @@ async fn test_fail_on_index_for_nonexistent_column(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_link_to_nonexistent_table(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
@@ -484,6 +492,7 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_database_error_on_closed_pool(#[future] closed_pool: PgPool) {
     // Arrange
     let pool = closed_pool.await;
@@ -506,6 +515,7 @@ async fn test_database_error_on_closed_pool(#[future] closed_pool: PgPool) {
 // are accepted and correctly mapped to NUMERIC(p, s).
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_valid_decimal_variants(#[future] pool: PgPool) {
     let pool = pool.await;
     let cases = vec![
@@ -541,6 +551,7 @@ async fn test_valid_decimal_variants(#[future] pool: PgPool) {
 // Tests that malformed decimal inputs are rejected with InvalidArgument.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_malformed_decimal_inputs(#[future] pool: PgPool) {
     let pool = pool.await;
     let bad = vec![
@@ -571,6 +582,7 @@ async fn test_fail_on_malformed_decimal_inputs(#[future] pool: PgPool) {
 // (start with digit/underscore, contain space or hyphen, or are empty).
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_invalid_column_names(#[future] pool: PgPool) {
     let pool = pool.await;
     let bad_names = vec!["1col", "_col", "col name", "col-name", ""];
@@ -595,6 +607,7 @@ async fn test_fail_on_invalid_column_names(#[future] pool: PgPool) {
 // to avoid collision with system‐generated FKs.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_column_name_suffix_id(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
@@ -620,6 +633,7 @@ async fn test_fail_on_column_name_suffix_id(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_invalid_characters_are_rejected(#[future] pool: PgPool) {
     // RENAMED: was test_name_sanitization
     let pool = pool.await;
@@ -647,6 +661,7 @@ async fn test_invalid_characters_are_rejected(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
     // RENAMED: was test_sanitization_of_unicode_and_special_chars
     let pool = pool.await;
@@ -674,6 +689,7 @@ async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_sql_injection_attempts_are_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {

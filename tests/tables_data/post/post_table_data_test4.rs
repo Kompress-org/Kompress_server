@@ -85,6 +85,7 @@ async fn decimal_test_context() -> TestContext {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_insert_valid_decimal_string(#[future] decimal_test_context: TestContext) {
     let context = decimal_test_context.await;
     let mut data = HashMap::new();
@@ -123,6 +124,7 @@ async fn test_insert_valid_decimal_string(#[future] decimal_test_context: TestCo
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_insert_decimal_from_number_fails(#[future] decimal_test_context: TestContext) {
     let context = decimal_test_context.await;
     let mut data = HashMap::new();
@@ -150,6 +152,7 @@ async fn test_insert_decimal_from_number_fails(#[future] decimal_test_context: T
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_decimal_rounding_behavior(#[future] decimal_test_context: TestContext) {
     let context = decimal_test_context.await;
     let mut data = HashMap::new();
@@ -184,6 +187,7 @@ async fn test_decimal_rounding_behavior(#[future] decimal_test_context: TestCont
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_insert_null_and_empty_string_for_decimal(
     #[future] decimal_test_context: TestContext,
 ) {
@@ -224,6 +228,7 @@ async fn test_insert_null_and_empty_string_for_decimal(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_invalid_decimal_string_fails(#[future] decimal_test_context: TestContext) {
     let context = decimal_test_context.await;
     let mut data = HashMap::new();
@@ -247,6 +252,7 @@ async fn test_invalid_decimal_string_fails(#[future] decimal_test_context: TestC
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_decimal_precision_overflow_fails(#[future] decimal_test_context: TestContext) {
     let context = decimal_test_context.await;
     let mut data = HashMap::new();

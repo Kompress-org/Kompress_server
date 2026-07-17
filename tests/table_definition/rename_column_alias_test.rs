@@ -61,6 +61,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn rename_column_alias_records_history_and_keeps_it_after_table_delete() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("rename_history");
@@ -141,6 +142,7 @@ async fn rename_column_alias_records_history_and_keeps_it_after_table_delete() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn rename_column_alias_does_not_record_history_when_transaction_fails() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("rename_history_failure");

@@ -19,6 +19,7 @@ async fn create_test_indexer_channel() -> mpsc::Sender<IndexCommand> {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_boolean_system_column_validation(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
@@ -41,6 +42,7 @@ async fn test_boolean_system_column_validation(#[future] test_context: TestConte
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_unicode_special_characters_comprehensive(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
@@ -83,6 +85,7 @@ async fn test_unicode_special_characters_comprehensive(#[future] test_context: T
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_field_length_boundaries(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
@@ -118,6 +121,7 @@ async fn test_field_length_boundaries(#[future] test_context: TestContext) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_empty_strings_become_null(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
@@ -165,6 +169,7 @@ async fn test_empty_strings_become_null(#[future] test_context: TestContext) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_concurrent_inserts_same_table(#[future] test_context: TestContext) {
     let context = test_context.await;
     let firma_column = db_column(&context, "firma").await;
@@ -209,6 +214,7 @@ async fn test_concurrent_inserts_same_table(#[future] test_context: TestContext)
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_invalid_column_names(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
@@ -228,6 +234,7 @@ async fn test_invalid_column_names(#[future] test_context: TestContext) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_empty_data_request(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
@@ -248,6 +255,7 @@ async fn test_empty_data_request(#[future] test_context: TestContext) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_rapid_sequential_inserts(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
@@ -286,6 +294,7 @@ async fn test_rapid_sequential_inserts(#[future] test_context: TestContext) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_sql_injection_protection(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
@@ -343,6 +352,7 @@ async fn test_sql_injection_protection(#[future] test_context: TestContext) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_large_text_fields(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
@@ -382,6 +392,7 @@ async fn test_large_text_fields(#[future] test_context: TestContext) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_indexer_command_generation(#[future] test_context: TestContext) {
     let context = test_context.await;
     let (indexer_tx, mut indexer_rx) = mpsc::channel(100);
@@ -414,6 +425,7 @@ async fn test_indexer_command_generation(#[future] test_context: TestContext) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_indexer_failure_resilience(#[future] test_context: TestContext) {
     let context = test_context.await;
     let kz_column = db_column(&context, "kz").await;
@@ -447,6 +459,7 @@ async fn test_indexer_failure_resilience(#[future] test_context: TestContext) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_nonexistent_profile_error(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
@@ -471,6 +484,7 @@ async fn test_nonexistent_profile_error(#[future] test_context: TestContext) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_nonexistent_table_error(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;

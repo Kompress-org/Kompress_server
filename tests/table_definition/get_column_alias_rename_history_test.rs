@@ -83,6 +83,7 @@ async fn rename_alias(
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn get_column_alias_rename_history_returns_entries_and_supports_table_filter() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("history_list");
@@ -141,6 +142,7 @@ async fn get_column_alias_rename_history_returns_entries_and_supports_table_filt
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn get_column_alias_rename_history_returns_rows_after_table_and_profile_are_deleted() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("history_deleted");
@@ -175,6 +177,7 @@ async fn get_column_alias_rename_history_returns_rows_after_table_and_profile_ar
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn get_column_alias_rename_history_rejects_invalid_inputs() {
     let pool = setup_isolated_db().await;
 

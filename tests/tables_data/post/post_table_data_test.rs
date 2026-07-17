@@ -345,6 +345,7 @@ async fn assert_table_response(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_create_table_data_success(
     #[future] test_context: TestContext,
     valid_request: HashMap<String, String>,
@@ -363,6 +364,7 @@ async fn test_create_table_data_success(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_create_table_data_whitespace_trimming(
     #[future] test_context: TestContext,
     valid_request: HashMap<String, String>,
@@ -403,6 +405,7 @@ async fn test_create_table_data_whitespace_trimming(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_create_table_data_empty_optional_fields(
     #[future] test_context: TestContext,
     valid_request: HashMap<String, String>,
@@ -438,6 +441,7 @@ async fn test_create_table_data_empty_optional_fields(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_create_table_data_minimal_request(
     #[future] test_context: TestContext,
     minimal_request: HashMap<String, String>,
@@ -456,6 +460,7 @@ async fn test_create_table_data_minimal_request(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_create_table_data_telefon_length_limit(
     #[future] test_context: TestContext,
     valid_request: HashMap<String, String>,
@@ -476,6 +481,7 @@ async fn test_create_table_data_telefon_length_limit(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_create_table_data_special_characters(
     #[future] test_context: TestContext,
     valid_request: HashMap<String, String>,
@@ -510,6 +516,7 @@ async fn test_create_table_data_special_characters(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_create_table_data_database_error(
     #[future] closed_test_context: TestContext,
     minimal_request: HashMap<String, String>,
@@ -527,6 +534,7 @@ async fn test_create_table_data_database_error(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_create_table_data_optional_fields_null_vs_empty(
     #[future] test_context: TestContext,
     valid_request: HashMap<String, String>,
@@ -562,6 +570,7 @@ async fn test_create_table_data_optional_fields_null_vs_empty(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_create_table_data_field_length_limits(
     #[future] test_context: TestContext,
     valid_request: HashMap<String, String>,
@@ -600,6 +609,7 @@ async fn test_create_table_data_field_length_limits(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_create_table_data_with_null_values(#[future] test_context: TestContext) {
     let context = test_context.await;
 

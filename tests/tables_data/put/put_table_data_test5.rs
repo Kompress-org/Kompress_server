@@ -16,6 +16,7 @@ async fn closed_test_context() -> TestContext {
 // Test 1: Ensure that an update fails gracefully when the database is unavailable.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_table_data_database_error(
     #[future] closed_test_context: TestContext,
 ) {
@@ -49,6 +50,7 @@ async fn test_update_table_data_database_error(
 // This uses the `foreign_key_update_test_context` from `put_table_data_test3.rs`.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_required_foreign_key_to_null_fails(
     #[future]
     foreign_key_update_test_context: ForeignKeyUpdateTestContext,
@@ -133,6 +135,7 @@ async fn test_update_required_foreign_key_to_null_fails(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_type_mismatch_string_for_integer(
     #[future] data_type_test_context: DataTypeTestContext,
 ) {
@@ -170,6 +173,7 @@ async fn test_update_type_mismatch_string_for_integer(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_type_mismatch_number_for_boolean(
     #[future] data_type_test_context: DataTypeTestContext,
 ) {
@@ -204,6 +208,7 @@ async fn test_update_type_mismatch_number_for_boolean(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_with_various_valid_timestamp_formats(
     #[future] data_type_test_context: DataTypeTestContext,
 ) {

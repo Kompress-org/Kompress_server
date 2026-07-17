@@ -1,6 +1,9 @@
 // tests/mod.rs
 #![allow(clippy::uninlined_format_args)]
 
+#[macro_use]
+extern crate serial_test;
+
 pub mod common;
 pub mod analytics;
 pub mod table_definition;

@@ -5,6 +5,7 @@
 // 1) Field‐type mapping for every predefined key, in various casing.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_field_type_mapping_various_casing(#[future] pool: PgPool) {
     let pool = pool.await;
     let cases = vec![
@@ -57,6 +58,7 @@ async fn test_field_type_mapping_various_casing(#[future] pool: PgPool) {
 // 3) Invalid index names must be rejected.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_invalid_index_names(#[future] pool: PgPool) {
     let pool = pool.await;
     let test_cases = vec![
@@ -96,6 +98,7 @@ async fn test_fail_on_invalid_index_names(#[future] pool: PgPool) {
 // 4) More invalid‐table‐name cases: starts-with digit/underscore or sanitizes to empty.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
     let pool = pool.await;
     let cases = vec![
@@ -134,6 +137,7 @@ async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
 // 5) Name‐sanitization: mixed‐case table names and strip invalid characters.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_name_sanitization(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
@@ -163,6 +167,7 @@ async fn test_name_sanitization(#[future] pool: PgPool) {
 // 6) Creating a table with no custom columns, indexes, or links → only system columns.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_create_minimal_table(#[future] pool: PgPool) {
     let pool = pool.await;
     let profile_name = "test_minimal";
@@ -193,6 +198,7 @@ async fn test_create_minimal_table(#[future] pool: PgPool) {
 // 7) Required & optional links: NOT NULL vs NULL.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
     let pool = pool.await;
 
@@ -301,6 +307,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
 // 8) Duplicate links in one request → Internal.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
     let pool = pool.await;
     let unique_id = std::time::SystemTime::now()
@@ -353,6 +360,7 @@ async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
 // 9) Self‐referential FK: link child back to same‐profile parent.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_self_referential_link(#[future] pool: PgPool) {
     let pool = pool.await;
     post_table_definition(
@@ -394,6 +402,7 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
 // 11) Cross‐profile uniqueness & link isolation.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool) {
     let pool = pool.await;
     // Profile a: foo (CHANGED: lowercase)
@@ -476,6 +485,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
 // 12) SQL‐injection attempts are sanitized.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_sql_injection_sanitization(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
@@ -505,6 +515,7 @@ async fn test_sql_injection_sanitization(#[future] pool: PgPool) {
 // 13) Reserved‐column shadowing: id, deleted, created_at cannot be user‐defined.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_reserved_column_shadowing(#[future] pool: PgPool) {
     let pool = pool.await;
     for col in &["id", "deleted", "created_at"] {
@@ -527,6 +538,7 @@ async fn test_reserved_column_shadowing(#[future] pool: PgPool) {
 // 14) Identifier‐length overflow (>63 chars) yields Internal.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_long_identifier_length(#[future] pool: PgPool) {
     let pool = pool.await;
     let long = "a".repeat(64);
@@ -548,6 +560,7 @@ async fn test_long_identifier_length(#[future] pool: PgPool) {
 // 15) Decimal precision overflow must be caught by our parser.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_decimal_precision_overflow(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
@@ -573,6 +586,7 @@ async fn test_decimal_precision_overflow(#[future] pool: PgPool) {
 // 16) Repeated profile insertion only creates one profile row.
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_repeated_profile_insertion(#[future] pool: PgPool) {
     let pool = pool.await;
     let prof = "repeat_prof";

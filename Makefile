@@ -51,6 +51,6 @@ reset_db:
 
 run_tests:
 	@echo "Running tests..."
-	@RUST_MIN_STACK=16777216 cargo test --test mod -- --test-threads=1
+	@RUST_MIN_STACK=16777216 cargo test --test mod
 
 .PHONY: test backup backup-stanza-create backup-full backup-diff backup-incr backup-check backup-info restore-latest restore-target

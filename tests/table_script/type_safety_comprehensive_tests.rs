@@ -164,6 +164,7 @@ async fn get_default_schema_id(pool: &PgPool) -> i64 {
 #[case::high_precision_division("high_precision", "/", "High precision division should work")]
 #[case::zero_scale_subtraction("zero_scale", "-", "Zero scale NUMERIC subtraction should work")]
 #[tokio::test]
+#[parallel(db)]
 async fn test_allowed_types_in_math_operations(
     #[case] column_name: &str,
     #[case] operation: &str,
@@ -222,6 +223,7 @@ async fn test_allowed_types_in_math_operations(
 #[case::date_subtraction("date_field", "-", "DATE in subtraction should fail")]
 #[case::timestamp_sqrt("timestamp_field", "sqrt", "TIMESTAMPTZ in sqrt should fail")]
 #[tokio::test]
+#[parallel(db)]
 async fn test_prohibited_types_in_math_operations(
     #[case] column_name: &str,
     #[case] operation: &str,
@@ -285,6 +287,7 @@ async fn test_prohibited_types_in_math_operations(
 #[case::date_target("date_target", "DATE target should be rejected")]
 #[case::timestamp_target("timestamp_target", "TIMESTAMPTZ target should be rejected")]
 #[tokio::test]
+#[parallel(db)]
 async fn test_prohibited_target_column_types(
     #[case] target_column: &str,
     #[case] description: &str,
@@ -337,6 +340,7 @@ async fn test_prohibited_target_column_types(
 #[case::system_deleted("deleted", "System column 'deleted' should be rejected")]
 #[case::system_created_at("created_at", "System column 'created_at' should be rejected")]
 #[tokio::test]
+#[parallel(db)]
 async fn test_system_column_restrictions(#[case] target_column: &str, #[case] description: &str) {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -368,6 +372,7 @@ async fn test_system_column_restrictions(#[case] target_column: &str, #[case] de
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_comprehensive_type_matrix() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -474,6 +479,7 @@ async fn test_comprehensive_type_matrix() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_complex_mathematical_expressions() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -523,6 +529,7 @@ async fn test_complex_mathematical_expressions() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_nonexistent_column_reference() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -564,6 +571,7 @@ async fn test_nonexistent_column_reference() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_nonexistent_table_reference() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;

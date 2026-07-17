@@ -2,6 +2,7 @@
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_schema_name_validation_reserved_names(#[future] pool: PgPool) {
     let pool = pool.await;
     
@@ -33,6 +34,7 @@ async fn test_schema_name_validation_reserved_names(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_schema_name_validation_sql_injection(#[future] pool: PgPool) {
     let pool = pool.await;
     
@@ -64,6 +66,7 @@ async fn test_schema_name_validation_sql_injection(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_schema_name_length_limits(#[future] pool: PgPool) {
     let pool = pool.await;
 
@@ -87,6 +90,7 @@ async fn test_schema_name_length_limits(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_unicode_in_schema_names_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
     
@@ -119,6 +123,7 @@ async fn test_unicode_in_schema_names_rejected(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
     let pool = pool.await;
 
@@ -177,6 +182,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
     let pool = pool.await;
 
@@ -211,6 +217,7 @@ async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_concurrent_schema_creation(#[future] pool: PgPool) {
     let pool = pool.await;
     
@@ -241,6 +248,7 @@ async fn test_concurrent_schema_creation(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
     let pool = pool.await;
 
@@ -278,6 +286,7 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_empty_schema_and_table_names_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
 
@@ -310,6 +319,7 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     let pool = pool.await;
 
@@ -368,6 +378,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
 
@@ -416,6 +427,7 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_leading_or_trailing_whitespace_is_rejected_without_creation(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {

@@ -139,6 +139,7 @@ mod integration_tests {
     use super::*;
 
     #[tokio::test]
+    #[parallel(db)]
     async fn test_comprehensive_type_validation_matrix() {
         let helper = TableScriptTestHelper::new().await;
 
@@ -257,6 +258,7 @@ mod integration_tests {
     }
 
     #[tokio::test]
+    #[parallel(db)]
     async fn test_steel_decimal_precision_requirements() {
         let helper = TableScriptTestHelper::new().await;
 
@@ -332,6 +334,7 @@ mod integration_tests {
     }
 
     #[tokio::test]
+    #[parallel(db)]
     async fn test_complex_financial_calculations() {
         let helper = TableScriptTestHelper::new().await;
 
@@ -393,6 +396,7 @@ mod integration_tests {
     }
 
     #[tokio::test]
+    #[parallel(db)]
     async fn test_scientific_notation_support() {
         let helper = TableScriptTestHelper::new().await;
 
@@ -430,6 +434,7 @@ mod integration_tests {
     }
 
     #[tokio::test]
+    #[parallel(db)]
     async fn test_script_dependencies_and_cycles() {
         let helper = TableScriptTestHelper::new().await;
 
@@ -557,6 +562,7 @@ mod integration_tests {
     /// Test that a script cannot reference its own target column (self-reference).
     /// This would create a circular dependency where the result depends on itself.
     #[tokio::test]
+    #[parallel(db)]
     async fn test_script_cannot_reference_own_target_column() {
         let helper = TableScriptTestHelper::new().await;
 
@@ -610,6 +616,7 @@ mod integration_tests {
     }
 
     #[tokio::test]
+    #[parallel(db)]
     async fn test_error_message_quality() {
         let helper = TableScriptTestHelper::new().await;
 
@@ -693,6 +700,7 @@ mod integration_tests {
     }
 
     #[tokio::test]
+    #[parallel(db)]
     async fn test_performance_with_complex_nested_expressions() {
         let helper = TableScriptTestHelper::new().await;
 
@@ -753,6 +761,7 @@ mod integration_tests {
     }
 
     #[tokio::test]
+    #[parallel(db)]
     async fn test_boundary_conditions() {
         let helper = TableScriptTestHelper::new().await;
 
@@ -809,6 +818,7 @@ mod steel_decimal_integration_tests {
     use std::sync::Arc;
 
     #[tokio::test]
+    #[parallel(db)]
     async fn test_steel_decimal_execution_with_valid_types() {
         println!("=== STEEL DECIMAL EXECUTION DEBUG START ===");
 
@@ -912,6 +922,7 @@ mod steel_decimal_integration_tests {
     }
 
     #[tokio::test]
+    #[parallel(db)]
     async fn test_steel_decimal_precision_handling() {
         println!("=== STEEL DECIMAL PRECISION DEBUG START ===");
 

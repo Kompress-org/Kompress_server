@@ -44,6 +44,7 @@ async fn create_table(
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn get_table_structure_returns_multiple_tables_in_one_response() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("table_structure_batch");
@@ -89,6 +90,7 @@ async fn get_table_structure_returns_multiple_tables_in_one_response() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn get_table_structure_rejects_missing_table_in_batch() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("table_structure_missing");
@@ -113,6 +115,7 @@ async fn get_table_structure_rejects_missing_table_in_batch() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn get_table_structure_rejects_invalid_table_name() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("table_structure_invalid_name");
@@ -132,6 +135,7 @@ async fn get_table_structure_rejects_invalid_table_name() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn get_table_structure_rejects_duplicate_table_names() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("table_structure_duplicate");

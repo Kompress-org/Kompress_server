@@ -280,6 +280,7 @@ async fn cleanup_test_data(pool: &PgPool, schema_name: &str, table_name: &str) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_get_table_data_success(#[future] regular_record: (PgPool, String, String, i64)) {
     let (pool, schema_name, table_name, id) = regular_record.await;
 
@@ -305,6 +306,7 @@ async fn test_get_table_data_success(#[future] regular_record: (PgPool, String, 
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_get_optional_fields_null(
     #[future] null_fields_record: (PgPool, String, String, i64),
 ) {
@@ -331,6 +333,7 @@ async fn test_get_optional_fields_null(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_get_nonexistent_id(#[future] table_definition: (PgPool, String, String, i64)) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
@@ -350,6 +353,7 @@ async fn test_get_nonexistent_id(#[future] table_definition: (PgPool, String, St
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_get_deleted_record(#[future] deleted_record: (PgPool, String, String, i64)) {
     let (pool, schema_name, table_name, id) = deleted_record.await;
 
@@ -369,6 +373,7 @@ async fn test_get_deleted_record(#[future] deleted_record: (PgPool, String, Stri
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_get_database_error(#[future] closed_pool: PgPool) {
     let closed_pool = closed_pool.await;
 
@@ -386,6 +391,7 @@ async fn test_get_database_error(#[future] closed_pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_get_special_characters(#[future] table_definition: (PgPool, String, String, i64)) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
@@ -426,6 +432,7 @@ async fn test_get_special_characters(#[future] table_definition: (PgPool, String
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_get_max_length_fields(#[future] table_definition: (PgPool, String, String, i64)) {
     let (pool, schema_name, table_name, _) = table_definition.await;
 
@@ -465,6 +472,7 @@ async fn test_get_max_length_fields(#[future] table_definition: (PgPool, String,
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_get_invalid_profile(#[future] pool: PgPool) {
     let pool = pool.await;
 
@@ -482,6 +490,7 @@ async fn test_get_invalid_profile(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_get_invalid_table(#[future] schema: (PgPool, String, i64)) {
     let (pool, schema_name, _) = schema.await;
 
@@ -501,6 +510,7 @@ async fn test_get_invalid_table(#[future] schema: (PgPool, String, i64)) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_get_invalid_column(#[future] regular_record: (PgPool, String, String, i64)) {
     let (pool, schema_name, table_name, id) = regular_record.await;
 

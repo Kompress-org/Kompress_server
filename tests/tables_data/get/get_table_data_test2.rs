@@ -362,6 +362,7 @@ async fn create_large_data_context(pool: &PgPool, schema_name: &str) -> Result<L
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_retrieve_complete_record_all_types() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();
@@ -419,6 +420,7 @@ async fn test_retrieve_complete_record_all_types() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_retrieve_sparse_record_null_handling() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();
@@ -462,6 +464,7 @@ async fn test_retrieve_sparse_record_null_handling() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_retrieve_edge_case_values() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();
@@ -508,6 +511,7 @@ async fn test_retrieve_edge_case_values() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_retrieve_record_with_foreign_keys() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();
@@ -547,6 +551,7 @@ async fn test_retrieve_record_with_foreign_keys() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_retrieve_product_with_single_foreign_key() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();
@@ -579,6 +584,7 @@ async fn test_retrieve_product_with_single_foreign_key() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_retrieve_category_no_foreign_keys() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();
@@ -618,6 +624,7 @@ async fn test_retrieve_category_no_foreign_keys() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_retrieve_large_text_fields() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();
@@ -652,6 +659,7 @@ async fn test_retrieve_large_text_fields() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_retrieve_unicode_content() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();
@@ -684,6 +692,7 @@ async fn test_retrieve_unicode_content() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_concurrent_retrieval_operations() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();
@@ -744,6 +753,7 @@ async fn test_concurrent_retrieval_operations() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_retrieve_nonexistent_record() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();
@@ -768,6 +778,7 @@ async fn test_retrieve_nonexistent_record() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_retrieve_from_nonexistent_table() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();
@@ -792,6 +803,7 @@ async fn test_retrieve_from_nonexistent_table() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_retrieve_from_nonexistent_schema() {
     let pool = setup_test_db().await;
 
@@ -808,6 +820,7 @@ async fn test_retrieve_from_nonexistent_schema() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_retrieve_with_database_connection_error() {
     let closed_pool = setup_test_db().await;
     closed_pool.close().await;
@@ -829,6 +842,7 @@ async fn test_retrieve_with_database_connection_error() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_retrieve_record_at_boundaries() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();
@@ -867,6 +881,7 @@ async fn test_retrieve_record_at_boundaries() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_retrieve_deleted_record() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();
@@ -928,6 +943,7 @@ async fn test_retrieve_deleted_record() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_rapid_sequential_retrievals() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();
@@ -972,6 +988,7 @@ async fn test_rapid_sequential_retrievals() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_retrieval_with_high_concurrency() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();
@@ -1030,6 +1047,7 @@ async fn test_retrieval_with_high_concurrency() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_all_expected_columns_present() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();
@@ -1080,6 +1098,7 @@ async fn test_all_expected_columns_present() {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_data_type_consistency_across_retrievals() {
     let pool = setup_test_db().await;
     let unique_id = generate_test_id();

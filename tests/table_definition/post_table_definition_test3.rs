@@ -23,6 +23,7 @@ async fn assert_table_definition_does_not_exist(pool: &PgPool, profile_name: &st
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
     let pool = pool.await;
 
@@ -87,6 +88,7 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: PgPool) {
     let pool = pool.await;
     let table_name = "duplicate_cols";
@@ -120,6 +122,7 @@ async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: PgPool) 
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_duplicate_indexes_in_request(#[future] pool: PgPool) {
     let pool = pool.await;
     let table_name = "duplicate_indexes";
@@ -148,6 +151,7 @@ async fn test_fail_on_duplicate_indexes_in_request(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
     let pool = pool.await;
 
@@ -188,6 +192,7 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
@@ -211,6 +216,7 @@ async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[serial(db)]
 async fn test_behavior_on_empty_profile_name(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
@@ -236,6 +242,7 @@ async fn test_behavior_on_empty_profile_name(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_race_condition_on_table_creation(#[future] pool: PgPool) {
     let pool = pool.await;
 

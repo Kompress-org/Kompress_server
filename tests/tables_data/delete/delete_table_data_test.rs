@@ -268,6 +268,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_table_data_success(#[future] existing_record: (PgPool, String, String, i64)) {
     let (pool, profile_name, table_name, record_id) = existing_record.await;
     let request = DeleteTableDataRequest {
@@ -293,6 +294,7 @@ async fn test_delete_table_data_success(#[future] existing_record: (PgPool, Stri
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_table_data_profile_not_found(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = DeleteTableDataRequest {
@@ -308,6 +310,7 @@ async fn test_delete_table_data_profile_not_found(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_table_data_table_not_found(#[future] existing_profile: (PgPool, String, i64)) {
     let (pool, profile_name, _) = existing_profile.await;
     let request = DeleteTableDataRequest {
@@ -323,6 +326,7 @@ async fn test_delete_table_data_table_not_found(#[future] existing_profile: (PgP
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_table_data_record_not_found(
     #[future] existing_table: (PgPool, String, i64, String),
 ) {
@@ -339,6 +343,7 @@ async fn test_delete_table_data_record_not_found(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_table_data_already_deleted(
     #[future] existing_deleted_record: (PgPool, String, String, i64),
 ) {
@@ -356,6 +361,7 @@ async fn test_delete_table_data_already_deleted(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_table_data_database_error(#[future] closed_pool: PgPool) {
     let closed_pool = closed_pool.await;
     let request = DeleteTableDataRequest {

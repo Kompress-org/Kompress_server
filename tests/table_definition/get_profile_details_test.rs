@@ -69,6 +69,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn get_profile_details_returns_tables_and_scripts() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("profile_details");
@@ -113,6 +114,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn get_profile_details_returns_empty_tables_for_existing_profile() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("empty_profile");
@@ -133,6 +135,7 @@ async fn get_profile_details_returns_empty_tables_for_existing_profile() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn get_profile_details_rejects_missing_profile() {
     let pool = setup_isolated_db().await;
 
@@ -150,6 +153,7 @@ async fn get_profile_details_rejects_missing_profile() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn get_profile_details_rejects_blank_profile_name() {
     let pool = setup_isolated_db().await;
 
@@ -170,6 +174,7 @@ async fn get_profile_details_rejects_blank_profile_name() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn get_profile_details_fails_on_corrupted_columns_metadata() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("broken_profile");

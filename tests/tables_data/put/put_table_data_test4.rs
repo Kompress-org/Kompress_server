@@ -316,6 +316,7 @@ async fn create_initial_performance_record(context: &PerformanceTestContext) -> 
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_bigint_successful_roundtrip_values(
     #[future] comprehensive_integer_test_context: ComprehensiveIntegerTestContext,
 ) {
@@ -391,6 +392,7 @@ async fn test_update_bigint_successful_roundtrip_values(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_bigint_overflow_rejection_comprehensive(
     #[future] comprehensive_integer_test_context: ComprehensiveIntegerTestContext,
 ) {
@@ -451,6 +453,7 @@ async fn test_update_bigint_overflow_rejection_comprehensive(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_wrong_type_for_mixed_integer_columns(
     #[future] comprehensive_integer_test_context: ComprehensiveIntegerTestContext,
 ) {
@@ -524,6 +527,7 @@ async fn test_update_wrong_type_for_mixed_integer_columns(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_concurrent_mixed_integer_updates(
     #[future] comprehensive_integer_test_context: ComprehensiveIntegerTestContext,
 ) {
@@ -590,6 +594,7 @@ async fn test_update_concurrent_mixed_integer_updates(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_ultra_high_precision_decimals(
     #[future] advanced_decimal_test_context: AdvancedDecimalTestContext,
 ) {
@@ -643,6 +648,7 @@ async fn test_update_ultra_high_precision_decimals(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_decimal_edge_case_rounding(
     #[future] advanced_decimal_test_context: AdvancedDecimalTestContext,
 ) {
@@ -701,6 +707,7 @@ async fn test_update_decimal_edge_case_rounding(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_rapid_integer_updates_stress(
     #[future] performance_test_context: PerformanceTestContext,
 ) {
@@ -780,6 +787,7 @@ async fn test_update_rapid_integer_updates_stress(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_concurrent_stress_mixed_data_types(
     #[future] performance_test_context: PerformanceTestContext,
 ) {
@@ -862,6 +870,7 @@ async fn test_update_concurrent_stress_mixed_data_types(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_complex_mixed_data_type_combinations(
     #[future] comprehensive_integer_test_context: ComprehensiveIntegerTestContext,
 ) {

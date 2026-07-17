@@ -153,6 +153,7 @@ pub fn precision_scenarios() -> Vec<(&'static str, &'static str, &'static str)> 
 #[case::high_precision_division("/", "123.456789012345", "3")]
 #[case::scientific_notation("+", "1.5e-10", "2.3e-8")]
 #[tokio::test]
+#[parallel(db)]
 async fn test_steel_decimal_literal_operations(
     #[case] operation: &str,
     #[case] value1: &str,
@@ -193,6 +194,7 @@ async fn test_steel_decimal_literal_operations(
 #[case::numeric_power("NUMERIC(8, 4)", "pow")]
 #[case::high_precision("NUMERIC(28, 15)", "*")]
 #[tokio::test]
+#[parallel(db)]
 async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case] operation: &str) {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -242,6 +244,7 @@ async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case]
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_complex_financial_calculation(
     precision_scenarios: &Vec<(&'static str, &'static str, &'static str)>,
 ) {
@@ -301,6 +304,7 @@ async fn test_complex_financial_calculation(
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_scientific_precision_calculations() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -355,6 +359,7 @@ async fn test_scientific_precision_calculations() {
 #[case::currency_standard("NUMERIC(14, 4)", "Standard currency precision")]
 #[case::percentage_precision("NUMERIC(5, 4)", "Percentage precision")]
 #[tokio::test]
+#[parallel(db)]
 async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] description: &str) {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -390,6 +395,7 @@ async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] 
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_mixed_integer_and_numeric_operations() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -442,6 +448,7 @@ async fn test_mixed_integer_and_numeric_operations() {
 #[case::negative_sqrt("sqrt", "-1", "Square root of negative should be handled")]
 #[case::large_power("pow", "999999999", "Very large power should be handled")]
 #[tokio::test]
+#[parallel(db)]
 async fn test_mathematical_edge_cases(
     #[case] operation: &str,
     #[case] problematic_value: &str,
@@ -508,6 +515,7 @@ async fn test_mathematical_edge_cases(
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_comparison_operations_with_valid_types() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -555,6 +563,7 @@ async fn test_comparison_operations_with_valid_types() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_nested_mathematical_expressions() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;

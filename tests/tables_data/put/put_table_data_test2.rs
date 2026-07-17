@@ -185,6 +185,7 @@ async fn create_initial_financial_record(context: &FinancialTestContext) -> i64 
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_unicode_special_characters_comprehensive(
     #[future] test_context: TestContext,
 ) {
@@ -241,6 +242,7 @@ async fn test_update_unicode_special_characters_comprehensive(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_field_length_boundaries(#[future] test_context: TestContext) {
     let context = test_context.await;
 
@@ -289,6 +291,7 @@ async fn test_update_field_length_boundaries(#[future] test_context: TestContext
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_large_text_fields(#[future] test_context: TestContext) {
     let context = test_context.await;
 
@@ -340,6 +343,7 @@ async fn test_update_large_text_fields(#[future] test_context: TestContext) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_correct_data_types_success(
     #[future] data_type_test_context: DataTypeTestContext,
 ) {
@@ -401,6 +405,7 @@ async fn test_update_correct_data_types_success(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_type_mismatch_string_for_boolean(
     #[future] data_type_test_context: DataTypeTestContext,
 ) {
@@ -430,6 +435,7 @@ async fn test_update_type_mismatch_string_for_boolean(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_invalid_timestamp_format(
     #[future] data_type_test_context: DataTypeTestContext,
 ) {
@@ -459,6 +465,7 @@ async fn test_update_invalid_timestamp_format(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_float_for_integer_field(
     #[future] data_type_test_context: DataTypeTestContext,
 ) {
@@ -492,6 +499,7 @@ async fn test_update_float_for_integer_field(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_valid_decimal_string(
     #[future] financial_test_context: FinancialTestContext,
 ) {
@@ -545,6 +553,7 @@ async fn test_update_valid_decimal_string(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_decimal_from_number_fails(
     #[future] financial_test_context: FinancialTestContext,
 ) {
@@ -573,6 +582,7 @@ async fn test_update_decimal_from_number_fails(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_invalid_decimal_string_fails(
     #[future] financial_test_context: FinancialTestContext,
 ) {
@@ -604,6 +614,7 @@ async fn test_update_invalid_decimal_string_fails(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_integer_boundary_values(
     #[future] data_type_test_context: DataTypeTestContext,
 ) {
@@ -641,6 +652,7 @@ async fn test_update_integer_boundary_values(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_bigint_number_value_range_rejection(
     #[future] data_type_test_context: DataTypeTestContext,
 ) {
@@ -684,6 +696,7 @@ async fn test_update_bigint_number_value_range_rejection(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_rapid_sequential_operations(#[future] test_context: TestContext) {
     let context = test_context.await;
 
@@ -743,6 +756,7 @@ async fn test_update_rapid_sequential_operations(#[future] test_context: TestCon
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_nonexistent_profile_error(#[future] test_context: TestContext) {
     let context = test_context.await;
     let created = create_initial_test_row(
@@ -772,6 +786,7 @@ async fn test_update_nonexistent_profile_error(#[future] test_context: TestConte
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_nonexistent_table_error(#[future] test_context: TestContext) {
     let context = test_context.await;
     let record_id = create_initial_record(
@@ -805,6 +820,7 @@ async fn test_update_nonexistent_table_error(#[future] test_context: TestContext
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_null_values_for_all_types(
     #[future] data_type_test_context: DataTypeTestContext,
 ) {
@@ -869,6 +885,7 @@ async fn test_update_null_values_for_all_types(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_valid_timestamp_formats(
     #[future] data_type_test_context: DataTypeTestContext,
 ) {
@@ -904,6 +921,7 @@ async fn test_update_valid_timestamp_formats(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_indexer_command_generation(#[future] test_context: TestContext) {
     let context = test_context.await;
     let (indexer_tx, mut indexer_rx) = mpsc::channel(100);
@@ -968,6 +986,7 @@ async fn test_update_indexer_command_generation(#[future] test_context: TestCont
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_indexer_failure_resilience(#[future] test_context: TestContext) {
     let context = test_context.await;
 
@@ -1028,6 +1047,7 @@ async fn test_update_indexer_failure_resilience(#[future] test_context: TestCont
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_empty_strings_become_null(#[future] test_context: TestContext) {
     let context = test_context.await;
 
@@ -1093,6 +1113,7 @@ async fn test_update_empty_strings_become_null(#[future] test_context: TestConte
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: TestContext) {
     let context = test_context.await;
 
@@ -1177,6 +1198,7 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context: TestContext) {
     let context = test_context.await;
 
@@ -1279,6 +1301,7 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: TestContext) {
     let context = test_context.await;
     let (indexer_tx, mut indexer_rx) = mpsc::channel(1000);

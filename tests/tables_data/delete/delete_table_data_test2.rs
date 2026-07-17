@@ -6,6 +6,7 @@
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_soft_delete_does_not_break_foreign_key_references(
     #[future] advanced_delete_context: AdvancedDeleteContext,
 ) {
@@ -65,6 +66,7 @@ async fn test_soft_delete_does_not_break_foreign_key_references(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_does_not_send_indexer_command(
     #[future] advanced_delete_context: AdvancedDeleteContext,
 ) {
@@ -109,6 +111,7 @@ async fn test_delete_does_not_send_indexer_command(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_concurrent_deletes_on_same_record(
     #[future] advanced_delete_context: AdvancedDeleteContext,
 ) {
@@ -150,6 +153,7 @@ async fn test_concurrent_deletes_on_same_record(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_delete_fails_if_physical_table_is_missing(
     #[future] advanced_delete_context: AdvancedDeleteContext,
 ) {
@@ -186,6 +190,7 @@ async fn test_delete_fails_if_physical_table_is_missing(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_fails_on_soft_deleted_record(
     #[future] advanced_delete_context: AdvancedDeleteContext,
 ) {

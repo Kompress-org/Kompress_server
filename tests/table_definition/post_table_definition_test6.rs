@@ -3,6 +3,7 @@
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_decimal_negative_values_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
     let negative_cases = vec![
@@ -32,6 +33,7 @@ async fn test_decimal_negative_values_rejected(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_decimal_postgresql_limits(#[future] pool: PgPool) {
     let pool = pool.await;
     
@@ -73,6 +75,7 @@ async fn test_decimal_postgresql_limits(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_decimal_leading_zeros_and_signs(#[future] pool: PgPool) {
     let pool = pool.await;
     let cases = vec![
@@ -118,6 +121,7 @@ async fn test_decimal_leading_zeros_and_signs(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_decimal_extra_parameters_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
     let invalid_cases = vec![
@@ -149,6 +153,7 @@ async fn test_decimal_extra_parameters_rejected(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_decimal_floating_point_inputs_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
     let floating_cases = vec![
@@ -179,6 +184,7 @@ async fn test_decimal_floating_point_inputs_rejected(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_decimal_whitespace_variations(#[future] pool: PgPool) {
     let pool = pool.await;
     let whitespace_cases = vec![
@@ -213,6 +219,7 @@ async fn test_decimal_whitespace_variations(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_decimal_boundary_scale_values(#[future] pool: PgPool) {
     let pool = pool.await;
     let boundary_cases = vec![
@@ -246,6 +253,7 @@ async fn test_decimal_boundary_scale_values(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_decimal_case_insensitive_variations(#[future] pool: PgPool) {
     let pool = pool.await;
     let case_variations = vec![
@@ -279,6 +287,7 @@ async fn test_decimal_case_insensitive_variations(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_decimal_u32_overflow_protection(#[future] pool: PgPool) {
     let pool = pool.await;
     

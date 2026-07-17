@@ -97,6 +97,7 @@ async fn cleanup_test_environment(pool: &PgPool, schema_id: i64, profile_name: &
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_returns_correct_count(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
@@ -134,6 +135,7 @@ async fn test_returns_correct_count(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_excludes_deleted_records(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
@@ -171,6 +173,7 @@ async fn test_excludes_deleted_records(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_table_not_in_profile(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, _, schema_id) = setup_test_environment(&pool).await;
@@ -189,6 +192,7 @@ async fn test_table_not_in_profile(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_profile_not_found(#[future] pool: PgPool) {
     let pool = pool.await;
 
@@ -204,6 +208,7 @@ async fn test_profile_not_found(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_database_error(#[future] closed_pool: PgPool) {
     let closed_pool = closed_pool.await;
     let request = GetTableDataCountRequest {
@@ -218,6 +223,7 @@ async fn test_database_error(#[future] closed_pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_empty_table_count(#[future] pool: PgPool) {
     let pool = pool.await;
 

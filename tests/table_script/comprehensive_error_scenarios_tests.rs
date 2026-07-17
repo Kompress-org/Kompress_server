@@ -159,6 +159,7 @@ pub fn error_scenarios() -> Vec<(&'static str, &'static str, Vec<&'static str>, 
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_comprehensive_error_scenarios(
     error_scenarios: &Vec<(&'static str, &'static str, Vec<&'static str>, &'static str)>,
 ) {
@@ -240,6 +241,7 @@ async fn test_comprehensive_error_scenarios(
 #[case::empty_script("", "Empty script should be rejected")]
 #[case::malformed_parentheses("(+ 10 20", "Unbalanced parentheses should be rejected")]
 #[tokio::test]
+#[parallel(db)]
 async fn test_malformed_script_scenarios(#[case] script: &str, #[case] description: &str) {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -268,6 +270,7 @@ async fn test_malformed_script_scenarios(#[case] script: &str, #[case] descripti
 )]
 #[case::mixed_quotes(r#"(' "10" 20)"#, "Mixed quotes should pass basic validation")]
 #[tokio::test]
+#[parallel(db)]
 async fn test_advanced_validation_scenarios(#[case] script: &str, #[case] description: &str) {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -315,6 +318,7 @@ async fn create_table_link(pool: &PgPool, source_table_id: i64, linked_table_id:
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_dependency_cycle_detection() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -394,6 +398,7 @@ async fn test_dependency_cycle_detection() {
 #[case::special_chars_table("test-table", "Table with special characters")]
 #[case::unicode_column("测试列", "Unicode column name")]
 #[tokio::test]
+#[parallel(db)]
 async fn test_edge_case_identifiers(#[case] identifier: String, #[case] description: &str) {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -434,6 +439,7 @@ async fn test_edge_case_identifiers(#[case] identifier: String, #[case] descript
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_sql_injection_prevention() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -487,6 +493,7 @@ async fn test_sql_injection_prevention() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_performance_with_deeply_nested_expressions() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -542,6 +549,7 @@ async fn test_performance_with_deeply_nested_expressions() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_concurrent_script_creation() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;
@@ -621,6 +629,7 @@ async fn test_concurrent_script_creation() {
 }
 
 #[tokio::test]
+#[parallel(db)]
 async fn test_error_message_localization_and_clarity() {
     let pool = setup_isolated_db().await;
     let schema_id = get_default_schema_id(&pool).await;

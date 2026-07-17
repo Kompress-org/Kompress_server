@@ -2,6 +2,7 @@
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_schema_with_special_characters(#[future] pool: PgPool) {
     let pool = pool.await;
     let profile_name = "test_underscore_profile";
@@ -59,6 +60,7 @@ async fn test_schema_with_special_characters(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_large_dataset_count(#[future] pool: PgPool) {
     let pool = pool.await;
     let profile_name = format!("large_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
@@ -127,6 +129,7 @@ async fn test_large_dataset_count(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_mixed_deleted_states(#[future] pool: PgPool) {
     let pool = pool.await;
     let profile_name = format!("mixed_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
@@ -208,6 +211,7 @@ async fn test_mixed_deleted_states(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_case_sensitivity_in_names(#[future] pool: PgPool) {
     let pool = pool.await;
     let profile_name = "case_test_schema";
@@ -273,6 +277,7 @@ async fn test_case_sensitivity_in_names(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_concurrent_count_requests(#[future] pool: PgPool) {
     let pool = pool.await;
     let profile_name = format!("concurrent_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
@@ -347,6 +352,7 @@ async fn test_concurrent_count_requests(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_table_without_physical_existence(#[future] pool: PgPool) {
     let pool = pool.await;
     let profile_name = format!("missing_table_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
@@ -404,6 +410,7 @@ async fn test_table_without_physical_existence(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_numeric_column_types_count(#[future] pool: PgPool) {
     let pool = pool.await;
     let profile_name = format!("numeric_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
@@ -498,6 +505,7 @@ async fn test_numeric_column_types_count(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_indexed_columns_count(#[future] pool: PgPool) {
     let pool = pool.await;
     let profile_name = format!("index_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));

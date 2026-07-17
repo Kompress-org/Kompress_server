@@ -397,6 +397,7 @@ async fn create_initial_integer_record(context: &IntegerRobustnessTestContext, t
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_valid_foreign_key_reference(
     #[future] foreign_key_update_test_context: ForeignKeyUpdateTestContext,
 ) {
@@ -472,6 +473,7 @@ async fn test_update_valid_foreign_key_reference(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_nonexistent_foreign_key_reference(
     #[future] foreign_key_update_test_context: ForeignKeyUpdateTestContext,
 ) {
@@ -522,6 +524,7 @@ async fn test_update_nonexistent_foreign_key_reference(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_optional_foreign_key_to_null(
     #[future] foreign_key_update_test_context: ForeignKeyUpdateTestContext,
 ) {
@@ -605,6 +608,7 @@ async fn test_update_optional_foreign_key_to_null(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_decimal_precision_comprehensive(
     #[future] financial_update_test_context: FinancialUpdateTestContext,
 ) {
@@ -658,6 +662,7 @@ async fn test_update_decimal_precision_comprehensive(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_decimal_rounding_behavior(
     #[future] financial_update_test_context: FinancialUpdateTestContext,
 ) {
@@ -709,6 +714,7 @@ async fn test_update_decimal_rounding_behavior(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_decimal_overflow_handling(
     #[future] financial_update_test_context: FinancialUpdateTestContext,
 ) {
@@ -749,6 +755,7 @@ async fn test_update_decimal_overflow_handling(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_integer_boundary_values_comprehensive(
     #[future] integer_robustness_test_context: IntegerRobustnessTestContext,
 ) {
@@ -816,6 +823,7 @@ async fn test_update_integer_boundary_values_comprehensive(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_bigint_boundary_values_comprehensive(
     #[future] integer_robustness_test_context: IntegerRobustnessTestContext,
 ) {
@@ -882,6 +890,7 @@ async fn test_update_bigint_boundary_values_comprehensive(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_integer_overflow_rejection_i32(
     #[future] integer_robustness_test_context: IntegerRobustnessTestContext,
 ) {
@@ -921,6 +930,7 @@ async fn test_update_integer_overflow_rejection_i32(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_float_precision_edge_cases(
     #[future] integer_robustness_test_context: IntegerRobustnessTestContext,
 ) {
@@ -962,6 +972,7 @@ async fn test_update_float_precision_edge_cases(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_mixed_integer_types_same_record(
     #[future] integer_robustness_test_context: IntegerRobustnessTestContext,
 ) {
@@ -1039,6 +1050,7 @@ async fn test_update_mixed_integer_types_same_record(
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_update_mixed_null_and_valid_data_comprehensive(
     #[future] advanced_data_type_test_context: AdvancedDataTypeTestContext,
 ) {

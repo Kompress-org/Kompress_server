@@ -87,6 +87,7 @@ async fn cleanup_test_environment(pool: &PgPool, schema_id: i64, profile_name: &
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_retrieves_correct_record_by_position(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
@@ -134,6 +135,7 @@ async fn test_retrieves_correct_record_by_position(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_excludes_deleted_records(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
@@ -199,6 +201,7 @@ async fn test_excludes_deleted_records(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_invalid_position(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
@@ -229,6 +232,7 @@ async fn test_invalid_position(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_position_out_of_bounds(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
@@ -260,6 +264,7 @@ async fn test_position_out_of_bounds(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_table_not_in_profile(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, _, schema_id) = setup_test_environment(&pool).await;
@@ -279,6 +284,7 @@ async fn test_table_not_in_profile(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_profile_not_found(#[future] pool: PgPool) {
     let pool = pool.await;
 
@@ -295,6 +301,7 @@ async fn test_profile_not_found(#[future] pool: PgPool) {
 
 #[rstest]
 #[tokio::test]
+#[parallel(db)]
 async fn test_database_error(#[future] closed_pool: PgPool) {
     let closed_pool = closed_pool.await;
     let request = GetTableDataByPositionRequest {
