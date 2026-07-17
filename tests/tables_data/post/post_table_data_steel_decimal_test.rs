@@ -9,7 +9,6 @@ use prost_types::value::Kind;
 use prost_types::Value as ProtoValue;
 use sqlx::PgPool;
 use std::collections::HashMap;
-use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use server::indexer::IndexCommand;
@@ -27,26 +26,21 @@ async fn discover_steel_decimal_output(
     column_type: &str,
 ) -> Result<String, String> {
     // Execute steel script to get the calculated value
-    let context = SteelContext {
-        current_table: "test_table".to_string(),
-        current_row_id: None,
-        schema_id: 1,
-        schema_name: "test_schema".to_string(),
-        row_data: input_data.clone(),
-        db_pool: Arc::new(pool.clone()),
-        value_overrides: HashMap::new(),
-        aggregate_values: HashMap::new(),
-    };
+    let present_variables = input_data.keys().cloned().collect();
+    let column_values = input_data
+        .into_iter()
+        .map(|(column, value)| (("test_table".to_string(), column), value))
+        .collect();
+    let context = SteelContext::new(
+        column_values,
+        HashMap::new(),
+        present_variables,
+    );
 
     let script_result = execution::execute_script(
         script.to_string(),
         "STRINGS",
-        Arc::new(pool.clone()),
-        1,
-        "test_schema".to_string(),
-        "test_table".to_string(),
-        None,
-        input_data,
+        context,
     )
     .await
     .map_err(|e| format!("Script execution failed: {}", e))?;

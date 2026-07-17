@@ -66,6 +66,10 @@ pub async fn delete_table_data(
         .begin()
         .await
         .map_err(|error| Status::internal(format!("Failed to start delete transaction: {}", error)))?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to isolate delete transaction: {}", error)))?;
     let context_query = format!(
         "SELECT to_jsonb(row_data), row_revision, deleted FROM {} row_data WHERE id = $1 FOR UPDATE",
         qualified_table
@@ -169,8 +173,6 @@ pub async fn delete_table_data(
         }
         derived_rows = propagate_derived_changes(
             &mut tx,
-            db_pool,
-            schema_id,
             &request.profile_name,
             FieldChange {
                 table_id: table_definition.id,

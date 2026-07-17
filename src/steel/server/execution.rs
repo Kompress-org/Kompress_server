@@ -2,7 +2,6 @@
 
 use super::functions::SteelContext;
 use super::script_safety::validate_script_is_read_only;
-use sqlx::PgPool;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -12,7 +11,7 @@ use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
 use steel_decimal::{set_execution_precision, FunctionRegistry};
 use thiserror::Error;
-use tracing::{debug, error, warn};
+use tracing::{debug, error};
 
 thread_local! {
     /// The request context the currently-running script may read from.
@@ -156,130 +155,10 @@ pub enum ExecutionError {
     UnsupportedType(String),
 }
 
-use common::proto::komp_ac::table_definition::ColumnDefinition;
-
-/// Converts row data boolean values to Steel script format during context initialization.
-/// Returns an error if the table definition cannot be found or parsed.
-pub async fn convert_row_data_for_steel(
-    db_pool: &PgPool,
-    schema_id: i64,
-    table_name: &str,
-    row_data: &mut HashMap<String, String>,
-) -> Result<(), sqlx::Error> {
-    let table_def = sqlx::query!(
-        r#"
-        SELECT columns FROM table_definitions
-        WHERE schema_id = $1 AND table_name = $2
-        "#,
-        schema_id,
-        table_name
-    )
-    .fetch_optional(db_pool)
-    .await?
-    .ok_or_else(|| sqlx::Error::RowNotFound)?;
-
-    // Parse column definitions to identify boolean columns
-    match serde_json::from_value::<Vec<ColumnDefinition>>(table_def.columns) {
-        Ok(columns) => {
-            for col_def in columns {
-                // Safe split - split() always returns at least one element
-                let normalized_type = col_def
-                    .field_type
-                    .to_uppercase()
-                    .split('(')
-                    .next()
-                    .unwrap_or("") // Safe: split() always has at least one element
-                    .to_string();
-
-                if normalized_type == "BOOLEAN" || normalized_type == "BOOL" {
-                    if let Some(value) = row_data.get_mut(&col_def.name) {
-                        *value = match value.to_lowercase().as_str() {
-                            "true" | "t" | "1" | "yes" | "on" => "#true".to_string(),
-                            "false" | "f" | "0" | "no" | "off" => "#false".to_string(),
-                            _ => {
-                                debug!("Unrecognized boolean value '{}' for column '{}', keeping as-is", 
-                                       value, col_def.name);
-                                value.clone()
-                            }
-                        };
-                    }
-                }
-            }
-        }
-        Err(e) => {
-            warn!("Failed to parse column definitions: {}", e);
-            // Don't fail - just skip boolean conversion
-        }
-    }
-
-    Ok(())
-}
-
-pub async fn create_steel_context_with_boolean_conversion(
-    current_table: String,
-    current_row_id: Option<i64>,
-    schema_id: i64,
-    schema_name: String,
-    mut row_data: HashMap<String, String>,
-    db_pool: Arc<PgPool>,
-    value_overrides: HashMap<(String, i64, String), String>,
-    aggregate_values: HashMap<(String, String, String, String), String>,
-) -> Result<SteelContext, ExecutionError> {
-    convert_row_data_for_steel(&db_pool, schema_id, &current_table, &mut row_data)
-        .await
-        .map_err(|e| {
-            error!("Failed to convert row data for Steel: {}", e);
-            ExecutionError::RuntimeError(format!("Failed to convert row data: {}", e))
-        })?;
-
-    Ok(SteelContext {
-        current_table,
-        current_row_id,
-        schema_id,
-        schema_name,
-        row_data,
-        db_pool,
-        value_overrides,
-        aggregate_values,
-    })
-}
-
 pub async fn execute_script(
     script: String,
     target_type: &str,
-    db_pool: Arc<PgPool>,
-    schema_id: i64,
-    schema_name: String,
-    current_table: String,
-    current_row_id: Option<i64>,
-    row_data: HashMap<String, String>,
-) -> Result<Value, ExecutionError> {
-    execute_script_with_overrides(
-        script,
-        target_type,
-        db_pool,
-        schema_id,
-        schema_name,
-        current_table,
-        current_row_id,
-        row_data,
-        HashMap::new(),
-        HashMap::new(),
-    )
-    .await
-}
-
-pub async fn execute_script_with_overrides(
-    script: String,
-    target_type: &str,
-    db_pool: Arc<PgPool>,
-    schema_id: i64,
-    schema_name: String,
-    current_table: String,
-    current_row_id: Option<i64>,
-    row_data: HashMap<String, String>,
-    value_overrides: HashMap<(String, i64, String), String>,
-    aggregate_values: HashMap<(String, String, String, String), String>,
+    context: SteelContext,
 ) -> Result<Value, ExecutionError> {
     validate_script_is_read_only(&script).map_err(|e| {
         ExecutionError::RuntimeError(format!("Unsafe Steel script rejected: {}", e))
@@ -290,32 +169,14 @@ pub async fn execute_script_with_overrides(
     // cached engine because Steel clones share global state.
     let vm = get_fresh_engine()?;
 
-    execute_validated_script(
-        vm,
-        script,
-        target_type,
-        db_pool,
-        schema_id,
-        schema_name,
-        current_table,
-        current_row_id,
-        row_data,
-        value_overrides,
-        aggregate_values,
-    )
-    .await
+    execute_validated_script(vm, script, target_type, context).await
 }
 
 pub(crate) async fn execute_script_with_engine_cache(
     engine_caches: &mut ScriptEngineCacheSet,
     script: String,
     target_type: &str,
-    db_pool: Arc<PgPool>,
-    schema_id: i64,
-    schema_name: String,
-    current_table: String,
-    current_row_id: Option<i64>,
-    row_data: HashMap<String, String>,
+    context: SteelContext,
 ) -> Result<Value, ExecutionError> {
     validate_script_is_read_only(&script).map_err(|e| {
         ExecutionError::RuntimeError(format!("Unsafe Steel script rejected: {}", e))
@@ -323,55 +184,19 @@ pub(crate) async fn execute_script_with_engine_cache(
 
     let vm = engine_caches.clone_engine_for_script(&script)?;
 
-    execute_validated_script(
-        vm,
-        script,
-        target_type,
-        db_pool,
-        schema_id,
-        schema_name,
-        current_table,
-        current_row_id,
-        row_data,
-        HashMap::new(),
-        HashMap::new(),
-    )
-    .await
+    execute_validated_script(vm, script, target_type, context).await
 }
 
 async fn execute_validated_script(
     mut vm: Engine,
     script: String,
     target_type: &str,
-    db_pool: Arc<PgPool>,
-    schema_id: i64,
-    schema_name: String,
-    current_table: String,
-    current_row_id: Option<i64>,
-    row_data: HashMap<String, String>,
-    value_overrides: HashMap<(String, i64, String), String>,
-    aggregate_values: HashMap<(String, String, String, String), String>,
+    context: SteelContext,
 ) -> Result<Value, ExecutionError> {
-    let context = create_steel_context_with_boolean_conversion(
-        current_table.clone(),
-        current_row_id,
-        schema_id,
-        schema_name,
-        row_data.clone(),
-        db_pool.clone(),
-        value_overrides,
-        aggregate_values,
-    )
-    .await?;
-
     let context = Arc::new(context);
     let target_type = target_type.to_string();
 
-    // The VM is synchronous and its column/aggregate functions bridge into
-    // async DB calls with `Handle::block_on`, which must not run on a runtime
-    // worker thread. Running the whole script on a dedicated blocking thread
-    // keeps that bridge legal on every runtime flavor, including the
-    // single-threaded runtime `#[sqlx::test]` uses.
+    // The VM is synchronous, so keep it off async runtime worker threads.
     tokio::task::spawn_blocking(move || {
         let _precision_guard = PrecisionGuard::enter();
 
@@ -384,7 +209,10 @@ async fn execute_validated_script(
             .map_err(|e| {
                 error!("Steel script execution failed: {}", e);
                 error!("Script was: {}", script);
-                error!("Available variables were: {:?}", context.row_data);
+                error!(
+                    "Available columns were: {:?}",
+                    context.available_columns().collect::<Vec<_>>()
+                );
                 ExecutionError::RuntimeError(e.to_string())
             })?;
 
@@ -450,7 +278,7 @@ fn register_context_functions(vm: &mut Engine) {
 fn register_context_predicates(vm: &mut Engine) {
     vm.register_fn("has-var?", |name: String| -> bool {
         current_context()
-            .map(|context| context.row_data.contains_key(&name))
+            .map(|context| context.has_variable(&name))
             .unwrap_or(false)
     });
 }
@@ -494,23 +322,27 @@ mod tests {
         }
     }
 
-    /// Builds a `SteelContext` for tests. The pool is created lazily and is
-    /// never used by these tests (only `row_data` is read), so no database
-    /// connection is required.
     fn dummy_context(row_data: HashMap<String, String>) -> Arc<SteelContext> {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://localhost/steel_test")
-            .expect("lazy pool should construct without connecting");
-        Arc::new(SteelContext {
-            current_table: "test_table".to_string(),
-            current_row_id: Some(1),
-            schema_id: 0,
-            schema_name: "test_schema".to_string(),
-            row_data,
-            db_pool: Arc::new(pool),
-            value_overrides: HashMap::new(),
-            aggregate_values: HashMap::new(),
-        })
+        let present_variables = row_data.keys().cloned().collect();
+        let column_values = row_data
+            .into_iter()
+            .map(|(column, value)| (("test_table".to_string(), column), value))
+            .collect();
+        Arc::new(SteelContext::new(
+            column_values,
+            HashMap::new(),
+            present_variables,
+        ))
+    }
+
+    fn context_string(context: &SteelContext, column: &str) -> String {
+        match context
+            .steel_get_column("test_table", column)
+            .expect("test column should exist")
+        {
+            SteelVal::StringV(value) => value.to_string(),
+            other => panic!("expected string context value, got {:?}", other),
+        }
     }
 
     #[test]
@@ -562,6 +394,13 @@ mod tests {
                         .expect("has-var? should run for an absent key")
                 ),
                 "no"
+            );
+            assert!(
+                vm.compile_and_run_raw_program(
+                    r#"(steel_get_column "test_table" "undeclared")"#
+                )
+                .is_err(),
+                "the VM must not load a column that is absent from its prepared snapshot"
             );
         }
 
@@ -685,19 +524,10 @@ mod tests {
 
     #[tokio::test]
     async fn execute_script_rejects_define_before_engine_or_db_work() {
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .connect_lazy("postgres://localhost/steel_test")
-            .expect("lazy pool should construct without connecting");
-
         let error = execute_script(
             r#"(define leaked "value")"#.to_string(),
             "STRINGS",
-            Arc::new(pool),
-            0,
-            "test_schema".to_string(),
-            "test_table".to_string(),
-            None,
-            HashMap::new(),
+            SteelContext::default(),
         )
         .await
         .expect_err("define must be rejected before execution");
@@ -713,27 +543,18 @@ mod tests {
             "value".to_string(),
             "outer".to_string(),
         )])));
-        assert_eq!(
-            current_context().unwrap().row_data.get("value").unwrap(),
-            "outer"
-        );
+        assert_eq!(context_string(&current_context().unwrap(), "value"), "outer");
 
         {
             let _inner = ContextGuard::enter(dummy_context(HashMap::from([(
                 "value".to_string(),
                 "inner".to_string(),
             )])));
-            assert_eq!(
-                current_context().unwrap().row_data.get("value").unwrap(),
-                "inner"
-            );
+            assert_eq!(context_string(&current_context().unwrap(), "value"), "inner");
         }
 
         // Inner guard dropped -> the outer context is restored, not cleared.
-        assert_eq!(
-            current_context().unwrap().row_data.get("value").unwrap(),
-            "outer"
-        );
+        assert_eq!(context_string(&current_context().unwrap(), "value"), "outer");
 
         drop(outer);
         assert!(

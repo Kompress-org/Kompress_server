@@ -11,7 +11,6 @@ use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::sync::Arc;
 
 use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
@@ -122,13 +121,21 @@ pub async fn put_table_data(
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
     validate_put_input(&validations, &column_types, &request.data)?;
 
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to start data transaction: {}", error)))?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to isolate data transaction: {}", error)))?;
     let scripts = sqlx::query_as::<_, ScriptValidationRecord>(
         r#"SELECT id, target_column, script
            FROM table_scripts
            WHERE table_definitions_id = $1"#,
     )
     .bind(table_def.id)
-    .fetch_all(db_pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| Status::internal(format!("Failed to fetch scripts: {}", e)))?;
 
@@ -154,7 +161,7 @@ pub async fn put_table_data(
                WHERE sd.script_id = ANY($1)"#,
             &script_ids
         )
-        .fetch_all(db_pool)
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| Status::internal(format!("Failed to fetch script dependencies: {}", e)))?;
 
@@ -176,12 +183,7 @@ pub async fn put_table_data(
                 }
             } else {
                 // Script references linked table - add foreign key column
-                let fk_base = dep
-                    .target_table
-                    .rsplit_once('_')
-                    .map(|(_, suffix)| suffix)
-                    .unwrap_or(dep.target_table.as_str());
-                let fk_column = format!("{}_id", fk_base);
+                let fk_column = format!("{}_id", dep.target_table);
                 required_columns.insert(fk_column);
             }
         }
@@ -212,10 +214,6 @@ pub async fn put_table_data(
         columns_clause, qualified_table
     );
 
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to start data transaction: {}", error)))?;
     let current_row = sqlx::query(sqlx::AssertSqlSafe(select_sql))
         .bind(record_id)
         .fetch_optional(&mut *tx)
@@ -289,15 +287,20 @@ pub async fn put_table_data(
             };
 
         // Execute script with current context
+        let script_context = crate::steel::server::snapshot::prepare_script_context(
+            &mut tx,
+            script_record.id,
+            &profile_name,
+            &table_name,
+            Some(record_id),
+            &final_context_data,
+            &HashMap::new(),
+        )
+        .await?;
         let script_result = execution::execute_script(
             script_record.script.clone(),
             "STRINGS",
-            Arc::new(db_pool.clone()),
-            schema_id,
-            profile_name.clone(),
-            table_name.clone(),
-            Some(record_id),
-            final_context_data.clone(),
+            script_context,
         )
         .await
         .map_err(|e| {
@@ -756,8 +759,6 @@ pub async fn put_table_data(
 
     let derived_rows = propagate_derived_changes(
         &mut tx,
-        db_pool,
-        schema_id,
         &profile_name,
         FieldChange {
             table_id: table_def.id,

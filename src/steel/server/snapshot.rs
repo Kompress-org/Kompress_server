@@ -1,0 +1,412 @@
+use std::collections::{HashMap, HashSet};
+
+use sqlx::{Postgres, Row, Transaction};
+use tonic::Status;
+
+use crate::table_script::handlers::dependency_analyzer::{
+    RelationshipHop, ScriptDependencyContext,
+};
+
+use super::functions::SteelContext;
+
+const PROHIBITED_TYPES: &[&str] = &["BIGINT", "DATE", "TIMESTAMPTZ"];
+
+pub async fn prepare_script_context(
+    tx: &mut Transaction<'_, Postgres>,
+    script_id: i64,
+    schema_name: &str,
+    current_table: &str,
+    current_row_id: Option<i64>,
+    row_data: &HashMap<String, String>,
+    value_overrides: &HashMap<(String, i64, String), String>,
+) -> Result<SteelContext, Status> {
+    let dependencies = sqlx::query(
+        r#"SELECT target.table_name, dependency.dependency_type,
+                  dependency.context_info, column_meta.physical_name,
+                  column_meta.field_type
+           FROM script_dependencies dependency
+           JOIN table_definitions target ON target.id = dependency.target_table_id
+           LEFT JOIN table_definition_columns column_meta
+             ON column_meta.table_definition_id = target.id
+            AND column_meta.display_name = dependency.context_info->>'column'
+           WHERE dependency.script_id = $1"#,
+    )
+    .bind(script_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load script inputs: {}", error)))?;
+
+    let mut column_values = HashMap::new();
+    let mut aggregate_values = HashMap::new();
+
+    for dependency in dependencies {
+        let table: String = dependency
+            .try_get("table_name")
+            .map_err(internal_row_error)?;
+        let dependency_type: String = dependency
+            .try_get("dependency_type")
+            .map_err(internal_row_error)?;
+        let context: serde_json::Value = dependency
+            .try_get("context_info")
+            .map_err(internal_row_error)?;
+
+        match dependency_type.as_str() {
+            "column_access" => {
+                let ScriptDependencyContext::ColumnAccess { column } =
+                    serde_json::from_value(context).map_err(|error| {
+                        Status::internal(format!("Invalid column dependency: {}", error))
+                    })?
+                else {
+                    return Err(Status::internal("Column dependency has aggregate context"));
+                };
+                let field_type: Option<String> = dependency
+                    .try_get("field_type")
+                    .map_err(internal_row_error)?;
+                if field_type
+                    .as_deref()
+                    .is_some_and(is_prohibited_type)
+                {
+                    return Err(Status::failed_precondition(format!(
+                        "Script input '{}.{}' has a prohibited type",
+                        table, column
+                    )));
+                }
+
+                let value = if table == current_table {
+                    row_data.get(&column).cloned().ok_or_else(|| {
+                        Status::failed_precondition(format!(
+                            "Declared script input '{}.{}' is missing from the row snapshot",
+                            table, column
+                        ))
+                    })?
+                } else {
+                    let foreign_key = format!("{}_id", table);
+                    let row_id = row_data
+                        .get(&foreign_key)
+                        .ok_or_else(|| {
+                            Status::failed_precondition(format!(
+                                "Declared script input '{}.{}' requires missing foreign key '{}'",
+                                table, column, foreign_key
+                            ))
+                        })?
+                        .parse::<i64>()
+                        .map_err(|_| {
+                            Status::failed_precondition(format!(
+                                "Foreign key '{}' is not a valid row id",
+                                foreign_key
+                            ))
+                        })?;
+
+                    if let Some(value) = value_overrides.get(&(
+                        table.clone(),
+                        row_id,
+                        column.clone(),
+                    )) {
+                        value.clone()
+                    } else {
+                        let physical_column: Option<String> = dependency
+                            .try_get("physical_name")
+                            .map_err(internal_row_error)?;
+                        let physical_column = physical_column.ok_or_else(|| {
+                            Status::failed_precondition(format!(
+                                "Declared script input '{}.{}' no longer exists",
+                                table, column
+                            ))
+                        })?;
+                        ensure_identifier(schema_name, "schema")?;
+                        ensure_identifier(&table, "table")?;
+                        ensure_identifier(&physical_column, "physical column")?;
+                        let sql = format!(
+                            "SELECT COALESCE(\"{}\"::TEXT, '') FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE",
+                            physical_column, schema_name, table
+                        );
+                        sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
+                            .bind(row_id)
+                            .fetch_optional(&mut **tx)
+                            .await
+                            .map_err(|error| {
+                                Status::internal(format!(
+                                    "Failed to load declared script input '{}.{}': {}",
+                                    table, column, error
+                                ))
+                            })?
+                            .ok_or_else(|| {
+                                Status::failed_precondition(format!(
+                                    "Required row '{}.{}' is deleted or does not exist",
+                                    table, row_id
+                                ))
+                            })?
+                    }
+                };
+
+                column_values.insert(
+                    (table, column),
+                    convert_value_to_steel_format(&value, field_type.as_deref()),
+                );
+            }
+            "related_aggregate" => {
+                let ScriptDependencyContext::RelatedAggregate {
+                    operation,
+                    column,
+                    via_table,
+                    path,
+                } = serde_json::from_value(context).map_err(|error| {
+                    Status::internal(format!("Invalid aggregate dependency: {}", error))
+                })?
+                else {
+                    return Err(Status::internal("Aggregate dependency has column context"));
+                };
+                let value = prepare_aggregate_value(
+                    tx,
+                    schema_name,
+                    current_table,
+                    current_row_id,
+                    row_data,
+                    &table,
+                    &operation,
+                    column.as_deref(),
+                    &path,
+                )
+                .await?;
+                aggregate_values.insert(
+                    (operation, table, column.unwrap_or_default(), via_table),
+                    value,
+                );
+            }
+            other => {
+                return Err(Status::internal(format!(
+                    "Unsupported script dependency type '{}'",
+                    other
+                )))
+            }
+        }
+    }
+
+    Ok(SteelContext::new(
+        column_values,
+        aggregate_values,
+        row_data.keys().cloned().collect::<HashSet<_>>(),
+    ))
+}
+
+async fn prepare_aggregate_value(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_name: &str,
+    current_table: &str,
+    current_row_id: Option<i64>,
+    row_data: &HashMap<String, String>,
+    target_table: &str,
+    operation: &str,
+    column: Option<&str>,
+    path: &[RelationshipHop],
+) -> Result<String, Status> {
+    let (expression, physical_column) = match (operation, column) {
+        ("count_rows", None) => ("COUNT(*)::TEXT".to_string(), None),
+        ("exists", None) => ("COUNT(*)::TEXT".to_string(), None),
+        (operation, Some(column)) => {
+            let physical = sqlx::query_scalar::<_, String>(
+                r#"SELECT column_meta.physical_name
+                   FROM table_definition_columns column_meta
+                   JOIN table_definitions table_meta
+                     ON table_meta.id = column_meta.table_definition_id
+                   JOIN schemas schema_meta ON schema_meta.id = table_meta.schema_id
+                   WHERE schema_meta.name = $1
+                     AND table_meta.table_name = $2
+                     AND column_meta.display_name = $3"#,
+            )
+            .bind(schema_name)
+            .bind(target_table)
+            .bind(column)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| {
+                Status::failed_precondition(format!(
+                    "Failed to resolve aggregate input '{}.{}': {}",
+                    target_table, column, error
+                ))
+            })?;
+            let expression = match operation {
+                "sum" => "SUM(value)::TEXT",
+                "min" => "MIN(value)::TEXT",
+                "max" => "MAX(value)::TEXT",
+                "count" => "COUNT(value)::TEXT",
+                "count_distinct" => "COUNT(DISTINCT value)::TEXT",
+                "any" => "BOOL_OR(value)::TEXT",
+                "all" => "BOOL_AND(value)::TEXT",
+                _ => {
+                    return Err(Status::invalid_argument(format!(
+                        "Unsupported related aggregate operation '{}'",
+                        operation
+                    )))
+                }
+            };
+            (expression.to_string(), Some(physical))
+        }
+        _ => {
+            return Err(Status::invalid_argument(format!(
+                "Aggregate '{}' has invalid column arguments",
+                operation
+            )))
+        }
+    };
+
+    let (start_row_id, start_table, query_path) = if let Some(row_id) = current_row_id {
+        (row_id, current_table, path)
+    } else {
+        let first = path.first().ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "Cannot evaluate aggregate '{}' for a pending row without a relationship path",
+                operation
+            ))
+        })?;
+        if first.fk_source_table != first.from_table {
+            return Err(Status::failed_precondition(format!(
+                "Cannot evaluate aggregate '{}' through a relationship owned by an uninserted row",
+                operation
+            )));
+        }
+        let row_id = row_data
+            .get(&first.fk_column)
+            .ok_or_else(|| {
+                Status::failed_precondition(format!(
+                    "Aggregate '{}' requires missing foreign key '{}'",
+                    operation, first.fk_column
+                ))
+            })?
+            .parse::<i64>()
+            .map_err(|_| {
+                Status::failed_precondition(format!(
+                    "Foreign key '{}' is not a valid row id",
+                    first.fk_column
+                ))
+            })?;
+        (row_id, first.to_table.as_str(), &path[1..])
+    };
+
+    let reachable = reachable_rows_sql(
+        schema_name,
+        start_table,
+        target_table,
+        query_path,
+        physical_column.as_deref(),
+    )?;
+    let sql = format!("SELECT {} FROM ({}) reachable", expression, reachable);
+    let raw_value = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
+        .bind(start_row_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| Status::internal(format!("Related aggregate failed: {}", error)))?;
+
+    match operation {
+        "exists" => Ok((raw_value.as_deref().unwrap_or("0") != "0").to_string()),
+        "sum" | "min" | "max" | "any" | "all" => Ok(raw_value.unwrap_or_default()),
+        _ => raw_value.ok_or_else(|| {
+            Status::internal(format!(
+                "Aggregate '{}' returned no value for table '{}'",
+                operation, target_table
+            ))
+        }),
+    }
+}
+
+fn reachable_rows_sql(
+    schema_name: &str,
+    start_table: &str,
+    target_table: &str,
+    path: &[RelationshipHop],
+    physical_column: Option<&str>,
+) -> Result<String, Status> {
+    ensure_identifier(schema_name, "schema")?;
+    ensure_identifier(start_table, "table")?;
+    ensure_identifier(target_table, "table")?;
+    if let Some(column) = physical_column {
+        ensure_identifier(column, "physical column")?;
+    }
+    for hop in path {
+        ensure_identifier(&hop.to_table, "relationship table")?;
+        ensure_identifier(&hop.fk_column, "relationship foreign key")?;
+    }
+
+    let mut sql = format!(
+        "SELECT DISTINCT t{}.id{} FROM \"{}\".\"{}\" t0",
+        path.len(),
+        physical_column
+            .map(|column| format!(", t{}.\"{}\" AS value", path.len(), column))
+            .unwrap_or_default(),
+        schema_name,
+        start_table
+    );
+    for (index, hop) in path.iter().enumerate() {
+        let condition = if hop.fk_source_table == hop.from_table {
+            format!("t{}.id = t{}.\"{}\"", index + 1, index, hop.fk_column)
+        } else {
+            format!("t{}.\"{}\" = t{}.id", index + 1, hop.fk_column, index)
+        };
+        sql.push_str(&format!(
+            " JOIN \"{}\".\"{}\" t{} ON {} AND t{}.deleted = FALSE",
+            schema_name,
+            hop.to_table,
+            index + 1,
+            condition,
+            index + 1
+        ));
+    }
+    sql.push_str(" WHERE t0.id = $1 AND t0.deleted = FALSE");
+    if path
+        .last()
+        .map(|hop| hop.to_table.as_str())
+        .unwrap_or(start_table)
+        != target_table
+    {
+        return Err(Status::internal("Stored aggregate path ends at the wrong table"));
+    }
+    Ok(sql)
+}
+
+fn convert_value_to_steel_format(value: &str, field_type: Option<&str>) -> String {
+    match field_type.map(normalize_data_type).as_deref() {
+        Some("BOOLEAN" | "BOOL") => match value.to_ascii_lowercase().as_str() {
+            "true" | "t" | "1" | "yes" | "on" => "#true".to_string(),
+            "false" | "f" | "0" | "no" | "off" => "#false".to_string(),
+            _ => value.to_string(),
+        },
+        _ => value.to_string(),
+    }
+}
+
+fn is_prohibited_type(field_type: &str) -> bool {
+    let normalized = normalize_data_type(field_type);
+    PROHIBITED_TYPES
+        .iter()
+        .any(|prohibited| normalized.starts_with(prohibited))
+}
+
+fn normalize_data_type(field_type: &str) -> String {
+    field_type
+        .to_ascii_uppercase()
+        .split('(')
+        .next()
+        .unwrap_or(field_type)
+        .trim()
+        .to_string()
+}
+
+fn ensure_identifier(identifier: &str, kind: &str) -> Result<(), Status> {
+    let valid = !identifier.is_empty()
+        && identifier.len() <= 63
+        && identifier
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+    if valid {
+        Ok(())
+    } else {
+        Err(Status::failed_precondition(format!(
+            "Stored {} '{}' is not a safe SQL identifier",
+            kind, identifier
+        )))
+    }
+}
+
+fn internal_row_error(error: sqlx::Error) -> Status {
+    Status::internal(format!("Failed to read script dependency: {}", error))
+}

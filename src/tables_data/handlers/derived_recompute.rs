@@ -1,10 +1,9 @@
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::RecomputedRow;
 use rust_decimal::Decimal;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::str::FromStr;
-use std::sync::Arc;
 use tonic::Status;
 
 use crate::shared::money::{round_money, stored_rounding};
@@ -80,40 +79,6 @@ struct DerivedRule {
     context: Option<ScriptDependencyContext>,
 }
 
-fn reachable_rows_sql(
-    schema_name: &str,
-    owner_table: &str,
-    path: &[RelationshipHop],
-    physical_column: Option<&str>,
-) -> String {
-    let mut sql = format!(
-        "SELECT DISTINCT t{}.id{} FROM \"{}\".\"{}\" t0",
-        path.len(),
-        physical_column
-            .map(|column| format!(", t{}.\"{}\" AS value", path.len(), column))
-            .unwrap_or_default(),
-        schema_name,
-        owner_table
-    );
-    for (index, hop) in path.iter().enumerate() {
-        let condition = if hop.fk_source_table == hop.from_table {
-            format!("t{}.id = t{}.\"{}\"", index + 1, index, hop.fk_column)
-        } else {
-            format!("t{}.\"{}\" = t{}.id", index + 1, hop.fk_column, index)
-        };
-        sql.push_str(&format!(
-            " JOIN \"{}\".\"{}\" t{} ON {} AND t{}.deleted = FALSE",
-            schema_name,
-            hop.to_table,
-            index + 1,
-            condition,
-            index + 1
-        ));
-    }
-    sql.push_str(" WHERE t0.id = $1 AND t0.deleted = FALSE");
-    sql
-}
-
 enum StoredValue {
     Null,
     Text(String),
@@ -136,8 +101,6 @@ impl StoredValue {
 
 pub async fn propagate_derived_changes(
     tx: &mut Transaction<'_, Postgres>,
-    db_pool: &PgPool,
-    schema_id: i64,
     schema_name: &str,
     initial_change: FieldChange,
 ) -> Result<Vec<ChangedRow>, Status> {
@@ -192,27 +155,21 @@ pub async fn propagate_derived_changes(
                     &mut target_context,
                 );
 
-                let aggregate_values = prepare_related_aggregate_values(
+                let script_context = crate::steel::server::snapshot::prepare_script_context(
                     tx,
-                    schema_name,
                     rule.id,
+                    schema_name,
                     &rule.owner_table_name,
-                    target_row_id,
+                    Some(target_row_id),
                     &target_context,
+                    &overrides,
                 )
                 .await?;
 
-                let Value::Strings(mut output) = execution::execute_script_with_overrides(
+                let Value::Strings(mut output) = execution::execute_script(
                     rule.script.clone(),
                     "STRINGS",
-                    Arc::new(db_pool.clone()),
-                    schema_id,
-                    schema_name.to_string(),
-                    rule.owner_table_name.clone(),
-                    Some(target_row_id),
-                    target_context.clone(),
-                    overrides.clone(),
-                    aggregate_values,
+                    script_context,
                 )
                 .await
                 .map_err(|error| {
@@ -302,113 +259,6 @@ pub async fn propagate_derived_changes(
     }
 
     Ok(changed_rows.into_values().collect())
-}
-
-async fn prepare_related_aggregate_values(
-    tx: &mut Transaction<'_, Postgres>,
-    schema_name: &str,
-    script_id: i64,
-    owner_table: &str,
-    owner_row_id: i64,
-    _owner_context: &HashMap<String, String>,
-) -> Result<HashMap<(String, String, String, String), String>, Status> {
-    let rows = sqlx::query(
-        r#"SELECT target.table_name, dependency.context_info
-           FROM script_dependencies dependency
-           JOIN table_definitions target ON target.id = dependency.target_table_id
-           WHERE dependency.script_id = $1
-             AND dependency.dependency_type = 'related_aggregate'"#,
-    )
-    .bind(script_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to load aggregate dependencies: {}", error)))?;
-
-    let mut values = HashMap::new();
-    for row in rows {
-        let table: String = row.try_get("table_name").map_err(internal_row_error)?;
-        let context: serde_json::Value = row.try_get("context_info").map_err(internal_row_error)?;
-        let ScriptDependencyContext::RelatedAggregate {
-            operation,
-            column,
-            via_table,
-            path,
-        } = serde_json::from_value(context)
-            .map_err(|error| Status::internal(format!("Invalid aggregate dependency: {}", error)))?
-        else {
-            continue;
-        };
-        let (expression, physical_column) = match (operation.as_str(), column.as_deref()) {
-            ("count_rows", None) => ("COUNT(*)::TEXT".to_string(), None),
-            ("exists", None) => ("COUNT(*)::TEXT".to_string(), None),
-            (operation, Some(column)) => {
-                let physical = sqlx::query_scalar::<_, String>(
-                    r#"SELECT column_meta.physical_name
-                       FROM table_definition_columns column_meta
-                       JOIN table_definitions table_meta ON table_meta.id = column_meta.table_definition_id
-                       JOIN schemas schema_meta ON schema_meta.id = table_meta.schema_id
-                       WHERE schema_meta.name = $1
-                         AND table_meta.table_name = $2
-                         AND column_meta.display_name = $3"#,
-                )
-                .bind(schema_name)
-                .bind(&table)
-                .bind(column)
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(|error| Status::internal(format!("Failed to resolve aggregate column: {}", error)))?;
-                let expression = match operation {
-                    "sum" => "SUM(value)::TEXT".to_string(),
-                    "min" => "MIN(value)::TEXT".to_string(),
-                    "max" => "MAX(value)::TEXT".to_string(),
-                    "count" => "COUNT(value)::TEXT".to_string(),
-                    "count_distinct" => "COUNT(DISTINCT value)::TEXT".to_string(),
-                    "any" => "BOOL_OR(value)::TEXT".to_string(),
-                    "all" => "BOOL_AND(value)::TEXT".to_string(),
-                    _ => return Err(Status::invalid_argument(format!(
-                        "Unsupported related aggregate operation '{}'",
-                        operation
-                    ))),
-                };
-                (expression, Some(physical))
-            }
-            _ => return Err(Status::invalid_argument(format!(
-                "Aggregate '{}' has invalid column arguments",
-                operation
-            ))),
-        };
-        let reachable = reachable_rows_sql(
-            schema_name,
-            owner_table,
-            &path,
-            physical_column.as_deref(),
-        );
-        let sql = format!("SELECT {} FROM ({}) reachable", expression, reachable);
-        let raw_value = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
-            .bind(owner_row_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|error| Status::internal(format!("Related aggregate failed: {}", error)))?;
-        let value = match operation.as_str() {
-            "exists" => (raw_value
-                .as_deref()
-                .ok_or_else(|| Status::internal("Exists aggregate returned no value"))?
-                != "0")
-                .to_string(),
-            "sum" | "min" | "max" | "any" | "all" => raw_value.unwrap_or_default(),
-            _ => raw_value.ok_or_else(|| {
-                Status::internal(format!(
-                    "Aggregate '{}' returned no value for table '{}'",
-                    operation, table
-                ))
-            })?,
-        };
-        values.insert(
-            (operation, table, column.unwrap_or_default(), via_table),
-            value,
-        );
-    }
-    Ok(values)
 }
 
 async fn load_affected_rules(

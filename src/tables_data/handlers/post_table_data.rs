@@ -13,7 +13,6 @@ use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool};
 use std::collections::HashMap;
 use std::str::FromStr;
-use std::sync::Arc;
 use std::time::Instant;
 use tonic::Status;
 
@@ -44,6 +43,7 @@ struct TableDefinitionDataRecord {
 
 #[derive(sqlx::FromRow)]
 struct ScriptValidationRecord {
+    id: i64,
     target_column: String,
     script: String,
 }
@@ -228,14 +228,22 @@ async fn post_table_data_with_script_engine(
     }
 
     // Execute validation scripts for computed columns
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to start data transaction: {}", error)))?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to isolate data transaction: {}", error)))?;
     let phase_start = Instant::now();
     let scripts = sqlx::query_as::<_, ScriptValidationRecord>(
-        r#"SELECT target_column, script
+        r#"SELECT id, target_column, script
            FROM table_scripts
            WHERE table_definitions_id = $1"#,
     )
     .bind(table_def.id)
-    .fetch_all(db_pool)
+    .fetch_all(&mut *tx)
     .await
     .map_err(|e| Status::internal(format!("Failed to fetch scripts: {}", e)))?;
     if let Some(metrics) = bulk_metrics.as_deref_mut() {
@@ -255,29 +263,29 @@ async fn post_table_data_with_script_engine(
 
         // Execute script to calculate expected value
         let phase_start = Instant::now();
+        let script_context = crate::steel::server::snapshot::prepare_script_context(
+            &mut tx,
+            script_record.id,
+            &profile_name,
+            &table_name,
+            None,
+            &string_data_for_scripts,
+            &HashMap::new(),
+        )
+        .await?;
         let script_result = if let Some(engine_caches) = script_engine_caches.as_deref_mut() {
             execution::execute_script_with_engine_cache(
                 engine_caches,
                 script_record.script,
                 "STRINGS",
-                Arc::new(db_pool.clone()),
-                schema_id,
-                profile_name.clone(),
-                table_name.clone(),
-                None,
-                string_data_for_scripts.clone(),
+                script_context,
             )
             .await
         } else {
             execution::execute_script(
                 script_record.script,
                 "STRINGS",
-                Arc::new(db_pool.clone()),
-                schema_id,
-                profile_name.clone(),
-                table_name.clone(),
-                None,
-                string_data_for_scripts.clone(),
+                script_context,
             )
             .await
         }
@@ -611,10 +619,6 @@ async fn post_table_data_with_script_engine(
         placeholders.join(", ")
     );
 
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to start data transaction: {}", error)))?;
     let phase_start = Instant::now();
     let result = sqlx::query_scalar_with::<_, i64, _>(sqlx::AssertSqlSafe(sql), params)
         .fetch_one(&mut *tx)
@@ -658,8 +662,6 @@ async fn post_table_data_with_script_engine(
 
     let derived_rows = propagate_derived_changes(
         &mut tx,
-        db_pool,
-        schema_id,
         &profile_name,
         FieldChange {
             table_id: table_def.id,

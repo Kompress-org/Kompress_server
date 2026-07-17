@@ -814,8 +814,17 @@ mod integration_tests {
 mod steel_decimal_integration_tests {
     use super::*;
     use server::steel::server::execution::execute_script;
+    use server::steel::server::functions::SteelContext;
     use std::collections::HashMap;
-    use std::sync::Arc;
+
+    fn script_context(table: &str, row_data: HashMap<String, String>) -> SteelContext {
+        let present_variables = row_data.keys().cloned().collect();
+        let column_values = row_data
+            .into_iter()
+            .map(|(column, value)| ((table.to_string(), column), value))
+            .collect();
+        SteelContext::new(column_values, HashMap::new(), present_variables)
+    }
 
     #[tokio::test]
     #[parallel(db)]
@@ -823,7 +832,6 @@ mod steel_decimal_integration_tests {
         println!("=== STEEL DECIMAL EXECUTION DEBUG START ===");
 
         let helper = TableScriptTestHelper::new().await;
-        let pool = Arc::new(helper.pool.clone());
 
         println!("Schema ID: {}", helper.schema_id);
 
@@ -893,12 +901,7 @@ mod steel_decimal_integration_tests {
         let result = execute_script(
             transformed_script, // ✅ Now using the transformed script
             "STRINGS",
-            pool.clone(),
-            helper.schema_id,
-            helper.schema_name.clone(),
-            "test_execution_table".to_string(),
-            None,
-            row_data.clone(),
+            script_context("test_execution_table", row_data),
         )
         .await;
 
@@ -927,7 +930,6 @@ mod steel_decimal_integration_tests {
         println!("=== STEEL DECIMAL PRECISION DEBUG START ===");
 
         let helper = TableScriptTestHelper::new().await;
-        let pool = Arc::new(helper.pool.clone());
 
         println!("Schema ID: {}", helper.schema_id);
 
@@ -988,12 +990,7 @@ mod steel_decimal_integration_tests {
         let result = execute_script(
             transformed_script, // ✅ Now using the transformed script
             "STRINGS",
-            pool.clone(),
-            helper.schema_id,
-            helper.schema_name.clone(),
-            "precision_test_table".to_string(),
-            None,
-            row_data,
+            script_context("precision_test_table", row_data),
         )
         .await;
 

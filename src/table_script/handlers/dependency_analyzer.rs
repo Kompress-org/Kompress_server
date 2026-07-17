@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use steel::compiler::passes::VisitorMutUnitRef;
+use steel::parser::ast::{Atom, ExprKind, List, Quote};
+use steel::parser::parser::Parser;
 use std::collections::{HashMap, HashSet, VecDeque};
 use tonic::Status;
 
@@ -72,6 +75,41 @@ mod tests {
                         if operation == "exists" && column.is_none()
                 )
         }));
+    }
+
+    #[test]
+    fn dependency_extraction_uses_steel_syntax_not_string_contents() {
+        let analyzer = DependencyAnalyzer::new(1);
+        let dependencies = analyzer
+            .analyze_script_dependencies(
+                r#"(if #true "(steel_get_column \"secret\" \"value\")" (steel_get_column "orders" "amount"))"#,
+            )
+            .expect("valid Steel should parse");
+
+        assert_eq!(dependencies.len(), 1);
+        assert_eq!(dependencies[0].target_table, "orders");
+    }
+
+    #[test]
+    fn rejects_dynamic_database_function_arguments() {
+        let analyzer = DependencyAnalyzer::new(1);
+        let error = analyzer
+            .analyze_script_dependencies(r#"(steel_get_column "orders" column-name)"#)
+            .expect_err("database arguments must be literals");
+
+        assert!(matches!(error, super::DependencyError::ScriptParseError { .. }));
+    }
+
+    #[test]
+    fn rejects_database_functions_used_as_values() {
+        let analyzer = DependencyAnalyzer::new(1);
+        let error = analyzer
+            .analyze_script_dependencies(
+                r#"(let ([read-column steel_get_column]) (read-column "orders" "amount"))"#,
+            )
+            .expect_err("database functions must only appear as direct calls");
+
+        assert!(matches!(error, super::DependencyError::ScriptParseError { .. }));
     }
 }
 
@@ -292,6 +330,160 @@ pub struct DependencyAnalyzer {
     schema_id: i64,
 }
 
+#[derive(Default)]
+struct DatabaseDependencyExtractor {
+    dependencies: Vec<Dependency>,
+    error: Option<String>,
+}
+
+impl DatabaseDependencyExtractor {
+    fn set_error(&mut self, message: impl Into<String>) {
+        if self.error.is_none() {
+            self.error = Some(message.into());
+        }
+    }
+
+    fn literal_argument(list: &List, index: usize, function: &str) -> Result<String, String> {
+        list.args
+            .get(index)
+            .and_then(ExprKind::to_string_literal)
+            .ok_or_else(|| {
+                format!(
+                    "{} argument {} must be a string literal so its database dependency is static",
+                    function, index
+                )
+            })
+    }
+
+    fn extract_direct_call(&mut self, list: &List, function: &str) {
+        let dependency = match function {
+            "steel_get_column" => {
+                if list.args.len() != 3 {
+                    return self.set_error("steel_get_column requires exactly two arguments");
+                }
+                let table = match Self::literal_argument(list, 1, function) {
+                    Ok(value) => value,
+                    Err(error) => return self.set_error(error),
+                };
+                let column = match Self::literal_argument(list, 2, function) {
+                    Ok(value) => value,
+                    Err(error) => return self.set_error(error),
+                };
+                Dependency {
+                    target_table: table,
+                    dependency_type: DependencyType::ColumnAccess { column },
+                    context: None,
+                }
+            }
+            "steel_related_aggregate" => {
+                if list.args.len() != 5 {
+                    return self.set_error(
+                        "steel_related_aggregate requires exactly four arguments",
+                    );
+                }
+                let operation = match Self::literal_argument(list, 1, function) {
+                    Ok(value) => value,
+                    Err(error) => return self.set_error(error),
+                };
+                let table = match Self::literal_argument(list, 2, function) {
+                    Ok(value) => value,
+                    Err(error) => return self.set_error(error),
+                };
+                let column = match Self::literal_argument(list, 3, function) {
+                    Ok(value) => value,
+                    Err(error) => return self.set_error(error),
+                };
+                let via_table = match Self::literal_argument(list, 4, function) {
+                    Ok(value) => value,
+                    Err(error) => return self.set_error(error),
+                };
+                Dependency {
+                    target_table: table,
+                    dependency_type: DependencyType::RelatedAggregate {
+                        operation,
+                        column: Some(column),
+                        via_table,
+                        path: Vec::new(),
+                    },
+                    context: None,
+                }
+            }
+            "steel_related_count_rows" | "steel_related_exists" => {
+                if list.args.len() != 3 {
+                    return self.set_error(format!(
+                        "{} requires exactly two arguments",
+                        function
+                    ));
+                }
+                let table = match Self::literal_argument(list, 1, function) {
+                    Ok(value) => value,
+                    Err(error) => return self.set_error(error),
+                };
+                let via_table = match Self::literal_argument(list, 2, function) {
+                    Ok(value) => value,
+                    Err(error) => return self.set_error(error),
+                };
+                Dependency {
+                    target_table: table,
+                    dependency_type: DependencyType::RelatedAggregate {
+                        operation: if function == "steel_related_count_rows" {
+                            "count_rows".to_string()
+                        } else {
+                            "exists".to_string()
+                        },
+                        column: None,
+                        via_table,
+                        path: Vec::new(),
+                    },
+                    context: None,
+                }
+            }
+            _ => return,
+        };
+        self.dependencies.push(dependency);
+    }
+}
+
+impl<'a> VisitorMutUnitRef<'a> for DatabaseDependencyExtractor {
+    fn visit_list(&mut self, list: &'a List) {
+        if self.error.is_some() {
+            return;
+        }
+        if let Some(function) = list.first_ident().map(|identifier| identifier.resolve()) {
+            if is_database_function(function) {
+                self.extract_direct_call(list, function);
+                return;
+            }
+        }
+        for expression in &list.args {
+            self.visit(expression);
+        }
+    }
+
+    fn visit_atom(&mut self, atom: &'a Atom) {
+        if let Some(identifier) = atom.ident().map(|identifier| identifier.resolve()) {
+            if is_database_function(identifier) {
+                self.set_error(format!(
+                    "{} may only be used as a direct call with string-literal database arguments",
+                    identifier
+                ));
+            }
+        }
+    }
+
+    fn visit_quote(&mut self, _quote: &'a Quote) {}
+}
+
+fn is_database_function(identifier: &str) -> bool {
+    matches!(
+        identifier,
+        "steel_get_column"
+            | "steel_related_aggregate"
+            | "steel_related_count_rows"
+            | "steel_related_exists"
+    )
+}
+
 impl DependencyAnalyzer {
     /// Creates a new dependency analyzer for the specified schema.
     pub fn new(schema_id: i64) -> Self {
@@ -329,63 +521,19 @@ impl DependencyAnalyzer {
 
     /// Extracts Steel function calls that create table dependencies.
     fn extract_function_calls(&self, script: &str) -> Result<Vec<Dependency>, DependencyError> {
-        let mut dependencies = Vec::new();
-
-        // Pattern: (steel_get_column "table" "column")
-        let column_pattern = regex::Regex::new(r#"\(\s*steel_get_column\s+"([^"]+)"\s+"([^"]+)""#)
-            .map_err(|e: regex::Error| DependencyError::ScriptParseError {
-                error: e.to_string(),
-            })?;
-
-        for caps in column_pattern.captures_iter(script) {
-            let table = caps[1].to_string();
-            let column = caps[2].to_string();
-            dependencies.push(Dependency {
-                target_table: table,
-                dependency_type: DependencyType::ColumnAccess { column },
-                context: None,
-            });
-        }
-
-        let aggregate_pattern = regex::Regex::new(
-            r#"\(\s*steel_related_aggregate\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)""#,
-        )
-        .map_err(|e: regex::Error| DependencyError::ScriptParseError {
-            error: e.to_string(),
+        let expressions = Parser::parse(script).map_err(|error| {
+            DependencyError::ScriptParseError {
+                error: error.to_string(),
+            }
         })?;
-        for caps in aggregate_pattern.captures_iter(script) {
-            dependencies.push(Dependency {
-                target_table: caps[2].to_string(),
-                dependency_type: DependencyType::RelatedAggregate {
-                    operation: caps[1].to_string(),
-                    column: Some(caps[3].to_string()),
-                    via_table: caps[4].to_string(),
-                    path: Vec::new(),
-                },
-                context: None,
-            });
+        let mut extractor = DatabaseDependencyExtractor::default();
+        for expression in &expressions {
+            extractor.visit(expression);
         }
-
-        let row_aggregate_pattern = regex::Regex::new(
-            r#"\(\s*steel_related_(count_rows|exists)\s+"([^"]+)"\s+"([^"]+)""#,
-        )
-        .map_err(|e: regex::Error| DependencyError::ScriptParseError {
-            error: e.to_string(),
-        })?;
-        for caps in row_aggregate_pattern.captures_iter(script) {
-            dependencies.push(Dependency {
-                target_table: caps[2].to_string(),
-                dependency_type: DependencyType::RelatedAggregate {
-                    operation: caps[1].to_string(),
-                    column: None,
-                    via_table: caps[3].to_string(),
-                    path: Vec::new(),
-                },
-                context: None,
-            });
+        match extractor.error {
+            Some(error) => Err(DependencyError::ScriptParseError { error }),
+            None => Ok(extractor.dependencies),
         }
-
-        Ok(dependencies)
     }
 
     pub async fn resolve_related_aggregate_paths(

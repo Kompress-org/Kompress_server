@@ -2,6 +2,8 @@
 pub mod execution;
 pub mod functions;
 pub(crate) mod script_safety;
+pub mod snapshot;
 
 pub use execution::*;
 pub use functions::*;
+pub use snapshot::*;
