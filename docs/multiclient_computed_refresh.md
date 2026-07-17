@@ -3,8 +3,9 @@
 ## Current boundary
 
 The server is authoritative when a mutation recomputes stored script columns. The client uses
-`GetScriptDependencyValues` to hydrate related aggregate inputs through DataFusion and then runs
-the same Steel expression for the displayed form. There is intentionally no polling.
+`HydrateScriptDependencies` to fetch a complete dependency snapshot: related columns are batched
+through SQLx and related aggregates run through DataFusion. The client then runs the same Steel
+expression for the displayed form. There is intentionally no polling.
 
 Insert, update and delete responses include every row changed by backend script propagation and
 its committed `row_revision`. The initiating client passes those identities and revisions to
@@ -41,8 +42,8 @@ by an editor:
 2. Ignore an event when its revision is not newer than the last applied revision for that row.
 3. Pass the event row to `schedule_recomputed_row_refreshes`, which calls the existing
    `schedule_full_computed_refresh_for_instance_with_revision` path for matching editors.
-4. That path calls `GetScriptDependencyValues`, replaces the aggregate cache, reruns Steel and
-   redraws only if the displayed values changed.
+4. That path calls `HydrateScriptDependencies`, replaces the typed dependency cache, reruns Steel
+   and redraws only if the displayed values changed.
 
 An event for a related row does not need graph information. Backend propagation already identifies
 and recomputes every affected owner row, so the server publishes those owner row identities too.
@@ -63,5 +64,5 @@ If guaranteed replay becomes necessary, replace the publisher with a transaction
 3. Clients resume from their last acknowledged revision.
 4. Retain events until the required replay window has passed.
 
-The client refresh path and `GetScriptDependencyValues` do not change when moving from broadcast
+The client refresh path and `HydrateScriptDependencies` do not change when moving from broadcast
 to an outbox.

@@ -1,11 +1,11 @@
 // src/server/services/table_script_service.rs
 use crate::table_script::handlers::dependency_analyzer::ScriptDependencyContext;
-use crate::table_script::handlers::{get_script_dependency_values, post_table_script};
+use crate::table_script::handlers::{hydrate_script_dependencies, post_table_script};
 use crate::table_script::repo::{get_dependencies_for_script, get_scripts_for_table};
 use common::proto::komp_ac::table_script::{
-    table_script_server::TableScript, GetScriptDependencyValuesRequest,
-    GetScriptDependencyValuesResponse, GetTableScriptsRequest, GetTableScriptsResponse,
-    PostTableScriptRequest, ScriptDependency, StoredTableScript, TableScriptResponse,
+    table_script_server::TableScript, GetTableScriptsRequest, GetTableScriptsResponse,
+    HydrateScriptDependenciesRequest, HydrateScriptDependenciesResponse, PostTableScriptRequest,
+    ScriptDependency, StoredTableScript, TableScriptResponse,
 };
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
@@ -17,11 +17,11 @@ pub struct TableScriptService {
 
 #[tonic::async_trait]
 impl TableScript for TableScriptService {
-    async fn get_script_dependency_values(
+    async fn hydrate_script_dependencies(
         &self,
-        request: Request<GetScriptDependencyValuesRequest>,
-    ) -> Result<Response<GetScriptDependencyValuesResponse>, Status> {
-        let response = get_script_dependency_values(
+        request: Request<HydrateScriptDependenciesRequest>,
+    ) -> Result<Response<HydrateScriptDependenciesResponse>, Status> {
+        let response = hydrate_script_dependencies(
             &self.db_pool,
             &self.analytics,
             request.into_inner(),

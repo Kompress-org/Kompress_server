@@ -1,7 +1,8 @@
 use crate::analytics::AnalyticsRuntime;
 use crate::table_script::handlers::dependency_analyzer::{RelationshipHop, ScriptDependencyContext};
 use common::proto::komp_ac::table_script::{
-    GetScriptDependencyValuesRequest, GetScriptDependencyValuesResponse, ScriptDependencyValue,
+    HydrateScriptDependenciesRequest, HydrateScriptDependenciesResponse,
+    HydratedAggregateValue, HydratedColumnValue,
 };
 use datafusion::arrow::array::Array;
 use datafusion::arrow::util::display::array_value_to_string;
@@ -22,11 +23,19 @@ struct RequestedAggregate {
     base_currency: Option<String>,
 }
 
-pub async fn get_script_dependency_values(
+struct RequestedColumnDependency {
+    target_table: String,
+    column: String,
+    physical_name: String,
+    field_type: String,
+    base_currency: Option<String>,
+}
+
+pub async fn hydrate_script_dependencies(
     db_pool: &PgPool,
     analytics: &AnalyticsRuntime,
-    request: GetScriptDependencyValuesRequest,
-) -> Result<GetScriptDependencyValuesResponse, Status> {
+    request: HydrateScriptDependenciesRequest,
+) -> Result<HydrateScriptDependenciesResponse, Status> {
     let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
         .bind(&request.profile_name)
         .fetch_optional(db_pool)
@@ -46,7 +55,8 @@ pub async fn get_script_dependency_values(
     }
 
     let dependency_rows = sqlx::query(
-        r#"SELECT target.table_name AS target_table, dependency.context_info,
+        r#"SELECT target.table_name AS target_table, dependency.dependency_type,
+                  dependency.context_info, column_meta.physical_name,
                   column_meta.field_type, target.base_currency
            FROM table_scripts script
            JOIN script_dependencies dependency ON dependency.script_id = script.id
@@ -56,7 +66,7 @@ pub async fn get_script_dependency_values(
             AND column_meta.display_name = dependency.context_info->>'column'
            WHERE script.schema_id = $1
              AND script.target_table = $2
-             AND dependency.dependency_type = 'related_aggregate'
+             AND dependency.dependency_type IN ('column_access', 'related_aggregate')
            ORDER BY dependency.id"#,
     )
         .bind(schema_id)
@@ -64,8 +74,10 @@ pub async fn get_script_dependency_values(
         .fetch_all(db_pool)
         .await
         .map_err(|error| Status::internal(format!("Failed to load dependencies: {}", error)))?;
-    let mut requested = Vec::new();
-    let mut seen = HashSet::new();
+    let mut requested_columns = Vec::new();
+    let mut requested_aggregates = Vec::new();
+    let mut seen_columns = HashSet::new();
+    let mut seen_aggregates = HashSet::new();
     for row in dependency_rows {
         let target_table: String = row
             .try_get("target_table")
@@ -73,49 +85,90 @@ pub async fn get_script_dependency_values(
         let context: serde_json::Value = row
             .try_get("context_info")
             .map_err(|error| Status::internal(format!("Invalid dependency context: {}", error)))?;
+        let dependency_type: String = row
+            .try_get("dependency_type")
+            .map_err(|error| Status::internal(format!("Invalid dependency type: {}", error)))?;
+        let physical_name: Option<String> = row
+            .try_get("physical_name")
+            .map_err(|error| Status::internal(format!("Invalid dependency column: {}", error)))?;
         let field_type: Option<String> = row
             .try_get("field_type")
             .map_err(|error| Status::internal(format!("Invalid aggregate field type: {}", error)))?;
         let base_currency: Option<String> = row
             .try_get("base_currency")
             .map_err(|error| Status::internal(format!("Invalid aggregate currency: {}", error)))?;
-        let ScriptDependencyContext::RelatedAggregate {
-            operation,
-            column,
-            via_table,
-            path,
-        } = serde_json::from_value(context)
-            .map_err(|error| Status::internal(format!("Invalid dependency context: {}", error)))?
-        else {
-            continue;
-        };
-        let key = (
-            operation.clone(),
-            target_table.clone(),
-            column.clone().unwrap_or_default(),
-            via_table.clone(),
-        );
-        if seen.insert(key) {
-            requested.push(RequestedAggregate {
-                operation,
-                target_table,
-                column,
-                via_table,
-                path,
-                field_type,
-                base_currency,
-            });
+        let context: ScriptDependencyContext = serde_json::from_value(context)
+            .map_err(|error| Status::internal(format!("Invalid dependency context: {}", error)))?;
+        match (dependency_type.as_str(), context) {
+            ("column_access", ScriptDependencyContext::ColumnAccess { column })
+                if target_table != request.table_name =>
+            {
+                if seen_columns.insert((target_table.clone(), column.clone())) {
+                    let physical_name = physical_name.ok_or_else(|| {
+                        Status::failed_precondition(format!(
+                            "Script dependency '{}.{}' has no physical column mapping",
+                            target_table, column
+                        ))
+                    })?;
+                    let field_type = field_type.ok_or_else(|| {
+                        Status::failed_precondition(format!(
+                            "Script dependency '{}.{}' has no field type",
+                            target_table, column
+                        ))
+                    })?;
+                    requested_columns.push(RequestedColumnDependency {
+                        target_table,
+                        column,
+                        physical_name,
+                        field_type,
+                        base_currency,
+                    });
+                }
+            }
+            (
+                "related_aggregate",
+                ScriptDependencyContext::RelatedAggregate {
+                    operation,
+                    column,
+                    via_table,
+                    path,
+                },
+            ) => {
+                let key = (
+                    operation.clone(),
+                    target_table.clone(),
+                    column.clone().unwrap_or_default(),
+                    via_table.clone(),
+                );
+                if seen_aggregates.insert(key) {
+                    requested_aggregates.push(RequestedAggregate {
+                        operation,
+                        target_table,
+                        column,
+                        via_table,
+                        path,
+                        field_type,
+                        base_currency,
+                    });
+                }
+            }
+            _ => {}
         }
     }
-    if requested.is_empty() {
-        return Ok(GetScriptDependencyValuesResponse { values: Vec::new() });
+
+    let columns = hydrate_column_values(db_pool, &request, requested_columns).await?;
+    if requested_aggregates.is_empty() {
+        return Ok(HydrateScriptDependenciesResponse {
+            columns,
+            aggregates: Vec::new(),
+        });
     }
 
     let mut immediate = HashMap::new();
     let mut query_indexes = Vec::new();
     let mut expressions = Vec::new();
     let mut money_queries = Vec::new();
-    for (index, aggregate) in requested.iter().enumerate() {
+    for (index, aggregate) in requested_aggregates.iter().enumerate() {
         match aggregate_expression(&request, aggregate)? {
             AggregateExpression::Immediate(value) => {
                 immediate.insert(index, value);
@@ -135,7 +188,7 @@ pub async fn get_script_dependency_values(
 
     let mut resolved = immediate;
     for (index, sql) in money_queries {
-        let aggregate = &requested[index];
+        let aggregate = &requested_aggregates[index];
         let currency = aggregate.base_currency.as_deref().ok_or_else(|| {
             Status::failed_precondition(format!(
                 "Money aggregate '{}.{}' has no base currency",
@@ -195,20 +248,103 @@ pub async fn get_script_dependency_values(
         }
     }
 
-    let values = requested
+    let aggregates = requested_aggregates
         .into_iter()
         .enumerate()
         .filter_map(|(index, aggregate)| {
-            resolved.remove(&index).map(|value| ScriptDependencyValue {
+            resolved.remove(&index).map(|value| HydratedAggregateValue {
                 operation: aggregate.operation,
                 target_table: aggregate.target_table,
                 column: aggregate.column.unwrap_or_default(),
                 via_table: aggregate.via_table,
                 value,
+                field_type: aggregate.field_type.unwrap_or_default(),
+                base_currency: aggregate.base_currency.unwrap_or_default(),
             })
         })
         .collect();
-    Ok(GetScriptDependencyValuesResponse { values })
+    Ok(HydrateScriptDependenciesResponse {
+        columns,
+        aggregates,
+    })
+}
+
+async fn hydrate_column_values(
+    db_pool: &PgPool,
+    request: &HydrateScriptDependenciesRequest,
+    requested: Vec<RequestedColumnDependency>,
+) -> Result<Vec<HydratedColumnValue>, Status> {
+    let mut grouped = HashMap::<(String, i64), Vec<RequestedColumnDependency>>::new();
+    for column in requested {
+        let foreign_key = format!("{}_id", column.target_table);
+        let Some(raw_row_id) = request
+            .row_data
+            .get(&foreign_key)
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        let row_id = raw_row_id
+            .parse::<i64>()
+            .map_err(|_| Status::invalid_argument(format!("Invalid '{}'", foreign_key)))?;
+        grouped
+            .entry((column.target_table.clone(), row_id))
+            .or_default()
+            .push(column);
+    }
+
+    let mut hydrated = Vec::new();
+    for ((target_table, row_id), columns) in grouped {
+        let selections = columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| {
+                format!(
+                    "COALESCE({}::TEXT, '') AS {}",
+                    quote_identifier(&column.physical_name),
+                    quote_identifier(&format!("value_{}", index))
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT {} FROM {}.{} WHERE id = $1 AND deleted = FALSE",
+            selections,
+            quote_identifier(&request.profile_name),
+            quote_identifier(&target_table)
+        );
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(row_id)
+            .fetch_optional(db_pool)
+            .await
+            .map_err(|error| {
+                Status::internal(format!(
+                    "Failed to hydrate script dependencies from '{}': {}",
+                    target_table, error
+                ))
+            })?
+            .ok_or_else(|| {
+                Status::not_found(format!(
+                    "Related row '{}:{}' required by a script was not found",
+                    target_table, row_id
+                ))
+            })?;
+
+        for (index, column) in columns.into_iter().enumerate() {
+            let value: String = row
+                .try_get(format!("value_{}", index).as_str())
+                .map_err(|error| Status::internal(format!("Invalid hydrated value: {}", error)))?;
+            hydrated.push(HydratedColumnValue {
+                target_table: column.target_table,
+                row_id,
+                column: column.column,
+                value,
+                field_type: column.field_type,
+                base_currency: column.base_currency.unwrap_or_default(),
+            });
+        }
+    }
+    Ok(hydrated)
 }
 
 enum AggregateExpression {
@@ -219,7 +355,7 @@ enum AggregateExpression {
 }
 
 fn aggregate_expression(
-    request: &GetScriptDependencyValuesRequest,
+    request: &HydrateScriptDependenciesRequest,
     aggregate: &RequestedAggregate,
 ) -> Result<AggregateExpression, Status> {
     if request.row_id <= 0 && aggregate.path.is_empty() {
@@ -372,7 +508,7 @@ fn fold_money_aggregate(
 }
 
 fn pending_current_row_value(
-    request: &GetScriptDependencyValuesRequest,
+    request: &HydrateScriptDependenciesRequest,
     aggregate: &RequestedAggregate,
 ) -> Result<Option<String>, Status> {
     if aggregate.operation == "count_rows" {
