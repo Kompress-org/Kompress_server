@@ -211,10 +211,10 @@ async fn performance_test_context() -> PerformanceTestContext {
 // HELPER FUNCTIONS FOR CREATING INITIAL RECORDS
 // ========================================================================
 
-async fn create_initial_comprehensive_integer_record(
+async fn create_initial_comprehensive_integer_row(
     context: &ComprehensiveIntegerTestContext,
     table_name: &str
-) -> i64 {
+) -> CreatedTestRow {
     let mut initial_data = HashMap::new();
     initial_data.insert("name".to_string(), string_to_proto_value("Initial Record"));
 
@@ -248,10 +248,20 @@ async fn create_initial_comprehensive_integer_record(
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .expect("Setup: Failed to create initial integer record");
-    response.inserted_id
+    CreatedTestRow {
+        id: response.inserted_id,
+        row_revision: response.row_revision,
+    }
 }
 
-async fn create_initial_advanced_decimal_record(context: &AdvancedDecimalTestContext) -> i64 {
+async fn create_initial_comprehensive_integer_record(
+    context: &ComprehensiveIntegerTestContext,
+    table_name: &str
+) -> i64 {
+    create_initial_comprehensive_integer_row(context, table_name).await.id
+}
+
+async fn create_initial_advanced_decimal_row(context: &AdvancedDecimalTestContext) -> CreatedTestRow {
     let mut initial_data = HashMap::new();
     initial_data.insert("product_name".to_string(), string_to_proto_value("Initial Product"));
     initial_data.insert("price".to_string(), string_to_proto_value("100.0000"));
@@ -268,7 +278,14 @@ async fn create_initial_advanced_decimal_record(context: &AdvancedDecimalTestCon
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .expect("Setup: Failed to create initial decimal record");
-    response.inserted_id
+    CreatedTestRow {
+        id: response.inserted_id,
+        row_revision: response.row_revision,
+    }
+}
+
+async fn create_initial_advanced_decimal_record(context: &AdvancedDecimalTestContext) -> i64 {
+    create_initial_advanced_decimal_row(context).await.id
 }
 
 async fn create_initial_performance_record(context: &PerformanceTestContext) -> i64 {
@@ -303,7 +320,8 @@ async fn test_update_bigint_successful_roundtrip_values(
     #[future] comprehensive_integer_test_context: ComprehensiveIntegerTestContext,
 ) {
     let context = comprehensive_integer_test_context.await;
-    let record_id = create_initial_comprehensive_integer_record(&context, &context.bigint_only_table).await;
+    let created = create_initial_comprehensive_integer_row(&context, &context.bigint_only_table).await;
+    let mut revision = created.row_revision;
 
     // Values that SHOULD successfully round-trip and be accepted for updates
     let successful_values = vec![
@@ -331,13 +349,14 @@ async fn test_update_bigint_successful_roundtrip_values(
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.bigint_only_table.clone(),
-            id: record_id,
+            id: created.id,
             data: update_data,
-            expected_revision: 1,
+            expected_revision: revision,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
         assert!(result.is_ok(), "Should have succeeded for legitimate i64 update value {}: {}", value, description);
+        revision = result.as_ref().unwrap().row_revision;
         let physical_columns = db_columns_for(
             &context.pool,
             &context.profile_name,
@@ -356,7 +375,7 @@ async fn test_update_bigint_successful_roundtrip_values(
                 context.bigint_only_table
             );
             let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-                .bind(record_id)
+                .bind(created.id)
                 .fetch_one(&context.pool)
                 .await
                 .unwrap();
@@ -575,7 +594,8 @@ async fn test_update_ultra_high_precision_decimals(
     #[future] advanced_decimal_test_context: AdvancedDecimalTestContext,
 ) {
     let context = advanced_decimal_test_context.await;
-    let record_id = create_initial_advanced_decimal_record(&context).await;
+    let created = create_initial_advanced_decimal_row(&context).await;
+    let mut revision = created.row_revision;
 
     let ultra_precision_tests = vec![
         ("ultra_precise", "123456789.1234567890", dec!(123456789.1234567890)),
@@ -593,14 +613,15 @@ async fn test_update_ultra_high_precision_decimals(
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
-            id: record_id,
+            id: created.id,
             data: update_data,
-            expected_revision: 1,
+            expected_revision: revision,
         };
 
         let response = put_table_data(&context.pool, request, &context.indexer_tx)
             .await
             .unwrap();
+        revision = response.row_revision;
         assert!(response.success);
         let field_column =
             db_column_for(&context.pool, &context.profile_name, &context.table_name, field).await;
@@ -611,7 +632,7 @@ async fn test_update_ultra_high_precision_decimals(
             field_column, context.profile_name, context.table_name
         );
         let stored_value: rust_decimal::Decimal = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
-            .bind(record_id)
+            .bind(created.id)
             .fetch_one(&context.pool)
             .await
             .unwrap();
@@ -626,7 +647,8 @@ async fn test_update_decimal_edge_case_rounding(
     #[future] advanced_decimal_test_context: AdvancedDecimalTestContext,
 ) {
     let context = advanced_decimal_test_context.await;
-    let record_id = create_initial_advanced_decimal_record(&context).await;
+    let created = create_initial_advanced_decimal_row(&context).await;
+    let mut revision = created.row_revision;
 
     // Test edge cases where rounding behavior is critical
     let edge_rounding_tests = vec![
@@ -645,14 +667,15 @@ async fn test_update_decimal_edge_case_rounding(
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
-            id: record_id,
+            id: created.id,
             data: update_data,
-            expected_revision: 1,
+            expected_revision: revision,
         };
 
         let response = put_table_data(&context.pool, request, &context.indexer_tx)
             .await
             .unwrap();
+        revision = response.row_revision;
         assert!(response.success);
         let field_column =
             db_column_for(&context.pool, &context.profile_name, &context.table_name, field).await;
@@ -663,7 +686,7 @@ async fn test_update_decimal_edge_case_rounding(
             field_column, context.profile_name, context.table_name
         );
         let stored_value: rust_decimal::Decimal = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
-            .bind(record_id)
+            .bind(created.id)
             .fetch_one(&context.pool)
             .await
             .unwrap();
@@ -843,7 +866,8 @@ async fn test_update_complex_mixed_data_type_combinations(
     #[future] comprehensive_integer_test_context: ComprehensiveIntegerTestContext,
 ) {
     let context = comprehensive_integer_test_context.await;
-    let record_id = create_initial_comprehensive_integer_record(&context, &context.mixed_integer_table).await;
+    let created = create_initial_comprehensive_integer_row(&context, &context.mixed_integer_table).await;
+    let mut revision = created.row_revision;
 
     // Test complex combinations of data type updates that stress multiple validation paths
     let complex_combinations = vec![
@@ -888,13 +912,14 @@ async fn test_update_complex_mixed_data_type_combinations(
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.mixed_integer_table.clone(),
-            id: record_id,
+            id: created.id,
             data: update_data.clone(),
-            expected_revision: 1,
+            expected_revision: revision,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
         assert!(result.is_ok(), "Complex combination should succeed: {}", description);
+        revision = result.unwrap().row_revision;
         let physical_columns = db_columns_for(
             &context.pool,
             &context.profile_name,
@@ -923,7 +948,7 @@ async fn test_update_complex_mixed_data_type_combinations(
             context.mixed_integer_table
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-            .bind(record_id)
+            .bind(created.id)
             .fetch_one(&context.pool)
             .await
             .unwrap();

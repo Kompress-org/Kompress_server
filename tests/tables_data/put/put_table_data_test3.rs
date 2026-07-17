@@ -326,7 +326,7 @@ async fn create_initial_advanced_record(context: &AdvancedDataTypeTestContext) -
 }
 
 // Fixed function name to avoid conflict - this version is for FinancialUpdateTestContext
-async fn create_initial_financial_update_record(context: &FinancialUpdateTestContext) -> i64 {
+async fn create_initial_financial_update_row(context: &FinancialUpdateTestContext) -> CreatedTestRow {
     let mut initial_data = HashMap::new();
     initial_data.insert("product_name".to_string(), string_to_proto_value("Initial Product"));
     initial_data.insert("price".to_string(), string_to_proto_value("100.0000"));
@@ -341,10 +341,17 @@ async fn create_initial_financial_update_record(context: &FinancialUpdateTestCon
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .expect("Setup: Failed to create initial financial record");
-    response.inserted_id
+    CreatedTestRow {
+        id: response.inserted_id,
+        row_revision: response.row_revision,
+    }
 }
 
-async fn create_initial_integer_record(context: &IntegerRobustnessTestContext, table_name: &str) -> i64 {
+async fn create_initial_financial_update_record(context: &FinancialUpdateTestContext) -> i64 {
+    create_initial_financial_update_row(context).await.id
+}
+
+async fn create_initial_integer_row(context: &IntegerRobustnessTestContext, table_name: &str) -> CreatedTestRow {
     let mut initial_data = HashMap::new();
     initial_data.insert("name".to_string(), string_to_proto_value("Initial Record"));
 
@@ -374,7 +381,14 @@ async fn create_initial_integer_record(context: &IntegerRobustnessTestContext, t
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .expect("Setup: Failed to create initial integer record");
-    response.inserted_id
+    CreatedTestRow {
+        id: response.inserted_id,
+        row_revision: response.row_revision,
+    }
+}
+
+async fn create_initial_integer_record(context: &IntegerRobustnessTestContext, table_name: &str) -> i64 {
+    create_initial_integer_row(context, table_name).await.id
 }
 
 // ========================================================================
@@ -595,7 +609,8 @@ async fn test_update_decimal_precision_comprehensive(
     #[future] financial_update_test_context: FinancialUpdateTestContext,
 ) {
     let context = financial_update_test_context.await;
-    let record_id = create_initial_financial_update_record(&context).await;
+    let created = create_initial_financial_update_row(&context).await;
+    let mut revision = created.row_revision;
 
     let decimal_test_cases = vec![
         ("price", "1599.9999", dec!(1599.9999)),
@@ -613,14 +628,15 @@ async fn test_update_decimal_precision_comprehensive(
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
-            id: record_id,
+            id: created.id,
             data: update_data,
-            expected_revision: 1,
+            expected_revision: revision,
         };
 
         let response = put_table_data(&context.pool, request, &context.indexer_tx)
             .await
             .unwrap();
+        revision = response.row_revision;
         assert!(response.success);
         let field_column =
             db_column_for(&context.pool, &context.profile_name, &context.table_name, field).await;
@@ -631,7 +647,7 @@ async fn test_update_decimal_precision_comprehensive(
             field_column, context.profile_name, context.table_name
         );
         let stored_value: rust_decimal::Decimal = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
-            .bind(record_id)
+            .bind(created.id)
             .fetch_one(&context.pool)
             .await
             .unwrap();
@@ -646,7 +662,8 @@ async fn test_update_decimal_rounding_behavior(
     #[future] financial_update_test_context: FinancialUpdateTestContext,
 ) {
     let context = financial_update_test_context.await;
-    let record_id = create_initial_financial_update_record(&context).await;
+    let created = create_initial_financial_update_row(&context).await;
+    let mut revision = created.row_revision;
 
     // Test values that require rounding based on column precision
     let rounding_test_cases = vec![
@@ -662,14 +679,15 @@ async fn test_update_decimal_rounding_behavior(
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
-            id: record_id,
+            id: created.id,
             data: update_data,
-            expected_revision: 1,
+            expected_revision: revision,
         };
 
         let response = put_table_data(&context.pool, request, &context.indexer_tx)
             .await
             .unwrap();
+        revision = response.row_revision;
         assert!(response.success);
         let field_column =
             db_column_for(&context.pool, &context.profile_name, &context.table_name, field).await;
@@ -680,7 +698,7 @@ async fn test_update_decimal_rounding_behavior(
             field_column, context.profile_name, context.table_name
         );
         let stored_value: rust_decimal::Decimal = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
-            .bind(record_id)
+            .bind(created.id)
             .fetch_one(&context.pool)
             .await
             .unwrap();
@@ -737,7 +755,8 @@ async fn test_update_integer_boundary_values_comprehensive(
     let context = integer_robustness_test_context.await;
 
     // Test i32 boundaries on INTEGER columns
-    let record_id = create_initial_integer_record(&context, &context.integer_only_table).await;
+    let created = create_initial_integer_row(&context, &context.integer_only_table).await;
+    let mut revision = created.row_revision;
 
     let i32_boundary_tests = vec![
         (2147483647.0, "i32::MAX"),
@@ -758,13 +777,14 @@ async fn test_update_integer_boundary_values_comprehensive(
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.integer_only_table.clone(),
-            id: record_id,
+            id: created.id,
             data: update_data,
-            expected_revision: 1,
+            expected_revision: revision,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
         assert!(result.is_ok(), "Failed for i32 value {}: {}", value, description);
+        revision = result.unwrap().row_revision;
         let physical_columns = db_columns_for(
             &context.pool,
             &context.profile_name,
@@ -782,7 +802,7 @@ async fn test_update_integer_boundary_values_comprehensive(
             context.integer_only_table
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-            .bind(record_id)
+            .bind(created.id)
             .fetch_one(&context.pool)
             .await
             .unwrap();
@@ -800,7 +820,8 @@ async fn test_update_bigint_boundary_values_comprehensive(
     #[future] integer_robustness_test_context: IntegerRobustnessTestContext,
 ) {
     let context = integer_robustness_test_context.await;
-    let record_id = create_initial_integer_record(&context, &context.bigint_only_table).await;
+    let created = create_initial_integer_row(&context, &context.bigint_only_table).await;
+    let mut revision = created.row_revision;
 
     let i64_boundary_tests = vec![
         (i64::MAX, "i64::MAX"),
@@ -822,13 +843,14 @@ async fn test_update_bigint_boundary_values_comprehensive(
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.bigint_only_table.clone(),
-            id: record_id,
+            id: created.id,
             data: update_data,
-            expected_revision: 1,
+            expected_revision: revision,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
         assert!(result.is_ok(), "Failed for i64 value {}: {}", value, description);
+        revision = result.unwrap().row_revision;
         let physical_columns = db_columns_for(
             &context.pool,
             &context.profile_name,
@@ -846,7 +868,7 @@ async fn test_update_bigint_boundary_values_comprehensive(
             context.bigint_only_table
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-            .bind(record_id)
+            .bind(created.id)
             .fetch_one(&context.pool)
             .await
             .unwrap();
@@ -944,7 +966,8 @@ async fn test_update_mixed_integer_types_same_record(
     #[future] integer_robustness_test_context: IntegerRobustnessTestContext,
 ) {
     let context = integer_robustness_test_context.await;
-    let record_id = create_initial_integer_record(&context, &context.mixed_integer_table).await;
+    let created = create_initial_integer_row(&context, &context.mixed_integer_table).await;
+    let mut revision = created.row_revision;
 
     // Test updating different values into different integer types in the same record
     let test_cases = vec![
@@ -966,13 +989,14 @@ async fn test_update_mixed_integer_types_same_record(
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.mixed_integer_table.clone(),
-            id: record_id,
+            id: created.id,
             data: update_data,
-            expected_revision: 1,
+            expected_revision: revision,
         };
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
         assert!(result.is_ok(), "Failed for mixed integer update test: {}", description);
+        revision = result.unwrap().row_revision;
         let physical_columns = db_columns_for(
             &context.pool,
             &context.profile_name,
@@ -992,7 +1016,7 @@ async fn test_update_mixed_integer_types_same_record(
             context.mixed_integer_table
         );
         let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-            .bind(record_id)
+            .bind(created.id)
             .fetch_one(&context.pool)
             .await
             .unwrap();

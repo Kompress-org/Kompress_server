@@ -138,7 +138,7 @@ async fn test_update_type_mismatch_string_for_integer(
 ) {
     // Arrange
     let context = data_type_test_context.await;
-    let record_id = create_initial_data_type_record(&context).await;
+    let created = create_initial_data_type_row(&context).await;
 
     // Act: Attempt to update an integer column with a string value.
     let mut update_data = HashMap::new();
@@ -150,9 +150,9 @@ async fn test_update_type_mismatch_string_for_integer(
     let request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        id: record_id,
+        id: created.id,
         data: update_data,
-        expected_revision: 1,
+        expected_revision: created.row_revision,
     };
 
     let result =
@@ -175,7 +175,7 @@ async fn test_update_type_mismatch_number_for_boolean(
 ) {
     // Arrange
     let context = data_type_test_context.await;
-    let record_id = create_initial_data_type_record(&context).await;
+    let created = create_initial_data_type_row(&context).await;
 
     // Act: Attempt to update a boolean column with a number value.
     let mut update_data = HashMap::new();
@@ -184,9 +184,9 @@ async fn test_update_type_mismatch_number_for_boolean(
     let request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        id: record_id,
+        id: created.id,
         data: update_data,
-        expected_revision: 1,
+        expected_revision: created.row_revision,
     };
 
     let result =
@@ -209,7 +209,8 @@ async fn test_update_with_various_valid_timestamp_formats(
 ) {
     // Arrange
     let context = data_type_test_context.await;
-    let record_id = create_initial_data_type_record(&context).await;
+    let created = create_initial_data_type_row(&context).await;
+    let mut revision = created.row_revision;
 
     let valid_timestamps = vec![
         "2025-06-24T18:30:00Z",
@@ -229,9 +230,9 @@ async fn test_update_with_various_valid_timestamp_formats(
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
-            id: record_id,
+            id: created.id,
             data: update_data,
-            expected_revision: 1,
+            expected_revision: revision,
         };
 
         let result =
@@ -243,6 +244,7 @@ async fn test_update_with_various_valid_timestamp_formats(
             "Update should succeed for valid timestamp format: {}",
             timestamp_str
         );
+        revision = result.unwrap().row_revision;
         let my_timestamp_column =
             db_column_for(&context.pool, &context.profile_name, &context.table_name, "my_timestamp")
                 .await;
@@ -253,7 +255,7 @@ async fn test_update_with_various_valid_timestamp_formats(
                 r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
                 my_timestamp_column, context.profile_name, context.table_name
             )))
-            .bind(record_id)
+            .bind(created.id)
             .fetch_one(&context.pool)
             .await
             .unwrap();

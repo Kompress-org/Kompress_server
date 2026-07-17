@@ -49,6 +49,12 @@ fn bool_to_proto_value(b: bool) -> Value {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CreatedTestRow {
+    id: i64,
+    row_revision: i64,
+}
+
 async fn create_adresar_table(
     pool: &PgPool,
     table_name: &str,
@@ -88,8 +94,8 @@ async fn create_adresar_table(
     Ok(())
 }
 
-// Helper to create a record and return its ID for tests
-async fn create_initial_record(context: &TestContext, initial_data: HashMap<String, Value>) -> i64 {
+// Helper to create a record and return its identity for tests
+async fn create_initial_test_row(context: &TestContext, initial_data: HashMap<String, Value>) -> CreatedTestRow {
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
@@ -98,7 +104,14 @@ async fn create_initial_record(context: &TestContext, initial_data: HashMap<Stri
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .expect("Setup: Failed to create initial record");
-    response.inserted_id
+    CreatedTestRow {
+        id: response.inserted_id,
+        row_revision: response.row_revision,
+    }
+}
+
+async fn create_initial_record(context: &TestContext, initial_data: HashMap<String, Value>) -> i64 {
+    create_initial_test_row(context, initial_data).await.id
 }
 
 async fn db_column_for(

@@ -127,7 +127,7 @@ async fn financial_test_context() -> FinancialTestContext {
 }
 
 // Helper to create initial record for data type tests
-async fn create_initial_data_type_record(context: &DataTypeTestContext) -> i64 {
+async fn create_initial_data_type_row(context: &DataTypeTestContext) -> CreatedTestRow {
     let mut initial_data = HashMap::new();
     initial_data.insert("my_text".to_string(), string_to_proto_value("Initial Text"));
     initial_data.insert("my_bool".to_string(), bool_to_proto_value(false));
@@ -144,11 +144,18 @@ async fn create_initial_data_type_record(context: &DataTypeTestContext) -> i64 {
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .expect("Setup: Failed to create initial record");
-    response.inserted_id
+    CreatedTestRow {
+        id: response.inserted_id,
+        row_revision: response.row_revision,
+    }
+}
+
+async fn create_initial_data_type_record(context: &DataTypeTestContext) -> i64 {
+    create_initial_data_type_row(context).await.id
 }
 
 // Helper to create initial record for financial tests
-async fn create_initial_financial_record(context: &FinancialTestContext) -> i64 {
+async fn create_initial_financial_row(context: &FinancialTestContext) -> CreatedTestRow {
     let mut initial_data = HashMap::new();
     initial_data.insert("product_name".to_string(), string_to_proto_value("Initial Product"));
     initial_data.insert("price".to_string(), string_to_proto_value("100.0000"));
@@ -162,7 +169,14 @@ async fn create_initial_financial_record(context: &FinancialTestContext) -> i64 
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
         .await
         .expect("Setup: Failed to create initial record");
-    response.inserted_id
+    CreatedTestRow {
+        id: response.inserted_id,
+        row_revision: response.row_revision,
+    }
+}
+
+async fn create_initial_financial_record(context: &FinancialTestContext) -> i64 {
+    create_initial_financial_row(context).await.id
 }
 
 // ========================================================================
@@ -731,7 +745,7 @@ async fn test_update_rapid_sequential_operations(#[future] test_context: TestCon
 #[tokio::test]
 async fn test_update_nonexistent_profile_error(#[future] test_context: TestContext) {
     let context = test_context.await;
-    let record_id = create_initial_record(
+    let created = create_initial_test_row(
         &context,
         HashMap::from([("firma".to_string(), string_to_proto_value("Test Company"))]),
     ).await;
@@ -742,9 +756,9 @@ async fn test_update_nonexistent_profile_error(#[future] test_context: TestConte
     let invalid_request = PutTableDataRequest {
         profile_name: "nonexistent_profile".into(),
         table_name: context.table_name.clone(),
-        id: record_id,
+        id: created.id,
         data: update_data,
-        expected_revision: 1,
+        expected_revision: created.row_revision,
     };
 
     let result = put_table_data(&context.pool, invalid_request, &context.indexer_tx).await;
@@ -925,7 +939,7 @@ async fn test_update_indexer_command_generation(#[future] test_context: TestCont
         table_name: context.table_name.clone(),
         id: record_id,
         data: update_data,
-        expected_revision: 1,
+        expected_revision: create_response.row_revision,
     };
 
     let update_response = put_table_data(&context.pool, update_request, &indexer_tx).await.unwrap();
@@ -1083,7 +1097,7 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
     let context = test_context.await;
 
     // Create initial record with values
-    let record_id = create_initial_record(
+    let created = create_initial_test_row(
         &context,
         HashMap::from([
             ("firma".to_string(), string_to_proto_value("String Transition Test")),
@@ -1100,9 +1114,9 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
     let request1 = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        id: record_id,
+        id: created.id,
         data: update_to_empty,
-        expected_revision: 1,
+        expected_revision: created.row_revision,
     };
 
     let response1 = put_table_data(&context.pool, request1, &context.indexer_tx).await.unwrap();
@@ -1116,7 +1130,7 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
     );
 
     let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(record_id)
+        .bind(created.id)
         .fetch_one(&context.pool)
         .await
         .unwrap();
@@ -1135,9 +1149,9 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
     let request2 = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        id: record_id,
+        id: created.id,
         data: update_to_values,
-        expected_revision: 1,
+        expected_revision: response1.row_revision,
     };
 
     let response2 = put_table_data(&context.pool, request2, &context.indexer_tx).await.unwrap();
@@ -1145,7 +1159,7 @@ async fn test_update_empty_string_to_null_then_to_value(#[future] test_context: 
 
     // Verify fields now have the new values
     let row2 = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-        .bind(record_id)
+        .bind(created.id)
         .fetch_one(&context.pool)
         .await
         .unwrap();
@@ -1167,7 +1181,7 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
     let context = test_context.await;
 
     // Create initial record with mixed values and nulls
-    let record_id = create_initial_record(
+    let created = create_initial_test_row(
         &context,
         HashMap::from([
             ("firma".to_string(), string_to_proto_value("Null Transition Test")),
@@ -1207,16 +1221,18 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
         ),
     ];
 
+    let mut revision = created.row_revision;
     for (step_description, update_data) in update_sequences {
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
-            id: record_id,
+            id: created.id,
             data: update_data.clone(),
-            expected_revision: 1,
+            expected_revision: revision,
         };
 
         let response = put_table_data(&context.pool, request, &context.indexer_tx).await.unwrap();
+        revision = response.row_revision;
         assert!(response.success, "Failed at: {}", step_description);
         let physical_columns = db_columns(&context, &["ulica", "telefon", "mesto", "kz"]).await;
 
@@ -1232,7 +1248,7 @@ async fn test_update_mixed_null_transitions_comprehensive(#[future] test_context
         );
 
         let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
-            .bind(record_id)
+            .bind(created.id)
             .fetch_one(&context.pool)
             .await
             .unwrap();
