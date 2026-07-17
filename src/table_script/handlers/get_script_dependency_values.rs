@@ -5,8 +5,11 @@ use common::proto::komp_ac::table_script::{
 };
 use datafusion::arrow::array::Array;
 use datafusion::arrow::util::display::array_value_to_string;
+use rust_decimal::Decimal;
+use rusty_money::{iso, Money};
 use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
 use tonic::Status;
 
 struct RequestedAggregate {
@@ -15,6 +18,8 @@ struct RequestedAggregate {
     column: Option<String>,
     via_table: String,
     path: Vec<RelationshipHop>,
+    field_type: Option<String>,
+    base_currency: Option<String>,
 }
 
 pub async fn get_script_dependency_values(
@@ -41,10 +46,14 @@ pub async fn get_script_dependency_values(
     }
 
     let dependency_rows = sqlx::query(
-        r#"SELECT target.table_name AS target_table, dependency.context_info
+        r#"SELECT target.table_name AS target_table, dependency.context_info,
+                  column_meta.field_type, target.base_currency
            FROM table_scripts script
            JOIN script_dependencies dependency ON dependency.script_id = script.id
            JOIN table_definitions target ON target.id = dependency.target_table_id
+           LEFT JOIN table_definition_columns column_meta
+             ON column_meta.table_definition_id = target.id
+            AND column_meta.display_name = dependency.context_info->>'column'
            WHERE script.schema_id = $1
              AND script.target_table = $2
              AND dependency.dependency_type = 'related_aggregate'
@@ -64,6 +73,12 @@ pub async fn get_script_dependency_values(
         let context: serde_json::Value = row
             .try_get("context_info")
             .map_err(|error| Status::internal(format!("Invalid dependency context: {}", error)))?;
+        let field_type: Option<String> = row
+            .try_get("field_type")
+            .map_err(|error| Status::internal(format!("Invalid aggregate field type: {}", error)))?;
+        let base_currency: Option<String> = row
+            .try_get("base_currency")
+            .map_err(|error| Status::internal(format!("Invalid aggregate currency: {}", error)))?;
         let ScriptDependencyContext::RelatedAggregate {
             operation,
             column,
@@ -87,6 +102,8 @@ pub async fn get_script_dependency_values(
                 column,
                 via_table,
                 path,
+                field_type,
+                base_currency,
             });
         }
     }
@@ -97,6 +114,7 @@ pub async fn get_script_dependency_values(
     let mut immediate = HashMap::new();
     let mut query_indexes = Vec::new();
     let mut expressions = Vec::new();
+    let mut money_queries = Vec::new();
     for (index, aggregate) in requested.iter().enumerate() {
         match aggregate_expression(&request, aggregate)? {
             AggregateExpression::Immediate(value) => {
@@ -111,10 +129,49 @@ pub async fn get_script_dependency_values(
                 ));
                 query_indexes.push(index);
             }
+            AggregateExpression::MoneySql(sql) => money_queries.push((index, sql)),
         }
     }
 
     let mut resolved = immediate;
+    for (index, sql) in money_queries {
+        let aggregate = &requested[index];
+        let currency = aggregate.base_currency.as_deref().ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "Money aggregate '{}.{}' has no base currency",
+                aggregate.target_table,
+                aggregate.column.as_deref().unwrap_or_default()
+            ))
+        })?;
+        let mut result = analytics
+            .execute(&request.profile_name, &sql, u32::MAX)
+            .await
+            .map_err(|error| Status::internal(format!("Money aggregate hydration failed: {}", error)))?;
+        let mut values = Vec::new();
+        while let Some(batch) = result
+            .next_batch()
+            .await
+            .map_err(|error| Status::internal(format!("Money aggregate hydration failed: {}", error)))?
+        {
+            let array = batch.column(0);
+            for row in 0..array.len() {
+                if !array.is_null(row) {
+                    values.push(array_value_to_string(array.as_ref(), row).map_err(|error| {
+                        Status::internal(format!("Invalid money aggregate value: {}", error))
+                    })?);
+                }
+            }
+        }
+        if result.truncated() {
+            return Err(Status::resource_exhausted(
+                "Money aggregate exceeds the analytics row limit",
+            ));
+        }
+        resolved.insert(
+            index,
+            fold_money_aggregate(&aggregate.operation, currency, values)?,
+        );
+    }
     if !expressions.is_empty() {
         let sql = format!("SELECT {}", expressions.join(", "));
         let mut result = analytics
@@ -158,6 +215,7 @@ enum AggregateExpression {
     Immediate(String),
     Missing,
     Sql(String),
+    MoneySql(String),
 }
 
 fn aggregate_expression(
@@ -239,10 +297,78 @@ fn aggregate_expression(
             )));
         }
     };
-    Ok(AggregateExpression::Sql(format!(
-        "SELECT {} FROM ({}) reachable",
-        expression, reachable
-    )))
+    if aggregate
+        .field_type
+        .as_deref()
+        .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
+        && matches!(aggregate.operation.as_str(), "sum" | "min" | "max")
+    {
+        Ok(AggregateExpression::MoneySql(format!(
+            "SELECT CAST(value AS VARCHAR) FROM ({}) reachable WHERE value IS NOT NULL",
+            reachable
+        )))
+    } else {
+        Ok(AggregateExpression::Sql(format!(
+            "SELECT {} FROM ({}) reachable",
+            expression, reachable
+        )))
+    }
+}
+
+fn fold_money_aggregate(
+    operation: &str,
+    currency_code: &str,
+    values: Vec<String>,
+) -> Result<String, Status> {
+    let currency = iso::find(currency_code).ok_or_else(|| {
+        Status::failed_precondition(format!("Invalid money currency: {}", currency_code))
+    })?;
+    let mut values = values
+        .into_iter()
+        .map(|value| {
+            Decimal::from_str(&value)
+                .map(|amount| Money::from_decimal(amount, currency))
+                .map_err(|_| Status::internal(format!("Invalid money amount: {}", value)))
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter();
+    let result = match operation {
+        "sum" => {
+            let mut total = Money::from_decimal(Decimal::ZERO, currency);
+            for value in values {
+                total = total
+                    .add(value)
+                    .map_err(|error| Status::invalid_argument(error.to_string()))?;
+            }
+            Some(total)
+        }
+        "min" => {
+            let Some(mut minimum) = values.next() else {
+                return Ok(String::new());
+            };
+            for value in values {
+                if value.lt(&minimum).map_err(|error| Status::invalid_argument(error.to_string()))? {
+                    minimum = value;
+                }
+            }
+            Some(minimum)
+        }
+        "max" => {
+            let Some(mut maximum) = values.next() else {
+                return Ok(String::new());
+            };
+            for value in values {
+                if value.gt(&maximum).map_err(|error| Status::invalid_argument(error.to_string()))? {
+                    maximum = value;
+                }
+            }
+            Some(maximum)
+        }
+        _ => None,
+    };
+    result
+        .map(|money| money.amount().to_string())
+        .ok_or_else(|| Status::invalid_argument(format!("Unsupported money aggregate: {}", operation)))
 }
 
 fn pending_current_row_value(

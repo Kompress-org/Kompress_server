@@ -1,13 +1,17 @@
 use std::collections::{HashMap, HashSet};
 
+use rust_decimal::Decimal;
+use rusty_money::{iso, Money};
 use sqlx::{Postgres, Row, Transaction};
+use std::str::FromStr;
 use tonic::Status;
 
 use crate::table_script::handlers::dependency_analyzer::{
     RelationshipHop, ScriptDependencyContext,
 };
 
-use super::functions::SteelContext;
+use super::functions::{ScriptValue, SteelContext};
+use super::money::SteelMoney;
 
 const PROHIBITED_TYPES: &[&str] = &["BIGINT", "DATE", "TIMESTAMPTZ"];
 
@@ -20,10 +24,28 @@ pub async fn prepare_script_context(
     row_data: &HashMap<String, String>,
     value_overrides: &HashMap<(String, i64, String), String>,
 ) -> Result<SteelContext, Status> {
+    let target = sqlx::query_as::<_, (String, Option<String>)>(
+        r#"SELECT script.target_column_type, owner.base_currency
+           FROM table_scripts script
+           JOIN table_definitions owner ON owner.id = script.table_definitions_id
+           WHERE script.id = $1"#,
+    )
+    .bind(script_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load script target: {}", error)))?;
+    let target_money_currency = if target.0.eq_ignore_ascii_case("money") {
+        Some(target.1.ok_or_else(|| {
+            Status::failed_precondition("Money script target has no base currency")
+        })?)
+    } else {
+        None
+    };
+
     let dependencies = sqlx::query(
         r#"SELECT target.table_name, dependency.dependency_type,
                   dependency.context_info, column_meta.physical_name,
-                  column_meta.field_type
+                  column_meta.field_type, target.base_currency
            FROM script_dependencies dependency
            JOIN table_definitions target ON target.id = dependency.target_table_id
            LEFT JOIN table_definition_columns column_meta
@@ -49,6 +71,12 @@ pub async fn prepare_script_context(
         let context: serde_json::Value = dependency
             .try_get("context_info")
             .map_err(internal_row_error)?;
+        let field_type: Option<String> = dependency
+            .try_get("field_type")
+            .map_err(internal_row_error)?;
+        let base_currency: Option<String> = dependency
+            .try_get("base_currency")
+            .map_err(internal_row_error)?;
 
         match dependency_type.as_str() {
             "column_access" => {
@@ -59,9 +87,6 @@ pub async fn prepare_script_context(
                 else {
                     return Err(Status::internal("Column dependency has aggregate context"));
                 };
-                let field_type: Option<String> = dependency
-                    .try_get("field_type")
-                    .map_err(internal_row_error)?;
                 if field_type
                     .as_deref()
                     .is_some_and(is_prohibited_type)
@@ -141,7 +166,7 @@ pub async fn prepare_script_context(
 
                 column_values.insert(
                     (table, column),
-                    convert_value_to_steel_format(&value, field_type.as_deref()),
+                    script_value(&value, field_type.as_deref(), base_currency.as_deref())?,
                 );
             }
             "related_aggregate" => {
@@ -166,6 +191,8 @@ pub async fn prepare_script_context(
                     &operation,
                     column.as_deref(),
                     &path,
+                    field_type.as_deref(),
+                    base_currency.as_deref(),
                 )
                 .await?;
                 aggregate_values.insert(
@@ -186,6 +213,7 @@ pub async fn prepare_script_context(
         column_values,
         aggregate_values,
         row_data.keys().cloned().collect::<HashSet<_>>(),
+        target_money_currency,
     ))
 }
 
@@ -199,7 +227,9 @@ async fn prepare_aggregate_value(
     operation: &str,
     column: Option<&str>,
     path: &[RelationshipHop],
-) -> Result<String, Status> {
+    field_type: Option<&str>,
+    base_currency: Option<&str>,
+) -> Result<ScriptValue, Status> {
     let (expression, physical_column) = match (operation, column) {
         ("count_rows", None) => ("COUNT(*)::TEXT".to_string(), None),
         ("exists", None) => ("COUNT(*)::TEXT".to_string(), None),
@@ -290,6 +320,84 @@ async fn prepare_aggregate_value(
         query_path,
         physical_column.as_deref(),
     )?;
+
+    if field_type.is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
+        && matches!(operation, "sum" | "min" | "max")
+    {
+        let currency_code = base_currency.ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "Money aggregate input '{}.{}' has no base currency",
+                target_table,
+                column.unwrap_or_default()
+            ))
+        })?;
+        let currency = iso::find(currency_code).ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "Money aggregate input has invalid base currency '{}'",
+                currency_code
+            ))
+        })?;
+        let sql = format!("SELECT value::TEXT FROM ({}) reachable WHERE value IS NOT NULL", reachable);
+        let values = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
+            .bind(start_row_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|error| Status::internal(format!("Related money aggregate failed: {}", error)))?;
+        let mut monies = values
+            .into_iter()
+            .map(|value| {
+                Decimal::from_str(&value)
+                    .map(|amount| Money::from_decimal(amount, currency))
+                    .map_err(|_| Status::internal(format!("Invalid stored money amount: {}", value)))
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter();
+
+        let result = match operation {
+            "sum" => {
+                let mut total = Money::from_decimal(Decimal::ZERO, currency);
+                for value in monies {
+                    total = total
+                        .add(value)
+                        .map_err(|error| Status::invalid_argument(error.to_string()))?;
+                }
+                total
+            }
+            "min" => {
+                let Some(mut minimum) = monies.next() else {
+                    return Ok(ScriptValue::Plain(String::new()));
+                };
+                for value in monies {
+                    if value
+                        .lt(&minimum)
+                        .map_err(|error| Status::invalid_argument(error.to_string()))?
+                    {
+                        minimum = value;
+                    }
+                }
+                minimum
+            }
+            "max" => {
+                let Some(mut maximum) = monies.next() else {
+                    return Ok(ScriptValue::Plain(String::new()));
+                };
+                for value in monies {
+                    if value
+                        .gt(&maximum)
+                        .map_err(|error| Status::invalid_argument(error.to_string()))?
+                    {
+                        maximum = value;
+                    }
+                }
+                maximum
+            }
+            _ => unreachable!(),
+        };
+        return SteelMoney::new(*result.amount(), currency_code)
+            .map(ScriptValue::Money)
+            .map_err(Status::failed_precondition);
+    }
+
     let sql = format!("SELECT {} FROM ({}) reachable", expression, reachable);
     let raw_value = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
         .bind(start_row_id)
@@ -298,9 +406,13 @@ async fn prepare_aggregate_value(
         .map_err(|error| Status::internal(format!("Related aggregate failed: {}", error)))?;
 
     match operation {
-        "exists" => Ok((raw_value.as_deref().unwrap_or("0") != "0").to_string()),
-        "sum" | "min" | "max" | "any" | "all" => Ok(raw_value.unwrap_or_default()),
-        _ => raw_value.ok_or_else(|| {
+        "exists" => Ok(ScriptValue::Plain(
+            (raw_value.as_deref().unwrap_or("0") != "0").to_string(),
+        )),
+        "sum" | "min" | "max" | "any" | "all" => {
+            Ok(ScriptValue::Plain(raw_value.unwrap_or_default()))
+        }
+        _ => raw_value.map(ScriptValue::Plain).ok_or_else(|| {
             Status::internal(format!(
                 "Aggregate '{}' returned no value for table '{}'",
                 operation, target_table
@@ -363,15 +475,32 @@ fn reachable_rows_sql(
     Ok(sql)
 }
 
-fn convert_value_to_steel_format(value: &str, field_type: Option<&str>) -> String {
-    match field_type.map(normalize_data_type).as_deref() {
+fn script_value(
+    value: &str,
+    field_type: Option<&str>,
+    base_currency: Option<&str>,
+) -> Result<ScriptValue, Status> {
+    if field_type.is_some_and(|field_type| field_type.eq_ignore_ascii_case("money")) {
+        let currency = base_currency.ok_or_else(|| {
+            Status::failed_precondition("Money script input has no base currency")
+        })?;
+        let amount = Decimal::from_str(value).map_err(|_| {
+            Status::failed_precondition(format!("Invalid stored money amount: {}", value))
+        })?;
+        return SteelMoney::new(amount, currency)
+            .map(ScriptValue::Money)
+            .map_err(Status::failed_precondition);
+    }
+
+    let value = match field_type.map(normalize_data_type).as_deref() {
         Some("BOOLEAN" | "BOOL") => match value.to_ascii_lowercase().as_str() {
             "true" | "t" | "1" | "yes" | "on" => "#true".to_string(),
             "false" | "f" | "0" | "no" | "off" => "#false".to_string(),
             _ => value.to_string(),
         },
         _ => value.to_string(),
-    }
+    };
+    Ok(ScriptValue::Plain(value))
 }
 
 fn is_prohibited_type(field_type: &str) -> bool {

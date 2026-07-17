@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
-use steel::rvals::SteelVal;
+use steel::rvals::{IntoSteelVal, SteelVal};
 use thiserror::Error;
+
+use super::money::SteelMoney;
 
 #[derive(Debug, Error)]
 pub enum FunctionError {
@@ -16,28 +18,49 @@ pub enum FunctionError {
 
 #[derive(Clone, Debug, Default)]
 pub struct SteelContext {
-    column_values: HashMap<(String, String), String>,
-    aggregate_values: HashMap<(String, String, String, String), String>,
+    column_values: HashMap<(String, String), ScriptValue>,
+    aggregate_values: HashMap<(String, String, String, String), ScriptValue>,
     present_variables: HashSet<String>,
+    target_money_currency: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum ScriptValue {
+    Plain(String),
+    Money(SteelMoney),
+}
+
+impl ScriptValue {
+    fn into_steel_value(self) -> Result<SteelVal, SteelVal> {
+        match self {
+            Self::Plain(value) => Ok(SteelVal::StringV(value.into())),
+            Self::Money(value) => value
+                .into_steelval()
+                .map_err(|error| SteelVal::StringV(error.to_string().into())),
+        }
+    }
 }
 
 impl SteelContext {
     pub fn new(
-        column_values: HashMap<(String, String), String>,
-        aggregate_values: HashMap<(String, String, String, String), String>,
+        column_values: HashMap<(String, String), ScriptValue>,
+        aggregate_values: HashMap<(String, String, String, String), ScriptValue>,
         present_variables: HashSet<String>,
+        target_money_currency: Option<String>,
     ) -> Self {
         Self {
             column_values,
             aggregate_values,
             present_variables,
+            target_money_currency,
         }
     }
 
     pub fn steel_get_column(&self, table: &str, column: &str) -> Result<SteelVal, SteelVal> {
-        self.column_values
+        let value = self
+            .column_values
             .get(&(table.to_string(), column.to_string()))
-            .map(|value| SteelVal::StringV(value.clone().into()))
+            .cloned()
             .ok_or_else(|| {
                 SteelVal::StringV(
                     FunctionError::UndeclaredColumn {
@@ -47,7 +70,8 @@ impl SteelContext {
                     .to_string()
                     .into(),
                 )
-            })
+            })?;
+        value.into_steel_value()
     }
 
     pub fn steel_related_aggregate(
@@ -57,17 +81,19 @@ impl SteelContext {
         column: &str,
         anchor: &str,
     ) -> Result<SteelVal, SteelVal> {
-        self.aggregate_value(operation, table, column, anchor)
-            .map(|value| {
-                if value.is_empty() {
-                    SteelVal::StringV(String::new().into())
-                } else if matches!(operation, "any" | "all") {
-                    SteelVal::BoolV(matches!(value.as_str(), "true" | "t" | "1"))
-                } else {
-                    SteelVal::StringV(value.into())
-                }
-            })
-            .map_err(|error| SteelVal::StringV(error.to_string().into()))
+        let value = self
+            .aggregate_value(operation, table, column, anchor)
+            .map_err(|error| SteelVal::StringV(error.to_string().into()))?;
+        if matches!(operation, "any" | "all") {
+            let ScriptValue::Plain(value) = value else {
+                return Err(SteelVal::StringV(
+                    "Boolean aggregate unexpectedly returned money".into(),
+                ));
+            };
+            Ok(SteelVal::BoolV(matches!(value.as_str(), "true" | "t" | "1")))
+        } else {
+            value.into_steel_value()
+        }
     }
 
     pub fn steel_related_count_rows(
@@ -76,14 +102,20 @@ impl SteelContext {
         anchor: &str,
     ) -> Result<SteelVal, SteelVal> {
         self.aggregate_value("count_rows", table, "", anchor)
-            .map(|value| SteelVal::StringV(value.into()))
-            .map_err(|error| SteelVal::StringV(error.to_string().into()))
+            .map_err(|error| SteelVal::StringV(error.to_string().into()))?
+            .into_steel_value()
     }
 
     pub fn steel_related_exists(&self, table: &str, anchor: &str) -> Result<SteelVal, SteelVal> {
-        self.aggregate_value("exists", table, "", anchor)
-            .map(|value| SteelVal::BoolV(matches!(value.as_str(), "true" | "t" | "1")))
-            .map_err(|error| SteelVal::StringV(error.to_string().into()))
+        let value = self
+            .aggregate_value("exists", table, "", anchor)
+            .map_err(|error| SteelVal::StringV(error.to_string().into()))?;
+        let ScriptValue::Plain(value) = value else {
+            return Err(SteelVal::StringV(
+                "Exists aggregate unexpectedly returned money".into(),
+            ));
+        };
+        Ok(SteelVal::BoolV(matches!(value.as_str(), "true" | "t" | "1")))
     }
 
     pub fn has_variable(&self, name: &str) -> bool {
@@ -94,13 +126,17 @@ impl SteelContext {
         self.column_values.keys()
     }
 
+    pub fn target_money_currency(&self) -> Option<&str> {
+        self.target_money_currency.as_deref()
+    }
+
     fn aggregate_value(
         &self,
         operation: &str,
         table: &str,
         column: &str,
         anchor: &str,
-    ) -> Result<String, FunctionError> {
+    ) -> Result<ScriptValue, FunctionError> {
         self.aggregate_values
             .get(&(
                 operation.to_string(),

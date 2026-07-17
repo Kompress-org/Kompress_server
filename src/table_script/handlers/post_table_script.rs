@@ -609,6 +609,7 @@ async fn validate_related_aggregates(
 
         if matches!(operation, "sum" | "min" | "max")
             && field_type != "int"
+            && field_type != "money"
             && !field_type.starts_with("decimal(")
         {
             return Err(Status::invalid_argument(format!(
@@ -661,6 +662,294 @@ fn validate_referenced_column_type(
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ScriptValueType {
+    Money(String),
+    Decimal,
+    Boolean,
+    Other,
+    Unknown,
+}
+
+fn unquote_type_literal(value: &str) -> Result<String, String> {
+    unquote_string(value).map_err(|error| error.message().to_string())
+}
+
+fn is_generic_arithmetic(function: &str) -> bool {
+    MATH_OPERATIONS.contains(&function)
+        || matches!(
+            function,
+            "decimal-add"
+                | "decimal-sub"
+                | "decimal-mul"
+                | "decimal-div"
+                | "decimal-pow"
+                | "decimal-sqrt"
+                | "decimal-gt"
+                | "decimal-lt"
+                | "decimal-eq"
+                | "decimal-gte"
+                | "decimal-lte"
+                | "decimal-min"
+                | "decimal-max"
+                | "decimal-abs"
+                | "decimal-round"
+                | "decimal-ln"
+                | "decimal-log10"
+                | "decimal-exp"
+                | "decimal-sin"
+                | "decimal-cos"
+                | "decimal-tan"
+        )
+}
+
+fn infer_money_expression_type(
+    expression: &SExpr,
+    column_types: &HashMap<(String, String), ScriptValueType>,
+) -> Result<ScriptValueType, String> {
+    let SExpr::List(elements) = expression else {
+        return match expression {
+            SExpr::Atom(value) if matches!(value.as_str(), "#true" | "#false") => {
+                Ok(ScriptValueType::Boolean)
+            }
+            SExpr::Atom(value)
+                if value.starts_with('"')
+                    || value.parse::<rust_decimal::Decimal>().is_ok() =>
+            {
+                Ok(ScriptValueType::Decimal)
+            }
+            _ => Ok(ScriptValueType::Unknown),
+        };
+    };
+    if elements.is_empty() {
+        return Ok(ScriptValueType::Other);
+    }
+    let SExpr::Atom(function) = &elements[0] else {
+        return Err("Money values may only be passed to direct function calls".to_string());
+    };
+
+    if function == "steel_get_column" {
+        if elements.len() != 3 {
+            return Err("steel_get_column requires exactly two arguments".to_string());
+        }
+        let (SExpr::Atom(table), SExpr::Atom(column)) = (&elements[1], &elements[2]) else {
+            return Err("steel_get_column arguments must be string literals".to_string());
+        };
+        return column_types
+            .get(&(unquote_type_literal(table)?, unquote_type_literal(column)?))
+            .cloned()
+            .ok_or_else(|| "Referenced column metadata is unavailable".to_string());
+    }
+
+    if function == "steel_related_aggregate" {
+        if elements.len() != 5 {
+            return Err("steel_related_aggregate requires exactly four arguments".to_string());
+        }
+        let (SExpr::Atom(operation), SExpr::Atom(table), SExpr::Atom(column)) =
+            (&elements[1], &elements[2], &elements[3])
+        else {
+            return Err("Aggregate arguments must be string literals".to_string());
+        };
+        let operation = unquote_type_literal(operation)?;
+        if matches!(operation.as_str(), "count" | "count_distinct") {
+            return Ok(ScriptValueType::Decimal);
+        }
+        if matches!(operation.as_str(), "any" | "all") {
+            return Ok(ScriptValueType::Boolean);
+        }
+        return column_types
+            .get(&(unquote_type_literal(table)?, unquote_type_literal(column)?))
+            .cloned()
+            .ok_or_else(|| "Aggregate column metadata is unavailable".to_string());
+    }
+
+    if function == "steel_related_count_rows" {
+        return Ok(ScriptValueType::Decimal);
+    }
+    if function == "steel_related_exists" {
+        return Ok(ScriptValueType::Boolean);
+    }
+
+    let argument_types = elements[1..]
+        .iter()
+        .map(|argument| infer_money_expression_type(argument, column_types))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let require_money = |index: usize| -> Result<String, String> {
+        match argument_types.get(index) {
+            Some(ScriptValueType::Money(currency)) => Ok(currency.clone()),
+            _ => Err(format!("{} argument {} must be money", function, index + 1)),
+        }
+    };
+    let require_same_money = || -> Result<String, String> {
+        let left = require_money(0)?;
+        let right = require_money(1)?;
+        if left == right {
+            Ok(left)
+        } else {
+            Err(format!(
+                "{} cannot combine {} with {}",
+                function, left, right
+            ))
+        }
+    };
+
+    match function.as_str() {
+        "money-new" => {
+            if elements.len() != 3 {
+                return Err("money-new requires a currency and decimal amount".to_string());
+            }
+            let SExpr::Atom(currency) = &elements[1] else {
+                return Err("money-new currency must be a string literal".to_string());
+            };
+            let currency = unquote_type_literal(currency)?.to_ascii_uppercase();
+            rusty_money::iso::find(&currency)
+                .ok_or_else(|| format!("Unknown ISO-4217 currency: {}", currency))?;
+            if matches!(argument_types.get(1), Some(ScriptValueType::Money(_))) {
+                return Err("money-new amount must be a non-money decimal".to_string());
+            }
+            Ok(ScriptValueType::Money(currency))
+        }
+        "money-add" | "money-sub" => Ok(ScriptValueType::Money(require_same_money()?)),
+        "money-mul" | "money-div" => {
+            let currency = require_money(0)?;
+            if matches!(argument_types.get(1), Some(ScriptValueType::Money(_))) {
+                return Err(format!("{} second argument must be a decimal scalar", function));
+            }
+            Ok(ScriptValueType::Money(currency))
+        }
+        "money-abs" => Ok(ScriptValueType::Money(require_money(0)?)),
+        "money-eq" | "money-gt" | "money-gte" | "money-lt" | "money-lte" => {
+            require_same_money()?;
+            Ok(ScriptValueType::Boolean)
+        }
+        "if" => {
+            let branches = argument_types.get(1..).unwrap_or_default();
+            let Some(first) = branches.first() else {
+                return Ok(ScriptValueType::Other);
+            };
+            if branches.iter().all(|branch| branch == first) {
+                Ok(first.clone())
+            } else if branches
+                .iter()
+                .any(|branch| matches!(branch, ScriptValueType::Money(_)))
+            {
+                Err("All branches returning money must return the same currency".to_string())
+            } else {
+                Ok(ScriptValueType::Unknown)
+            }
+        }
+        function if is_generic_arithmetic(function) => {
+            if argument_types
+                .iter()
+                .any(|value| matches!(value, ScriptValueType::Money(_)))
+            {
+                return Err(format!(
+                    "Money cannot be used with '{}'; use an explicit money-* function",
+                    function
+                ));
+            }
+            if matches!(
+                function,
+                ">" | "<" | "=" | ">=" | "<=" | "decimal-gt" | "decimal-lt" | "decimal-eq" | "decimal-gte" | "decimal-lte"
+            ) {
+                Ok(ScriptValueType::Boolean)
+            } else {
+                Ok(ScriptValueType::Decimal)
+            }
+        }
+        _ => {
+            if argument_types
+                .iter()
+                .any(|value| matches!(value, ScriptValueType::Money(_)))
+            {
+                Err(format!(
+                    "Money may not be passed to '{}'; use an explicit money-* function",
+                    function
+                ))
+            } else {
+                Ok(ScriptValueType::Unknown)
+            }
+        }
+    }
+}
+
+async fn validate_money_expression(
+    db_pool: &PgPool,
+    schema_id: i64,
+    script: &str,
+    target_type: &str,
+    target_currency: Option<&str>,
+) -> Result<(), Status> {
+    let table_rows = sqlx::query(
+        "SELECT table_name, columns, base_currency FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE",
+    )
+    .bind(schema_id)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load money metadata: {}", error)))?;
+    let mut column_types = HashMap::new();
+    for row in table_rows {
+        let table: String = row.try_get("table_name").map_err(|error| {
+            Status::internal(format!("Failed to read money table metadata: {}", error))
+        })?;
+        let columns: Value = row.try_get("columns").map_err(|error| {
+            Status::internal(format!("Failed to read money column metadata: {}", error))
+        })?;
+        let currency: Option<String> = row.try_get("base_currency").map_err(|error| {
+            Status::internal(format!("Failed to read money currency metadata: {}", error))
+        })?;
+        for column in serde_json::from_value::<Vec<ColumnDefinition>>(columns)
+            .map_err(|error| Status::internal(format!("Invalid column metadata: {}", error)))?
+        {
+            let value_type = if column.field_type.eq_ignore_ascii_case("money") {
+                ScriptValueType::Money(currency.clone().ok_or_else(|| {
+                    Status::failed_precondition(format!(
+                        "Money column '{}.{}' has no base currency",
+                        table, column.name
+                    ))
+                })?)
+            } else {
+                ScriptValueType::Other
+            };
+            column_types.insert((table.clone(), column.name), value_type);
+        }
+    }
+
+    let mut parser = Parser::new(script);
+    let expressions = parser
+        .parse()
+        .map_err(|error| Status::invalid_argument(format!("Script parsing failed: {}", error)))?;
+    let result_type = expressions
+        .last()
+        .map(|expression| infer_money_expression_type(expression, &column_types))
+        .transpose()
+        .map_err(Status::invalid_argument)?
+        .unwrap_or(ScriptValueType::Other);
+
+    if target_type.eq_ignore_ascii_case("money") {
+        let expected_currency = target_currency.ok_or_else(|| {
+            Status::failed_precondition("Money target table has no base currency")
+        })?;
+        match result_type {
+            ScriptValueType::Money(currency) if currency == expected_currency => Ok(()),
+            ScriptValueType::Money(currency) => Err(Status::invalid_argument(format!(
+                "Money target uses {}, but script returns {}",
+                expected_currency, currency
+            ))),
+            _ => Err(Status::invalid_argument(
+                "Money target must return a value created by a money-* function or money column",
+            )),
+        }
+    } else if matches!(result_type, ScriptValueType::Money(_)) {
+        Err(Status::invalid_argument(
+            "A money result can only be stored in a money target column",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 /// Handles the creation of a new table script with dependency validation.
 pub async fn post_table_script(
     db_pool: &PgPool,
@@ -679,7 +968,8 @@ pub async fn post_table_script(
     // Fetch the table definition
     let table_def = sqlx::query!(
         r#"
-        SELECT td.id, td.table_name, td.columns, td.schema_id, s.name AS schema_name
+        SELECT td.id, td.table_name, td.columns, td.schema_id, td.base_currency,
+               s.name AS schema_name
         FROM table_definitions td
         JOIN schemas s ON s.id = td.schema_id
         WHERE td.id = $1
@@ -698,6 +988,15 @@ pub async fn post_table_script(
         &table_def.columns,
     )
     .map_err(Status::invalid_argument)?;
+
+    validate_money_expression(
+        db_pool,
+        table_def.schema_id,
+        &request.script,
+        &column_type,
+        table_def.base_currency.as_deref(),
+    )
+    .await?;
 
     let target_physical_column = sqlx::query_scalar::<_, Option<String>>(
         r#"
@@ -918,9 +1217,10 @@ fn generate_warnings(
 #[cfg(test)]
 mod tests {
     use super::{
-        validate_no_target_column_self_reference, validate_script_is_read_only,
-        validate_target_column,
+        infer_money_expression_type, validate_no_target_column_self_reference,
+        validate_script_is_read_only, validate_target_column, Parser, ScriptValueType,
     };
+    use std::collections::HashMap;
 
     #[test]
     fn rejects_explicit_self_reference_via_steel_get_column() {
@@ -975,5 +1275,37 @@ mod tests {
 
         assert_eq!(column_type, "decimal(12,2)");
         assert!(recompute_on_dependency_change);
+    }
+
+    #[test]
+    fn money_type_inference_accepts_scalar_math_before_money_mul() {
+        let mut parser = Parser::new(
+            r#"(money-mul (steel_get_column "invoice" "price") (+ "1" "1.5"))"#,
+        );
+        let expressions = parser.parse().unwrap();
+        let columns = HashMap::from([(
+            ("invoice".to_string(), "price".to_string()),
+            ScriptValueType::Money("EUR".to_string()),
+        )]);
+
+        assert_eq!(
+            infer_money_expression_type(&expressions[0], &columns).unwrap(),
+            ScriptValueType::Money("EUR".to_string())
+        );
+    }
+
+    #[test]
+    fn money_type_inference_rejects_generic_decimal_arithmetic() {
+        let mut parser = Parser::new(
+            r#"(decimal-add (steel_get_column "invoice" "price") "1")"#,
+        );
+        let expressions = parser.parse().unwrap();
+        let columns = HashMap::from([(
+            ("invoice".to_string(), "price".to_string()),
+            ScriptValueType::Money("EUR".to_string()),
+        )]);
+
+        let error = infer_money_expression_type(&expressions[0], &columns).unwrap_err();
+        assert!(error.contains("explicit money-*"));
     }
 }

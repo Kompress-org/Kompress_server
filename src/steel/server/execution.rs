@@ -1,12 +1,16 @@
 // src/steel/server/execution.rs
 
 use super::functions::SteelContext;
+use super::money::{
+    money_abs, money_add, money_div, money_eq, money_gt, money_gte, money_lt, money_lte,
+    money_mul, money_new, money_sub, SteelMoney,
+};
 use super::script_safety::validate_script_is_read_only;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
-use steel::rvals::SteelVal;
+use steel::rvals::{FromSteelVal, SteelVal};
 use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
 use steel_decimal::{set_execution_precision, FunctionRegistry};
@@ -29,6 +33,7 @@ thread_local! {
 fn build_script_engine() -> Engine {
     let mut engine = Engine::new();
     register_decimal_math_functions(&mut engine);
+    register_money_functions(&mut engine);
     register_context_functions(&mut engine);
     register_context_predicates(&mut engine);
     engine
@@ -193,6 +198,7 @@ async fn execute_validated_script(
     target_type: &str,
     context: SteelContext,
 ) -> Result<Value, ExecutionError> {
+    let target_money_currency = context.target_money_currency().map(str::to_string);
     let context = Arc::new(context);
     let target_type = target_type.to_string();
 
@@ -217,7 +223,7 @@ async fn execute_validated_script(
             })?;
 
         match target_type.as_str() {
-            "STRINGS" => process_string_results(results),
+            "STRINGS" => process_string_results(results, target_money_currency.as_deref()),
             _ => Err(ExecutionError::UnsupportedType(target_type)),
         }
     })
@@ -288,21 +294,56 @@ fn register_decimal_math_functions(vm: &mut Engine) {
     FunctionRegistry::register_all(vm);
 }
 
-fn process_string_results(results: Vec<SteelVal>) -> Result<Value, ExecutionError> {
+fn register_money_functions(vm: &mut Engine) {
+    vm.register_type::<SteelMoney>("money?");
+    vm.register_fn("money-new", money_new);
+    vm.register_fn("money-add", money_add);
+    vm.register_fn("money-sub", money_sub);
+    vm.register_fn("money-mul", money_mul);
+    vm.register_fn("money-div", money_div);
+    vm.register_fn("money-abs", money_abs);
+    vm.register_fn("money-eq", money_eq);
+    vm.register_fn("money-gt", money_gt);
+    vm.register_fn("money-gte", money_gte);
+    vm.register_fn("money-lt", money_lt);
+    vm.register_fn("money-lte", money_lte);
+}
+
+fn process_string_results(
+    results: Vec<SteelVal>,
+    target_money_currency: Option<&str>,
+) -> Result<Value, ExecutionError> {
     let mut strings = Vec::new();
 
     for result in results {
-        let result_str = match result {
-            SteelVal::StringV(s) => s.to_string(),
-            SteelVal::NumV(n) => n.to_string(),
-            SteelVal::IntV(i) => i.to_string(),
-            SteelVal::BoolV(b) => b.to_string(),
-            _ => {
+        let result_str = if let Some(expected_currency) = target_money_currency {
+            let money = SteelMoney::from_steelval(&result).map_err(|_| {
+                ExecutionError::TypeConversionError(format!(
+                    "Money target requires a money result, got {:?}",
+                    result
+                ))
+            })?;
+            if money.currency_code() != expected_currency {
+                return Err(ExecutionError::TypeConversionError(format!(
+                    "Money target uses {}, but script returned {}",
+                    expected_currency,
+                    money.currency_code()
+                )));
+            }
+            money.amount().to_string()
+        } else {
+            match result {
+                SteelVal::StringV(s) => s.to_string(),
+                SteelVal::NumV(n) => n.to_string(),
+                SteelVal::IntV(i) => i.to_string(),
+                SteelVal::BoolV(b) => b.to_string(),
+                _ => {
                 error!("Unexpected result type: {:?}", result);
                 return Err(ExecutionError::TypeConversionError(format!(
-                    "Expected string-convertible type, got {:?}",
+                    "Non-money target cannot receive money or unsupported value {:?}",
                     result
                 )));
+                }
             }
         };
         strings.push(result_str);
@@ -314,6 +355,7 @@ fn process_string_results(results: Vec<SteelVal>) -> Result<Value, ExecutionErro
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::steel::server::functions::ScriptValue;
 
     fn single_string_result(results: Vec<SteelVal>) -> String {
         match results.as_slice() {
@@ -326,12 +368,18 @@ mod tests {
         let present_variables = row_data.keys().cloned().collect();
         let column_values = row_data
             .into_iter()
-            .map(|(column, value)| (("test_table".to_string(), column), value))
+            .map(|(column, value)| {
+                (
+                    ("test_table".to_string(), column),
+                    ScriptValue::Plain(value),
+                )
+            })
             .collect();
         Arc::new(SteelContext::new(
             column_values,
             HashMap::new(),
             present_variables,
+            None,
         ))
     }
 
@@ -354,6 +402,31 @@ mod tests {
         // The exact formatting isn't the point - the engine simply has the
         // math functions available without any per-request registration.
         assert_eq!(result.len(), 1);
+    }
+
+    #[test]
+    fn money_math_runs_through_explicit_functions() {
+        let mut vm = get_fresh_engine().expect("engine should initialize");
+        let results = vm
+            .compile_and_run_raw_program(
+                r#"(money-mul (money-add (money-new "EUR" "10") (money-new "EUR" "2.5")) "2")"#,
+            )
+            .expect("money math should execute");
+
+        let Value::Strings(values) =
+            process_string_results(results, Some("EUR")).unwrap();
+        assert_eq!(values, vec!["25.0".to_string()]);
+    }
+
+    #[test]
+    fn decimal_math_cannot_consume_money() {
+        let mut vm = get_fresh_engine().expect("engine should initialize");
+        assert!(
+            vm.compile_and_run_raw_program(
+                r#"(decimal-add (money-new "EUR" "10") "1")"#,
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]
