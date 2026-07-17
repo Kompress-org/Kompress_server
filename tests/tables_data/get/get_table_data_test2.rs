@@ -23,6 +23,10 @@ fn proto_number(n: f64) -> Value {
     Value { kind: Some(Kind::NumberValue(n)) }
 }
 
+fn proto_bigint(value: i64) -> Value {
+    proto_string(&value.to_string())
+}
+
 fn proto_bool(b: bool) -> Value {
     Value { kind: Some(Kind::BoolValue(b)) }
 }
@@ -113,7 +117,7 @@ async fn insert_test_records_for_retrieval(context: &DataTypeRetrievalContext) -
     complete_data.insert("text_field".into(), proto_string("Complete Record"));
     complete_data.insert("bool_field".into(), proto_bool(true));
     complete_data.insert("int_field".into(), proto_number(42.0));
-    complete_data.insert("bigint_field".into(), proto_number(1234567890123.0));
+    complete_data.insert("bigint_field".into(), proto_bigint(1234567890123));
     complete_data.insert("decimal_field".into(), proto_string("123.45"));
     complete_data.insert("money_field".into(), proto_string("9999.9999"));
     complete_data.insert("timestamp_field".into(), proto_string("2024-01-15T10:30:00Z"));
@@ -148,7 +152,7 @@ async fn insert_test_records_for_retrieval(context: &DataTypeRetrievalContext) -
     edge_data.insert("text_field".into(), proto_string("Edge Cases 🚀"));
     edge_data.insert("bool_field".into(), proto_bool(false));
     edge_data.insert("int_field".into(), proto_number(2147483647.0)); // i32::MAX
-    edge_data.insert("bigint_field".into(), proto_number(-9223372036854774784.0)); // Near i64::MIN
+    edge_data.insert("bigint_field".into(), proto_bigint(-9223372036854774784)); // Near i64::MIN
     edge_data.insert("decimal_field".into(), proto_string("-999.99"));
     edge_data.insert("money_field".into(), proto_string("0.0001"));
 

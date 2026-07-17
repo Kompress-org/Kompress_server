@@ -230,7 +230,7 @@ async fn create_initial_comprehensive_integer_record(
         table if table.contains("bigint") => {
             initial_data.insert("value1".to_string(), Value { kind: Some(Kind::NumberValue(1000000000000.0)) });
             initial_data.insert("value2".to_string(), Value { kind: Some(Kind::NumberValue(2000000000000.0)) });
-            initial_data.insert("extreme_value".to_string(), Value { kind: Some(Kind::NumberValue(9223372036854774784.0)) });
+            initial_data.insert("extreme_value".to_string(), bigint_to_proto_value(9223372036854774784));
         },
         table if table.contains("integer") => {
             initial_data.insert("value1".to_string(), Value { kind: Some(Kind::NumberValue(100.0)) });
@@ -307,26 +307,26 @@ async fn test_update_bigint_successful_roundtrip_values(
 
     // Values that SHOULD successfully round-trip and be accepted for updates
     let successful_values = vec![
-        (9223372036854775808.0, "Exactly i64::MAX as f64 (legitimate value)"),
-        (-9223372036854775808.0, "Exactly i64::MIN as f64 (legitimate value)"),
-        (9223372036854774784.0, "Large but precisely representable in f64"),
-        (-9223372036854774784.0, "Large negative but precisely representable in f64"),
-        (0.0, "Zero"),
-        (1.0, "One"),
-        (-1.0, "Negative one"),
-        (2147483647.0, "i32::MAX as f64"),
-        (-2147483648.0, "i32::MIN as f64"),
-        (4611686018427387904.0, "i64::MAX / 2"),
-        (-4611686018427387904.0, "i64::MIN / 2"),
-        (1000000000000.0, "One trillion"),
-        (-1000000000000.0, "Negative one trillion"),
+        (i64::MAX, "i64::MAX"),
+        (i64::MIN, "i64::MIN"),
+        (9223372036854774784, "Close to i64::MAX"),
+        (-9223372036854774784, "Close to i64::MIN"),
+        (0, "Zero"),
+        (1, "One"),
+        (-1, "Negative one"),
+        (2147483647, "i32::MAX"),
+        (-2147483648, "i32::MIN"),
+        (4611686018427387904, "Positive half-range value"),
+        (-4611686018427387904, "Negative half-range value"),
+        (1000000000000, "One trillion"),
+        (-1000000000000, "Negative one trillion"),
     ];
 
     for (value, description) in successful_values {
         let mut update_data = HashMap::new();
         update_data.insert("name".to_string(), string_to_proto_value(&format!("Roundtrip test: {}", description)));
-        update_data.insert("value1".to_string(), Value { kind: Some(Kind::NumberValue(value)) });
-        update_data.insert("extreme_value".to_string(), Value { kind: Some(Kind::NumberValue(value)) });
+        update_data.insert("value1".to_string(), bigint_to_proto_value(value));
+        update_data.insert("extreme_value".to_string(), bigint_to_proto_value(value));
 
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -364,8 +364,8 @@ async fn test_update_bigint_successful_roundtrip_values(
             let stored_value1: i64 = row.get("value1");
             let stored_extreme_value: i64 = row.get("extreme_value");
             
-            assert_eq!(stored_value1, value as i64, "Value1 should match for {}", description);
-            assert_eq!(stored_extreme_value, value as i64, "Extreme value should match for {}", description);
+            assert_eq!(stored_value1, value, "Value1 should match for {}", description);
+            assert_eq!(stored_extreme_value, value, "Extreme value should match for {}", description);
         }
     }
 }
@@ -384,6 +384,8 @@ async fn test_update_bigint_overflow_rejection_comprehensive(
         (f64::NEG_INFINITY, "Negative infinity"),
         (1e20, "Very large number (100,000,000,000,000,000,000)"),
         (-1e20, "Very large negative number"),
+        (9007199254740992.0, "First integer outside the exact NumberValue range"),
+        (9223372036854775808.0, "i64::MAX rounded upward as NumberValue"),
         (1e25, "Extremely large number"),
         (-1e25, "Extremely large negative number"),
         (f64::MAX, "f64::MAX"),
@@ -523,14 +525,14 @@ async fn test_update_concurrent_mixed_integer_updates(
             update_data.insert("big_int".to_string(), Value { kind: Some(Kind::NumberValue((i as i64 * 1000000000000) as f64)) });
             // Fix: Cast i to i32 first, then multiply by negative number
             update_data.insert("another_int".to_string(), Value { kind: Some(Kind::NumberValue(((i as i32) * -100) as f64)) });
-            update_data.insert("another_bigint".to_string(), Value { kind: Some(Kind::NumberValue((i as i64 * -1000000000000) as f64)) });
+            update_data.insert("another_bigint".to_string(), bigint_to_proto_value(i as i64 * -1000000000000));
             // Alternate between null and values for nullable columns
             if i % 2 == 0 {
                 update_data.insert("nullable_int".to_string(), Value { kind: Some(Kind::NumberValue((i * 42) as f64)) });
                 update_data.insert("nullable_bigint".to_string(), Value { kind: Some(Kind::NullValue(0)) });
             } else {
                 update_data.insert("nullable_int".to_string(), Value { kind: Some(Kind::NullValue(0)) });
-                update_data.insert("nullable_bigint".to_string(), Value { kind: Some(Kind::NumberValue((i as i64 * 9999999999) as f64)) });
+                update_data.insert("nullable_bigint".to_string(), bigint_to_proto_value(i as i64 * 9999999999));
             }
             let request = PutTableDataRequest {
                 profile_name: context.profile_name.clone(),
@@ -704,16 +706,16 @@ async fn test_update_rapid_integer_updates_stress(
         };
 
         let big_val = match i % 4 {
-            0 => 9223372036854774784.0,  // Near i64::MAX
-            1 => -9223372036854774784.0, // Near i64::MIN
-            2 => 0.0,
-            _ => (i as f64) * 1000000000000.0,
+            0 => 9223372036854774784_i64,  // Near i64::MAX
+            1 => -9223372036854774784_i64, // Near i64::MIN
+            2 => 0_i64,
+            _ => i as i64 * 1000000000000_i64,
         };
 
         update_data.insert("int_val1".to_string(), Value { kind: Some(Kind::NumberValue(small_val)) });
         update_data.insert("int_val2".to_string(), Value { kind: Some(Kind::NumberValue(small_val)) });
-        update_data.insert("bigint_val1".to_string(), Value { kind: Some(Kind::NumberValue(big_val)) });
-        update_data.insert("bigint_val2".to_string(), Value { kind: Some(Kind::NumberValue(big_val)) });
+        update_data.insert("bigint_val1".to_string(), bigint_to_proto_value(big_val));
+        update_data.insert("bigint_val2".to_string(), bigint_to_proto_value(big_val));
         
         // Add some decimal and other type updates for comprehensive stress test
         update_data.insert("decimal_val".to_string(), string_to_proto_value(&format!("{}.{:02}", i * 10, i % 100)));
@@ -783,15 +785,15 @@ async fn test_update_concurrent_stress_mixed_data_types(
             };
 
             let complex_bigint = match i % 3 {
-                0 => 9223372036854774784.0 - (i as f64 * 1000000000.0),
-                1 => -9223372036854774784.0 + (i as f64 * 1000000000.0),
-                _ => (i as f64) * 987654321012345.0,
+                0 => 9223372036854774784_i64 - (i as i64 * 1000000000_i64),
+                1 => -9223372036854774784_i64 + (i as i64 * 1000000000_i64),
+                _ => i as i64 * 987654321012345_i64,
             };
 
             update_data.insert("int_val1".to_string(), Value { kind: Some(Kind::NumberValue(complex_int)) });
             update_data.insert("int_val2".to_string(), Value { kind: Some(Kind::NumberValue(complex_int)) });
-            update_data.insert("bigint_val1".to_string(), Value { kind: Some(Kind::NumberValue(complex_bigint)) });
-            update_data.insert("bigint_val2".to_string(), Value { kind: Some(Kind::NumberValue(complex_bigint)) });
+            update_data.insert("bigint_val1".to_string(), bigint_to_proto_value(complex_bigint));
+            update_data.insert("bigint_val2".to_string(), bigint_to_proto_value(complex_bigint));
             update_data.insert("decimal_val".to_string(), string_to_proto_value(&format!("{}.{:02}", i * 33, (i * 7) % 100)));
             update_data.insert("bool_val".to_string(), Value { kind: Some(Kind::BoolValue((i * 3) % 2 == 0)) });
 
@@ -849,9 +851,9 @@ async fn test_update_complex_mixed_data_type_combinations(
             "All boundary values",
             HashMap::from([
                 ("small_int".to_string(), Value { kind: Some(Kind::NumberValue(2147483647.0)) }),
-                ("big_int".to_string(), Value { kind: Some(Kind::NumberValue(9223372036854774784.0)) }),
+                ("big_int".to_string(), bigint_to_proto_value(9223372036854774784)),
                 ("another_int".to_string(), Value { kind: Some(Kind::NumberValue(-2147483648.0)) }),
-                ("another_bigint".to_string(), Value { kind: Some(Kind::NumberValue(-9223372036854774784.0)) }),
+                ("another_bigint".to_string(), bigint_to_proto_value(-9223372036854774784)),
                 ("nullable_int".to_string(), Value { kind: Some(Kind::NullValue(0)) }),
                 ("nullable_bigint".to_string(), Value { kind: Some(Kind::NullValue(0)) }),
             ])
@@ -946,6 +948,16 @@ async fn test_update_complex_mixed_data_type_combinations(
                             }
                         },
                         _ => {}
+                    }
+                },
+                Kind::StringValue(value) => {
+                    match field_name.as_str() {
+                        "big_int" | "another_bigint" | "nullable_bigint" => {
+                            let stored: Option<i64> = row.get(field_name.as_str());
+                            let expected = value.parse::<i64>().unwrap();
+                            assert_eq!(stored, Some(expected), "Field {} mismatch in {}", field_name, description);
+                        },
+                        _ => panic!("Unexpected string value for integer field {}", field_name),
                     }
                 },
                 Kind::NullValue(_) => {

@@ -39,6 +39,10 @@ fn string_to_proto_value(s: &str) -> Value {
     }
 }
 
+fn bigint_to_proto_value(value: i64) -> Value {
+    string_to_proto_value(&value.to_string())
+}
+
 fn bool_to_proto_value(b: bool) -> Value {
     Value {
         kind: Some(Kind::BoolValue(b)),

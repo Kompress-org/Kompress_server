@@ -64,7 +64,7 @@ async fn create_advanced_data_type_table(
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_text".into(), field_type: "text".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_bool".into(), field_type: "boolean".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_timestamp".into(), field_type: "timestamptz".into() },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_bigint".into(), field_type: "int".into() },
+            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_bigint".into(), field_type: "bigint".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_money".into(), field_type: "decimal(19,4)".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_date".into(), field_type: "date".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_decimal".into(), field_type: "decimal(10,2)".into() },
@@ -803,19 +803,21 @@ async fn test_update_bigint_boundary_values_comprehensive(
     let record_id = create_initial_integer_record(&context, &context.bigint_only_table).await;
 
     let i64_boundary_tests = vec![
-        (9223372036854774784.0, "Close to i64::MAX (precisely representable)"),
-        (-9223372036854774784.0, "Close to i64::MIN (precisely representable)"),
-        (4611686018427387904.0, "i64::MAX / 2"),
-        (-4611686018427387904.0, "i64::MIN / 2"),
-        (1000000000000.0, "One trillion"),
-        (-1000000000000.0, "Negative one trillion"),
+        (i64::MAX, "i64::MAX"),
+        (i64::MIN, "i64::MIN"),
+        (9223372036854774784, "Close to i64::MAX"),
+        (-9223372036854774784, "Close to i64::MIN"),
+        (4611686018427387904, "Positive half-range value"),
+        (-4611686018427387904, "Negative half-range value"),
+        (1000000000000, "One trillion"),
+        (-1000000000000, "Negative one trillion"),
     ];
 
     for (value, description) in i64_boundary_tests {
         let mut update_data = HashMap::new();
         update_data.insert("name".to_string(), string_to_proto_value(&format!("i64 test: {}", description)));
-        update_data.insert("value1".to_string(), Value { kind: Some(Kind::NumberValue(value)) });
-        update_data.insert("value2".to_string(), Value { kind: Some(Kind::NumberValue(value)) });
+        update_data.insert("value1".to_string(), bigint_to_proto_value(value));
+        update_data.insert("value2".to_string(), bigint_to_proto_value(value));
 
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -851,8 +853,8 @@ async fn test_update_bigint_boundary_values_comprehensive(
 
         let stored_val1: i64 = row.get("value1");
         let stored_val2: i64 = row.get("value2");
-        assert_eq!(stored_val1, value as i64);
-        assert_eq!(stored_val2, value as i64);
+        assert_eq!(stored_val1, value);
+        assert_eq!(stored_val2, value);
     }
 }
 
@@ -946,20 +948,20 @@ async fn test_update_mixed_integer_types_same_record(
 
     // Test updating different values into different integer types in the same record
     let test_cases = vec![
-        (42.0, 1000000000000.0, "Small i32, large i64"),
-        (2147483647.0, 9223372036854774784.0, "i32::MAX, near i64::MAX"),
-        (-2147483648.0, -9223372036854774784.0, "i32::MIN, near i64::MIN"),
-        (0.0, 0.0, "Both zero"),
-        (-1.0, -1.0, "Both negative one"),
+        (42.0, 1000000000000_i64, "Small i32, large i64"),
+        (2147483647.0, 9223372036854774784_i64, "i32::MAX, near i64::MAX"),
+        (-2147483648.0, -9223372036854774784_i64, "i32::MIN, near i64::MIN"),
+        (0.0, 0_i64, "Both zero"),
+        (-1.0, -1_i64, "Both negative one"),
     ];
 
     for (i32_val, i64_val, description) in test_cases {
         let mut update_data = HashMap::new();
         update_data.insert("name".to_string(), string_to_proto_value(&format!("Mixed update test: {}", description)));
         update_data.insert("small_int".to_string(), Value { kind: Some(Kind::NumberValue(i32_val)) });
-        update_data.insert("big_int".to_string(), Value { kind: Some(Kind::NumberValue(i64_val)) });
+        update_data.insert("big_int".to_string(), bigint_to_proto_value(i64_val));
         update_data.insert("another_int".to_string(), Value { kind: Some(Kind::NumberValue(i32_val)) });
-        update_data.insert("another_bigint".to_string(), Value { kind: Some(Kind::NumberValue(i64_val)) });
+        update_data.insert("another_bigint".to_string(), bigint_to_proto_value(i64_val));
 
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -1001,9 +1003,9 @@ async fn test_update_mixed_integer_types_same_record(
         let stored_another_bigint: i64 = row.get("another_bigint");
 
         assert_eq!(stored_small_int, i32_val as i32);
-        assert_eq!(stored_big_int, i64_val as i64);
+        assert_eq!(stored_big_int, i64_val);
         assert_eq!(stored_another_int, i32_val as i32);
-        assert_eq!(stored_another_bigint, i64_val as i64);
+        assert_eq!(stored_another_bigint, i64_val);
     }
 }
 
@@ -1027,7 +1029,7 @@ async fn test_update_mixed_null_and_valid_data_comprehensive(
     update_data.insert("my_bigint".to_string(), Value { kind: Some(Kind::NumberValue(42.0)) });
     update_data.insert("my_money".to_string(), Value { kind: Some(Kind::NullValue(0)) });
     update_data.insert("my_decimal".to_string(), string_to_proto_value("999.99"));
-    update_data.insert("my_real_bigint".to_string(), Value { kind: Some(Kind::NumberValue(9223372036854774784.0)) });
+    update_data.insert("my_real_bigint".to_string(), bigint_to_proto_value(9223372036854774784));
 
     let request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -1077,7 +1079,7 @@ async fn test_update_mixed_null_and_valid_data_comprehensive(
     let stored_text: String = row.get("my_text");
     let stored_bool: bool = row.get("my_bool");
     let stored_timestamp: Option<chrono::DateTime<chrono::Utc>> = row.get("my_timestamp");
-    let stored_bigint: i32 = row.get("my_bigint");
+    let stored_bigint: i64 = row.get("my_bigint");
     let stored_money: Option<rust_decimal::Decimal> = row.get("my_money");
     let stored_decimal: rust_decimal::Decimal = row.get("my_decimal");
     let stored_real_bigint: i64 = row.get("my_real_bigint");

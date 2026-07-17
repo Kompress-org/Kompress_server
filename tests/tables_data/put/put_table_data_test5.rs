@@ -164,7 +164,7 @@ async fn test_update_type_mismatch_string_for_integer(
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
         assert!(err
             .message()
-            .contains("Expected number for column 'my_bigint'"));
+            .contains("Expected integer string for BIGINT column 'my_bigint'"));
     }
 }
 

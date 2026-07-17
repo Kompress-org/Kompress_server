@@ -595,32 +595,47 @@ pub async fn put_table_data(
                 }
             }
             "BIGINT" => {
-                if let Kind::NumberValue(val) = kind {
-                    if val.fract() != 0.0 {
-                        return Err(Status::invalid_argument(format!(
-                            "Expected integer for column '{}', but got a float",
-                            col
-                        )));
+                let value = match kind {
+                    Kind::NumberValue(val) => {
+                        if val.fract() != 0.0 {
+                            return Err(Status::invalid_argument(format!(
+                                "Expected integer for column '{}', but got a float",
+                                col
+                            )));
+                        }
+                        if !val.is_finite() || val.abs() > 9_007_199_254_740_991.0 {
+                            return Err(Status::invalid_argument(format!(
+                                "Integer value out of range for BIGINT column '{}'; use an integer string for values outside the exact NumberValue range",
+                                col
+                            )));
+                        }
+                        let as_i64 = *val as i64;
+                        if (as_i64 as f64) != *val {
+                            return Err(Status::invalid_argument(format!(
+                                "Integer value out of range for BIGINT column '{}'",
+                                col
+                            )));
+                        }
+                        as_i64
                     }
-                    let as_i64 = *val as i64;
-                    if (as_i64 as f64) != *val {
-                        return Err(Status::invalid_argument(format!(
-                            "Integer value out of range for BIGINT column '{}'",
-                            col
-                        )));
-                    }
-                    params.add(as_i64).map_err(|e| {
+                    Kind::StringValue(value) => value.parse::<i64>().map_err(|_| {
                         Status::invalid_argument(format!(
-                            "Failed to add bigint parameter for {}: {}",
-                            col, e
+                            "Expected integer string for BIGINT column '{}'",
+                            col
                         ))
-                    })?;
-                } else {
-                    return Err(Status::invalid_argument(format!(
-                        "Expected number for column '{}'",
+                    })?,
+                    _ => return Err(Status::invalid_argument(format!(
+                        "Expected number or integer string for column '{}'",
                         col
-                    )));
-                }
+                    ))),
+                };
+
+                params.add(value).map_err(|e| {
+                    Status::invalid_argument(format!(
+                        "Failed to add bigint parameter for {}: {}",
+                        col, e
+                    ))
+                })?;
             }
             "INTEGER" => {
                 if let Kind::NumberValue(val) = kind {

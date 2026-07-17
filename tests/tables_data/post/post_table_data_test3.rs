@@ -51,7 +51,7 @@ async fn create_data_type_test_table(pool: &PgPool, table_name: &str, profile_na
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_text".into(), field_type: "text".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_bool".into(), field_type: "boolean".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_timestamp".into(), field_type: "timestamptz".into() },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_bigint".into(), field_type: "int".into() },
+            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_bigint".into(), field_type: "bigint".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_money".into(), field_type: "decimal(19,4)".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_date".into(), field_type: "date".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_decimal".into(), field_type: "decimal(10,2)".into() },
@@ -199,11 +199,7 @@ async fn test_correct_data_types_success(#[future] data_type_test_context: DataT
 
     let stored_text: String = row.get("my_text");
     let stored_bool: bool = row.get("my_bool");
-    // Change this based on your actual column type in the schema:
-    // If my_bigint is defined as "integer" in table definition, use i32:
-    let stored_bigint: i32 = row.get("my_bigint");
-    // If my_bigint is defined as "biginteger" or "bigint" in table definition, use i64:
-    // let stored_bigint: i64 = row.get("my_bigint");
+    let stored_bigint: i64 = row.get("my_bigint");
 
     assert_eq!(stored_text, "Test String");
     assert!(stored_bool);
@@ -243,7 +239,7 @@ async fn test_type_mismatch_string_for_integer(#[future] data_type_test_context:
 
     let mut data = HashMap::new();
     data.insert("my_text".into(), create_string_value("Required field"));
-    data.insert("my_bigint".into(), create_string_value("42")); // String instead of number
+    data.insert("my_bigint".into(), create_string_value("not-an-integer"));
 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -256,7 +252,7 @@ async fn test_type_mismatch_string_for_integer(#[future] data_type_test_context:
 
     if let Err(err) = result {
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
-        assert!(err.message().contains("Expected number for column 'my_bigint'"));
+        assert!(err.message().contains("Expected integer string for BIGINT column 'my_bigint'"));
     }
 }
 
@@ -396,13 +392,13 @@ async fn test_boundary_integer_values(#[future] data_type_test_context: DataType
     let context = data_type_test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
 
-    // Use safer boundary values that don't have f64 precision issues
+    // Verify common signed integer boundaries remain valid in a BIGINT column.
     let boundary_values = vec![
         0.0,
         1.0,
         -1.0,
-        2147483647.0,  // i32::MAX (for INTEGER columns)
-        -2147483648.0, // i32::MIN (for INTEGER columns)
+        2147483647.0,  // i32::MAX
+        -2147483648.0, // i32::MIN
     ];
 
     for (i, value) in boundary_values.into_iter().enumerate() {
@@ -877,11 +873,7 @@ async fn test_mixed_null_and_valid_data(#[future] data_type_test_context: DataTy
     let stored_text: String = row.get("my_text");
     let stored_bool: bool = row.get("my_bool");
     let stored_timestamp: Option<DateTime<Utc>> = row.get("my_timestamp");
-    // Change this based on your actual column type in the schema:
-    // If my_bigint is defined as "integer" in table definition, use i32:
-    let stored_bigint: i32 = row.get("my_bigint");
-    // If my_bigint is defined as "biginteger" or "bigint" in table definition, use i64:
-    // let stored_bigint: i64 = row.get("my_bigint");
+    let stored_bigint: i64 = row.get("my_bigint");
     let stored_money: Option<Decimal> = row.get("my_money");
 
     assert_eq!(stored_text, "Mixed data test");

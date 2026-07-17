@@ -39,7 +39,7 @@ async fn create_data_type_test_table(
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_text".into(), field_type: "text".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_bool".into(), field_type: "boolean".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_timestamp".into(), field_type: "timestamptz".into() },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_bigint".into(), field_type: "int".into() },
+            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_bigint".into(), field_type: "bigint".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_money".into(), field_type: "decimal(19,4)".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_decimal".into(), field_type: "decimal(10,2)".into() },
         ],
@@ -378,7 +378,7 @@ async fn test_update_correct_data_types_success(
 
     let stored_text: String = row.get("my_text");
     let stored_bool: bool = row.get("my_bool");
-    let stored_bigint: i32 = row.get("my_bigint");
+    let stored_bigint: i64 = row.get("my_bigint");
 
     assert_eq!(stored_text, "Updated String");
     assert!(stored_bool);
@@ -627,16 +627,16 @@ async fn test_update_integer_boundary_values(
 
 #[rstest]
 #[tokio::test]
-async fn test_update_integer_overflow_rejection(
+async fn test_update_bigint_number_value_range_rejection(
     #[future] data_type_test_context: DataTypeTestContext,
 ) {
     let context = data_type_test_context.await;
 
     let overflow_values = vec![
-        (2147483648.0, "i32::MAX + 1"),
-        (-2147483649.0, "i32::MIN - 1"),
-        (3000000000.0, "3 billion"),
-        (-3000000000.0, "negative 3 billion"),
+        (9007199254740992.0, "first positive integer outside the exact NumberValue range"),
+        (-9007199254740992.0, "first negative integer outside the exact NumberValue range"),
+        (9223372036854775808.0, "i64::MAX rounded upward as NumberValue"),
+        (-9223372036854775808.0, "i64::MIN represented as an unsafe NumberValue"),
     ];
 
     for (value, description) in overflow_values {
@@ -659,7 +659,7 @@ async fn test_update_integer_overflow_rejection(
 
         if let Err(err) = result {
             assert_eq!(err.code(), tonic::Code::InvalidArgument);
-            assert!(err.message().contains("Integer value out of range for INTEGER column"));
+            assert!(err.message().contains("Integer value out of range for BIGINT column"));
         }
     }
 }
@@ -842,7 +842,7 @@ async fn test_update_null_values_for_all_types(
 
     let stored_bool: Option<bool> = row.get("my_bool");
     let stored_timestamp: Option<chrono::DateTime<Utc>> = row.get("my_timestamp");
-    let stored_bigint: Option<i32> = row.get("my_bigint");
+    let stored_bigint: Option<i64> = row.get("my_bigint");
 
     assert!(stored_bool.is_none());
     assert!(stored_timestamp.is_none());
