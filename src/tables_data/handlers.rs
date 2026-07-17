@@ -7,6 +7,19 @@ pub mod get_table_data_count;
 pub mod post_table_data;
 pub mod put_table_data;
 
+const SERIALIZABLE_MAX_ATTEMPTS: usize = 10;
+
+fn is_serialization_failure(status: &tonic::Status) -> bool {
+    status.message().contains("could not serialize access")
+        || status.message().contains("SQLSTATE 40001")
+        || status.message().contains("code: \"40001\"")
+}
+
+async fn wait_before_serialization_retry(failed_attempt: usize) {
+    let exponent = failed_attempt.min(8) as u32;
+    tokio::time::sleep(std::time::Duration::from_millis(1_u64 << exponent)).await;
+}
+
 fn computed_value_mismatch_status(message: String) -> tonic::Status {
     let mut status = tonic::Status::failed_precondition(message);
     status.metadata_mut().insert(

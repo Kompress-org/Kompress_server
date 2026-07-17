@@ -22,9 +22,10 @@ use crate::tables_data::handlers::derived_recompute::{
 use crate::table_definition::models::map_field_type;
 use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
 use tokio::sync::mpsc;
-use tracing::error;
+use tracing::{error, warn};
 
 use super::{computed_value_mismatch_status, row_stale_status};
+use super::{is_serialization_failure, wait_before_serialization_retry, SERIALIZABLE_MAX_ATTEMPTS};
 
 #[derive(sqlx::FromRow)]
 struct ScriptValidationRecord {
@@ -41,6 +42,27 @@ struct ScriptValidationRecord {
 /// - Performing type-safe database updates
 /// - Maintaining search index consistency
 pub async fn put_table_data(
+    db_pool: &PgPool,
+    request: PutTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+) -> Result<PutTableDataResponse, Status> {
+    for attempt in 1..=SERIALIZABLE_MAX_ATTEMPTS {
+        let result = put_table_data_attempt(db_pool, request.clone(), indexer_tx).await;
+        match result {
+            Err(status)
+                if attempt < SERIALIZABLE_MAX_ATTEMPTS
+                    && is_serialization_failure(&status) =>
+            {
+                warn!(attempt, "Retrying serialized table-data update");
+                wait_before_serialization_retry(attempt).await;
+            }
+            result => return result,
+        }
+    }
+    Err(Status::internal("Serializable update retry loop exhausted"))
+}
+
+async fn put_table_data_attempt(
     db_pool: &PgPool,
     request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
@@ -121,6 +143,13 @@ pub async fn put_table_data(
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
     validate_put_input(&validations, &column_types, &request.data)?;
 
+    let qualified_table = crate::shared::schema_qualifier::qualify_table_name_for_data(
+        db_pool,
+        &profile_name,
+        &table_name,
+    )
+    .await?;
+
     let mut tx = db_pool
         .begin()
         .await
@@ -188,14 +217,6 @@ pub async fn put_table_data(
             }
         }
     }
-
-    // Fetch current record state with only required columns for efficiency
-    let qualified_table = crate::shared::schema_qualifier::qualify_table_name_for_data(
-        db_pool,
-        &profile_name,
-        &table_name,
-    )
-    .await?;
 
     let columns_clause = required_columns
         .iter()

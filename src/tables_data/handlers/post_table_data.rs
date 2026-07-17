@@ -29,6 +29,7 @@ use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
 use super::{computed_value_mismatch_status, row_id_conflict_status};
+use super::{is_serialization_failure, wait_before_serialization_retry, SERIALIZABLE_MAX_ATTEMPTS};
 
 const MAX_BULK_POST_TABLE_DATA_ROWS: usize = 10_000;
 const BULK_POST_PROGRESS_LOG_ROWS: usize = 1_000;
@@ -101,6 +102,38 @@ pub async fn post_table_data(
 }
 
 async fn post_table_data_with_script_engine(
+    db_pool: &PgPool,
+    request: PostTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    mut script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
+    mut bulk_metrics: Option<&mut BulkPostPerformanceMetrics>,
+    queue_index_update: bool,
+) -> Result<PostTableDataResponse, Status> {
+    for attempt in 1..=SERIALIZABLE_MAX_ATTEMPTS {
+        let result = post_table_data_attempt(
+            db_pool,
+            request.clone(),
+            indexer_tx,
+            script_engine_caches.as_deref_mut(),
+            bulk_metrics.as_deref_mut(),
+            queue_index_update,
+        )
+        .await;
+        match result {
+            Err(status)
+                if attempt < SERIALIZABLE_MAX_ATTEMPTS
+                    && is_serialization_failure(&status) =>
+            {
+                warn!(attempt, "Retrying serialized table-data insert");
+                wait_before_serialization_retry(attempt).await;
+            }
+            result => return result,
+        }
+    }
+    Err(Status::internal("Serializable insert retry loop exhausted"))
+}
+
+async fn post_table_data_attempt(
     db_pool: &PgPool,
     request: PostTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
@@ -225,6 +258,17 @@ async fn post_table_data_with_script_engine(
             }
         };
         string_data_for_scripts.insert(key.clone(), str_val);
+    }
+
+    let phase_start = Instant::now();
+    let qualified_table = crate::shared::schema_qualifier::qualify_table_name_for_data(
+        db_pool,
+        &profile_name,
+        &table_name,
+    )
+    .await?;
+    if let Some(metrics) = bulk_metrics.as_deref_mut() {
+        metrics.table_lookup_ms += phase_start.elapsed().as_millis();
     }
 
     // Execute validation scripts for computed columns
@@ -597,18 +641,6 @@ async fn post_table_data_with_script_engine(
 
     if columns_list.is_empty() {
         return Err(Status::invalid_argument("No valid columns to insert"));
-    }
-
-    // Execute the INSERT query
-    let phase_start = Instant::now();
-    let qualified_table = crate::shared::schema_qualifier::qualify_table_name_for_data(
-        db_pool,
-        &profile_name,
-        &table_name,
-    )
-    .await?;
-    if let Some(metrics) = bulk_metrics.as_deref_mut() {
-        metrics.table_lookup_ms += phase_start.elapsed().as_millis();
     }
 
     // SQL INJECTION chatgpt said its safe I didnt verify

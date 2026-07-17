@@ -10,11 +10,33 @@ use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
 use tonic::Status; // Import schema qualifier
-use tracing::error;
+use tracing::{error, warn};
 
 use super::row_stale_status;
+use super::{is_serialization_failure, wait_before_serialization_retry, SERIALIZABLE_MAX_ATTEMPTS};
 
 pub async fn delete_table_data(
+    db_pool: &PgPool,
+    request: DeleteTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+) -> Result<DeleteTableDataResponse, Status> {
+    for attempt in 1..=SERIALIZABLE_MAX_ATTEMPTS {
+        let result = delete_table_data_attempt(db_pool, request.clone(), indexer_tx).await;
+        match result {
+            Err(status)
+                if attempt < SERIALIZABLE_MAX_ATTEMPTS
+                    && is_serialization_failure(&status) =>
+            {
+                warn!(attempt, "Retrying serialized table-data delete");
+                wait_before_serialization_retry(attempt).await;
+            }
+            result => return result,
+        }
+    }
+    Err(Status::internal("Serializable delete retry loop exhausted"))
+}
+
+async fn delete_table_data_attempt(
     db_pool: &PgPool,
     request: DeleteTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
