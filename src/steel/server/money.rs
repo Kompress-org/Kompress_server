@@ -81,8 +81,19 @@ pub fn money_abs(money: SteelMoney) -> SteelMoney {
     }
 }
 
-pub fn money_amount(money: SteelMoney) -> String {
-    money.as_money().amount().to_string()
+pub fn money_amount(money: SteelMoney, expected_currency: String) -> Result<String, String> {
+    let normalized = expected_currency.to_ascii_uppercase();
+    let expected = iso::find(&normalized)
+        .ok_or_else(|| format!("Unknown ISO-4217 currency: {}", expected_currency))?;
+    let value = money.as_money();
+    if value.currency() != expected {
+        return Err(format!(
+            "Currency mismatch: expected {}, got {}",
+            expected.iso_alpha_code,
+            value.currency().iso_alpha_code
+        ));
+    }
+    Ok(value.amount().to_string())
 }
 
 pub fn money_eq(left: SteelMoney, right: SteelMoney) -> Result<bool, String> {

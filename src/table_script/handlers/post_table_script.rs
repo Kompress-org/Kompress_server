@@ -820,10 +820,25 @@ fn infer_money_expression_type(
         }
         "money-abs" => Ok(ScriptValueType::Money(require_money(0)?)),
         "money-amount" => {
-            if elements.len() != 2 {
-                return Err("money-amount requires exactly one money argument".to_string());
+            if elements.len() != 3 {
+                return Err(
+                    "money-amount requires a money value and expected currency".to_string(),
+                );
             }
-            require_money(0)?;
+            let actual_currency = require_money(0)?;
+            let SExpr::Atom(expected_currency) = &elements[2] else {
+                return Err("money-amount currency must be a string literal".to_string());
+            };
+            let expected_currency =
+                unquote_type_literal(expected_currency)?.to_ascii_uppercase();
+            rusty_money::iso::find(&expected_currency)
+                .ok_or_else(|| format!("Unknown ISO-4217 currency: {}", expected_currency))?;
+            if actual_currency != expected_currency {
+                return Err(format!(
+                    "Currency mismatch: expected {}, got {}",
+                    expected_currency, actual_currency
+                ));
+            }
             Ok(ScriptValueType::Decimal)
         }
         "money-eq" | "money-gt" | "money-gte" | "money-lt" | "money-lte" => {
@@ -1318,7 +1333,7 @@ mod tests {
     #[test]
     fn money_type_inference_allows_decimal_arithmetic_after_amount_extraction() {
         let mut parser = Parser::new(
-            r#"(decimal-add (money-amount (steel_get_column "invoice" "price")) "1")"#,
+            r#"(decimal-add (money-amount (steel_get_column "invoice" "price") "EUR") "1")"#,
         );
         let expressions = parser.parse().unwrap();
         let columns = HashMap::from([(
@@ -1330,5 +1345,20 @@ mod tests {
             infer_money_expression_type(&expressions[0], &columns).unwrap(),
             ScriptValueType::Decimal
         );
+    }
+
+    #[test]
+    fn money_type_inference_rejects_amount_currency_mismatch() {
+        let mut parser = Parser::new(
+            r#"(money-amount (steel_get_column "invoice" "price") "USD")"#,
+        );
+        let expressions = parser.parse().unwrap();
+        let columns = HashMap::from([(
+            ("invoice".to_string(), "price".to_string()),
+            ScriptValueType::Money("EUR".to_string()),
+        )]);
+
+        let error = infer_money_expression_type(&expressions[0], &columns).unwrap_err();
+        assert!(error.contains("expected USD, got EUR"));
     }
 }

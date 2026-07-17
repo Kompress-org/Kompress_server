@@ -435,7 +435,7 @@ mod tests {
         let mut vm = get_fresh_engine().expect("engine should initialize");
         let results = vm
             .compile_and_run_raw_program(
-                r#"(decimal-add (money-amount (money-new "EUR" "10")) "2.5")"#,
+                r#"(decimal-add (money-amount (money-new "EUR" "10") "EUR") "2.5")"#,
             )
             .expect("money amount should feed decimal arithmetic");
 
