@@ -158,23 +158,24 @@ async fn test_bigint_boundary_values_comprehensive(#[future] integer_robustness_
     let context = integer_robustness_context.await;
     let indexer_tx = create_test_indexer_channel().await;
 
-    // Test i64 boundaries that can be precisely represented in f64
     let i64_boundary_tests = vec![
-        (9223372036854774784.0, "Close to i64::MAX (precisely representable)"),
-        (-9223372036854774784.0, "Close to i64::MIN (precisely representable)"),
-        (4611686018427387904.0, "i64::MAX / 2"),
-        (-4611686018427387904.0, "i64::MIN / 2"),
-        (2147483647.0, "i32::MAX in i64 column"),
-        (-2147483648.0, "i32::MIN in i64 column"),
-        (1000000000000.0, "One trillion"),
-        (-1000000000000.0, "Negative one trillion"),
+        (i64::MAX, "i64::MAX"),
+        (i64::MIN, "i64::MIN"),
+        (9223372036854774784, "Close to i64::MAX"),
+        (-9223372036854774784, "Close to i64::MIN"),
+        (4611686018427387904, "Positive half-range value"),
+        (-4611686018427387904, "Negative half-range value"),
+        (2147483647, "i32::MAX in i64 column"),
+        (-2147483648, "i32::MIN in i64 column"),
+        (1000000000000, "One trillion"),
+        (-1000000000000, "Negative one trillion"),
     ];
 
     for (value, description) in i64_boundary_tests {
         let mut data = HashMap::new();
         data.insert("name".into(), create_string_value(&format!("i64 test: {}", description)));
-        data.insert("value1".into(), create_number_value(value));
-        data.insert("value2".into(), create_number_value(value));
+        data.insert("value1".into(), create_bigint_value(value));
+        data.insert("value2".into(), create_bigint_value(value));
 
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -209,8 +210,8 @@ async fn test_bigint_boundary_values_comprehensive(#[future] integer_robustness_
 
         let stored_val1: i64 = row.get("value1");
         let stored_val2: i64 = row.get("value2");
-        assert_eq!(stored_val1, value as i64);
-        assert_eq!(stored_val2, value as i64);
+        assert_eq!(stored_val1, value);
+        assert_eq!(stored_val2, value);
     }
 }
 
@@ -257,20 +258,18 @@ async fn test_bigint_overflow_rejection_i64(#[future] integer_robustness_context
     let context = integer_robustness_context.await;
     let indexer_tx = create_test_indexer_channel().await;
 
-    // Values that should be rejected for BIGINT columns
-    // Only include values that actually DON'T round-trip correctly
+    // Values that should be rejected when a BIGINT is sent as NumberValue.
     let overflow_values = vec![
         (f64::INFINITY, "Positive infinity"),
         (f64::NEG_INFINITY, "Negative infinity"),
         (1e20, "Very large number (100,000,000,000,000,000,000)"),
         (-1e20, "Very large negative number"),
+        (9007199254740992.0, "First integer outside the exact NumberValue range"),
+        (9223372036854775808.0, "i64::MAX rounded upward as NumberValue"),
         (1e25, "Extremely large number"),
         (-1e25, "Extremely large negative number"),
         (f64::MAX, "f64::MAX"),
         (f64::MIN, "f64::MIN"),
-        // Remove the problematic values that actually round-trip correctly:
-        // (9223372036854775808.0, "Just above i64 safe range"), // This actually round-trips!
-        // (-9223372036854775808.0, "Just below i64 safe range"), // This might also round-trip!
     ];
 
     for (value, description) in overflow_values {
@@ -312,21 +311,21 @@ async fn test_bigint_successful_roundtrip_values(#[future] integer_robustness_co
 
     // Values that SHOULD successfully round-trip and be accepted
     let successful_values = vec![
-        (9223372036854775808.0, "Exactly i64::MAX as f64 (legitimate value)"),
-        (-9223372036854775808.0, "Exactly i64::MIN as f64 (legitimate value)"),
-        (9223372036854774784.0, "Large but precisely representable in f64"),
-        (-9223372036854774784.0, "Large negative but precisely representable in f64"),
-        (0.0, "Zero"),
-        (1.0, "One"),
-        (-1.0, "Negative one"),
-        (2147483647.0, "i32::MAX as f64"),
-        (-2147483648.0, "i32::MIN as f64"),
+        (i64::MAX, "i64::MAX"),
+        (i64::MIN, "i64::MIN"),
+        (9223372036854774784, "Close to i64::MAX"),
+        (-9223372036854774784, "Close to i64::MIN"),
+        (0, "Zero"),
+        (1, "One"),
+        (-1, "Negative one"),
+        (2147483647, "i32::MAX"),
+        (-2147483648, "i32::MIN"),
     ];
 
     for (value, description) in successful_values {
         let mut data = HashMap::new();
         data.insert("name".into(), create_string_value(&format!("Successful test: {}", description)));
-        data.insert("value1".into(), create_number_value(value));
+        data.insert("value1".into(), create_bigint_value(value));
 
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -356,7 +355,7 @@ async fn test_bigint_successful_roundtrip_values(#[future] integer_robustness_co
                 .await
                 .unwrap();
 
-            assert_eq!(stored_value, value as i64, "Stored value should match for {}", description);
+            assert_eq!(stored_value, value, "Stored value should match for {}", description);
         }
     }
 }
@@ -369,20 +368,20 @@ async fn test_mixed_integer_types_in_same_table(#[future] integer_robustness_con
 
     // Test inserting different values into different integer types in the same table
     let test_cases = vec![
-        (42.0, 1000000000000.0, "Small i32, large i64"),
-        (2147483647.0, 9223372036854774784.0, "i32::MAX, near i64::MAX"),
-        (-2147483648.0, -9223372036854774784.0, "i32::MIN, near i64::MIN"),
-        (0.0, 0.0, "Both zero"),
-        (-1.0, -1.0, "Both negative one"),
+        (42.0, 1000000000000_i64, "Small i32, large i64"),
+        (2147483647.0, 9223372036854774784_i64, "i32::MAX, near i64::MAX"),
+        (-2147483648.0, -9223372036854774784_i64, "i32::MIN, near i64::MIN"),
+        (0.0, 0_i64, "Both zero"),
+        (-1.0, -1_i64, "Both negative one"),
     ];
 
     for (i32_val, i64_val, description) in test_cases {
         let mut data = HashMap::new();
         data.insert("name".into(), create_string_value(&format!("Mixed test: {}", description)));
         data.insert("small_int".into(), create_number_value(i32_val));
-        data.insert("big_int".into(), create_number_value(i64_val));
+        data.insert("big_int".into(), create_bigint_value(i64_val));
         data.insert("another_int".into(), create_number_value(i32_val));
-        data.insert("another_bigint".into(), create_number_value(i64_val));
+        data.insert("another_bigint".into(), create_bigint_value(i64_val));
 
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
@@ -423,9 +422,9 @@ async fn test_mixed_integer_types_in_same_table(#[future] integer_robustness_con
         let stored_another_bigint: i64 = row.get("another_bigint");
 
         assert_eq!(stored_small_int, i32_val as i32);
-        assert_eq!(stored_big_int, i64_val as i64);
+        assert_eq!(stored_big_int, i64_val);
         assert_eq!(stored_another_int, i32_val as i32);
-        assert_eq!(stored_another_bigint, i64_val as i64);
+        assert_eq!(stored_another_bigint, i64_val);
     }
 }
 
@@ -616,16 +615,16 @@ async fn test_rapid_integer_inserts_stress(#[future] integer_robustness_context:
         };
         
         let big_val = match i % 4 {
-            0 => 9223372036854774784.0,  // Near i64::MAX
-            1 => -9223372036854774784.0, // Near i64::MIN
-            2 => 0.0,
-            _ => (i as f64) * 1000000000000.0,
+            0 => 9223372036854774784_i64,  // Near i64::MAX
+            1 => -9223372036854774784_i64, // Near i64::MIN
+            2 => 0_i64,
+            _ => i as i64 * 1000000000000_i64,
         };
         
         data.insert("small_int".into(), create_number_value(small_val));
-        data.insert("big_int".into(), create_number_value(big_val));
+        data.insert("big_int".into(), create_bigint_value(big_val));
         data.insert("another_int".into(), create_number_value(small_val));
-        data.insert("another_bigint".into(), create_number_value(big_val));
+        data.insert("another_bigint".into(), create_bigint_value(big_val));
 
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),

@@ -13,6 +13,10 @@ fn create_number_value(n: f64) -> Value {
     Value { kind: Some(Kind::NumberValue(n)) }
 }
 
+fn create_bigint_value(value: i64) -> Value {
+    create_string_value(&value.to_string())
+}
+
 fn create_bool_value(b: bool) -> Value {
     Value { kind: Some(Kind::BoolValue(b)) }
 }
