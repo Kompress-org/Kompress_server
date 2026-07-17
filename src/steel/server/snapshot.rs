@@ -330,29 +330,51 @@ pub(crate) async fn aggregate_dependency_value(
         }
     };
 
+    if path
+        .last()
+        .map(|hop| hop.to_table.as_str())
+        .unwrap_or(current_table)
+        != target_table
+    {
+        return Err(Status::internal("Stored aggregate path ends at the wrong table"));
+    }
+
+    let money_currency = if is_money_aggregate {
+        let currency_code = base_currency.ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "Money aggregate input '{}.{}' has no base currency",
+                target_table,
+                column.unwrap_or_default()
+            ))
+        })?;
+        SteelMoney::new(Decimal::ZERO, currency_code)
+            .map_err(Status::failed_precondition)?;
+        Some(currency_code)
+    } else {
+        None
+    };
+
     let (start_row_id, start_table, query_path) = if let Some(row_id) = current_row_id {
         (row_id, current_table, path)
     } else {
-        let first = path.first().ok_or_else(|| {
-            Status::failed_precondition(format!(
-                "Cannot evaluate aggregate '{}' for a pending row without a relationship path",
-                operation
-            ))
-        })?;
+        let Some(first) = path.first() else {
+            return pending_current_row_aggregate_value(
+                operation,
+                column,
+                row_data,
+                money_currency,
+            );
+        };
         if first.fk_source_table != first.from_table {
-            return Err(Status::failed_precondition(format!(
-                "Cannot evaluate aggregate '{}' through a relationship owned by an uninserted row",
-                operation
-            )));
+            return empty_aggregate_value(operation, money_currency);
         }
-        let row_id = row_data
+        let Some(row_id) = row_data
             .get(&first.fk_column)
-            .ok_or_else(|| {
-                Status::failed_precondition(format!(
-                    "Aggregate '{}' requires missing foreign key '{}'",
-                    operation, first.fk_column
-                ))
-            })?
+            .filter(|value| !value.is_empty())
+        else {
+            return empty_aggregate_value(operation, money_currency);
+        };
+        let row_id = row_id
             .parse::<i64>()
             .map_err(|_| {
                 Status::failed_precondition(format!(
@@ -370,21 +392,6 @@ pub(crate) async fn aggregate_dependency_value(
         query_path,
         physical_column.as_deref(),
     )?;
-
-    let money_currency = if is_money_aggregate {
-        let currency_code = base_currency.ok_or_else(|| {
-            Status::failed_precondition(format!(
-                "Money aggregate input '{}.{}' has no base currency",
-                target_table,
-                column.unwrap_or_default()
-            ))
-        })?;
-        SteelMoney::new(Decimal::ZERO, currency_code)
-            .map_err(Status::failed_precondition)?;
-        Some(currency_code)
-    } else {
-        None
-    };
 
     let sql = format!("SELECT {} FROM ({}) reachable", expression, reachable);
     let raw_value = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
@@ -420,6 +427,75 @@ pub(crate) async fn aggregate_dependency_value(
             ))
         }),
     }
+}
+
+fn pending_current_row_aggregate_value(
+    operation: &str,
+    column: Option<&str>,
+    row_data: &HashMap<String, String>,
+    money_currency: Option<&str>,
+) -> Result<ScriptValue, Status> {
+    if operation == "count_rows" {
+        return Ok(ScriptValue::Plain("1".to_string()));
+    }
+    if operation == "exists" {
+        return Ok(ScriptValue::Plain("true".to_string()));
+    }
+
+    let value = column
+        .and_then(|column| row_data.get(column))
+        .filter(|value| !value.is_empty())
+        .map(String::as_str);
+    match (operation, money_currency) {
+        ("count" | "count_distinct", _) => Ok(ScriptValue::Plain(
+            if value.is_some() { "1" } else { "0" }.to_string(),
+        )),
+        ("sum", Some(currency_code)) => {
+            money_aggregate_value(value.unwrap_or("0"), currency_code)
+        }
+        ("min" | "max", Some(currency_code)) => match value {
+            Some(value) => money_aggregate_value(value, currency_code),
+            None => Ok(ScriptValue::Plain(String::new())),
+        },
+        ("sum" | "min" | "max" | "any" | "all", _) => {
+            Ok(ScriptValue::Plain(value.unwrap_or_default().to_string()))
+        }
+        (operation, _) => Err(Status::invalid_argument(format!(
+            "Unsupported related aggregate operation '{}'",
+            operation
+        ))),
+    }
+}
+
+fn empty_aggregate_value(
+    operation: &str,
+    money_currency: Option<&str>,
+) -> Result<ScriptValue, Status> {
+    match (operation, money_currency) {
+        ("count" | "count_distinct" | "count_rows", _) => {
+            Ok(ScriptValue::Plain("0".to_string()))
+        }
+        ("exists", _) => Ok(ScriptValue::Plain("false".to_string())),
+        ("sum", Some(currency_code)) => {
+            money_aggregate_value("0", currency_code)
+        }
+        ("sum" | "min" | "max" | "any" | "all", _) => {
+            Ok(ScriptValue::Plain(String::new()))
+        }
+        (operation, _) => Err(Status::invalid_argument(format!(
+            "Unsupported related aggregate operation '{}'",
+            operation
+        ))),
+    }
+}
+
+fn money_aggregate_value(value: &str, currency_code: &str) -> Result<ScriptValue, Status> {
+    let amount = Decimal::from_str(value).map_err(|_| {
+        Status::failed_precondition(format!("Invalid stored money amount: {}", value))
+    })?;
+    SteelMoney::new(amount, currency_code)
+        .map(ScriptValue::Money)
+        .map_err(Status::failed_precondition)
 }
 
 fn reachable_rows_sql(
@@ -583,5 +659,54 @@ mod tests {
             .expect_err("wrong terminal table must be rejected");
 
         assert_eq!(error.message(), "Stored aggregate path ends at the wrong table");
+    }
+
+    #[test]
+    fn pending_current_row_aggregates_use_the_unsaved_row() {
+        let row_data = HashMap::from([("amount".to_string(), "12.50".to_string())]);
+
+        let ScriptValue::Plain(sum) = pending_current_row_aggregate_value(
+            "sum",
+            Some("amount"),
+            &row_data,
+            None,
+        )
+        .expect("pending sum should use the current value")
+        else {
+            panic!("plain pending sum expected");
+        };
+        let ScriptValue::Plain(count_rows) =
+            pending_current_row_aggregate_value("count_rows", None, &row_data, None)
+                .expect("pending row should count itself")
+        else {
+            panic!("plain row count expected");
+        };
+
+        assert_eq!(sum, "12.50");
+        assert_eq!(count_rows, "1");
+    }
+
+    #[test]
+    fn pending_unreachable_relationship_uses_empty_set_aggregates() {
+        let ScriptValue::Plain(count_rows) = empty_aggregate_value("count_rows", None)
+            .expect("an unreachable pending relationship should contain no rows")
+        else {
+            panic!("plain row count expected");
+        };
+        let ScriptValue::Plain(exists) = empty_aggregate_value("exists", None)
+            .expect("an unreachable pending relationship should not exist")
+        else {
+            panic!("plain existence value expected");
+        };
+        let ScriptValue::Money(sum) = empty_aggregate_value("sum", Some("EUR"))
+            .expect("an empty money aggregate should have a typed zero sum")
+        else {
+            panic!("money sum expected");
+        };
+
+        assert_eq!(count_rows, "0");
+        assert_eq!(exists, "false");
+        assert_eq!(sum.amount(), Decimal::ZERO);
+        assert_eq!(sum.currency_code(), "EUR");
     }
 }
