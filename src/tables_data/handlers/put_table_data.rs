@@ -14,7 +14,9 @@ use std::str::FromStr;
 use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::money::{round_money, stored_rounding};
-use crate::shared::temporal::{TemporalKind, parse_for_storage};
+use crate::shared::temporal::{
+    add_null_for_sqlx, parse_for_sqlx, TemporalKind,
+};
 use crate::steel::server::execution::{self, Value};
 use crate::table_definition::models::map_field_type;
 use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
@@ -26,15 +28,6 @@ use tracing::{error, warn};
 
 use super::{SERIALIZABLE_MAX_ATTEMPTS, is_serialization_failure, wait_before_serialization_retry};
 use super::{computed_value_mismatch_status, row_stale_status};
-
-fn typed_placeholder(index: usize, sql_type: &str) -> String {
-    match sql_type {
-        "TIMESTAMPTZ" | "TIMESTAMP" | "DATE" | "TIME" | "INTERVAL" => {
-            format!("${}::{}", index, sql_type)
-        }
-        _ => format!("${}", index),
-    }
-}
 
 #[derive(sqlx::FromRow)]
 struct ScriptValidationRecord {
@@ -566,7 +559,10 @@ async fn put_table_data_attempt(
                     "BOOLEAN" => params.add(None::<bool>),
                     "TEXT" => params.add(None::<String>),
                     "TIMESTAMPTZ" | "TIMESTAMP" | "DATE" | "TIME" | "INTERVAL" => {
-                        params.add(None::<String>)
+                        let field_type = logical_types.get(&col).ok_or_else(|| {
+                            Status::invalid_argument(format!("Missing type for column {}", col))
+                        })?;
+                        add_null_for_sqlx(&mut params, TemporalKind::parse(field_type)?)
                     }
                     "BIGINT" => params.add(None::<i64>),
                     "INTEGER" => params.add(None::<i32>),
@@ -585,7 +581,7 @@ async fn put_table_data_attempt(
                 set_clauses.push(format!(
                     "\"{}\" = {}",
                     sql_column_name,
-                    typed_placeholder(param_idx, sql_type)
+                    format!("${}", param_idx)
                 ));
                 if matches!(sql_type, "TIMESTAMPTZ" | "TIMESTAMP" | "DATE" | "TIME" | "INTERVAL") {
                     raw_temporal_updates.push((sql_column_name.to_string(), None, None));
@@ -638,17 +634,16 @@ async fn put_table_data_attempt(
                         Status::invalid_argument(format!("Missing type for column {}", col))
                     })?;
                     let temporal_kind = TemporalKind::parse(field_type)?;
-                    let normalized = parse_for_storage(value, temporal_kind, user_timezone)
+                    let normalized = parse_for_sqlx(value, temporal_kind, user_timezone)
                         .map_err(|error| {
                             Status::invalid_argument(format!("Invalid temporal value for {}: {}", col, error.message()))
                         })?;
                     raw_temporal_updates.push((
                         sql_column_name.to_string(),
                         Some(value.clone()),
-                        matches!(temporal_kind, TemporalKind::Instant | TemporalKind::UserDateTime)
-                            .then(|| user_timezone.to_string()),
+                        temporal_kind.source_timezone(user_timezone),
                     ));
-                    params.add(normalized).map_err(|e| {
+                    normalized.add_to(&mut params).map_err(|e| {
                         Status::invalid_argument(format!(
                             "Failed to add temporal parameter for {}: {}",
                             col, e
@@ -656,7 +651,7 @@ async fn put_table_data_attempt(
                     })?;
                 } else {
                     return Err(Status::invalid_argument(format!(
-                        "Expected ISO 8601 string for column '{}'",
+                        "Expected a string for temporal column '{}'",
                         col
                     )));
                 }
@@ -779,7 +774,7 @@ async fn put_table_data_attempt(
         set_clauses.push(format!(
             "\"{}\" = {}",
             sql_column_name,
-            typed_placeholder(param_idx, sql_type)
+            format!("${}", param_idx)
         ));
         param_idx += 1;
     }

@@ -2,9 +2,15 @@
 
 use crate::shared::column_mapping::{load_table_column_mappings, ordered_display_names};
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
-use crate::shared::temporal::{TemporalKind, format_for_user};
+use crate::shared::temporal::{
+    format_interval_for_kind, format_timestamp_for_user, TemporalKind,
+};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, GetTableDataResponse};
+use jiff_sqlx::{
+    Date as SqlxDate, DateTime as SqlxDateTime, Span as SqlxSpan, Time as SqlxTime,
+    Timestamp as SqlxTimestamp,
+};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use tonic::Status;
@@ -105,12 +111,9 @@ pub async fn get_table_data_for_timezone(
                 .iter()
                 .find(|mapping| mapping.display_name == *name)
             {
-                if matches!(
-                    temporal_types.get(&mapping.display_name),
-                    Some(TemporalKind::Instant | TemporalKind::UserDateTime)
-                ) {
+                if temporal_types.contains_key(&mapping.display_name) {
                     format!(
-                        "COALESCE((\"{}\" AT TIME ZONE 'UTC')::TEXT, '') AS \"{}\"",
+                        "\"{}\" AS \"{}\"",
                         mapping.physical_name, mapping.display_name
                     )
                 } else {
@@ -155,24 +158,79 @@ pub async fn get_table_data_for_timezone(
 
     let mut data = HashMap::new();
     for column_name in &all_column_names {
-        let value: String = row.try_get(column_name.as_str()).map_err(|e| {
-            Status::internal(format!("Failed to get column {}: {}", column_name, e))
-        })?;
-        data.insert(column_name.clone(), value);
-    }
-
-    for (column_name, kind) in temporal_types {
-        if let Some(value) = data.get_mut(&column_name) {
-            if value.is_empty() {
-                continue;
+        let value = if let Some(kind) = temporal_types.get(column_name) {
+            let mapping = column_mappings
+                .iter()
+                .find(|mapping| mapping.display_name == *column_name)
+                .ok_or_else(|| Status::internal(format!("Missing mapping for {}", column_name)))?;
+            match kind {
+                TemporalKind::Instant | TemporalKind::UserDateTime => {
+                    let stored = row
+                        .try_get::<Option<SqlxTimestamp>, _>(mapping.display_name.as_str())
+                        .map_err(|e| {
+                            Status::internal(format!(
+                                "Failed to get column {}: {}",
+                                column_name, e
+                            ))
+                        })?;
+                    match stored {
+                        Some(value) => {
+                            format_timestamp_for_user(value.to_jiff(), user_timezone)?
+                        }
+                        None => String::new(),
+                    }
+                }
+                TemporalKind::RawDateTime => row
+                    .try_get::<Option<SqlxDateTime>, _>(mapping.display_name.as_str())
+                    .map_err(|e| {
+                        Status::internal(format!(
+                            "Failed to get column {}: {}",
+                            column_name, e
+                        ))
+                    })?
+                    .map(|value| value.to_jiff().to_string())
+                    .unwrap_or_default(),
+                TemporalKind::Date => row
+                    .try_get::<Option<SqlxDate>, _>(mapping.display_name.as_str())
+                    .map_err(|e| {
+                        Status::internal(format!(
+                            "Failed to get column {}: {}",
+                            column_name, e
+                        ))
+                    })?
+                    .map(|value| value.to_jiff().to_string())
+                    .unwrap_or_default(),
+                TemporalKind::Time => row
+                    .try_get::<Option<SqlxTime>, _>(mapping.display_name.as_str())
+                    .map_err(|e| {
+                        Status::internal(format!(
+                            "Failed to get column {}: {}",
+                            column_name, e
+                        ))
+                    })?
+                    .map(|value| value.to_jiff().to_string())
+                    .unwrap_or_default(),
+                TemporalKind::Duration | TemporalKind::Period => {
+                    let stored = row
+                        .try_get::<Option<SqlxSpan>, _>(mapping.display_name.as_str())
+                        .map_err(|e| {
+                            Status::internal(format!(
+                                "Failed to get column {}: {}",
+                                column_name, e
+                            ))
+                        })?;
+                    match stored {
+                        Some(value) => format_interval_for_kind(value, *kind)?,
+                        None => String::new(),
+                    }
+                }
             }
-            let canonical = if matches!(kind, TemporalKind::Instant | TemporalKind::UserDateTime) {
-                format!("{}Z", value)
-            } else {
-                value.clone()
-            };
-            *value = format_for_user(&canonical, kind, user_timezone)?;
-        }
+        } else {
+            row.try_get::<String, _>(column_name.as_str()).map_err(|e| {
+                Status::internal(format!("Failed to get column {}: {}", column_name, e))
+            })?
+        };
+        data.insert(column_name.clone(), value);
     }
 
     let row_display_value = data.get(&row_display_column).cloned().unwrap_or_default();

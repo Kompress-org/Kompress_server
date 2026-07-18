@@ -5,14 +5,22 @@ use bcrypt::verify;
 use common::proto::komp_ac::auth::{
     AuthorizationSnapshot, LoginRequest, LoginResponse, Permission,
 };
-use sqlx::Row;
 use tonic::{Response, Status};
+
+#[derive(sqlx::FromRow)]
+struct LoginUser {
+    id: uuid::Uuid,
+    username: String,
+    password_hash: Option<String>,
+    role: String,
+    timezone: String,
+}
 
 pub async fn login(
     pool: &PgPool,
     request: LoginRequest,
 ) -> Result<Response<LoginResponse>, Status> {
-    let user = sqlx::query(
+    let user = sqlx::query_as::<_, LoginUser>(
         r#"
         SELECT id, username, password_hash, role, timezone
         FROM users
@@ -26,9 +34,8 @@ pub async fn login(
     .ok_or_else(|| Status::unauthenticated("Invalid credentials"))?;
 
     // Handle the optional password_hash
-    let password_hash: Option<String> = user.try_get("password_hash")
-        .map_err(|error| Status::internal(error.to_string()))?;
-    let password_hash = password_hash
+    let password_hash = user
+        .password_hash
         .ok_or_else(|| Status::internal("User account has no password set"))?;
 
     // Verify the password
@@ -36,23 +43,19 @@ pub async fn login(
         return Err(Status::unauthenticated("Invalid credentials"));
     }
 
-    let user_id = user.try_get("id").map_err(|error| Status::internal(error.to_string()))?;
-    let role: String = user.try_get("role").map_err(|error| Status::internal(error.to_string()))?;
-    let username: String = user.try_get("username").map_err(|error| Status::internal(error.to_string()))?;
-    let timezone: String = user.try_get("timezone").map_err(|error| Status::internal(error.to_string()))?;
-    let token = jwt::generate_token(user_id, &role, &username)
+    let token = jwt::generate_token(user.id, &user.role, &user.username)
         .map_err(|e| Status::internal(e.to_string()))?;
-    let authorization = authorization_snapshot(&role)?;
+    let authorization = authorization_snapshot(&user.role)?;
 
     Ok(Response::new(LoginResponse {
         access_token: token,
         token_type: "Bearer".to_string(),
         expires_in: 86400, // 24 hours
-        user_id: user_id.to_string(),
-        role,
-        username,
+        user_id: user.id.to_string(),
+        role: user.role,
+        username: user.username,
         authorization: Some(authorization),
-        timezone,
+        timezone: user.timezone,
     }))
 }
 
