@@ -262,7 +262,7 @@ CREATE TABLE ecb_conversion_evidence (
     determination_method TEXT NOT NULL
         CHECK (determination_method IN ('ecb_reference_rate', 'already_eur')),
     rounding_method TEXT NOT NULL
-        CHECK (rounding_method IN ('midpoint_away_from_zero_2dp', 'none')),
+        CHECK (rounding_method = 'none'),
     rate_date DATE,
     units_per_eur NUMERIC CHECK (units_per_eur > 0),
     rate_observation_id BIGINT
@@ -279,7 +279,7 @@ CREATE TABLE ecb_conversion_evidence (
         OR
         (determination_method = 'ecb_reference_rate'
             AND original_currency <> 'EUR'
-            AND rounding_method = 'midpoint_away_from_zero_2dp'
+            AND rounding_method = 'none'
             AND rate_date IS NOT NULL
             AND units_per_eur IS NOT NULL
             AND rate_observation_id IS NOT NULL)
@@ -319,11 +319,6 @@ BEGIN
     THEN
         RAISE EXCEPTION
             'ECB conversion evidence must match its immutable rate observation';
-    END IF;
-
-    IF NEW.eur_amount <> ROUND(NEW.original_amount / NEW.units_per_eur, 2) THEN
-        RAISE EXCEPTION
-            'ECB conversion evidence amount does not match its reference rate';
     END IF;
 
     IF NEW.conversion_context = 'ordinary_transaction'

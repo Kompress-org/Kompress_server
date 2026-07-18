@@ -1,4 +1,5 @@
-use rust_decimal::{Decimal, RoundingStrategy};
+use rust_decimal::Decimal;
+use rusty_money::{Money, iso};
 use sqlx::PgPool;
 
 use super::{
@@ -8,7 +9,6 @@ use super::{
 
 pub const ECB_DETERMINATION_METHOD: &str = "ecb_reference_rate";
 pub const EUR_DETERMINATION_METHOD: &str = "already_eur";
-pub const EUR_ROUNDING_METHOD: &str = "midpoint_away_from_zero_2dp";
 pub const NO_ROUNDING_METHOD: &str = "none";
 
 pub async fn convert_to_eur(
@@ -42,7 +42,11 @@ pub async fn convert_to_eur(
         }
     };
     let currency = observation.currency.clone();
-    let eur_amount = convert_foreign_amount_to_eur(amount, observation.units_per_eur)?;
+    let eur_amount = convert_foreign_amount_to_eur(
+        amount,
+        &currency,
+        observation.units_per_eur,
+    )?;
     Ok(EurConversion {
         original_amount: amount,
         original_currency: currency,
@@ -50,18 +54,23 @@ pub async fn convert_to_eur(
         context,
         rate_observation: Some(observation),
         determination_method: ECB_DETERMINATION_METHOD,
-        rounding_method: EUR_ROUNDING_METHOD,
+        rounding_method: NO_ROUNDING_METHOD,
     })
 }
 
 pub(crate) fn convert_foreign_amount_to_eur(
     amount: Decimal,
+    currency: &str,
     units_per_eur: Decimal,
 ) -> Result<Decimal, EcbError> {
-    amount
-        .checked_div(units_per_eur)
-        .map(|value| value.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero))
-        .ok_or(EcbError::ArithmeticOverflow)
+    let source_currency = iso::find(currency)
+        .ok_or_else(|| EcbError::InvalidCurrency(currency.to_string()))?;
+    let foreign_money = Money::from_decimal(amount, source_currency);
+    let converted_amount = foreign_money
+        .div(units_per_eur)
+        .map_err(|_| EcbError::ArithmeticOverflow)?;
+    let eur_money = Money::from_decimal(*converted_amount.amount(), iso::EUR);
+    Ok(*eur_money.amount())
 }
 
 #[cfg(test)]
@@ -71,13 +80,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn periodic_rate_rounds_once_at_the_eur_boundary() {
-        assert_eq!(convert_foreign_amount_to_eur(dec!(100), dec!(1.08)).unwrap(), dec!(92.59));
+    fn periodic_rate_preserves_available_decimal_precision() {
+        assert_eq!(
+            convert_foreign_amount_to_eur(dec!(100), "USD", dec!(1.08)).unwrap(),
+            dec!(92.59259259259259259259259259)
+        );
     }
 
     #[test]
-    fn midpoint_rounding_is_away_from_zero() {
-        assert_eq!(convert_foreign_amount_to_eur(dec!(1.005), Decimal::ONE).unwrap(), dec!(1.01));
-        assert_eq!(convert_foreign_amount_to_eur(dec!(-1.005), Decimal::ONE).unwrap(), dec!(-1.01));
+    fn conversion_does_not_round_to_eur_cents() {
+        assert_eq!(
+            convert_foreign_amount_to_eur(dec!(1), "USD", dec!(8)).unwrap(),
+            dec!(0.125)
+        );
     }
 }
