@@ -57,9 +57,19 @@ CREATE INDEX idx_ecb_import_batches_verified_coverage
 CREATE INDEX idx_ecb_import_batches_latest_attempt
     ON ecb_import_batches (started_at DESC, id DESC);
 
+CREATE UNIQUE INDEX idx_ecb_import_batches_one_running
+    ON ecb_import_batches ((TRUE))
+    WHERE status = 'running';
+
 CREATE INDEX idx_ecb_import_batches_payload_hash
     ON ecb_import_batches (source_payload_hash)
     WHERE source_payload_hash IS NOT NULL;
+
+COMMENT ON COLUMN ecb_import_batches.verified_through_date IS
+    'Latest date covered by a successful, fully parsed ECB response. A response with no observations may advance coverage only when ECB authoritatively returned no fixture; network and parsing failures must fail the batch.';
+
+COMMENT ON COLUMN ecb_import_batches.inserted_observation_count IS
+    'Number of new immutable observations owned by this batch. It may be lower than observation_count when ON CONFLICT DO NOTHING skips observations retained from an earlier batch.';
 
 CREATE FUNCTION enforce_ecb_import_batch_immutability()
 RETURNS TRIGGER
@@ -117,6 +127,9 @@ CREATE TABLE ecb_reference_rate_observations (
     UNIQUE (rate_date, currency, observation_hash)
 );
 
+COMMENT ON COLUMN ecb_reference_rate_observations.fetched_at IS
+    'Database transaction timestamp for the observation import. Import lifecycle timestamps use CURRENT_TIMESTAMP consistently; do not mix clock_timestamp() into only part of the lifecycle.';
+
 CREATE INDEX idx_ecb_reference_rate_observations_lookup
     ON ecb_reference_rate_observations
        (currency, rate_date DESC, fetched_at DESC, id DESC);
@@ -133,13 +146,10 @@ DECLARE
     batch_payload_hash TEXT;
     batch_started_at TIMESTAMPTZ;
     batch_completed_at TIMESTAMPTZ;
-    batch_inserted_observation_count INTEGER;
-    actual_inserted_observation_count BIGINT;
 BEGIN
-    SELECT status, source_payload_hash, started_at, completed_at,
-           inserted_observation_count
+    SELECT status, source_payload_hash, started_at, completed_at
     INTO batch_status, batch_payload_hash, batch_started_at,
-         batch_completed_at, batch_inserted_observation_count
+         batch_completed_at
     FROM ecb_import_batches
     WHERE id = NEW.import_batch_id;
 
@@ -163,16 +173,6 @@ BEGIN
     THEN
         RAISE EXCEPTION
             'ECB observation fetch time must fall within its import batch';
-    END IF;
-
-    SELECT COUNT(*)
-    INTO actual_inserted_observation_count
-    FROM ecb_reference_rate_observations
-    WHERE import_batch_id = NEW.import_batch_id;
-
-    IF actual_inserted_observation_count <> batch_inserted_observation_count THEN
-        RAISE EXCEPTION
-            'ECB import batch inserted-observation count does not match its observations';
     END IF;
 
     RETURN NEW;
