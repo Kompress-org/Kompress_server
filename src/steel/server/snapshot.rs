@@ -12,7 +12,7 @@ use crate::table_script::handlers::dependency_analyzer::{
 use super::functions::{ScriptValue, SteelContext};
 use super::money::SteelMoney;
 
-const PROHIBITED_TYPES: &[&str] = &["BIGINT", "DATE", "TIMESTAMPTZ"];
+const PROHIBITED_REFERENCE_TYPES: &[&str] = &["BIGINT"];
 
 pub async fn prepare_script_context(
     tx: &mut Transaction<'_, Postgres>,
@@ -86,7 +86,10 @@ pub async fn prepare_script_context(
                 else {
                     return Err(Status::internal("Column dependency has aggregate context"));
                 };
-                if field_type.as_deref().is_some_and(is_prohibited_type) {
+                if field_type
+                    .as_deref()
+                    .is_some_and(is_prohibited_reference_type)
+                {
                     return Err(Status::failed_precondition(format!(
                         "Script input '{}.{}' has a prohibited type",
                         table, column
@@ -596,9 +599,9 @@ fn script_value(
     Ok(ScriptValue::Plain(value))
 }
 
-fn is_prohibited_type(field_type: &str) -> bool {
+fn is_prohibited_reference_type(field_type: &str) -> bool {
     let normalized = normalize_data_type(field_type);
-    PROHIBITED_TYPES
+    PROHIBITED_REFERENCE_TYPES
         .iter()
         .any(|prohibited| normalized.starts_with(prohibited))
 }
@@ -654,6 +657,18 @@ mod tests {
         assert!(sql.contains("t1.deleted = FALSE"));
         assert!(sql.contains("t0.deleted = FALSE"));
         assert!(sql.contains("t1.\"invoice_id\" = t0.id"));
+    }
+
+    #[test]
+    fn temporal_columns_are_available_to_script_snapshots() {
+        assert!(!is_prohibited_reference_type("instant(6)"));
+        assert!(!is_prohibited_reference_type("user_datetime"));
+        assert!(!is_prohibited_reference_type("raw_datetime(3)"));
+        assert!(!is_prohibited_reference_type("date"));
+        assert!(!is_prohibited_reference_type("time(6)"));
+        assert!(!is_prohibited_reference_type("duration(6)"));
+        assert!(!is_prohibited_reference_type("period"));
+        assert!(is_prohibited_reference_type("bigint"));
     }
 
     #[test]

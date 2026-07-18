@@ -391,16 +391,22 @@ pub fn format_interval_for_kind(
 ) -> Result<String, Status> {
     let span = value.to_jiff();
     match kind {
-        TemporalKind::Duration => {
-            if span.get_months() != 0 || span.get_days() != 0 {
-                return Err(Status::internal(
-                    "Stored duration contains calendar components",
-                ));
-            }
-            Ok(SignedDuration::from_micros(span.get_microseconds()).to_string())
-        }
+        TemporalKind::Duration => SignedDuration::try_from(span)
+            .map(|duration| duration.to_string())
+            .map_err(|error| {
+                Status::internal(format!(
+                    "Stored duration contains calendar components: {}",
+                    error
+                ))
+            }),
         TemporalKind::Period => {
-            if span.get_microseconds() != 0 {
+            if span.get_hours() != 0
+                || span.get_minutes() != 0
+                || span.get_seconds() != 0
+                || span.get_milliseconds() != 0
+                || span.get_microseconds() != 0
+                || span.get_nanoseconds() != 0
+            {
                 return Err(Status::internal(
                     "Stored period contains elapsed-time components",
                 ));
@@ -642,16 +648,29 @@ mod tests {
     fn decoded_intervals_are_formatted_by_logical_kind() {
         use jiff_sqlx::ToSqlx;
 
-        let duration = jiff::Span::new().microseconds(1_500_000).to_sqlx();
+        let duration = jiff::Span::new()
+            .hours(2)
+            .minutes(30)
+            .seconds(1)
+            .milliseconds(123)
+            .microseconds(456)
+            .to_sqlx();
         let period = jiff::Span::new().months(14).days(25).to_sqlx();
 
         assert_eq!(
             format_interval_for_kind(duration, TemporalKind::Duration).unwrap(),
-            "PT1.5S"
+            "PT2H30M1.123456S"
         );
         assert_eq!(
             format_interval_for_kind(period, TemporalKind::Period).unwrap(),
             "P14M25D"
         );
+
+        let invalid_duration = jiff::Span::new().days(1).to_sqlx();
+        let invalid_period = jiff::Span::new().hours(1).to_sqlx();
+        assert!(
+            format_interval_for_kind(invalid_duration, TemporalKind::Duration).is_err()
+        );
+        assert!(format_interval_for_kind(invalid_period, TemporalKind::Period).is_err());
     }
 }

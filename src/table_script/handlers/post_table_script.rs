@@ -17,8 +17,8 @@ use crate::table_script::handlers::dependency_analyzer::DependencyAnalyzer;
 
 const SYSTEM_COLUMNS: &[&str] = &["id", "deleted", "created_at", "row_revision"];
 
-// Define prohibited data types for Steel scripts (boolean is explicitly allowed)
-const PROHIBITED_TYPES: &[&str] = &[
+// Define prohibited data types for Steel script targets (boolean is explicitly allowed)
+const PROHIBITED_TARGET_TYPES: &[&str] = &[
     "BIGINT",
     "DATE",
     "TIME",
@@ -30,6 +30,7 @@ const PROHIBITED_TYPES: &[&str] = &[
     "TIMESTAMPTZ",
     "TIMESTAMP",
 ];
+const PROHIBITED_REFERENCE_TYPES: &[&str] = &["BIGINT"];
 const MATH_PROHIBITED_TYPES: &[&str] = &[
     "BIGINT",
     "TEXT",
@@ -468,12 +469,12 @@ fn validate_target_column(
     let recompute_on_dependency_change = column.recompute_on_dependency_change;
 
     // Check if the target column type is prohibited
-    if is_prohibited_type(&column_type) {
+    if is_prohibited_target_type(&column_type) {
         return Err(format!(
             "Cannot create script for column '{}' with type '{}'. Steel scripts cannot target columns of type: {}",
             target,
             column_type,
-            PROHIBITED_TYPES.join(", ")
+            PROHIBITED_TARGET_TYPES.join(", ")
         ));
     }
 
@@ -489,11 +490,18 @@ fn validate_target_column(
     Ok((column_type, recompute_on_dependency_change))
 }
 
-/// Check if a data type is prohibited for Steel scripts
+/// Check if a data type is prohibited as a Steel script target
 /// Note: BOOLEAN/BOOL is explicitly allowed and handled with special conversion
-fn is_prohibited_type(data_type: &str) -> bool {
+fn is_prohibited_target_type(data_type: &str) -> bool {
     let normalized_type = normalize_data_type(data_type);
-    PROHIBITED_TYPES
+    PROHIBITED_TARGET_TYPES
+        .iter()
+        .any(|&prohibited| normalized_type.starts_with(prohibited))
+}
+
+fn is_prohibited_reference_type(data_type: &str) -> bool {
+    let normalized_type = normalize_data_type(data_type);
+    PROHIBITED_REFERENCE_TYPES
         .iter()
         .any(|&prohibited| normalized_type.starts_with(prohibited))
 }
@@ -662,13 +670,13 @@ fn validate_referenced_column_type(
         .map_err(|e| format!("Invalid column data for table '{}': {}", table_name, e))?;
 
     if let Some(col_def) = columns.iter().find(|c| c.name == column_name) {
-        if is_prohibited_type(&col_def.field_type) {
+        if is_prohibited_reference_type(&col_def.field_type) {
             return Err(format!(
                 "Script references column '{}' in table '{}' which has prohibited type '{}'. Steel scripts cannot access columns of type: {}",
                 column_name,
                 table_name,
                 col_def.field_type,
-                PROHIBITED_TYPES.join(", ")
+                PROHIBITED_REFERENCE_TYPES.join(", ")
             ));
         }
 
@@ -1274,6 +1282,7 @@ fn generate_warnings(
 mod tests {
     use super::{
         Parser, ScriptValueType, infer_money_expression_type,
+        is_prohibited_reference_type, is_prohibited_target_type,
         validate_no_target_column_self_reference, validate_script_is_read_only,
         validate_target_column,
     };
@@ -1333,6 +1342,23 @@ mod tests {
 
         assert_eq!(column_type, "decimal(12,2)");
         assert!(recompute_on_dependency_change);
+    }
+
+    #[test]
+    fn temporal_columns_can_be_referenced_but_not_targeted() {
+        for field_type in [
+            "instant",
+            "instant(6)",
+            "user_datetime",
+            "raw_datetime(3)",
+            "date",
+            "time(6)",
+            "duration(6)",
+            "period",
+        ] {
+            assert!(!is_prohibited_reference_type(field_type));
+            assert!(is_prohibited_target_type(field_type));
+        }
     }
 
     #[test]
