@@ -14,7 +14,7 @@ async fn test_field_type_mapping_various_casing(#[future] pool: PgPool) {
         ("TeXt", "TEXT", "text"),
         ("boolean", "BOOLEAN", "boolean"),
         ("Boolean", "BOOLEAN", "boolean"),
-        ("timestamptz", "TIMESTAMPTZ", "timestamp with time zone"),
+        ("instant", "TIMESTAMPTZ(0)", "timestamp with time zone"),
         ("int", "INTEGER", "integer"),
         ("bigint", "BIGINT", "bigint"),
         ("date", "DATE", "date"),

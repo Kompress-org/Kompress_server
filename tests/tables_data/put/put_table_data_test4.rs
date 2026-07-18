@@ -150,7 +150,7 @@ async fn create_performance_stress_table(
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "bigint_val2".into(), field_type: "bigint".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "decimal_val".into(), field_type: "decimal(10, 2)".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "bool_val".into(), field_type: "boolean".into() },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "timestamp_val".into(), field_type: "timestamptz".into() },
+            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "timestamp_val".into(), field_type: "instant".into() },
         ],
         indexes: vec![],
         links: vec![],

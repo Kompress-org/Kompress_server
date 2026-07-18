@@ -10,11 +10,20 @@ pub fn normalize_currency_code(currency_code: &str) -> Result<String, Status> {
         ));
     }
 
-    let normalized = currency_code.to_ascii_uppercase();
-    iso::find(&normalized).ok_or_else(|| {
+    if currency_code.len() != 3
+        || !currency_code
+            .chars()
+            .all(|character| character.is_ascii_uppercase())
+    {
+        return Err(Status::invalid_argument(
+            "Base currency must be a canonical uppercase ISO-4217 code",
+        ));
+    }
+
+    iso::find(currency_code).ok_or_else(|| {
         Status::invalid_argument(format!("Unknown ISO-4217 currency: {}", currency_code))
     })?;
-    Ok(normalized)
+    Ok(currency_code.to_string())
 }
 
 pub fn round_money(
@@ -91,5 +100,13 @@ mod tests {
             round_money(amount, "EUR", MoneyRounding::None).unwrap(),
             amount
         );
+    }
+
+    #[test]
+    fn currency_code_must_be_canonical_iso_input() {
+        assert_eq!(normalize_currency_code("EUR").unwrap(), "EUR");
+        assert!(normalize_currency_code("eur").is_err());
+        assert!(normalize_currency_code(" EUR").is_err());
+        assert!(normalize_currency_code("AAA").is_err());
     }
 }

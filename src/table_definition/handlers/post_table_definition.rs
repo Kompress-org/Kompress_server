@@ -599,7 +599,7 @@ mod tests {
     #[test]
     fn money_definition_uses_unconstrained_numeric_and_currency() {
         let prepared = prepare_table_definition(PostTableDefinitionRequest {
-            base_currency: "eur".into(),
+            base_currency: "EUR".into(),
             columns: vec![ColumnDefinition {
                 name: "total".into(),
                 field_type: "money".into(),

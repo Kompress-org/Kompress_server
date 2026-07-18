@@ -63,7 +63,7 @@ async fn create_advanced_data_type_table(
         columns: vec![
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_text".into(), field_type: "text".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_bool".into(), field_type: "boolean".into() },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_timestamp".into(), field_type: "timestamptz".into() },
+            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_timestamp".into(), field_type: "instant".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_bigint".into(), field_type: "bigint".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_money".into(), field_type: "decimal(19,4)".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_date".into(), field_type: "date".into() },

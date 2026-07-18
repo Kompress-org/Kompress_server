@@ -86,7 +86,7 @@ async fn create_comprehensive_data_table(pool: &PgPool, table_name: &str, schema
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "bigint_field".into(), field_type: "bigint".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "decimal_field".into(), field_type: "decimal(10,2)".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "money_field".into(), field_type: "decimal(19,4)".into() },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "timestamp_field".into(), field_type: "timestamptz".into() },
+            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "timestamp_field".into(), field_type: "instant".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "date_field".into(), field_type: "date".into() },
         ],
         indexes: vec!["text_field".into()],

@@ -54,7 +54,7 @@ async fn create_data_type_test_table(pool: &PgPool, table_name: &str, profile_na
         columns: vec![
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_text".into(), field_type: "text".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_bool".into(), field_type: "boolean".into() },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_timestamp".into(), field_type: "timestamptz".into() },
+            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_timestamp".into(), field_type: "instant(3)".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_bigint".into(), field_type: "bigint".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_money".into(), field_type: "decimal(19,4)".into() },
             TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false, name: "my_date".into(), field_type: "date".into() },
@@ -337,7 +337,7 @@ async fn test_invalid_timestamp_format(#[future] data_type_test_context: DataTyp
 
     if let Err(err) = result {
         assert_eq!(err.code(), tonic::Code::InvalidArgument);
-        assert!(err.message().contains("Invalid timestamp for my_timestamp"));
+        assert!(err.message().contains("Invalid temporal value for my_timestamp"));
     }
 }
 

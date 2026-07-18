@@ -436,7 +436,7 @@ async fn test_numeric_column_types_count(#[future] pool: PgPool) {
             },
             ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
                 name: "timestamp_col".to_string(),
-                field_type: "timestamptz".to_string(),
+                field_type: "instant".to_string(),
             }
         ],
         indexes: vec![],
