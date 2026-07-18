@@ -6,8 +6,6 @@ use super::{
     EcbError, EcbRateObservation, ecb_history_start, latest_target_business_day_on_or_before,
 };
 
-const MAX_ORDINARY_RATE_AGE_DAYS: i64 = 5;
-
 pub async fn latest_verified_coverage(pool: &PgPool) -> Result<Option<NaiveDate>, EcbError> {
     sqlx::query_scalar::<_, Option<NaiveDate>>(
         r#"SELECT MAX(verified_through_date)
@@ -32,21 +30,14 @@ pub async fn rate_before(
             through: transaction_date,
         })?;
     require_coverage(pool, required_through).await?;
+    let expected_rate_date = latest_target_business_day_on_or_before(required_through)?;
     let observation = load_observation(pool, &currency, transaction_date, false)
         .await?
+        .filter(|observation| observation.rate_date == expected_rate_date)
         .ok_or_else(|| EcbError::UnsupportedCurrencyForDate {
             currency: currency.clone(),
             date: transaction_date,
         })?;
-    let age = transaction_date
-        .signed_duration_since(observation.rate_date)
-        .num_days();
-    if age > MAX_ORDINARY_RATE_AGE_DAYS {
-        return Err(EcbError::UnsupportedCurrencyForDate {
-            currency,
-            date: transaction_date,
-        });
-    }
     Ok(observation)
 }
 

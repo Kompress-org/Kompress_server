@@ -89,20 +89,21 @@ async fn ordinary_and_statement_lookups_use_different_date_boundaries() {
 }
 
 #[tokio::test]
-async fn old_currency_observation_fails_as_unsupported_instead_of_masking_staleness() {
+async fn currency_missing_from_expected_fixture_does_not_fall_back() {
     let pool = setup_isolated_db().await;
     let old_rate_date = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
-    let verified_through = NaiveDate::from_ymd_opt(2026, 7, 10).unwrap();
+    let expected_rate_date = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
+    let transaction_date = NaiveDate::from_ymd_opt(2026, 7, 7).unwrap();
     import_observations(
         &pool,
         old_rate_date,
-        verified_through,
+        expected_rate_date,
         'b',
         &[(old_rate_date, "HRK", dec!(7.5345))],
     )
     .await;
 
-    let error = rate_before(&pool, verified_through, "HRK")
+    let error = rate_before(&pool, transaction_date, "HRK")
         .await
         .unwrap_err();
     assert!(matches!(error, EcbError::UnsupportedCurrencyForDate { .. }));

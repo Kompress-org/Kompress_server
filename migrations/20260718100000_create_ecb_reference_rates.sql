@@ -322,11 +322,10 @@ BEGIN
     END IF;
 
     IF NEW.conversion_context = 'ordinary_transaction'
-        AND (NEW.rate_date >= NEW.anchor_date
-            OR NEW.anchor_date - NEW.rate_date > 5)
+        AND NEW.rate_date >= NEW.anchor_date
     THEN
         RAISE EXCEPTION
-            'Ordinary ECB conversion evidence must use a recent rate strictly before its transaction date';
+            'Ordinary ECB conversion evidence must use a rate strictly before its transaction date';
     END IF;
 
     IF NEW.conversion_context <> 'ordinary_transaction'
