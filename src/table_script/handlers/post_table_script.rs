@@ -12,6 +12,7 @@ use steel_decimal::SteelDecimal;
 use tonic::Status;
 
 use crate::shared::table_data_state::table_column_has_data_in_tx;
+use crate::steel::server::money::require_iso_currency_code;
 use crate::steel::server::script_safety::validate_script_is_read_only;
 use crate::table_script::handlers::dependency_analyzer::DependencyAnalyzer;
 
@@ -837,9 +838,8 @@ fn infer_money_expression_type(
             let SExpr::Atom(currency) = &elements[1] else {
                 return Err("money-new currency must be a string literal".to_string());
             };
-            let currency = unquote_type_literal(currency)?.to_ascii_uppercase();
-            rusty_money::iso::find(&currency)
-                .ok_or_else(|| format!("Unknown ISO-4217 currency: {}", currency))?;
+            let currency = unquote_type_literal(currency)?;
+            require_iso_currency_code(&currency)?;
             if matches!(argument_types.get(1), Some(ScriptValueType::Money(_))) {
                 return Err("money-new amount must be a non-money decimal".to_string());
             }
@@ -865,9 +865,8 @@ fn infer_money_expression_type(
             let SExpr::Atom(expected_currency) = &elements[2] else {
                 return Err("money-amount currency must be a string literal".to_string());
             };
-            let expected_currency = unquote_type_literal(expected_currency)?.to_ascii_uppercase();
-            rusty_money::iso::find(&expected_currency)
-                .ok_or_else(|| format!("Unknown ISO-4217 currency: {}", expected_currency))?;
+            let expected_currency = unquote_type_literal(expected_currency)?;
+            require_iso_currency_code(&expected_currency)?;
             if actual_currency != expected_currency {
                 return Err(format!(
                     "Currency mismatch: expected {}, got {}",
@@ -1419,5 +1418,23 @@ mod tests {
 
         let error = infer_money_expression_type(&expressions[0], &columns).unwrap_err();
         assert!(error.contains("expected USD, got EUR"));
+    }
+
+    #[test]
+    fn money_type_inference_rejects_non_canonical_currency_literals() {
+        let columns = HashMap::from([(
+            ("invoice".to_string(), "price".to_string()),
+            ScriptValueType::Money("EUR".to_string()),
+        )]);
+
+        for script in [
+            r#"(money-new "eur" "10")"#,
+            r#"(money-amount (steel_get_column "invoice" "price") "eur")"#,
+        ] {
+            let mut parser = Parser::new(script);
+            let expressions = parser.parse().unwrap();
+            let error = infer_money_expression_type(&expressions[0], &columns).unwrap_err();
+            assert!(error.contains("canonical uppercase ISO-4217"));
+        }
     }
 }

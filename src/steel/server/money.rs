@@ -11,11 +11,24 @@ pub struct SteelMoney {
 
 impl Custom for SteelMoney {}
 
+pub(crate) fn require_iso_currency_code(
+    currency_code: &str,
+) -> Result<&'static iso::Currency, String> {
+    if currency_code.len() != 3
+        || !currency_code
+            .chars()
+            .all(|character| character.is_ascii_uppercase())
+    {
+        return Err("Currency must be a canonical uppercase ISO-4217 code".to_string());
+    }
+
+    iso::find(currency_code)
+        .ok_or_else(|| format!("Unknown ISO-4217 currency: {}", currency_code))
+}
+
 impl SteelMoney {
     pub fn new(amount: Decimal, currency_code: &str) -> Result<Self, String> {
-        let normalized = currency_code.to_ascii_uppercase();
-        let currency = iso::find(&normalized)
-            .ok_or_else(|| format!("Unknown ISO-4217 currency: {}", currency_code))?;
+        let currency = require_iso_currency_code(currency_code)?;
         Ok(Self { amount, currency })
     }
 
@@ -88,9 +101,7 @@ pub fn money_abs(money: SteelMoney) -> SteelMoney {
 }
 
 pub fn money_amount(money: SteelMoney, expected_currency: String) -> Result<String, String> {
-    let normalized = expected_currency.to_ascii_uppercase();
-    let expected = iso::find(&normalized)
-        .ok_or_else(|| format!("Unknown ISO-4217 currency: {}", expected_currency))?;
+    let expected = require_iso_currency_code(&expected_currency)?;
     let value = money.as_money();
     if value.currency() != expected {
         return Err(format!(
@@ -162,5 +173,12 @@ mod tests {
         .unwrap_err();
 
         assert!(error.contains("Currency mismatch"));
+    }
+
+    #[test]
+    fn money_rejects_non_canonical_currency_input() {
+        for currency in ["eur", " EUR", "EUR ", "AAA"] {
+            assert!(SteelMoney::new(dec!(10), currency).is_err());
+        }
     }
 }
