@@ -35,6 +35,7 @@ const PROHIBITED_REFERENCE_TYPES: &[&str] = &["BIGINT"];
 const MATH_PROHIBITED_TYPES: &[&str] = &[
     "BIGINT",
     "TEXT",
+    "PHONE",
     "BOOLEAN",
     "DATE",
     "TIME",

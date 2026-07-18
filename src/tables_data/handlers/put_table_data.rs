@@ -14,6 +14,7 @@ use std::str::FromStr;
 use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::money::{round_money, stored_rounding};
+use crate::shared::phone_number::normalize_phone_number;
 use crate::shared::temporal::{
     add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx, TemporalType,
 };
@@ -596,10 +597,20 @@ async fn put_table_data_attempt(
         match sql_type {
             "TEXT" => {
                 if let Kind::StringValue(value) = kind {
-                    // Apply business rule validation (e.g., phone number length)
-                    if col == "telefon" && value.len() > 15 {
-                        return Err(Status::internal(format!("Value too long for {}", col)));
-                    }
+                    let value = if logical_types
+                        .get(&col)
+                        .is_some_and(|field_type| field_type.eq_ignore_ascii_case("phone"))
+                    {
+                        normalize_phone_number(value).map_err(|error| {
+                            Status::invalid_argument(format!(
+                                "Invalid phone number for {}: {}",
+                                col,
+                                error.message()
+                            ))
+                        })?
+                    } else {
+                        value.clone()
+                    };
                     params.add(value).map_err(|e| {
                         Status::invalid_argument(format!(
                             "Failed to add text parameter for {}: {}",

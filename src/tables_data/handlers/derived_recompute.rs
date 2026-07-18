@@ -7,6 +7,7 @@ use std::str::FromStr;
 use tonic::Status;
 
 use crate::shared::money::{round_money, stored_rounding};
+use crate::shared::phone_number::normalize_phone_number;
 use crate::steel::server::execution::{self, Value};
 use crate::table_definition::models::map_field_type;
 use crate::table_script::handlers::dependency_analyzer::{
@@ -658,7 +659,20 @@ fn normalize_value(
         return Ok(StoredValue::Null);
     }
     match sql_type {
-        "TEXT" => Ok(StoredValue::Text(value.to_string())),
+        "TEXT" => {
+            let value = if column.field_type.eq_ignore_ascii_case("phone") {
+                normalize_phone_number(value).map_err(|error| {
+                    Status::invalid_argument(format!(
+                        "Derived value for '{}' is not a valid phone number: {}",
+                        column.display_name,
+                        error.message()
+                    ))
+                })?
+            } else {
+                value.to_string()
+            };
+            Ok(StoredValue::Text(value))
+        }
         "BOOLEAN" => match value {
             "true" | "#true" | "t" | "1" => Ok(StoredValue::Boolean(true)),
             "false" | "#false" | "f" | "0" => Ok(StoredValue::Boolean(false)),

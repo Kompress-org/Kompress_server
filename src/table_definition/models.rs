@@ -11,6 +11,7 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("instant", "TIMESTAMPTZ(0)"),
     // ("user_datetime", "TIMESTAMPTZ(0)"),
     ("raw_datetime", "TIMESTAMP(0)"),
+    ("phone", "TEXT"),
     ("money", "NUMERIC"),
     ("int", "INTEGER"),
     ("bigint", "BIGINT"),
