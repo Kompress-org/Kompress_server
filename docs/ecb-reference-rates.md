@@ -6,10 +6,9 @@ This subsystem imports official ECB euro reference rates into PostgreSQL and
 uses only the local immutable observations when converting foreign money to
 EUR. Transaction processing never calls ECB over the network.
 
-The conversion-evidence API exists for manual visual verification. It lets a
-client show whether a particular money cell has recorded ECB conversion
-history and show the exact observation selected for each recorded conversion.
-The API does not calculate, repeat, or validate the monetary conversion.
+The ECB API exists for manual visual verification before and after posting. A
+client can preview the exact conversion the backend would currently perform,
+then later inspect the immutable evidence recorded for a committed money cell.
 
 ## Stored data
 
@@ -82,17 +81,59 @@ foreign amount / units per EUR = EUR amount
 The conversion subsystem does not round. User-selected money-column rounding,
 when configured, remains a later and separate operation.
 
-## Conversion evidence API
+## ECB client API
 
-The authenticated gRPC endpoint is:
+The contract lives in `common/proto/ecb.proto`, separate from table row APIs.
+Both endpoints are authenticated and read local data only. They do not import
+rates, trigger synchronization, or change table data.
+
+### Preview before commit
+
+The preview endpoint is:
+
+```text
+komp_ac.ecb.EcbService/PreviewEcbConversion
+```
+
+It accepts an exact decimal amount, ISO currency, accounting context, and
+anchor date. It calls the authoritative `convert_to_eur` function that
+posting and script integrations must also call, including its strict coverage
+and expected-fixture checks. It performs no rounding and writes no conversion
+evidence.
+
+Example ordinary-transaction preview:
+
+```bash
+grpcurl -plaintext \
+  -H 'authorization: Bearer TOKEN' \
+  -d '{
+    "originalAmount": "100",
+    "originalCurrency": "USD",
+    "conversionContext": "ECB_CONVERSION_CONTEXT_ORDINARY_TRANSACTION",
+    "anchorDate": "2026-07-06"
+  }' \
+  localhost:50051 \
+  komp_ac.ecb.EcbService/PreviewEcbConversion
+```
+
+The response contains the unrounded EUR result and the exact observation that
+would be used now: publication date, units per EUR, observation ID and hashes,
+fetch time, import batch, and ECB endpoint. For EUR input, the amount passes
+through unchanged and observation fields are empty.
+
+A preview is not a reservation. Posting must run the same conversion again in
+its database transaction and save its returned evidence. With unchanged inputs
+and local observations the result is identical; if an ECB correction is
+imported between preview and commit, the committed evidence truthfully records
+the observation actually used.
+
+### Inspect committed history
+
+The history endpoint is:
 
 ```text
 komp_ac.ecb.EcbService/ListEcbConversionEvidence
 ```
-
-Its contract lives in `common/proto/ecb.proto`, separate from table row APIs.
-This is a read-only audit service; it does not import rates, trigger a sync, or
-change table data.
 
 It accepts the logical profile, table, row id, and current display name of a
 money column. The server resolves the display name to the stable physical

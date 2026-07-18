@@ -1,7 +1,10 @@
 use chrono::NaiveDate;
-use common::proto::komp_ac::ecb::ListEcbConversionEvidenceRequest;
+use common::proto::komp_ac::ecb::{
+    EcbConversionContext as ProtoConversionContext, ListEcbConversionEvidenceRequest,
+    PreviewEcbConversionRequest,
+};
 use rust_decimal_macros::dec;
-use server::ecb::{EcbError, rate_before, rate_on_or_before};
+use server::ecb::{EcbError, preview_ecb_conversion, rate_before, rate_on_or_before};
 use server::tables_data::handlers::list_ecb_conversion_evidence;
 use sqlx::{PgPool, Row};
 
@@ -109,6 +112,48 @@ async fn currency_missing_from_expected_fixture_does_not_fall_back() {
         .await
         .unwrap_err();
     assert!(matches!(error, EcbError::UnsupportedCurrencyForDate { .. }));
+}
+
+#[tokio::test]
+async fn preview_returns_exact_conversion_without_persisting_evidence() {
+    let pool = setup_isolated_db().await;
+    let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
+    let monday = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
+    import_observations(
+        &pool,
+        friday,
+        friday,
+        'd',
+        &[(friday, "USD", dec!(2))],
+    )
+    .await;
+
+    let response = preview_ecb_conversion(
+        &pool,
+        PreviewEcbConversionRequest {
+            original_amount: "100".to_string(),
+            original_currency: "usd".to_string(),
+            conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
+            anchor_date: monday.to_string(),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(response.original_amount, "100");
+    assert_eq!(response.original_currency, "USD");
+    assert_eq!(response.eur_amount, "50");
+    assert_eq!(response.rate_date.as_deref(), Some("2026-07-03"));
+    assert_eq!(response.units_per_eur.as_deref(), Some("2"));
+    assert_eq!(response.source_endpoint.as_deref(), Some("test"));
+    assert_eq!(response.rounding_method, "none");
+    let evidence_count = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM ecb_conversion_evidence",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(evidence_count, 0);
 }
 
 #[tokio::test]
