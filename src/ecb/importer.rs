@@ -82,7 +82,8 @@ impl EcbImporter {
             }
         }
         let from = verified_through
-            .and_then(|date| date.checked_sub_days(Days::new(CORRECTION_OVERLAP_DAYS)))
+            .unwrap_or(through)
+            .checked_sub_days(Days::new(CORRECTION_OVERLAP_DAYS))
             .map(|date| date.max(ecb_history_start()))
             .unwrap_or_else(ecb_history_start);
         self.import_range_locked(connection, from, through).await

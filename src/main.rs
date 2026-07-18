@@ -8,7 +8,7 @@ use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 use server::db;
-use server::ecb::EcbImporter;
+use server::ecb::{EcbImporter, ecb_history_start, latest_verifiable_date};
 use server::run_server;
 
 #[tokio::main]
@@ -32,7 +32,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let outcome = EcbImporter::new(db_pool)?.sync_catch_up().await?;
             info!(?outcome, "ECB reference-rate synchronization completed");
         }
-        _ => info!("Usage: cargo run -- [server|sync-ecb]"),
+        Some("backfill-ecb") => {
+            let through = latest_verifiable_date()?;
+            let outcome = EcbImporter::new(db_pool)?
+                .import_range(ecb_history_start(), through)
+                .await?;
+            info!(?outcome, "ECB reference-rate historical backfill completed");
+        }
+        _ => info!("Usage: cargo run -- [server|sync-ecb|backfill-ecb]"),
     }
 
     Ok(())
