@@ -9,7 +9,7 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("text", "TEXT"),
     ("boolean", "BOOLEAN"),
     ("instant", "TIMESTAMPTZ(0)"),
-    ("user_datetime", "TIMESTAMPTZ(0)"),
+    // ("user_datetime", "TIMESTAMPTZ(0)"),
     ("raw_datetime", "TIMESTAMP(0)"),
     ("money", "NUMERIC"),
     ("int", "INTEGER"),
@@ -65,6 +65,11 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
         .split_once('(')
         .map(|(kind, _)| kind)
         .unwrap_or(lower_field_type.as_str());
+    if possible_temporal_kind == "user_datetime" {
+        return Err(Status::invalid_argument(
+            "USER_DATETIME is temporarily disabled; use INSTANT with an explicit offset",
+        ));
+    }
     if TemporalKind::parse(possible_temporal_kind).is_ok() {
         return TemporalType::parse(&lower_field_type).map(TemporalType::sql_type);
     }

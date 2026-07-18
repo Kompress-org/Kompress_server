@@ -1,6 +1,7 @@
 // src/auth/handlers/register.rs
 use crate::auth::models::AuthError;
 use crate::db::PgPool;
+use crate::shared::temporal::validate_timezone;
 use bcrypt::{DEFAULT_COST, hash};
 use common::proto::komp_ac::auth::{AuthResponse, RegisterRequest};
 use tonic::{Response, Status};
@@ -23,6 +24,8 @@ pub async fn register(
         ));
     }
 
+    validate_timezone(&payload.timezone)?;
+
     // Hash password
     let password_hash = hash(payload.password, DEFAULT_COST)
         .map_err(|e| Status::internal(AuthError::HashingError(e.to_string()).to_string()))?;
@@ -36,14 +39,15 @@ pub async fn register(
     // Insert user
     let user = sqlx::query!(
         r#"
-        INSERT INTO users (username, email, password_hash, role)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO users (username, email, password_hash, role, timezone)
+        VALUES ($1, $2, $3, $4, $5)
         RETURNING id, username, email, role
         "#,
         payload.username,
         payload.email,
         password_hash,
-        role_to_insert
+        role_to_insert,
+        payload.timezone
     )
     .fetch_one(pool)
     .await
