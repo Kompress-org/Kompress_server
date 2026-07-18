@@ -59,7 +59,8 @@ impl TemporalKind {
     }
 
     pub fn source_timezone(self, user_timezone: &str) -> Option<String> {
-        matches!(self, Self::UserDateTime).then(|| user_timezone.to_string())
+        matches!(self, Self::Instant | Self::UserDateTime)
+            .then(|| user_timezone.to_string())
     }
 }
 
@@ -304,15 +305,23 @@ pub fn parse_for_sqlx(
     let precision = temporal_type.precision();
     match temporal_type.kind() {
         TemporalKind::Instant => {
-            let timestamp = value.parse::<Timestamp>().map_err(|error| {
-                Status::invalid_argument(format!("Invalid instant: {}", error))
-            })?;
+            let timezone = validate_timezone(user_timezone)?;
+            let local = parse_civil_datetime(value, "Instant")?;
             require_configured_precision(
-                i64::from(timestamp.subsec_nanosecond()),
+                i64::from(local.subsec_nanosecond()),
                 precision,
                 "Instant",
             )?;
-            Ok(SqlxTemporalValue::Timestamp(timestamp.to_sqlx()))
+            let zoned = timezone
+                .to_ambiguous_zoned(local)
+                .unambiguous()
+                .map_err(|error| {
+                    Status::invalid_argument(format!(
+                        "Instant is ambiguous or does not exist in {}: {}",
+                        user_timezone, error
+                    ))
+                })?;
+            Ok(SqlxTemporalValue::Timestamp(zoned.timestamp().to_sqlx()))
         }
         TemporalKind::UserDateTime => {
             let timezone = validate_timezone(user_timezone)?;
@@ -447,12 +456,34 @@ mod tests {
     #[test]
     fn instant_is_formatted_in_viewer_timezone() {
         let stored = timestamp(
-            parse_for_sqlx("2026-07-18T13:00:00Z", field_type("instant"), "UTC").unwrap(),
+            parse_for_sqlx(
+                "2026-07-18 15:00:00",
+                field_type("instant"),
+                "Europe/Bratislava",
+            )
+            .unwrap(),
         );
         let displayed = format_timestamp_for_user(stored, "Europe/Bratislava").unwrap();
 
         assert_eq!(stored.to_string(), "2026-07-18T13:00:00Z");
         assert!(displayed.starts_with("2026-07-18T15:00:00+02:00"));
+    }
+
+    #[test]
+    fn instant_rejects_dst_gap_and_fold() {
+        let gap = parse_for_sqlx(
+            "2026-03-29 02:30:00",
+            field_type("instant"),
+            "Europe/Bratislava",
+        );
+        let fold = parse_for_sqlx(
+            "2026-10-25 02:30:00",
+            field_type("instant"),
+            "Europe/Bratislava",
+        );
+
+        assert!(gap.is_err());
+        assert!(fold.is_err());
     }
 
     #[test]
@@ -530,7 +561,7 @@ mod tests {
     fn postgres_precision_is_enforced_for_temporal_values() {
         assert!(
             parse_for_sqlx(
-                "2026-07-18T13:00:00.000000001Z",
+                "2026-07-18 13:00:00.000000001",
                 field_type("instant(6)"),
                 "UTC",
             )
@@ -545,7 +576,7 @@ mod tests {
     fn temporal_precision_defaults_to_whole_seconds() {
         assert!(
             parse_for_sqlx(
-                "2026-07-18T13:00:00Z",
+                "2026-07-18 13:00:00",
                 field_type("instant"),
                 "UTC",
             )
@@ -553,7 +584,7 @@ mod tests {
         );
         assert!(
             parse_for_sqlx(
-                "2026-07-18T13:00:00.001Z",
+                "2026-07-18 13:00:00.001",
                 field_type("instant"),
                 "UTC",
             )
@@ -565,7 +596,7 @@ mod tests {
     fn declared_precision_controls_fractional_seconds() {
         assert!(
             parse_for_sqlx(
-                "2026-07-18T13:00:00.123Z",
+                "2026-07-18 13:00:00.123",
                 field_type("instant(3)"),
                 "UTC",
             )
@@ -573,7 +604,7 @@ mod tests {
         );
         assert!(
             parse_for_sqlx(
-                "2026-07-18T13:00:00.123456Z",
+                "2026-07-18 13:00:00.123456",
                 field_type("instant(3)"),
                 "UTC",
             )
@@ -581,7 +612,7 @@ mod tests {
         );
         assert!(
             parse_for_sqlx(
-                "2026-07-18T13:00:00.123456Z",
+                "2026-07-18 13:00:00.123456",
                 field_type("instant(6)"),
                 "UTC",
             )
@@ -613,6 +644,14 @@ mod tests {
         assert!(
             parse_for_sqlx(
                 "2026-07-18T13:00:00+02:00",
+                field_type("instant"),
+                "Europe/Bratislava",
+            )
+            .is_err()
+        );
+        assert!(
+            parse_for_sqlx(
+                "2026-07-18T13:00:00+02:00",
                 field_type("user_datetime"),
                 "Europe/Bratislava",
             )
@@ -635,12 +674,15 @@ mod tests {
     }
 
     #[test]
-    fn only_user_datetime_records_the_profile_timezone() {
+    fn timezone_resolved_types_record_the_source_timezone() {
         assert_eq!(
             TemporalKind::UserDateTime.source_timezone("Europe/Bratislava"),
             Some("Europe/Bratislava".to_string())
         );
-        assert_eq!(TemporalKind::Instant.source_timezone("Europe/Bratislava"), None);
+        assert_eq!(
+            TemporalKind::Instant.source_timezone("Europe/Bratislava"),
+            Some("Europe/Bratislava".to_string())
+        );
         assert_eq!(TemporalKind::RawDateTime.source_timezone("Europe/Bratislava"), None);
     }
 

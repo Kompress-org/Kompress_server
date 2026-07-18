@@ -68,7 +68,8 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
         .unwrap_or(lower_field_type.as_str());
     if possible_temporal_kind == "user_datetime" {
         return Err(Status::invalid_argument(
-            "USER_DATETIME is temporarily disabled; use INSTANT with an explicit offset",
+            "USER_DATETIME is temporarily disabled; use INSTANT, which resolves local input in \
+             the authenticated user's timezone",
         ));
     }
     if TemporalKind::parse(possible_temporal_kind).is_ok() {
