@@ -123,7 +123,7 @@ async fn put_table_data_attempt(
     let mut columns = Vec::new();
     let mut logical_types = HashMap::new();
     for col_def in stored_columns {
-        let col_name = col_def.name.trim().to_string();
+        let col_name = col_def.name;
         let sql_type = map_field_type(&col_def.field_type).map_err(|e| {
             Status::invalid_argument(format!("Invalid type for column '{}': {}", col_name, e))
         })?;

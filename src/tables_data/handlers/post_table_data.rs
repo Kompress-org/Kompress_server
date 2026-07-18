@@ -223,12 +223,12 @@ async fn post_table_data_attempt(
     let mut columns = Vec::new();
     let mut logical_types = HashMap::new();
     for col_def in stored_columns {
-        let col_name = col_def.name.trim().to_string();
+        let col_name = col_def.name;
         let sql_type = map_field_type(&col_def.field_type).map_err(|e| {
             Status::invalid_argument(format!("Invalid type for column '{}': {}", col_name, e))
         })?;
+        logical_types.insert(col_name.clone(), col_def.field_type);
         columns.push((col_name, sql_type));
-        logical_types.insert(col_def.name, col_def.field_type);
     }
     let column_types: HashMap<String, String> = columns.iter().cloned().collect();
     let mut raw_temporal_values: Vec<(String, String, Option<String>)> = Vec::new();
