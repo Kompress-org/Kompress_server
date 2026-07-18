@@ -17,8 +17,8 @@ pub async fn convert_to_eur(
     currency: &str,
     context: EcbConversionContext,
 ) -> Result<EurConversion, EcbError> {
-    let currency = normalize_currency_code(currency)?;
-    if currency == "EUR" {
+    if currency.trim().eq_ignore_ascii_case("EUR") {
+        let currency = normalize_currency_code(currency)?;
         return Ok(EurConversion {
             original_amount: amount,
             original_currency: currency,
@@ -32,15 +32,16 @@ pub async fn convert_to_eur(
 
     let observation = match context {
         EcbConversionContext::OrdinaryTransaction { transaction_date } => {
-            rate_before(pool, transaction_date, &currency).await?
+            rate_before(pool, transaction_date, currency).await?
         }
         EcbConversionContext::FinancialStatement { statement_date } => {
-            rate_on_or_before(pool, statement_date, &currency).await?
+            rate_on_or_before(pool, statement_date, currency).await?
         }
         EcbConversionContext::DecisiveDate { decisive_date } => {
-            rate_on_or_before(pool, decisive_date, &currency).await?
+            rate_on_or_before(pool, decisive_date, currency).await?
         }
     };
+    let currency = observation.currency.clone();
     let eur_amount = convert_foreign_amount_to_eur(amount, observation.units_per_eur)?;
     Ok(EurConversion {
         original_amount: amount,
@@ -53,13 +54,10 @@ pub async fn convert_to_eur(
     })
 }
 
-pub fn convert_foreign_amount_to_eur(
+pub(crate) fn convert_foreign_amount_to_eur(
     amount: Decimal,
     units_per_eur: Decimal,
 ) -> Result<Decimal, EcbError> {
-    if units_per_eur <= Decimal::ZERO {
-        return Err(EcbError::ArithmeticOverflow);
-    }
     amount
         .checked_div(units_per_eur)
         .map(|value| value.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero))
