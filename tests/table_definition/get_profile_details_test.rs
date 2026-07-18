@@ -119,6 +119,63 @@ async fn get_profile_details_returns_tables_and_scripts() {
 
 #[tokio::test]
 #[parallel(db)]
+async fn get_profile_details_describes_generated_phone_columns() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("phone_column_behavior");
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            base_currency: String::new(),
+            profile_name: profile_name.clone(),
+            table_name: "contacts".to_string(),
+            columns: vec![ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
+                name: "work_phone".to_string(),
+                field_type: "phone".to_string(),
+            }],
+            indexes: vec![],
+            links: vec![],
+            row_display_column: "work_phone".to_string(),
+        },
+    )
+    .await
+    .expect("failed to create phone table");
+
+    let response = get_profile_details(
+        &pool,
+        Request::new(GetProfileDetailsRequest { profile_name }),
+    )
+    .await
+    .expect("expected successful profile details response")
+    .into_inner();
+    let table = &response.tables[0];
+
+    let phone = &table.column_behaviors["work_phone"];
+    assert!(!phone.generated);
+    assert!(!phone.read_only);
+    assert!(phone.generated_from.is_empty());
+
+    let extension = &table.column_behaviors["work_phone_extension"];
+    assert!(extension.generated);
+    assert!(!extension.read_only);
+    assert_eq!(extension.generated_from, "work_phone");
+
+    for name in [
+        "work_phone_type",
+        "work_phone_country",
+        "work_phone_calling_code",
+    ] {
+        let behavior = &table.column_behaviors[name];
+        assert!(behavior.generated);
+        assert!(behavior.read_only);
+        assert_eq!(behavior.generated_from, "work_phone");
+    }
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn get_profile_details_returns_empty_tables_for_existing_profile() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("empty_profile");

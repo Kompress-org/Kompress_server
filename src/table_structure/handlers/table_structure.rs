@@ -1,5 +1,6 @@
 // src/table_structure/handlers/table_structure.rs
 use crate::shared::column_mapping::{load_table_column_mappings, physical_to_display_map};
+use crate::table_definition::models::column_behavior;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_structure::{
     GetTableStructureRequest, GetTableStructureResponse, TableColumn, TableStructureResponse,
@@ -119,6 +120,7 @@ pub async fn get_table_structure(
 
     let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
     let mut recompute_by_table = HashMap::<String, HashMap<String, bool>>::new();
+    let mut behavior_by_table = HashMap::new();
     for row in mapping_rows {
         let table_definition_id: i64 = row
             .try_get("id")
@@ -137,6 +139,18 @@ pub async fn get_table_structure(
                 .iter()
                 .map(|column| (column.name.clone(), column.recompute_on_dependency_change))
                 .collect(),
+        );
+        behavior_by_table.insert(
+            table_name.clone(),
+            stored_columns
+                .iter()
+                .map(|column| {
+                    (
+                        column.name.clone(),
+                        column_behavior(&column.name, &column.field_type),
+                    )
+                })
+                .collect::<HashMap<_, _>>(),
         );
         let mappings = load_table_column_mappings(db_pool, table_definition_id, &stored_columns)
             .await
@@ -212,6 +226,9 @@ pub async fn get_table_structure(
             .and_then(|columns| columns.get(&display_name))
             .copied()
             .unwrap_or(false);
+        let behavior = behavior_by_table
+            .get(&table_name)
+            .and_then(|columns| columns.get(&display_name));
         columns_by_table
             .entry(table_name)
             .or_default()
@@ -221,6 +238,11 @@ pub async fn get_table_structure(
                 is_nullable: db_col.is_nullable,
                 is_primary_key: db_col.is_primary_key,
                 recompute_on_dependency_change,
+                generated: behavior.is_some_and(|behavior| behavior.generated),
+                read_only: behavior.is_some_and(|behavior| behavior.read_only),
+                generated_from: behavior
+                    .map(|behavior| behavior.generated_from.clone())
+                    .unwrap_or_default(),
             });
     }
 

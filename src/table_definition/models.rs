@@ -3,7 +3,7 @@ use tonic::Status;
 use std::collections::HashSet;
 
 use crate::shared::temporal::{TemporalKind, TemporalType};
-use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
+use common::proto::komp_ac::table_definition::{ColumnBehavior, ColumnDefinition, MoneyRounding};
 
 /// Predefined static field mappings
 // TODO CRITICAL add decimal with optional precision"
@@ -32,6 +32,30 @@ pub fn is_generated_phone_field_type(field_type: &str) -> bool {
         field_type.to_ascii_lowercase().as_str(),
         "phone_extension" | "phone_type" | "phone_country" | "phone_calling_code"
     )
+}
+
+pub fn column_behavior(column_name: &str, field_type: &str) -> ColumnBehavior {
+    let normalized = field_type.to_ascii_lowercase();
+    let generated = is_generated_phone_field_type(&normalized);
+    let read_only = matches!(
+        normalized.as_str(),
+        "phone_type" | "phone_country" | "phone_calling_code"
+    );
+    let suffix = match normalized.as_str() {
+        "phone_extension" => "_extension",
+        "phone_type" => "_type",
+        "phone_country" => "_country",
+        "phone_calling_code" => "_calling_code",
+        _ => "",
+    };
+
+    ColumnBehavior {
+        generated,
+        read_only,
+        generated_from: generated
+            .then(|| column_name.strip_suffix(suffix).unwrap_or_default().to_string())
+            .unwrap_or_default(),
+    }
 }
 
 pub fn phone_companion_fields(phone_name: &str) -> [(String, &'static str); 4] {
@@ -186,7 +210,7 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
 
 #[cfg(test)]
 mod tests {
-    use super::expand_phone_columns;
+    use super::{column_behavior, expand_phone_columns};
     use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 
     fn column(name: &str, field_type: &str) -> ColumnDefinition {
@@ -216,6 +240,30 @@ mod tests {
                 ("work_phone_calling_code", "phone_calling_code"),
             ]
         );
+    }
+
+    #[test]
+    fn phone_column_behaviors_identify_editable_and_detected_values() {
+        let phone = column_behavior("work_phone", "phone");
+        assert!(!phone.generated);
+        assert!(!phone.read_only);
+        assert_eq!(phone.generated_from, "");
+
+        let extension = column_behavior("work_phone_extension", "phone_extension");
+        assert!(extension.generated);
+        assert!(!extension.read_only);
+        assert_eq!(extension.generated_from, "work_phone");
+
+        for (name, field_type) in [
+            ("work_phone_type", "phone_type"),
+            ("work_phone_country", "phone_country"),
+            ("work_phone_calling_code", "phone_calling_code"),
+        ] {
+            let behavior = column_behavior(name, field_type);
+            assert!(behavior.generated);
+            assert!(behavior.read_only);
+            assert_eq!(behavior.generated_from, "work_phone");
+        }
     }
 
     #[test]

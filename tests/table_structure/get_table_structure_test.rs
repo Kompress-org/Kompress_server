@@ -93,6 +93,53 @@ async fn get_table_structure_returns_multiple_tables_in_one_response() {
 
 #[tokio::test]
 #[parallel(db)]
+async fn get_table_structure_describes_generated_phone_columns() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("table_structure_phone");
+    let table_name = "contacts";
+    create_table(&pool, &profile_name, table_name, "work_phone", "phone").await;
+
+    let response = get_table_structure(
+        &pool,
+        GetTableStructureRequest {
+            profile_name,
+            table_names: vec![table_name.to_string()],
+        },
+    )
+    .await
+    .expect("expected phone table structure response");
+    let columns = &response.table_structures[table_name].columns;
+    let find = |name: &str| {
+        columns
+            .iter()
+            .find(|column| column.name == name)
+            .expect("missing phone column")
+    };
+
+    let phone = find("work_phone");
+    assert!(!phone.generated);
+    assert!(!phone.read_only);
+    assert!(phone.generated_from.is_empty());
+
+    let extension = find("work_phone_extension");
+    assert!(extension.generated);
+    assert!(!extension.read_only);
+    assert_eq!(extension.generated_from, "work_phone");
+
+    for name in [
+        "work_phone_type",
+        "work_phone_country",
+        "work_phone_calling_code",
+    ] {
+        let column = find(name);
+        assert!(column.generated);
+        assert!(column.read_only);
+        assert_eq!(column.generated_from, "work_phone");
+    }
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn get_table_structure_rejects_missing_table_in_batch() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("table_structure_missing");
