@@ -86,10 +86,7 @@ pub async fn prepare_script_context(
                 else {
                     return Err(Status::internal("Column dependency has aggregate context"));
                 };
-                if field_type
-                    .as_deref()
-                    .is_some_and(is_prohibited_type)
-                {
+                if field_type.as_deref().is_some_and(is_prohibited_type) {
                     return Err(Status::failed_precondition(format!(
                         "Script input '{}.{}' has a prohibited type",
                         table, column
@@ -121,11 +118,9 @@ pub async fn prepare_script_context(
                             ))
                         })?;
 
-                    if let Some(value) = value_overrides.get(&(
-                        table.clone(),
-                        row_id,
-                        column.clone(),
-                    )) {
+                    if let Some(value) =
+                        value_overrides.get(&(table.clone(), row_id, column.clone()))
+                    {
                         value.clone()
                     } else {
                         let physical_column: Option<String> = dependency
@@ -203,7 +198,7 @@ pub async fn prepare_script_context(
                 return Err(Status::internal(format!(
                     "Unsupported script dependency type '{}'",
                     other
-                )))
+                )));
             }
         }
     }
@@ -259,7 +254,7 @@ async fn prepare_aggregate_value(
             return Err(Status::invalid_argument(format!(
                 "Aggregate '{}' has invalid column arguments",
                 operation
-            )))
+            )));
         }
     };
 
@@ -299,9 +294,7 @@ pub(crate) async fn aggregate_dependency_value(
         && matches!(operation, "sum" | "min" | "max");
     let expression = match (operation, column, physical_column) {
         ("count_rows" | "exists", None, None) => "COUNT(*)::TEXT",
-        ("sum", Some(_), Some(_)) if is_money_aggregate => {
-            "COALESCE(SUM(value), 0)::TEXT"
-        }
+        ("sum", Some(_), Some(_)) if is_money_aggregate => "COALESCE(SUM(value), 0)::TEXT",
         ("sum", Some(_), Some(_)) => "SUM(value)::TEXT",
         ("min", Some(_), Some(_)) => "MIN(value)::TEXT",
         ("max", Some(_), Some(_)) => "MAX(value)::TEXT",
@@ -313,20 +306,20 @@ pub(crate) async fn aggregate_dependency_value(
             return Err(Status::invalid_argument(format!(
                 "Aggregate '{}' does not accept a column",
                 operation
-            )))
+            )));
         }
         (_, Some(_), None) => {
             return Err(Status::failed_precondition(format!(
                 "Aggregate input '{}.{}' has no physical column mapping",
                 target_table,
                 column.unwrap_or_default()
-            )))
+            )));
         }
         _ => {
             return Err(Status::invalid_argument(format!(
                 "Unsupported related aggregate operation '{}'",
                 operation
-            )))
+            )));
         }
     };
 
@@ -336,7 +329,9 @@ pub(crate) async fn aggregate_dependency_value(
         .unwrap_or(current_table)
         != target_table
     {
-        return Err(Status::internal("Stored aggregate path ends at the wrong table"));
+        return Err(Status::internal(
+            "Stored aggregate path ends at the wrong table",
+        ));
     }
 
     let money_currency = if is_money_aggregate {
@@ -347,8 +342,7 @@ pub(crate) async fn aggregate_dependency_value(
                 column.unwrap_or_default()
             ))
         })?;
-        SteelMoney::new(Decimal::ZERO, currency_code)
-            .map_err(Status::failed_precondition)?;
+        SteelMoney::new(Decimal::ZERO, currency_code).map_err(Status::failed_precondition)?;
         Some(currency_code)
     } else {
         None
@@ -374,14 +368,12 @@ pub(crate) async fn aggregate_dependency_value(
         else {
             return empty_aggregate_value(operation, money_currency);
         };
-        let row_id = row_id
-            .parse::<i64>()
-            .map_err(|_| {
-                Status::failed_precondition(format!(
-                    "Foreign key '{}' is not a valid row id",
-                    first.fk_column
-                ))
-            })?;
+        let row_id = row_id.parse::<i64>().map_err(|_| {
+            Status::failed_precondition(format!(
+                "Foreign key '{}' is not a valid row id",
+                first.fk_column
+            ))
+        })?;
         (row_id, first.to_table.as_str(), &path[1..])
     };
 
@@ -480,9 +472,7 @@ fn pending_current_row_aggregate_value(
         ("count" | "count_distinct", _) => Ok(ScriptValue::Plain(
             if value.is_some() { "1" } else { "0" }.to_string(),
         )),
-        ("sum", Some(currency_code)) => {
-            money_aggregate_value(value.unwrap_or("0"), currency_code)
-        }
+        ("sum", Some(currency_code)) => money_aggregate_value(value.unwrap_or("0"), currency_code),
         ("min" | "max", Some(currency_code)) => match value {
             Some(value) => money_aggregate_value(value, currency_code),
             None => Ok(ScriptValue::Plain(String::new())),
@@ -502,16 +492,10 @@ fn empty_aggregate_value(
     money_currency: Option<&str>,
 ) -> Result<ScriptValue, Status> {
     match (operation, money_currency) {
-        ("count" | "count_distinct" | "count_rows", _) => {
-            Ok(ScriptValue::Plain("0".to_string()))
-        }
+        ("count" | "count_distinct" | "count_rows", _) => Ok(ScriptValue::Plain("0".to_string())),
         ("exists", _) => Ok(ScriptValue::Plain("false".to_string())),
-        ("sum", Some(currency_code)) => {
-            money_aggregate_value("0", currency_code)
-        }
-        ("sum" | "min" | "max" | "any" | "all", _) => {
-            Ok(ScriptValue::Plain(String::new()))
-        }
+        ("sum", Some(currency_code)) => money_aggregate_value("0", currency_code),
+        ("sum" | "min" | "max" | "any" | "all", _) => Ok(ScriptValue::Plain(String::new())),
         (operation, _) => Err(Status::invalid_argument(format!(
             "Unsupported related aggregate operation '{}'",
             operation
@@ -577,7 +561,9 @@ fn reachable_rows_sql(
         .unwrap_or(start_table)
         != target_table
     {
-        return Err(Status::internal("Stored aggregate path ends at the wrong table"));
+        return Err(Status::internal(
+            "Stored aggregate path ends at the wrong table",
+        ));
     }
     Ok(sql)
 }
@@ -660,14 +646,8 @@ mod tests {
             fk_column: "invoice_id".to_string(),
         }];
 
-        let sql = reachable_rows_sql(
-            "finance",
-            "invoice",
-            "item",
-            &path,
-            Some("column_2"),
-        )
-        .expect("valid relationship path should produce SQL");
+        let sql = reachable_rows_sql("finance", "invoice", "item", &path, Some("column_2"))
+            .expect("valid relationship path should produce SQL");
 
         assert!(sql.contains("\"finance\".\"invoice\" t0"));
         assert!(sql.contains("t1.\"column_2\" AS value"));
@@ -688,20 +668,19 @@ mod tests {
         let error = reachable_rows_sql("finance", "invoice", "payment", &path, None)
             .expect_err("wrong terminal table must be rejected");
 
-        assert_eq!(error.message(), "Stored aggregate path ends at the wrong table");
+        assert_eq!(
+            error.message(),
+            "Stored aggregate path ends at the wrong table"
+        );
     }
 
     #[test]
     fn pending_current_row_aggregates_use_the_unsaved_row() {
         let row_data = HashMap::from([("amount".to_string(), "12.50".to_string())]);
 
-        let ScriptValue::Plain(sum) = pending_current_row_aggregate_value(
-            "sum",
-            Some("amount"),
-            &row_data,
-            None,
-        )
-        .expect("pending sum should use the current value")
+        let ScriptValue::Plain(sum) =
+            pending_current_row_aggregate_value("sum", Some("amount"), &row_data, None)
+                .expect("pending sum should use the current value")
         else {
             panic!("plain pending sum expected");
         };

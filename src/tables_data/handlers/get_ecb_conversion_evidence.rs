@@ -1,7 +1,6 @@
 use chrono::{DateTime, NaiveDate, Utc};
 use common::proto::komp_ac::ecb::{
-    EcbConversionEvidence, ListEcbConversionEvidenceRequest,
-    ListEcbConversionEvidenceResponse,
+    EcbConversionEvidence, ListEcbConversionEvidenceRequest, ListEcbConversionEvidenceResponse,
 };
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
@@ -15,7 +14,9 @@ pub async fn list_ecb_conversion_evidence(
     request: ListEcbConversionEvidenceRequest,
 ) -> Result<ListEcbConversionEvidenceResponse, Status> {
     if request.record_id <= 0 {
-        return Err(Status::invalid_argument("record_id must be greater than zero"));
+        return Err(Status::invalid_argument(
+            "record_id must be greater than zero",
+        ));
     }
     if request.column_name.trim().is_empty() {
         return Err(Status::invalid_argument("column_name is required"));
@@ -34,7 +35,7 @@ pub async fn list_ecb_conversion_evidence(
         _ => {
             return Err(Status::invalid_argument(format!(
                 "limit must be between 1 and {MAX_EVIDENCE_LIMIT}, or zero for the default"
-            )))
+            )));
         }
     };
 
@@ -164,16 +165,12 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
             .try_get::<Decimal, _>("original_amount")
             .map_err(row_read_error)?
             .to_string(),
-        original_currency: row
-            .try_get("original_currency")
-            .map_err(row_read_error)?,
+        original_currency: row.try_get("original_currency").map_err(row_read_error)?,
         eur_amount: row
             .try_get::<Decimal, _>("eur_amount")
             .map_err(row_read_error)?
             .to_string(),
-        conversion_context: row
-            .try_get("conversion_context")
-            .map_err(row_read_error)?,
+        conversion_context: row.try_get("conversion_context").map_err(row_read_error)?,
         anchor_date: row
             .try_get::<NaiveDate, _>("anchor_date")
             .map_err(row_read_error)?
@@ -184,13 +181,9 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
         rounding_method: row.try_get("rounding_method").map_err(row_read_error)?,
         rate_date,
         units_per_eur,
-        rate_observation_id: row
-            .try_get("rate_observation_id")
-            .map_err(row_read_error)?,
+        rate_observation_id: row.try_get("rate_observation_id").map_err(row_read_error)?,
         observation_hash: row.try_get("observation_hash").map_err(row_read_error)?,
-        source_payload_hash: row
-            .try_get("source_payload_hash")
-            .map_err(row_read_error)?,
+        source_payload_hash: row.try_get("source_payload_hash").map_err(row_read_error)?,
         rate_fetched_at,
         import_batch_id: row.try_get("import_batch_id").map_err(row_read_error)?,
         source_endpoint: row.try_get("source_endpoint").map_err(row_read_error)?,

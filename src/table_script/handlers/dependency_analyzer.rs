@@ -2,10 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::{HashMap, HashSet, VecDeque};
 use steel::compiler::passes::VisitorMutUnitRef;
 use steel::parser::ast::{Atom, ExprKind, List, Quote};
 use steel::parser::parser::Parser;
-use std::collections::{HashMap, HashSet, VecDeque};
 use tonic::Status;
 
 /// Represents the state of a node during dependency graph traversal.
@@ -19,7 +19,7 @@ enum NodeState {
 #[cfg(test)]
 mod tests {
     use super::{
-        resolve_anchored_relationship_path, DependencyAnalyzer, DependencyType, RelationshipLink,
+        DependencyAnalyzer, DependencyType, RelationshipLink, resolve_anchored_relationship_path,
     };
 
     #[test]
@@ -97,7 +97,10 @@ mod tests {
             .analyze_script_dependencies(r#"(steel_get_column "orders" column-name)"#)
             .expect_err("database arguments must be literals");
 
-        assert!(matches!(error, super::DependencyError::ScriptParseError { .. }));
+        assert!(matches!(
+            error,
+            super::DependencyError::ScriptParseError { .. }
+        ));
     }
 
     #[test]
@@ -109,7 +112,10 @@ mod tests {
             )
             .expect_err("database functions must only appear as direct calls");
 
-        assert!(matches!(error, super::DependencyError::ScriptParseError { .. }));
+        assert!(matches!(
+            error,
+            super::DependencyError::ScriptParseError { .. }
+        ));
     }
 }
 
@@ -156,7 +162,9 @@ pub enum ScriptDependencyContext {
         via_table: String,
         path: Vec<RelationshipHop>,
     },
-    ColumnAccess { column: String },
+    ColumnAccess {
+        column: String,
+    },
 }
 
 impl DependencyType {
@@ -227,7 +235,9 @@ pub fn resolve_anchored_relationship_path(
                     None
                 };
                 let Some(next) = next else { continue };
-                if path.iter().any(|hop: &RelationshipHop| hop.from_table == next)
+                if path
+                    .iter()
+                    .any(|hop: &RelationshipHop| hop.from_table == next)
                     || next == start
                 {
                     continue;
@@ -255,7 +265,10 @@ pub fn resolve_anchored_relationship_path(
         match matches.as_slice() {
             [path] => Ok(path.clone()),
             [] => Err(format!("No FK path from '{}' to '{}'", start, end)),
-            _ => Err(format!("Multiple equally short FK paths from '{}' to '{}'", start, end)),
+            _ => Err(format!(
+                "Multiple equally short FK paths from '{}' to '{}'",
+                start, end
+            )),
         }
     }
 
@@ -377,9 +390,8 @@ impl DatabaseDependencyExtractor {
             }
             "steel_related_aggregate" => {
                 if list.args.len() != 5 {
-                    return self.set_error(
-                        "steel_related_aggregate requires exactly four arguments",
-                    );
+                    return self
+                        .set_error("steel_related_aggregate requires exactly four arguments");
                 }
                 let operation = match Self::literal_argument(list, 1, function) {
                     Ok(value) => value,
@@ -410,10 +422,7 @@ impl DatabaseDependencyExtractor {
             }
             "steel_related_count_rows" | "steel_related_exists" => {
                 if list.args.len() != 3 {
-                    return self.set_error(format!(
-                        "{} requires exactly two arguments",
-                        function
-                    ));
+                    return self.set_error(format!("{} requires exactly two arguments", function));
                 }
                 let table = match Self::literal_argument(list, 1, function) {
                     Ok(value) => value,
@@ -511,8 +520,8 @@ impl DependencyAnalyzer {
 
         let mut seen = HashSet::new();
         dependencies.retain(|dependency| {
-            let context = serde_json::to_string(&dependency.dependency_type.to_context())
-                .unwrap_or_default();
+            let context =
+                serde_json::to_string(&dependency.dependency_type.to_context()).unwrap_or_default();
             seen.insert((dependency.target_table.clone(), context))
         });
 
@@ -521,11 +530,10 @@ impl DependencyAnalyzer {
 
     /// Extracts Steel function calls that create table dependencies.
     fn extract_function_calls(&self, script: &str) -> Result<Vec<Dependency>, DependencyError> {
-        let expressions = Parser::parse(script).map_err(|error| {
-            DependencyError::ScriptParseError {
+        let expressions =
+            Parser::parse(script).map_err(|error| DependencyError::ScriptParseError {
                 error: error.to_string(),
-            }
-        })?;
+            })?;
         let mut extractor = DatabaseDependencyExtractor::default();
         for expression in &expressions {
             extractor.visit(expression);
@@ -574,7 +582,10 @@ impl DependencyAnalyzer {
         .collect::<Vec<_>>();
 
         for dependency in dependencies {
-            let DependencyType::RelatedAggregate { via_table, path, .. } = &mut dependency.dependency_type else {
+            let DependencyType::RelatedAggregate {
+                via_table, path, ..
+            } = &mut dependency.dependency_type
+            else {
                 continue;
             };
             *path = resolve_anchored_relationship_path(
@@ -716,25 +727,34 @@ impl DependencyAnalyzer {
 
         let mut graph: HashMap<String, Vec<String>> = HashMap::new();
         for row in rows {
-            let owner_table_id: i64 = sqlx::Row::try_get(&row, "table_definitions_id")
-                .map_err(|error| DependencyError::DatabaseError {
-                    error: error.to_string(),
+            let owner_table_id: i64 =
+                sqlx::Row::try_get(&row, "table_definitions_id").map_err(|error| {
+                    DependencyError::DatabaseError {
+                        error: error.to_string(),
+                    }
                 })?;
-            let owner_column: String = sqlx::Row::try_get(&row, "target_column")
-                .map_err(|error| DependencyError::DatabaseError {
-                    error: error.to_string(),
+            let owner_column: String =
+                sqlx::Row::try_get(&row, "target_column").map_err(|error| {
+                    DependencyError::DatabaseError {
+                        error: error.to_string(),
+                    }
                 })?;
-            let dependency_table_id: i64 = sqlx::Row::try_get(&row, "target_table_id")
-                .map_err(|error| DependencyError::DatabaseError {
-                    error: error.to_string(),
+            let dependency_table_id: i64 =
+                sqlx::Row::try_get(&row, "target_table_id").map_err(|error| {
+                    DependencyError::DatabaseError {
+                        error: error.to_string(),
+                    }
                 })?;
-            let context: Value = sqlx::Row::try_get(&row, "context_info")
-                .map_err(|error| DependencyError::DatabaseError {
+            let context: Value = sqlx::Row::try_get(&row, "context_info").map_err(|error| {
+                DependencyError::DatabaseError {
                     error: error.to_string(),
-                })?;
-            let context = serde_json::from_value::<ScriptDependencyContext>(context)
-                .map_err(|error| DependencyError::DatabaseError {
-                    error: error.to_string(),
+                }
+            })?;
+            let context =
+                serde_json::from_value::<ScriptDependencyContext>(context).map_err(|error| {
+                    DependencyError::DatabaseError {
+                        error: error.to_string(),
+                    }
                 })?;
             let dependency_column = match context {
                 ScriptDependencyContext::ColumnAccess { column } => Some(column),
@@ -807,11 +827,13 @@ impl DependencyAnalyzer {
                     .unwrap_or(NodeState::Unvisited)
                 {
                     NodeState::Visiting => {
-                        let start = path.iter().position(|item| item == dependency).ok_or_else(|| {
-                            DependencyError::InternalError {
-                                error: "Field dependency cycle path is inconsistent".to_string(),
-                            }
-                        })?;
+                        let start =
+                            path.iter()
+                                .position(|item| item == dependency)
+                                .ok_or_else(|| DependencyError::InternalError {
+                                    error: "Field dependency cycle path is inconsistent"
+                                        .to_string(),
+                                })?;
                         let cycle_path = path[start..]
                             .iter()
                             .cloned()
@@ -991,10 +1013,7 @@ impl DependencyAnalyzer {
                     table_name: dep.target_table.clone(),
                     script_context: format!(
                         "Table '{}' is not linked to '{}'. Add a link in the table definition to access '{}' via steel_get_column functions. Column attempted: '{}'. Note: Self-references are always allowed.",
-                        dep.target_table,
-                        current_table_name,
-                        dep.target_table,
-                        column
+                        dep.target_table, current_table_name, dep.target_table, column
                     ),
                 });
             }

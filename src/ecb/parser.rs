@@ -114,22 +114,32 @@ fn parse_row(
         || row.exchange_rate_type != "SP00"
         || row.suffix != "A"
     {
-        return invalid_row(row_number, "expected daily EUR-denominated SP00.A reference series");
+        return invalid_row(
+            row_number,
+            "expected daily EUR-denominated SP00.A reference series",
+        );
     }
     if row.currency.len() != 3
-        || !row.currency.chars().all(|character| character.is_ascii_uppercase())
+        || !row
+            .currency
+            .chars()
+            .all(|character| character.is_ascii_uppercase())
     {
         return invalid_row(row_number, "currency must be a three-letter uppercase code");
     }
     let expected_key = format!("EXR.D.{}.EUR.SP00.A", row.currency);
     if row.key != expected_key {
-        return invalid_row(row_number, "series key does not match the observation dimensions");
+        return invalid_row(
+            row_number,
+            "series key does not match the observation dimensions",
+        );
     }
-    let rate_date = NaiveDate::parse_from_str(&row.time_period, "%Y-%m-%d")
-        .map_err(|_| EcbError::InvalidPayloadRow {
+    let rate_date = NaiveDate::parse_from_str(&row.time_period, "%Y-%m-%d").map_err(|_| {
+        EcbError::InvalidPayloadRow {
             row: row_number,
             reason: "TIME_PERIOD must use YYYY-MM-DD".to_string(),
-        })?;
+        }
+    })?;
     if rate_date < requested_from || rate_date > requested_through {
         return invalid_row(row_number, "observation is outside the requested range");
     }
@@ -143,19 +153,17 @@ fn parse_row(
             observation: None,
         });
     }
-    let units_per_eur = Decimal::from_str(&row.observation_value).map_err(|_| {
-        EcbError::InvalidPayloadRow {
+    let units_per_eur =
+        Decimal::from_str(&row.observation_value).map_err(|_| EcbError::InvalidPayloadRow {
             row: row_number,
             reason: "OBS_VALUE must be an exact decimal".to_string(),
-        }
-    })?;
+        })?;
     if units_per_eur <= Decimal::ZERO {
         return invalid_row(row_number, "OBS_VALUE must be greater than zero");
     }
     let normalized = units_per_eur.normalize().to_string();
-    let observation_hash = sha256_hex(
-        format!("{}|{}|{}", rate_date, row.currency, normalized).as_bytes(),
-    );
+    let observation_hash =
+        sha256_hex(format!("{}|{}|{}", rate_date, row.currency, normalized).as_bytes());
     Ok(ParsedCsvRow {
         rate_date,
         currency: row.currency.clone(),
@@ -213,7 +221,8 @@ mod tests {
     #[test]
     fn accepts_empty_authoritative_target_closing_day() {
         let date = NaiveDate::from_ymd_opt(2026, 7, 18).unwrap();
-        let payload = b"KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n";
+        let payload =
+            b"KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n";
         let parsed = parse_ecb_csv(payload, date, date).unwrap();
         assert!(parsed.observations.is_empty());
     }
@@ -221,7 +230,8 @@ mod tests {
     #[test]
     fn rejects_missing_target_business_day() {
         let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
-        let payload = b"KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n";
+        let payload =
+            b"KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n";
         let error = parse_ecb_csv(payload, date, date).unwrap_err();
         assert!(matches!(error, EcbError::MissingFixtureDate(_)));
     }

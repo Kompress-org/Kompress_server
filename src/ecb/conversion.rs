@@ -42,11 +42,7 @@ pub async fn convert_to_eur(
         }
     };
     let currency = observation.currency.clone();
-    let eur_amount = convert_foreign_amount_to_eur(
-        amount,
-        &currency,
-        observation.units_per_eur,
-    )?;
+    let eur_amount = convert_foreign_amount_to_eur(amount, &currency, observation.units_per_eur)?;
     Ok(EurConversion {
         original_amount: amount,
         original_currency: currency,
@@ -63,8 +59,8 @@ pub(crate) fn convert_foreign_amount_to_eur(
     currency: &str,
     units_per_eur: Decimal,
 ) -> Result<Decimal, EcbError> {
-    let source_currency = iso::find(currency)
-        .ok_or_else(|| EcbError::InvalidCurrency(currency.to_string()))?;
+    let source_currency =
+        iso::find(currency).ok_or_else(|| EcbError::InvalidCurrency(currency.to_string()))?;
     let foreign_money = Money::from_decimal(amount, source_currency);
     let converted_amount = foreign_money
         .div(units_per_eur)

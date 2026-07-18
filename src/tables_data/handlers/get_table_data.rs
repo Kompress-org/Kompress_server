@@ -49,9 +49,8 @@ pub async fn get_table_data(
         .map_err(|e| Status::internal(format!("Row display column read error: {}", e)))?;
 
     // Parse user-defined columns from JSON
-    let stored_columns: Vec<ColumnDefinition> =
-        serde_json::from_value(stored_columns_json)
-            .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
+    let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(stored_columns_json)
+        .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
     let column_mappings = load_table_column_mappings(db_pool, table_def_id, &stored_columns)
         .await
         .map_err(|e| Status::internal(format!("Column mapping lookup error: {}", e)))?;
@@ -135,10 +134,7 @@ pub async fn get_table_data(
         data.insert(column_name.clone(), value);
     }
 
-    let row_display_value = data
-        .get(&row_display_column)
-        .cloned()
-        .unwrap_or_default();
+    let row_display_value = data.get(&row_display_column).cloned().unwrap_or_default();
 
     Ok(GetTableDataResponse {
         data,

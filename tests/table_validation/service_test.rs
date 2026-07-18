@@ -1,15 +1,14 @@
 use crate::common::setup_test_db;
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
-use common::proto::komp_ac::table_validation::{
-    table_validation_service_server::TableValidationService, AllowedValues,
-    ApplyValidationSetRequest, CharacterConstraint, CharacterConstraintKind, CharacterLimits,
-    FieldValidation, GetTableValidationRequest, ListValidationRulesRequest,
-    ListValidationSetsRequest, PatternPosition, PatternPositionKind, PatternRule, PatternRules,
-    ReplaceTableValidationRequest,
-    UpdateFieldValidationRequest, UpsertValidationRuleRequest, UpsertValidationSetRequest,
-    ValidationRuleDefinition, ValidationSetDefinition, ValidationSetRuleItem,
-};
 use common::proto::komp_ac::table_validation::validation_set_rule_item::Source as ValidationSetRuleItemSource;
+use common::proto::komp_ac::table_validation::{
+    AllowedValues, ApplyValidationSetRequest, CharacterConstraint, CharacterConstraintKind,
+    CharacterLimits, FieldValidation, GetTableValidationRequest, ListValidationRulesRequest,
+    ListValidationSetsRequest, PatternPosition, PatternPositionKind, PatternRule, PatternRules,
+    ReplaceTableValidationRequest, UpdateFieldValidationRequest, UpsertValidationRuleRequest,
+    UpsertValidationSetRequest, ValidationRuleDefinition, ValidationSetDefinition,
+    ValidationSetRuleItem, table_validation_service_server::TableValidationService,
+};
 use server::table_definition::handlers::post_table_definition;
 use server::table_validation::get::service::TableValidationSvc;
 use sqlx::PgPool;
@@ -44,11 +43,15 @@ async fn setup_validation_table() -> ValidationTestContext {
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),
             columns: vec![
-                ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+                ColumnDefinition {
+                    rounding: 0,
+                    recompute_on_dependency_change: false,
                     name: "code".into(),
                     field_type: "text".into(),
                 },
-                ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+                ColumnDefinition {
+                    rounding: 0,
+                    recompute_on_dependency_change: false,
                     name: "status".into(),
                     field_type: "text".into(),
                 },
@@ -546,10 +549,7 @@ async fn inline_validation_set_applies_without_listing_inline_rule_globally() {
     .expect("get should succeed")
     .into_inner();
 
-    assert_eq!(
-        response.fields[0].limits.as_ref().expect("limits").max,
-        3
-    );
+    assert_eq!(response.fields[0].limits.as_ref().expect("limits").max, 3);
 }
 
 #[tokio::test]

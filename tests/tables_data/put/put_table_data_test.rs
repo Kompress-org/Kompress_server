@@ -4,7 +4,7 @@ use common::proto::komp_ac::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest, TableLink,
 };
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PutTableDataRequest};
-use prost_types::{value::Kind, Value};
+use prost_types::{Value, value::Kind};
 use rstest::{fixture, rstest};
 use server::table_definition::handlers::post_table_definition;
 use sqlx::{PgPool, Row};
@@ -14,9 +14,9 @@ use server::tables_data::handlers::post_table_data;
 // The put_table_data handler is the function we are testing.
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
 use futures;
-use rand::distr::Alphanumeric;
-use rand::RngExt;
 use rand::Rng;
+use rand::RngExt;
+use rand::distr::Alphanumeric;
 use rust_decimal_macros::dec;
 use server::indexer::IndexCommand;
 use server::tables_data::handlers::put_table_data;
@@ -65,23 +65,33 @@ async fn create_adresar_table(
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "firma".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "kz".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "ulica".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "mesto".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "telefon".into(),
                 field_type: "text".into(),
             },
@@ -95,7 +105,10 @@ async fn create_adresar_table(
 }
 
 // Helper to create a record and return its identity for tests
-async fn create_initial_test_row(context: &TestContext, initial_data: HashMap<String, Value>) -> CreatedTestRow {
+async fn create_initial_test_row(
+    context: &TestContext,
+    initial_data: HashMap<String, Value>,
+) -> CreatedTestRow {
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
@@ -604,9 +617,10 @@ async fn test_update_boolean_system_column_validation(#[future] test_context: Te
     assert!(result.is_err());
     let err = result.unwrap_err();
     assert_eq!(err.code(), tonic::Code::InvalidArgument);
-    assert!(err
-        .message()
-        .contains("Expected boolean for column 'deleted'"));
+    assert!(
+        err.message()
+            .contains("Expected boolean for column 'deleted'")
+    );
 
     // Act: Try to update 'deleted' with a proper boolean
     let mut valid_data = HashMap::new();

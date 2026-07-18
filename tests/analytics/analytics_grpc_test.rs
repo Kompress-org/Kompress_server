@@ -1,14 +1,12 @@
 use crate::common::{load_display_to_physical_map, setup_test_db};
+use chrono::NaiveDate;
 use common::proto::komp_ac::analytics::analytics_service_client::AnalyticsServiceClient;
 use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsServiceServer;
 use common::proto::komp_ac::analytics::analytics_value::Kind;
 use common::proto::komp_ac::analytics::{
     AnalyticsResultBatch, ExecuteAnalyticsQueryRequest, GetAnalyticsCatalogRequest,
 };
-use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, PostTableDefinitionRequest,
-};
-use chrono::NaiveDate;
+use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use rand::distr::Alphanumeric;
 use rand::{RngExt, rng};
 use rust_decimal::Decimal;
@@ -149,7 +147,10 @@ impl AnalyticsHarness {
         self.server_task
             .await
             .expect("Analytics integration server task failed");
-        let drop_sql = format!("DROP TABLE IF EXISTS \"{}\".\"{}\"", PROFILE, self.table_name);
+        let drop_sql = format!(
+            "DROP TABLE IF EXISTS \"{}\".\"{}\"",
+            PROFILE, self.table_name
+        );
         sqlx::query(sqlx::AssertSqlSafe(drop_sql))
             .execute(&self.pool)
             .await
@@ -220,9 +221,11 @@ async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
         .catalog(PROFILE)
         .await
         .expect("The internal API must expose the analytics catalog");
-    assert!(internal_catalog
-        .iter()
-        .any(|table| table.table_name == harness.table_name));
+    assert!(
+        internal_catalog
+            .iter()
+            .any(|table| table.table_name == harness.table_name)
+    );
 
     let internal_sql = format!("SELECT id FROM \"{}\" ORDER BY id", harness.table_name);
     let mut internal_query = harness
@@ -267,10 +270,16 @@ async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
     assert_eq!(data_batch.rows.len(), 2);
     assert_eq!(string_value(&data_batch.rows[0].values[0]), "acme");
     assert_eq!(int64_value(&data_batch.rows[0].values[1]), 2);
-    assert_eq!(decimal_value(&data_batch.rows[0].values[2]), Decimal::new(3100, 2));
+    assert_eq!(
+        decimal_value(&data_batch.rows[0].values[2]),
+        Decimal::new(3100, 2)
+    );
     assert_eq!(string_value(&data_batch.rows[1].values[0]), "beta");
     assert_eq!(int64_value(&data_batch.rows[1].values[1]), 1);
-    assert_eq!(decimal_value(&data_batch.rows[1].values[2]), Decimal::new(550, 2));
+    assert_eq!(
+        decimal_value(&data_batch.rows[1].values[2]),
+        Decimal::new(550, 2)
+    );
     let final_batch = batches.last().expect("The query must send a final batch");
     assert!(final_batch.is_final);
     assert!(!final_batch.truncated);

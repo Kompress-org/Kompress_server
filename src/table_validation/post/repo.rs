@@ -368,10 +368,7 @@ pub async fn list_validation_sets(db: &PgPool) -> Result<Vec<ValidationSetRow>> 
     validation_set_rows_from_flat_rows(rows)
 }
 
-pub async fn get_validation_set(
-    db: &PgPool,
-    name: &str,
-) -> Result<Option<ValidationSetRow>> {
+pub async fn get_validation_set(db: &PgPool, name: &str) -> Result<Option<ValidationSetRow>> {
     let rows = sqlx::query(
         r#"
         SELECT
@@ -415,7 +412,9 @@ pub async fn delete_validation_set(db: &PgPool, name: &str) -> Result<u64> {
     Ok(result.rows_affected())
 }
 
-fn validation_set_rows_from_flat_rows(rows: Vec<sqlx::postgres::PgRow>) -> Result<Vec<ValidationSetRow>> {
+fn validation_set_rows_from_flat_rows(
+    rows: Vec<sqlx::postgres::PgRow>,
+) -> Result<Vec<ValidationSetRow>> {
     let mut sets = Vec::new();
 
     for row in rows {
@@ -450,17 +449,21 @@ fn validation_set_rows_from_flat_rows(rows: Vec<sqlx::postgres::PgRow>) -> Resul
                         anyhow::anyhow!("Validation set references a missing global rule")
                     })?,
                 description: row.get("global_rule_description"),
-                config: row.get::<Option<Value>, _>("global_config").ok_or_else(|| {
-                    anyhow::anyhow!("Validation set references a missing global rule")
-                })?,
+                config: row
+                    .get::<Option<Value>, _>("global_config")
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Validation set references a missing global rule")
+                    })?,
                 position,
             },
             "inline_rule" => ValidationSetItemRow::InlineRule {
                 name: row.get("inline_name"),
                 description: row.get("inline_description"),
-                config: row.get::<Option<Value>, _>("inline_config").ok_or_else(|| {
-                    anyhow::anyhow!("Validation set inline rule is missing config")
-                })?,
+                config: row
+                    .get::<Option<Value>, _>("inline_config")
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("Validation set inline rule is missing config")
+                    })?,
                 position,
             },
             _ => {

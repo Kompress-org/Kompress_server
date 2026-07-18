@@ -11,9 +11,9 @@ use common::proto::komp_ac::analytics::{
     GetAnalyticsCatalogRequest, GetAnalyticsCatalogResponse,
 };
 use datafusion::arrow::array::{
-    Array, BinaryArray, BooleanArray, Float32Array, Float64Array, Int16Array, Int32Array,
-    Int64Array, Int8Array, LargeBinaryArray, LargeStringArray, StringArray, UInt16Array,
-    UInt32Array, UInt64Array, UInt8Array,
+    Array, BinaryArray, BooleanArray, Float32Array, Float64Array, Int8Array, Int16Array,
+    Int32Array, Int64Array, LargeBinaryArray, LargeStringArray, StringArray, UInt8Array,
+    UInt16Array, UInt32Array, UInt64Array,
 };
 use datafusion::arrow::datatypes::DataType;
 use datafusion::arrow::util::display::array_value_to_string;
@@ -78,11 +78,7 @@ impl AnalyticsService for AnalyticsServiceImpl {
         let request = request.into_inner();
         let prepared = self
             .runtime
-            .execute(
-                &request.profile_name,
-                &request.sql,
-                request.max_rows,
-            )
+            .execute(&request.profile_name, &request.sql, request.max_rows)
             .await
             .map_err(analytics_status)?;
         let (sender, receiver) = mpsc::channel(RESULT_CHANNEL_CAPACITY);
@@ -117,9 +113,12 @@ fn catalog_table(table: &AnalyticsTableMetadata) -> AnalyticsTable {
         is_system: false,
         rounding: column.rounding.clone(),
     }));
-    columns.extend(table.links.iter().map(|link| {
-        system_column(&format!("{}_id", link.linked_table), "bigint")
-    }));
+    columns.extend(
+        table
+            .links
+            .iter()
+            .map(|link| system_column(&format!("{}_id", link.linked_table), "bigint")),
+    );
     columns.push(system_column("created_at", "timestamptz"));
 
     AnalyticsTable {
@@ -284,27 +283,27 @@ fn analytics_value(array: &dyn Array, row: usize) -> Result<AnalyticsValue, Stat
         });
     }
 
-    let kind = match array.data_type() {
-        DataType::Boolean => Kind::BoolValue(typed::<BooleanArray>(array)?.value(row)),
-        DataType::Int8 => Kind::Int64Value(typed::<Int8Array>(array)?.value(row) as i64),
-        DataType::Int16 => Kind::Int64Value(typed::<Int16Array>(array)?.value(row) as i64),
-        DataType::Int32 => Kind::Int64Value(typed::<Int32Array>(array)?.value(row) as i64),
-        DataType::Int64 => Kind::Int64Value(typed::<Int64Array>(array)?.value(row)),
-        DataType::UInt8 => Kind::Uint64Value(typed::<UInt8Array>(array)?.value(row) as u64),
-        DataType::UInt16 => Kind::Uint64Value(typed::<UInt16Array>(array)?.value(row) as u64),
-        DataType::UInt32 => Kind::Uint64Value(typed::<UInt32Array>(array)?.value(row) as u64),
-        DataType::UInt64 => Kind::Uint64Value(typed::<UInt64Array>(array)?.value(row)),
-        DataType::Float32 => Kind::DoubleValue(typed::<Float32Array>(array)?.value(row) as f64),
-        DataType::Float64 => Kind::DoubleValue(typed::<Float64Array>(array)?.value(row)),
-        DataType::Utf8 => checked_string(typed::<StringArray>(array)?.value(row))?,
-        DataType::LargeUtf8 => checked_string(typed::<LargeStringArray>(array)?.value(row))?,
-        DataType::Binary => checked_bytes(typed::<BinaryArray>(array)?.value(row))?,
-        DataType::LargeBinary => checked_bytes(typed::<LargeBinaryArray>(array)?.value(row))?,
-        _ => checked_string(
-            &array_value_to_string(array, row)
-                .map_err(|error| Status::internal(format!("Result conversion failed: {}", error)))?,
-        )?,
-    };
+    let kind =
+        match array.data_type() {
+            DataType::Boolean => Kind::BoolValue(typed::<BooleanArray>(array)?.value(row)),
+            DataType::Int8 => Kind::Int64Value(typed::<Int8Array>(array)?.value(row) as i64),
+            DataType::Int16 => Kind::Int64Value(typed::<Int16Array>(array)?.value(row) as i64),
+            DataType::Int32 => Kind::Int64Value(typed::<Int32Array>(array)?.value(row) as i64),
+            DataType::Int64 => Kind::Int64Value(typed::<Int64Array>(array)?.value(row)),
+            DataType::UInt8 => Kind::Uint64Value(typed::<UInt8Array>(array)?.value(row) as u64),
+            DataType::UInt16 => Kind::Uint64Value(typed::<UInt16Array>(array)?.value(row) as u64),
+            DataType::UInt32 => Kind::Uint64Value(typed::<UInt32Array>(array)?.value(row) as u64),
+            DataType::UInt64 => Kind::Uint64Value(typed::<UInt64Array>(array)?.value(row)),
+            DataType::Float32 => Kind::DoubleValue(typed::<Float32Array>(array)?.value(row) as f64),
+            DataType::Float64 => Kind::DoubleValue(typed::<Float64Array>(array)?.value(row)),
+            DataType::Utf8 => checked_string(typed::<StringArray>(array)?.value(row))?,
+            DataType::LargeUtf8 => checked_string(typed::<LargeStringArray>(array)?.value(row))?,
+            DataType::Binary => checked_bytes(typed::<BinaryArray>(array)?.value(row))?,
+            DataType::LargeBinary => checked_bytes(typed::<LargeBinaryArray>(array)?.value(row))?,
+            _ => checked_string(&array_value_to_string(array, row).map_err(|error| {
+                Status::internal(format!("Result conversion failed: {}", error))
+            })?)?,
+        };
     Ok(AnalyticsValue { kind: Some(kind) })
 }
 
@@ -339,7 +338,7 @@ fn checked_bytes(value: &[u8]) -> Result<Kind, Status> {
 
 #[cfg(test)]
 mod tests {
-    use super::{analytics_status, analytics_value, Kind};
+    use super::{Kind, analytics_status, analytics_value};
     use crate::analytics::error::AnalyticsError;
     use datafusion::arrow::array::{ArrayRef, Int64Array, StringArray};
     use std::sync::Arc;
@@ -348,19 +347,34 @@ mod tests {
     #[test]
     fn maps_domain_errors_at_the_grpc_boundary() {
         let cases = [
-            (AnalyticsError::InvalidArgument("invalid".to_string()), Code::InvalidArgument),
-            (AnalyticsError::PermissionDenied("denied".to_string()), Code::PermissionDenied),
-            (AnalyticsError::NotFound("missing".to_string()), Code::NotFound),
+            (
+                AnalyticsError::InvalidArgument("invalid".to_string()),
+                Code::InvalidArgument,
+            ),
+            (
+                AnalyticsError::PermissionDenied("denied".to_string()),
+                Code::PermissionDenied,
+            ),
+            (
+                AnalyticsError::NotFound("missing".to_string()),
+                Code::NotFound,
+            ),
             (
                 AnalyticsError::FailedPrecondition("catalog".to_string()),
                 Code::FailedPrecondition,
             ),
-            (AnalyticsError::Unavailable("stopped".to_string()), Code::Unavailable),
+            (
+                AnalyticsError::Unavailable("stopped".to_string()),
+                Code::Unavailable,
+            ),
             (
                 AnalyticsError::DeadlineExceeded("timeout".to_string()),
                 Code::DeadlineExceeded,
             ),
-            (AnalyticsError::Internal("failure".to_string()), Code::Internal),
+            (
+                AnalyticsError::Internal("failure".to_string()),
+                Code::Internal,
+            ),
         ];
 
         for (error, expected_code) in cases {
@@ -373,7 +387,10 @@ mod tests {
         let integers: ArrayRef = Arc::new(Int64Array::from(vec![Some(42), None]));
         let strings: ArrayRef = Arc::new(StringArray::from(vec![Some("invoice"), None]));
 
-        assert_eq!(analytics_value(integers.as_ref(), 0).unwrap().kind, Some(Kind::Int64Value(42)));
+        assert_eq!(
+            analytics_value(integers.as_ref(), 0).unwrap().kind,
+            Some(Kind::Int64Value(42))
+        );
         assert_eq!(
             analytics_value(strings.as_ref(), 0).unwrap().kind,
             Some(Kind::StringValue("invoice".to_string()))

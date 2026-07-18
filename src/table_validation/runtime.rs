@@ -11,13 +11,13 @@ use crate::table_validation::post::repo;
 use common::proto::komp_ac::table_validation::{
     CharacterConstraintKind, CountMode, FieldValidation, PatternPositionKind,
 };
-use prost_types::value::Kind;
 use prost_types::Value;
+use prost_types::value::Kind;
 use regex::Regex;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
-use validation_core::{count_text as count_core_text, CountMode as CoreCountMode};
+use validation_core::{CountMode as CoreCountMode, count_text as count_core_text};
 
 #[derive(Debug)]
 struct CompiledMask {
@@ -310,7 +310,7 @@ fn position_matches(
             PatternPositionKind::Unspecified => {
                 return Err(Status::internal(
                     "Stored validation pattern has unspecified position kind".to_string(),
-                ))
+                ));
             }
             PatternPositionKind::PatternPositionSingle => index == position.single as usize,
             PatternPositionKind::PatternPositionRange => {
@@ -335,7 +335,7 @@ fn constraint_accepts(
             CharacterConstraintKind::Unspecified => {
                 return Err(Status::internal(
                     "Stored validation pattern has unspecified character constraint".to_string(),
-                ))
+                ));
             }
             CharacterConstraintKind::CharacterConstraintAlphabetic => ch.is_alphabetic(),
             CharacterConstraintKind::CharacterConstraintNumeric => ch.is_ascii_digit(),

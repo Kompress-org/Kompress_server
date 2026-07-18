@@ -1,6 +1,6 @@
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use rust_decimal::Decimal;
-use rusty_money::{iso, Money, Round};
+use rusty_money::{Money, Round, iso};
 use tonic::Status;
 
 pub fn normalize_currency_code(currency_code: &str) -> Result<String, Status> {
@@ -11,8 +11,9 @@ pub fn normalize_currency_code(currency_code: &str) -> Result<String, Status> {
     }
 
     let normalized = currency_code.to_ascii_uppercase();
-    iso::find(&normalized)
-        .ok_or_else(|| Status::invalid_argument(format!("Unknown ISO-4217 currency: {}", currency_code)))?;
+    iso::find(&normalized).ok_or_else(|| {
+        Status::invalid_argument(format!("Unknown ISO-4217 currency: {}", currency_code))
+    })?;
     Ok(normalized)
 }
 
@@ -22,7 +23,10 @@ pub fn round_money(
     rounding: MoneyRounding,
 ) -> Result<Decimal, Status> {
     let currency = iso::find(currency_code).ok_or_else(|| {
-        Status::internal(format!("Stored base currency is invalid: {}", currency_code))
+        Status::internal(format!(
+            "Stored base currency is invalid: {}",
+            currency_code
+        ))
     })?;
     let money = Money::from_decimal(amount, currency);
 
@@ -67,6 +71,9 @@ mod tests {
     #[test]
     fn none_preserves_decimal() {
         let amount = dec!(12.345678901234567890123456);
-        assert_eq!(round_money(amount, "EUR", MoneyRounding::None).unwrap(), amount);
+        assert_eq!(
+            round_money(amount, "EUR", MoneyRounding::None).unwrap(),
+            amount
+        );
     }
 }

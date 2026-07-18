@@ -394,7 +394,6 @@ pub async fn list_snapshots_for_record(
     Ok(rows.into_iter().map(row_to_snapshot).collect())
 }
 
-
 pub async fn list_latest_document_archive_snapshots(
     db: &PgPool,
     schema_id: Option<i64>,

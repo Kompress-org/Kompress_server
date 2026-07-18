@@ -1,4 +1,4 @@
-use crate::analytics::catalog::{load_profile_catalog, AnalyticsTableMetadata};
+use crate::analytics::catalog::{AnalyticsTableMetadata, load_profile_catalog};
 use crate::analytics::engine::{AnalyticsEngine, PreparedAnalyticsQuery};
 use crate::analytics::error::AnalyticsError;
 use sqlx::PgPool;

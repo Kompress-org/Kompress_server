@@ -1,9 +1,9 @@
 // tests/common/mod.rs
 
-use rand::distr::Alphanumeric;
-use rand::RngExt;
 use rand::Rng;
-use sqlx::{postgres::PgPoolOptions, Connection, Executor, PgConnection, PgPool, Row};
+use rand::RngExt;
+use rand::distr::Alphanumeric;
+use sqlx::{Connection, Executor, PgConnection, PgPool, Row, postgres::PgPoolOptions};
 use std::collections::HashMap;
 use std::env;
 
@@ -40,7 +40,10 @@ pub async fn setup_isolated_db() -> PgPool {
     );
 
     root_conn
-        .execute(sqlx::AssertSqlSafe(format!("CREATE SCHEMA \"{}\"", schema_name)))
+        .execute(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA \"{}\"",
+            schema_name
+        )))
         .await
         .unwrap_or_else(|_| panic!("Failed to create schema: {}", schema_name));
 
@@ -54,12 +57,10 @@ pub async fn setup_isolated_db() -> PgPool {
         .after_connect(move |conn, _meta| {
             let schema_name = schema_name.clone();
             Box::pin(async move {
-                conn.execute(sqlx::AssertSqlSafe(
-                    format!(
-                        "SET search_path TO \"{}\", \"default\", \"public\"",
-                        schema_name
-                    )
-                ))
+                conn.execute(sqlx::AssertSqlSafe(format!(
+                    "SET search_path TO \"{}\", \"default\", \"public\"",
+                    schema_name
+                )))
                 .await?;
                 Ok(())
             })

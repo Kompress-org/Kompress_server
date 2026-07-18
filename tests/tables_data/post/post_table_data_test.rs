@@ -6,18 +6,18 @@ use common::proto::komp_ac::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
-use prost_types::value::Kind;
 use prost_types::Value;
-use rand::distr::Alphanumeric;
-use rand::RngExt;
+use prost_types::value::Kind;
 use rand::Rng;
+use rand::RngExt;
+use rand::distr::Alphanumeric;
 use rstest::{fixture, rstest};
 use server::indexer::IndexCommand;
 use server::table_definition::handlers::post_table_definition;
 use server::tables_data::handlers::post_table_data;
-use sqlx::types::chrono::DateTime;
 use sqlx::PgPool;
 use sqlx::Row;
+use sqlx::types::chrono::DateTime;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 use tonic;
@@ -57,63 +57,93 @@ async fn create_adresar_table(
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "firma".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "kz".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "drc".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "ulica".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "psc".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "mesto".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "stat".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "banka".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "ucet".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "skladm".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "ico".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "kontakt".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "telefon".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "skladu".into(),
                 field_type: "text".into(),
             },
-            TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            TableColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "fax".into(),
                 field_type: "text".into(),
             },

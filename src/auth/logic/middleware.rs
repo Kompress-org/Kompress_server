@@ -1,6 +1,6 @@
 // src/auth/middleware.rs
 use crate::auth::logic::jwt;
-use tonic::{service::Interceptor, Status};
+use tonic::{Status, service::Interceptor};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AuthInterceptor;

@@ -1,8 +1,10 @@
 use crate::steel::server::{ScriptValue, aggregate_dependency_value};
-use crate::table_script::handlers::dependency_analyzer::{RelationshipHop, ScriptDependencyContext};
+use crate::table_script::handlers::dependency_analyzer::{
+    RelationshipHop, ScriptDependencyContext,
+};
 use common::proto::komp_ac::table_script::{
-    HydrateScriptDependenciesRequest, HydrateScriptDependenciesResponse,
-    HydratedAggregateValue, HydratedColumnValue,
+    HydrateScriptDependenciesRequest, HydrateScriptDependenciesResponse, HydratedAggregateValue,
+    HydratedColumnValue,
 };
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
@@ -74,11 +76,11 @@ pub async fn hydrate_script_dependencies(
              AND dependency.dependency_type IN ('column_access', 'related_aggregate')
            ORDER BY dependency.id"#,
     )
-        .bind(schema_id)
-        .bind(&request.table_name)
-        .fetch_all(&mut *transaction)
-        .await
-        .map_err(|error| Status::internal(format!("Failed to load dependencies: {}", error)))?;
+    .bind(schema_id)
+    .bind(&request.table_name)
+    .fetch_all(&mut *transaction)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load dependencies: {}", error)))?;
     let mut requested_columns = Vec::new();
     let mut requested_aggregates = Vec::new();
     let mut seen_columns = HashSet::new();
@@ -96,9 +98,9 @@ pub async fn hydrate_script_dependencies(
         let physical_name: Option<String> = row
             .try_get("physical_name")
             .map_err(|error| Status::internal(format!("Invalid dependency column: {}", error)))?;
-        let field_type: Option<String> = row
-            .try_get("field_type")
-            .map_err(|error| Status::internal(format!("Invalid aggregate field type: {}", error)))?;
+        let field_type: Option<String> = row.try_get("field_type").map_err(|error| {
+            Status::internal(format!("Invalid aggregate field type: {}", error))
+        })?;
         let base_currency: Option<String> = row
             .try_get("base_currency")
             .map_err(|error| Status::internal(format!("Invalid aggregate currency: {}", error)))?;

@@ -5,8 +5,8 @@ use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::tables_data::{
     GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
-use prost_types::value::Kind;
 use prost_types::Value;
+use prost_types::value::Kind;
 use server::indexer::IndexCommand;
 use server::table_definition::handlers::post_table_definition::post_table_definition;
 use server::table_script::handlers::post_table_script::post_table_script;
@@ -31,9 +31,7 @@ fn bool_value(value: bool) -> Value {
 
 fn indexer_channel() -> mpsc::Sender<IndexCommand> {
     let (tx, mut rx) = mpsc::channel(100);
-    tokio::spawn(async move {
-        while rx.recv().await.is_some() {}
-    });
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
     tx
 }
 

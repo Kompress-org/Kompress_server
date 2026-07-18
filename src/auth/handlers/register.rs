@@ -1,7 +1,7 @@
 // src/auth/handlers/register.rs
 use crate::auth::models::AuthError;
 use crate::db::PgPool;
-use bcrypt::{hash, DEFAULT_COST};
+use bcrypt::{DEFAULT_COST, hash};
 use common::proto::komp_ac::auth::{AuthResponse, RegisterRequest};
 use tonic::{Response, Status};
 

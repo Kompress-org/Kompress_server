@@ -90,7 +90,10 @@ impl SteelContext {
                     "Boolean aggregate unexpectedly returned money".into(),
                 ));
             };
-            Ok(SteelVal::BoolV(matches!(value.as_str(), "true" | "t" | "1")))
+            Ok(SteelVal::BoolV(matches!(
+                value.as_str(),
+                "true" | "t" | "1"
+            )))
         } else {
             value.into_steel_value()
         }
@@ -115,7 +118,10 @@ impl SteelContext {
                 "Exists aggregate unexpectedly returned money".into(),
             ));
         };
-        Ok(SteelVal::BoolV(matches!(value.as_str(), "true" | "t" | "1")))
+        Ok(SteelVal::BoolV(matches!(
+            value.as_str(),
+            "true" | "t" | "1"
+        )))
     }
 
     pub fn has_variable(&self, name: &str) -> bool {

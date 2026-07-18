@@ -7,11 +7,11 @@ use common::proto::komp_ac::table_definition::{
 use common::proto::komp_ac::tables_data::GetTableDataRequest;
 use common::proto::komp_ac::tables_data::PostTableDataRequest;
 use futures::future::join_all;
-use prost_types::value::Kind;
 use prost_types::Value;
-use rand::distr::Alphanumeric;
-use rand::RngExt;
+use prost_types::value::Kind;
 use rand::Rng;
+use rand::RngExt;
+use rand::distr::Alphanumeric;
 use rstest::{fixture, rstest};
 use server::table_definition::handlers::post_table_definition;
 use server::tables_data::handlers::get_table_data;
@@ -77,19 +77,27 @@ async fn table_definition(
             profile_name: schema_name.clone(),
             table_name: table_name.clone(),
             columns: vec![
-                TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+                TableColumnDefinition {
+                    rounding: 0,
+                    recompute_on_dependency_change: false,
                     name: "name".into(),
                     field_type: "text".into(),
                 },
-                TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+                TableColumnDefinition {
+                    rounding: 0,
+                    recompute_on_dependency_change: false,
                     name: "age".into(),
                     field_type: "int".into(),
                 },
-                TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+                TableColumnDefinition {
+                    rounding: 0,
+                    recompute_on_dependency_change: false,
                     name: "email".into(),
                     field_type: "text".into(),
                 },
-                TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+                TableColumnDefinition {
+                    rounding: 0,
+                    recompute_on_dependency_change: false,
                     name: "is_active".into(),
                     field_type: "boolean".into(),
                 },
@@ -167,7 +175,10 @@ async fn null_fields_record(
         qualified_table
     );
 
-    let record = sqlx::query(sqlx::AssertSqlSafe(query.as_str())).fetch_one(&pool).await.unwrap();
+    let record = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
 
     let id: i64 = record.get("id");
     (pool, schema_name, table_name, id)
@@ -222,7 +233,11 @@ async fn assert_response_matches(
         columns, qualified_table
     );
 
-    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str())).bind(id).fetch_one(pool).await.unwrap();
+    let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
 
     assert_eq!(row.get::<i64, _>("id").to_string(), response["id"]);
     assert_eq!(

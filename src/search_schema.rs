@@ -4,7 +4,7 @@ use std::fs::create_dir_all;
 use tantivy::Index;
 
 pub use common::search::{
-    create_search_schema, register_tokenizers, search_index_path, search_row_key, SchemaFields,
+    SchemaFields, create_search_schema, register_tokenizers, search_index_path, search_row_key,
 };
 
 /// Gets an existing index or creates a new one.

@@ -6,12 +6,12 @@ use crate::table_definition::handlers::{
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
-        table_definition_server::TableDefinition, AddTableColumnsRequest, DeleteTableRequest,
-        CopyProfileRequest, CopyProfileResponse,
+        AddTableColumnsRequest, CopyProfileRequest, CopyProfileResponse, DeleteTableRequest,
         DeleteTableResponse, GetColumnAliasRenameHistoryRequest,
         GetColumnAliasRenameHistoryResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
         PostTableDefinitionRequest, ProfileTreeResponse, RenameColumnAliasRequest,
         RenameColumnAliasResponse, TableDefinitionResponse,
+        table_definition_server::TableDefinition,
     },
 };
 use sqlx::PgPool;
@@ -45,7 +45,6 @@ impl TableDefinition for TableDefinitionService {
         let response = add_table_columns(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
-
 
     async fn get_profile_tree(
         &self,

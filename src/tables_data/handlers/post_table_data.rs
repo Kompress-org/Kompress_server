@@ -23,13 +23,13 @@ use crate::indexer::{BulkIndexCommandData, IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::money::{round_money, stored_rounding};
 use crate::tables_data::handlers::derived_recompute::{
-    propagate_derived_changes, recomputed_row_responses, FieldChange,
+    FieldChange, propagate_derived_changes, recomputed_row_responses,
 };
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
+use super::{SERIALIZABLE_MAX_ATTEMPTS, is_serialization_failure, wait_before_serialization_retry};
 use super::{computed_value_mismatch_status, row_id_conflict_status};
-use super::{is_serialization_failure, wait_before_serialization_retry, SERIALIZABLE_MAX_ATTEMPTS};
 
 const MAX_BULK_POST_TABLE_DATA_ROWS: usize = 10_000;
 const BULK_POST_PROGRESS_LOG_ROWS: usize = 1_000;
@@ -66,9 +66,15 @@ struct BulkPostPerformanceMetrics {
 impl BulkPostPerformanceMetrics {
     fn diff(self, previous: Self) -> Self {
         Self {
-            schema_lookup_ms: self.schema_lookup_ms.saturating_sub(previous.schema_lookup_ms),
-            table_lookup_ms: self.table_lookup_ms.saturating_sub(previous.table_lookup_ms),
-            column_mapping_ms: self.column_mapping_ms.saturating_sub(previous.column_mapping_ms),
+            schema_lookup_ms: self
+                .schema_lookup_ms
+                .saturating_sub(previous.schema_lookup_ms),
+            table_lookup_ms: self
+                .table_lookup_ms
+                .saturating_sub(previous.table_lookup_ms),
+            column_mapping_ms: self
+                .column_mapping_ms
+                .saturating_sub(previous.column_mapping_ms),
             foreign_key_lookup_ms: self
                 .foreign_key_lookup_ms
                 .saturating_sub(previous.foreign_key_lookup_ms),
@@ -78,7 +84,9 @@ impl BulkPostPerformanceMetrics {
             validation_run_ms: self
                 .validation_run_ms
                 .saturating_sub(previous.validation_run_ms),
-            script_fetch_ms: self.script_fetch_ms.saturating_sub(previous.script_fetch_ms),
+            script_fetch_ms: self
+                .script_fetch_ms
+                .saturating_sub(previous.script_fetch_ms),
             script_exec_ms: self.script_exec_ms.saturating_sub(previous.script_exec_ms),
             insert_ms: self.insert_ms.saturating_sub(previous.insert_ms),
             index_queue_ms: self.index_queue_ms.saturating_sub(previous.index_queue_ms),
@@ -121,8 +129,7 @@ async fn post_table_data_with_script_engine(
         .await;
         match result {
             Err(status)
-                if attempt < SERIALIZABLE_MAX_ATTEMPTS
-                    && is_serialization_failure(&status) =>
+                if attempt < SERIALIZABLE_MAX_ATTEMPTS && is_serialization_failure(&status) =>
             {
                 warn!(attempt, "Retrying serialized table-data insert");
                 wait_before_serialization_retry(attempt).await;
@@ -174,7 +181,11 @@ async fn post_table_data_attempt(
 
     let table_def = table_def.ok_or_else(|| Status::not_found("Table not found"))?;
 
-    let changed_columns = request.data.keys().cloned().collect::<std::collections::HashSet<_>>();
+    let changed_columns = request
+        .data
+        .keys()
+        .cloned()
+        .collect::<std::collections::HashSet<_>>();
 
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
@@ -272,14 +283,15 @@ async fn post_table_data_attempt(
     }
 
     // Execute validation scripts for computed columns
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to start data transaction: {}", error)))?;
+    let mut tx = db_pool.begin().await.map_err(|error| {
+        Status::internal(format!("Failed to start data transaction: {}", error))
+    })?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         .execute(&mut *tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to isolate data transaction: {}", error)))?;
+        .map_err(|error| {
+            Status::internal(format!("Failed to isolate data transaction: {}", error))
+        })?;
     let phase_start = Instant::now();
     let scripts = sqlx::query_as::<_, ScriptValidationRecord>(
         r#"SELECT id, target_column, script
@@ -326,12 +338,7 @@ async fn post_table_data_attempt(
             )
             .await
         } else {
-            execution::execute_script(
-                script_record.script,
-                "STRINGS",
-                script_context,
-            )
-            .await
+            execution::execute_script(script_record.script, "STRINGS", script_context).await
         }
         .map_err(|e| {
             Status::invalid_argument(format!(
@@ -379,9 +386,10 @@ async fn post_table_data_attempt(
             .get(target_column.as_str())
             .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
         {
-            let currency = table_def.base_currency.as_deref().ok_or_else(|| {
-                Status::internal("MONEY table is missing its base currency")
-            })?;
+            let currency = table_def
+                .base_currency
+                .as_deref()
+                .ok_or_else(|| Status::internal("MONEY table is missing its base currency"))?;
             let rounding = stored_rounding(&mapping.rounding)?;
             (
                 round_money(user_decimal, currency, rounding)?,
@@ -442,7 +450,7 @@ async fn post_table_data_attempt(
                         return Err(Status::invalid_argument(format!(
                             "Unsupported type for null value: {}",
                             sql_type
-                        )))
+                        )));
                     }
                 }
                 .map_err(|e| {
@@ -544,10 +552,12 @@ async fn post_table_data_attempt(
                             col
                         ))
                     })?,
-                    _ => return Err(Status::invalid_argument(format!(
-                        "Expected number or integer string for column '{}'",
-                        col
-                    ))),
+                    _ => {
+                        return Err(Status::invalid_argument(format!(
+                            "Expected number or integer string for column '{}'",
+                            col
+                        )));
+                    }
                 };
 
                 params.add(value).map_err(|e| {
@@ -630,7 +640,7 @@ async fn post_table_data_attempt(
                 return Err(Status::invalid_argument(format!(
                     "Unsupported type {}",
                     sql_type
-                )))
+                )));
             }
         }
 
@@ -668,7 +678,8 @@ async fn post_table_data_attempt(
                     || db_err.code() == Some(std::borrow::Cow::Borrowed("22003"))
                 {
                     return Err(Status::invalid_argument(format!(
-                        "Numeric field overflow or invalid format. Check precision and scale. Details: {}", db_err.message()
+                        "Numeric field overflow or invalid format. Check precision and scale. Details: {}",
+                        db_err.message()
                     )));
                 }
                 if db_err.code() == Some(std::borrow::Cow::Borrowed("42P01")) {
@@ -711,10 +722,12 @@ async fn post_table_data_attempt(
         .bind(inserted_id)
         .fetch_one(&mut *tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to read inserted row revision: {}", error)))?;
-    tx.commit()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to commit data transaction: {}", error)))?;
+        .map_err(|error| {
+            Status::internal(format!("Failed to read inserted row revision: {}", error))
+        })?;
+    tx.commit().await.map_err(|error| {
+        Status::internal(format!("Failed to commit data transaction: {}", error))
+    })?;
     let recomputed_rows = recomputed_row_responses(&derived_rows);
 
     if queue_index_update {
@@ -877,13 +890,7 @@ pub async fn post_table_data_bulk(
                 }
             }
             Err(status) => {
-                queue_bulk_index_update(
-                    indexer_tx,
-                    &profile_name,
-                    &table_name,
-                    inserted_ids,
-                )
-                .await;
+                queue_bulk_index_update(indexer_tx, &profile_name, &table_name, inserted_ids).await;
                 warn!(
                     profile_name = %profile_name,
                     table_name = %table_name,
@@ -917,13 +924,7 @@ pub async fn post_table_data_bulk(
         }
     }
 
-    queue_bulk_index_update(
-        indexer_tx,
-        &profile_name,
-        &table_name,
-        inserted_ids,
-    )
-    .await;
+    queue_bulk_index_update(indexer_tx, &profile_name, &table_name, inserted_ids).await;
 
     let total_elapsed = bulk_start.elapsed();
     let total_elapsed_secs = total_elapsed.as_secs_f64();

@@ -1,8 +1,8 @@
+use crate::shared::money::normalize_currency_code;
 use crate::table_definition::handlers::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
 use crate::table_definition::models::map_field_type;
-use crate::shared::money::normalize_currency_code;
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, MoneyRounding, TableDefinitionResponse,
@@ -58,7 +58,6 @@ async fn save_added_columns(
     db_pool: &PgPool,
     prepared: PreparedAddColumns,
 ) -> Result<TableDefinitionResponse, Status> {
-
     let mut tx = db_pool
         .begin()
         .await
@@ -78,9 +77,7 @@ async fn save_added_columns(
     }
 }
 
-fn prepare_add_columns(
-    request: AddTableColumnsRequest,
-) -> Result<PreparedAddColumns, Status> {
+fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddColumns, Status> {
     let base_currency = request.base_currency.clone();
     let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
     if is_reserved_schema(&profile_name) {
@@ -175,11 +172,14 @@ async fn execute_add_columns(
     tx: &mut Transaction<'_, Postgres>,
     prepared: PreparedAddColumns,
 ) -> Result<TableDefinitionResponse, Status> {
-    let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", &prepared.profile_name)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|e| Status::internal(format!("Profile lookup failed: {}", e)))?
-        .ok_or_else(|| Status::not_found("Profile not found"))?;
+    let schema = sqlx::query!(
+        "SELECT id FROM schemas WHERE name = $1",
+        &prepared.profile_name
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| Status::internal(format!("Profile lookup failed: {}", e)))?
+    .ok_or_else(|| Status::not_found("Profile not found"))?;
 
     let table_def = sqlx::query_as::<_, ExistingTableDefinition>(
         r#"
@@ -199,32 +199,33 @@ async fn execute_add_columns(
         .columns
         .iter()
         .any(|column| column.field_type.eq_ignore_ascii_case("money"));
-    let base_currency = match (&table_def.base_currency, &prepared.base_currency, adds_money) {
+    let base_currency = match (
+        &table_def.base_currency,
+        &prepared.base_currency,
+        adds_money,
+    ) {
         (Some(existing), Some(requested), _) if existing != requested => {
             return Err(Status::invalid_argument(format!(
                 "Table base currency is already {}",
                 existing
-            )))
+            )));
         }
         (Some(existing), _, _) => Some(existing.clone()),
         (None, Some(requested), true) => Some(requested.clone()),
         (None, None, true) => {
             return Err(Status::invalid_argument(
                 "Base currency is required when adding the first MONEY column",
-            ))
+            ));
         }
         (None, Some(_), false) => unreachable!(),
         (None, None, false) => None,
     };
 
     let mut stored_columns: Vec<ColumnDefinition> =
-        serde_json::from_value(table_def.columns.clone()).map_err(|e| {
-            Status::internal(format!("Failed to parse table columns: {}", e))
-        })?;
-    let mut stored_indexes: Vec<String> =
-        serde_json::from_value(table_def.indexes.clone()).map_err(|e| {
-            Status::internal(format!("Failed to parse table indexes: {}", e))
-        })?;
+        serde_json::from_value(table_def.columns.clone())
+            .map_err(|e| Status::internal(format!("Failed to parse table columns: {}", e)))?;
+    let mut stored_indexes: Vec<String> = serde_json::from_value(table_def.indexes.clone())
+        .map_err(|e| Status::internal(format!("Failed to parse table indexes: {}", e)))?;
 
     let existing_columns = stored_columns
         .iter()
@@ -282,11 +283,8 @@ async fn execute_add_columns(
     let indexes_json = serde_json::to_value(&stored_indexes)
         .map_err(|e| Status::internal(format!("Failed to serialize table indexes: {}", e)))?;
 
-    let alter_sql = generate_alter_table_sql(
-        &prepared.profile_name,
-        &prepared.table_name,
-        &additions,
-    );
+    let alter_sql =
+        generate_alter_table_sql(&prepared.profile_name, &prepared.table_name, &additions);
     sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
         .execute(&mut **tx)
         .await
@@ -380,7 +378,12 @@ fn generate_alter_table_sql(
 ) -> String {
     let clauses = additions
         .iter()
-        .map(|column| format!(r#"ADD COLUMN "{}" {}"#, column.physical_name, column.sql_type))
+        .map(|column| {
+            format!(
+                r#"ADD COLUMN "{}" {}"#,
+                column.physical_name, column.sql_type
+            )
+        })
         .collect::<Vec<_>>();
 
     format!(

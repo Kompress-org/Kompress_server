@@ -198,8 +198,7 @@ const FORBIDDEN_FORMS: &[&str] = &[
 ];
 
 pub(crate) fn validate_script_is_read_only(script: &str) -> Result<(), String> {
-    let mut parser = Parser::new(script)
-        .map_err(|e| format!("Script parsing failed: {}", e))?;
+    let mut parser = Parser::new(script).map_err(|e| format!("Script parsing failed: {}", e))?;
     let expressions = parser
         .parse()
         .map_err(|e| format!("Script parsing failed: {}", e))?;
@@ -239,16 +238,19 @@ mod tests {
 
     #[test]
     fn allows_normal_math_and_variable_access() {
-        assert!(validate_script_is_read_only(
-            r#"(+ (steel_get_column "orders" "amount") (steel_get_column "tax_rates" "tax"))"#
-        )
-        .is_ok());
+        assert!(
+            validate_script_is_read_only(
+                r#"(+ (steel_get_column "orders" "amount") (steel_get_column "tax_rates" "tax"))"#
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn allows_forbidden_words_inside_strings() {
-        assert!(validate_script_is_read_only(r#"(string-append "select 'define' as word" "")"#)
-            .is_ok());
+        assert!(
+            validate_script_is_read_only(r#"(string-append "select 'define' as word" "")"#).is_ok()
+        );
     }
 
     #[test]
@@ -261,22 +263,26 @@ mod tests {
 
     #[test]
     fn allows_forbidden_words_inside_line_comments() {
-        assert!(validate_script_is_read_only(
-            r#"; (define leaked "value")
+        assert!(
+            validate_script_is_read_only(
+                r#"; (define leaked "value")
 (decimal-add "1" "2")"#
-        )
-        .is_ok());
+            )
+            .is_ok()
+        );
     }
 
     #[test]
     fn allows_forbidden_words_inside_block_comments() {
-        assert!(validate_script_is_read_only(
-            r#"#| (define leaked "value")
+        assert!(
+            validate_script_is_read_only(
+                r#"#| (define leaked "value")
                 #| (set! nested "value") |#
               |#
 (decimal-add "1" "2")"#
-        )
-        .is_ok());
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -305,10 +311,8 @@ mod tests {
 
     #[test]
     fn rejects_mutation_inside_lambda_body() {
-        let error = validate_script_is_read_only(
-            r#"((lambda () (define leaked "value") leaked))"#,
-        )
-        .expect_err("define must be rejected even when nested");
+        let error = validate_script_is_read_only(r#"((lambda () (define leaked "value") leaked))"#)
+            .expect_err("define must be rejected even when nested");
 
         assert!(error.contains("define"));
     }
@@ -327,12 +331,12 @@ mod tests {
     #[test]
     fn rejects_define_after_various_char_literals() {
         for smuggle in [
-            r#"#\a(define x 1)"#,          // named-ish char then define
-            r#"#\((define x 1)"#,          // char literal '(' — paren must not desync
-            r#"#\)(define x 1)"#,          // char literal ')'
-            r#"#\space(define x 1)"#,      // multi-char named literal
-            "#\\\"(define x 1)#\\\"",      // define fenced between two #\" chars
-            r#"(list #\a (define x 1))"#,  // char literal mid-list before define
+            r#"#\a(define x 1)"#,         // named-ish char then define
+            r#"#\((define x 1)"#,         // char literal '(' — paren must not desync
+            r#"#\)(define x 1)"#,         // char literal ')'
+            r#"#\space(define x 1)"#,     // multi-char named literal
+            "#\\\"(define x 1)#\\\"",     // define fenced between two #\" chars
+            r#"(list #\a (define x 1))"#, // char literal mid-list before define
         ] {
             assert!(
                 validate_script_is_read_only(smuggle).is_err(),

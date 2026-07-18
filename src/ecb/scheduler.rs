@@ -71,23 +71,15 @@ fn duration_until_next_import(now: Timestamp) -> Result<Duration, EcbError> {
             .to_zoned(time_zone)
             .map_err(|error| EcbError::Scheduling(error.to_string()))?
     };
-    Ok(next
-        .timestamp()
-        .duration_since(now)
-        .unsigned_abs())
+    Ok(next.timestamp().duration_since(now).unsigned_abs())
 }
 
 fn jiff_to_chrono_date(date: JiffDate) -> Result<NaiveDate, EcbError> {
-    let month = u32::try_from(date.month())
-        .map_err(|error| EcbError::Scheduling(error.to_string()))?;
-    let day = u32::try_from(date.day())
-        .map_err(|error| EcbError::Scheduling(error.to_string()))?;
-    NaiveDate::from_ymd_opt(
-        i32::from(date.year()),
-        month,
-        day,
-    )
-    .ok_or_else(|| EcbError::Scheduling(format!("Jiff produced invalid date {date}")))
+    let month =
+        u32::try_from(date.month()).map_err(|error| EcbError::Scheduling(error.to_string()))?;
+    let day = u32::try_from(date.day()).map_err(|error| EcbError::Scheduling(error.to_string()))?;
+    NaiveDate::from_ymd_opt(i32::from(date.year()), month, day)
+        .ok_or_else(|| EcbError::Scheduling(format!("Jiff produced invalid date {date}")))
 }
 
 async fn run_with_retries(importer: &EcbImporter) {
@@ -105,7 +97,10 @@ async fn run_with_retries(importer: &EcbImporter) {
         tokio::time::sleep(Duration::from_secs(delay_seconds)).await;
         match importer.sync_catch_up().await {
             Ok(outcome) => {
-                tracing::info!(?outcome, "ECB reference-rate synchronization retry completed");
+                tracing::info!(
+                    ?outcome,
+                    "ECB reference-rate synchronization retry completed"
+                );
                 return;
             }
             Err(error) => {

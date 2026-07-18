@@ -2,8 +2,8 @@
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
-        profile_tree_response::{Profile, Table},
         ProfileTreeResponse,
+        profile_tree_response::{Profile, Table},
     },
 };
 use sqlx::{PgPool, Row};
@@ -52,9 +52,9 @@ pub async fn get_profile_tree(
         let proto_tables = tables
             .into_iter()
             .map(|record| -> Result<Table, Status> {
-                let table_name: String = record.try_get("table_name").map_err(|e| {
-                    Status::internal(format!("Failed to read table name: {}", e))
-                })?;
+                let table_name: String = record
+                    .try_get("table_name")
+                    .map_err(|e| Status::internal(format!("Failed to read table name: {}", e)))?;
                 let dependencies = record
                     .try_get::<Option<serde_json::Value>, _>("dependencies")
                     .map_err(|e| Status::internal(format!("Failed to read dependencies: {}", e)))?
@@ -69,9 +69,9 @@ pub async fn get_profile_tree(
                     .unwrap_or_default();
 
                 Ok(Table {
-                    id: record.try_get("table_id").map_err(|e| {
-                        Status::internal(format!("Failed to read table id: {}", e))
-                    })?,
+                    id: record
+                        .try_get("table_id")
+                        .map_err(|e| Status::internal(format!("Failed to read table id: {}", e)))?,
                     name: table_name,
                     depends_on: dependencies
                         .into_iter()

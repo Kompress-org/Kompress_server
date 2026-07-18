@@ -2,18 +2,18 @@
 
 use super::functions::SteelContext;
 use super::money::{
-    money_abs, money_add, money_amount, money_div, money_eq, money_gt, money_gte, money_lt,
-    money_lte, money_mul, money_new, money_sub, SteelMoney,
+    SteelMoney, money_abs, money_add, money_amount, money_div, money_eq, money_gt, money_gte,
+    money_lt, money_lte, money_mul, money_new, money_sub,
 };
 use super::script_safety::validate_script_is_read_only;
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use steel::rvals::{FromSteelVal, SteelVal};
 use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
-use steel_decimal::{set_execution_precision, FunctionRegistry};
+use steel_decimal::{FunctionRegistry, set_execution_precision};
 use thiserror::Error;
 use tracing::{debug, error};
 
@@ -64,9 +64,8 @@ impl ScriptEngineCache {
     }
 
     fn clone_engine(&self) -> Result<Engine, ExecutionError> {
-        catch_unwind(AssertUnwindSafe(|| self.base.clone())).map_err(|_| {
-            ExecutionError::RuntimeError("Failed to clone Steel engine".to_string())
-        })
+        catch_unwind(AssertUnwindSafe(|| self.base.clone()))
+            .map_err(|_| ExecutionError::RuntimeError("Failed to clone Steel engine".to_string()))
     }
 }
 
@@ -244,16 +243,22 @@ fn register_context_functions(vm: &mut Engine) {
                 "steel_get_column called with table: '{}', column: '{}'",
                 table, column
             );
-            current_context()?.steel_get_column(&table, &column).map_err(|e| {
-                error!("steel_get_column failed: {:?}", e);
-                e.to_string()
-            })
+            current_context()?
+                .steel_get_column(&table, &column)
+                .map_err(|e| {
+                    error!("steel_get_column failed: {:?}", e);
+                    e.to_string()
+                })
         },
     );
 
     vm.register_fn(
         "steel_related_aggregate",
-        |operation: String, table: String, column: String, anchor: String| -> Result<SteelVal, String> {
+        |operation: String,
+         table: String,
+         column: String,
+         anchor: String|
+         -> Result<SteelVal, String> {
             current_context()?
                 .steel_related_aggregate(&operation, &table, &column, &anchor)
                 .map_err(|error| error.to_string())
@@ -277,7 +282,6 @@ fn register_context_functions(vm: &mut Engine) {
                 .map_err(|error| error.to_string())
         },
     );
-
 }
 
 /// Registers predicates backed by row data from the active `STEEL_CONTEXT`.
@@ -339,11 +343,11 @@ fn process_string_results(
                 SteelVal::IntV(i) => i.to_string(),
                 SteelVal::BoolV(b) => b.to_string(),
                 _ => {
-                error!("Unexpected result type: {:?}", result);
-                return Err(ExecutionError::TypeConversionError(format!(
-                    "Non-money target cannot receive money or unsupported value {:?}",
-                    result
-                )));
+                    error!("Unexpected result type: {:?}", result);
+                    return Err(ExecutionError::TypeConversionError(format!(
+                        "Non-money target cannot receive money or unsupported value {:?}",
+                        result
+                    )));
                 }
             }
         };
@@ -414,8 +418,7 @@ mod tests {
             )
             .expect("money math should execute");
 
-        let Value::Strings(values) =
-            process_string_results(results, Some("EUR")).unwrap();
+        let Value::Strings(values) = process_string_results(results, Some("EUR")).unwrap();
         assert_eq!(values, vec!["25.0".to_string()]);
     }
 
@@ -423,10 +426,8 @@ mod tests {
     fn decimal_math_cannot_consume_money() {
         let mut vm = get_fresh_engine().expect("engine should initialize");
         assert!(
-            vm.compile_and_run_raw_program(
-                r#"(decimal-add (money-new "EUR" "10") "1")"#,
-            )
-            .is_err()
+            vm.compile_and_run_raw_program(r#"(decimal-add (money-new "EUR" "10") "1")"#,)
+                .is_err()
         );
     }
 
@@ -460,10 +461,8 @@ mod tests {
 
             assert_eq!(
                 single_string_result(
-                    vm.compile_and_run_raw_program(
-                        r#"(steel_get_column "test_table" "amount")"#
-                    )
-                    .expect("steel_get_column should read the active context")
+                    vm.compile_and_run_raw_program(r#"(steel_get_column "test_table" "amount")"#)
+                        .expect("steel_get_column should read the active context")
                 ),
                 "42"
             );
@@ -482,10 +481,8 @@ mod tests {
                 "no"
             );
             assert!(
-                vm.compile_and_run_raw_program(
-                    r#"(steel_get_column "test_table" "undeclared")"#
-                )
-                .is_err(),
+                vm.compile_and_run_raw_program(r#"(steel_get_column "test_table" "undeclared")"#)
+                    .is_err(),
                 "the VM must not load a column that is absent from its prepared snapshot"
             );
         }
@@ -507,19 +504,15 @@ mod tests {
 
         assert_eq!(
             single_string_result(
-                vm.compile_and_run_raw_program(
-                    r#"(steel_get_column "test_table" "amount")"#,
-                )
-                .expect("current-table access should read prepared row data")
+                vm.compile_and_run_raw_program(r#"(steel_get_column "test_table" "amount")"#,)
+                    .expect("current-table access should read prepared row data")
             ),
             "42"
         );
         assert_eq!(
             single_string_result(
-                vm.compile_and_run_raw_program(
-                    r#"(steel_get_column "test_table" "approved")"#,
-                )
-                .expect("prepared boolean values should be returned unchanged")
+                vm.compile_and_run_raw_program(r#"(steel_get_column "test_table" "approved")"#,)
+                    .expect("prepared boolean values should be returned unchanged")
             ),
             "#true"
         );
@@ -536,9 +529,7 @@ mod tests {
             assert_eq!(
                 single_string_result(
                     first
-                        .compile_and_run_raw_program(
-                            r#"(steel_get_column "test_table" "value")"#,
-                        )
+                        .compile_and_run_raw_program(r#"(steel_get_column "test_table" "value")"#,)
                         .expect("first request should read its own context")
                 ),
                 "first"
@@ -554,9 +545,7 @@ mod tests {
             assert_eq!(
                 single_string_result(
                     second
-                        .compile_and_run_raw_program(
-                            r#"(steel_get_column "test_table" "value")"#,
-                        )
+                        .compile_and_run_raw_program(r#"(steel_get_column "test_table" "value")"#,)
                         .expect("second request should read its own context")
                 ),
                 "second"
@@ -629,18 +618,27 @@ mod tests {
             "value".to_string(),
             "outer".to_string(),
         )])));
-        assert_eq!(context_string(&current_context().unwrap(), "value"), "outer");
+        assert_eq!(
+            context_string(&current_context().unwrap(), "value"),
+            "outer"
+        );
 
         {
             let _inner = ContextGuard::enter(dummy_context(HashMap::from([(
                 "value".to_string(),
                 "inner".to_string(),
             )])));
-            assert_eq!(context_string(&current_context().unwrap(), "value"), "inner");
+            assert_eq!(
+                context_string(&current_context().unwrap(), "value"),
+                "inner"
+            );
         }
 
         // Inner guard dropped -> the outer context is restored, not cleared.
-        assert_eq!(context_string(&current_context().unwrap(), "value"), "outer");
+        assert_eq!(
+            context_string(&current_context().unwrap(), "value"),
+            "outer"
+        );
 
         drop(outer);
         assert!(
@@ -680,9 +678,7 @@ mod regression_tests {
         let mut request_b = get_fresh_engine().expect("engine B");
         let b_result = {
             let _guard = PrecisionGuard::enter();
-            first_string(
-                run(&mut request_b, r#"(decimal-div "10" "3")"#).expect("request B runs"),
-            )
+            first_string(run(&mut request_b, r#"(decimal-div "10" "3")"#).expect("request B runs"))
         };
 
         assert_ne!(
@@ -725,8 +721,7 @@ mod regression_tests {
         let mut first_for_script_a = caches
             .clone_engine_for_script("(decimal-add \"1\" \"1\")")
             .expect("script A engine");
-        run(&mut first_for_script_a, "(define script_a_marker 12345)")
-            .expect("define should run");
+        run(&mut first_for_script_a, "(define script_a_marker 12345)").expect("define should run");
 
         let mut second_for_script_a = caches
             .clone_engine_for_script("(decimal-add \"1\" \"1\")")

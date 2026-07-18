@@ -9,7 +9,9 @@ use tonic::Status;
 use crate::shared::money::{round_money, stored_rounding};
 use crate::steel::server::execution::{self, Value};
 use crate::table_definition::models::map_field_type;
-use crate::table_script::handlers::dependency_analyzer::{RelationshipHop, ScriptDependencyContext};
+use crate::table_script::handlers::dependency_analyzer::{
+    RelationshipHop, ScriptDependencyContext,
+};
 
 const MAX_PROPAGATED_CHANGES: usize = 10_000;
 
@@ -123,13 +125,14 @@ pub async fn propagate_derived_changes(
         }
 
         let source_meta = load_table_meta(tx, change.table_id).await?;
-        let source_context = match load_row_context(tx, schema_name, &source_meta, change.row_id).await {
-            Ok(context) => context,
-            Err(error) => match &change.previous_context {
-                Some(context) => context.clone(),
-                None => return Err(error),
-            },
-        };
+        let source_context =
+            match load_row_context(tx, schema_name, &source_meta, change.row_id).await {
+                Ok(context) => context,
+                Err(error) => match &change.previous_context {
+                    Some(context) => context.clone(),
+                    None => return Err(error),
+                },
+            };
         add_context_overrides(
             &mut overrides,
             &source_meta.name,
@@ -166,18 +169,15 @@ pub async fn propagate_derived_changes(
                 )
                 .await?;
 
-                let Value::Strings(mut output) = execution::execute_script(
-                    rule.script.clone(),
-                    "STRINGS",
-                    script_context,
-                )
-                .await
-                .map_err(|error| {
-                    Status::invalid_argument(format!(
-                        "Derived script execution failed for '{}.{}': {}",
-                        rule.owner_table_name, rule.target_column, error
-                    ))
-                })?;
+                let Value::Strings(mut output) =
+                    execution::execute_script(rule.script.clone(), "STRINGS", script_context)
+                        .await
+                        .map_err(|error| {
+                            Status::invalid_argument(format!(
+                                "Derived script execution failed for '{}.{}': {}",
+                                rule.owner_table_name, rule.target_column, error
+                            ))
+                        })?;
 
                 let script_value = output
                     .pop()
@@ -292,13 +292,14 @@ async fn load_affected_rules(
 
     let mut rules = Vec::new();
     for row in rows {
-        let context_value: Option<serde_json::Value> = row
-            .try_get("context_info")
-            .map_err(internal_row_error)?;
+        let context_value: Option<serde_json::Value> =
+            row.try_get("context_info").map_err(internal_row_error)?;
         let context = context_value
             .map(serde_json::from_value::<ScriptDependencyContext>)
             .transpose()
-            .map_err(|error| Status::internal(format!("Invalid script dependency context: {}", error)))?;
+            .map_err(|error| {
+                Status::internal(format!("Invalid script dependency context: {}", error))
+            })?;
         let dependency_table_name: Option<String> = row
             .try_get("dependency_table_name")
             .map_err(internal_row_error)?;
@@ -308,54 +309,59 @@ async fn load_affected_rules(
 
         let dependency_changed = if change.deleted && owner_table_id == change.table_id {
             false
-        } else if change.initialize_derived_columns
-            && owner_table_id == change.table_id
-        {
+        } else if change.initialize_derived_columns && owner_table_id == change.table_id {
             true
         } else {
             match (&context, dependency_table_name.as_deref()) {
-            (Some(ScriptDependencyContext::ColumnAccess { column }), Some(dependency_table_name)) => {
-                (dependency_table_name == change.table_name && change.columns.contains(column))
-                    || (owner_table_id == change.table_id
-                        && dependency_table_name != change.table_name
-                        && change
-                            .columns
-                            .contains(&format!("{}_id", dependency_table_name)))
-            }
-            (
-                Some(ScriptDependencyContext::RelatedAggregate {
-                    operation,
-                    column,
-                    path,
-                    ..
-                }),
-                Some(dependency_table_name),
-            ) => {
-                let table_is_on_path = path.iter().any(|hop| {
-                    hop.from_table == change.table_name || hop.to_table == change.table_name
-                });
-                if owner_table_id == change.table_id {
-                    change.initialize_derived_columns
-                        || path.first().is_some_and(|hop| change.columns.contains(&hop.fk_column))
-                } else if dependency_table_name == change.table_name {
-                    change.initialize_derived_columns
-                        || column
-                            .as_ref()
-                            .is_some_and(|column| change.columns.contains(column))
-                        || matches!(operation.as_str(), "count_rows" | "exists")
-                        || path.last().is_some_and(|hop| change.columns.contains(&hop.fk_column))
-                } else if table_is_on_path {
-                    change.deleted
-                        || change.initialize_derived_columns
-                        || path.iter().any(|hop| {
-                            hop.fk_source_table == change.table_name
-                                && change.columns.contains(&hop.fk_column)
-                        })
-                } else {
-                    false
+                (
+                    Some(ScriptDependencyContext::ColumnAccess { column }),
+                    Some(dependency_table_name),
+                ) => {
+                    (dependency_table_name == change.table_name && change.columns.contains(column))
+                        || (owner_table_id == change.table_id
+                            && dependency_table_name != change.table_name
+                            && change
+                                .columns
+                                .contains(&format!("{}_id", dependency_table_name)))
                 }
-            }
-            _ => false,
+                (
+                    Some(ScriptDependencyContext::RelatedAggregate {
+                        operation,
+                        column,
+                        path,
+                        ..
+                    }),
+                    Some(dependency_table_name),
+                ) => {
+                    let table_is_on_path = path.iter().any(|hop| {
+                        hop.from_table == change.table_name || hop.to_table == change.table_name
+                    });
+                    if owner_table_id == change.table_id {
+                        change.initialize_derived_columns
+                            || path
+                                .first()
+                                .is_some_and(|hop| change.columns.contains(&hop.fk_column))
+                    } else if dependency_table_name == change.table_name {
+                        change.initialize_derived_columns
+                            || column
+                                .as_ref()
+                                .is_some_and(|column| change.columns.contains(column))
+                            || matches!(operation.as_str(), "count_rows" | "exists")
+                            || path
+                                .last()
+                                .is_some_and(|hop| change.columns.contains(&hop.fk_column))
+                    } else if table_is_on_path {
+                        change.deleted
+                            || change.initialize_derived_columns
+                            || path.iter().any(|hop| {
+                                hop.fk_source_table == change.table_name
+                                    && change.columns.contains(&hop.fk_column)
+                            })
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
             }
         };
 
@@ -403,7 +409,9 @@ async fn resolve_target_rows(
                 .bind(change.row_id)
                 .fetch_all(&mut **tx)
                 .await
-                .map_err(|error| Status::internal(format!("Failed to resolve derived rows: {}", error)))
+                .map_err(|error| {
+                    Status::internal(format!("Failed to resolve derived rows: {}", error))
+                })
         }
         Some(ScriptDependencyContext::RelatedAggregate { path, .. }) => {
             let tables = std::iter::once(rule.owner_table_name.as_str())
@@ -425,7 +433,12 @@ async fn resolve_target_rows(
             }
 
             let query_owners = |start_table: &str, prefix: &[RelationshipHop]| {
-                let mut sql = format!("SELECT DISTINCT t{}.id FROM \"{}\".\"{}\" t0", prefix.len(), schema_name, start_table);
+                let mut sql = format!(
+                    "SELECT DISTINCT t{}.id FROM \"{}\".\"{}\" t0",
+                    prefix.len(),
+                    schema_name,
+                    start_table
+                );
                 for (index, hop) in prefix.iter().rev().enumerate() {
                     let condition = if hop.fk_source_table == hop.from_table {
                         format!("t{}.\"{}\" = t{}.id", index + 1, hop.fk_column, index)
@@ -451,13 +464,17 @@ async fn resolve_target_rows(
                 .bind(change.row_id)
                 .fetch_all(&mut **tx)
                 .await
-                .map_err(|error| Status::internal(format!("Failed to resolve aggregate owner rows: {}", error)))?
+                .map_err(|error| {
+                    Status::internal(format!("Failed to resolve aggregate owner rows: {}", error))
+                })?
                 .into_iter()
                 .collect::<HashSet<_>>();
 
             let previous_hop = &path[*position - 1];
             if previous_hop.fk_source_table == change.table_name {
-                if let Some(previous_id) = change.previous_context.as_ref()
+                if let Some(previous_id) = change
+                    .previous_context
+                    .as_ref()
                     .and_then(|context| context.get(&previous_hop.fk_column))
                     .and_then(|value| value.parse::<i64>().ok())
                 {
@@ -470,7 +487,12 @@ async fn resolve_target_rows(
                                 .bind(previous_id)
                                 .fetch_all(&mut **tx)
                                 .await
-                                .map_err(|error| Status::internal(format!("Failed to resolve previous aggregate owners: {}", error)))?,
+                                .map_err(|error| {
+                                    Status::internal(format!(
+                                        "Failed to resolve previous aggregate owners: {}",
+                                        error
+                                    ))
+                                })?,
                         );
                     }
                 }
@@ -491,7 +513,9 @@ async fn load_table_meta(
     .bind(table_id)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load derived table metadata: {}", error)))?;
+    .map_err(|error| {
+        Status::internal(format!("Failed to load derived table metadata: {}", error))
+    })?;
     let name: String = row.try_get("table_name").map_err(internal_row_error)?;
     let stored_columns: serde_json::Value = row.try_get("columns").map_err(internal_row_error)?;
     let stored_columns = serde_json::from_value::<Vec<ColumnDefinition>>(stored_columns)
@@ -506,9 +530,13 @@ async fn load_table_meta(
     .bind(table_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load derived column mappings: {}", error)))?;
+    .map_err(|error| {
+        Status::internal(format!("Failed to load derived column mappings: {}", error))
+    })?;
     if mapping_rows.len() != stored_columns.len() {
-        return Err(Status::internal("Stored columns and physical column mappings differ"));
+        return Err(Status::internal(
+            "Stored columns and physical column mappings differ",
+        ));
     }
 
     let columns = mapping_rows
@@ -522,7 +550,9 @@ async fn load_table_meta(
             })
         })
         .collect::<Result<Vec<_>, sqlx::Error>>()
-        .map_err(|error| Status::internal(format!("Failed to read derived column mapping: {}", error)))?;
+        .map_err(|error| {
+            Status::internal(format!("Failed to read derived column mapping: {}", error))
+        })?;
 
     let linked_tables = sqlx::query_scalar::<_, String>(
         r#"SELECT linked.table_name
@@ -560,12 +590,12 @@ async fn load_row_context(
             )
         })
         .collect::<Vec<_>>();
-    selections.extend(table.linked_tables.iter().map(|table_name| {
-        format!(
-            "COALESCE(\"{0}_id\"::TEXT, '') AS \"{0}_id\"",
-            table_name
-        )
-    }));
+    selections.extend(
+        table
+            .linked_tables
+            .iter()
+            .map(|table_name| format!("COALESCE(\"{0}_id\"::TEXT, '') AS \"{0}_id\"", table_name)),
+    );
     selections.push("deleted AS \"__derived_recompute_deleted\"".to_string());
 
     let sql = format!(
@@ -578,7 +608,12 @@ async fn load_row_context(
         .bind(row_id)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to load row for derived recomputation: {}", error)))?
+        .map_err(|error| {
+            Status::internal(format!(
+                "Failed to load row for derived recomputation: {}",
+                error
+            ))
+        })?
         .ok_or_else(|| {
             Status::not_found(format!(
                 "Required row '{}.{}' no longer exists",
@@ -599,7 +634,8 @@ async fn load_row_context(
     for column in &table.columns {
         context.insert(
             column.display_name.clone(),
-            row.try_get(column.display_name.as_str()).map_err(internal_row_error)?,
+            row.try_get(column.display_name.as_str())
+                .map_err(internal_row_error)?,
         );
     }
     for linked_table in &table.linked_tables {
@@ -645,9 +681,8 @@ fn normalize_value(
                 ))
             })?;
             if column.field_type.eq_ignore_ascii_case("money") {
-                let currency = base_currency.ok_or_else(|| {
-                    Status::internal("MONEY table is missing its base currency")
-                })?;
+                let currency = base_currency
+                    .ok_or_else(|| Status::internal("MONEY table is missing its base currency"))?;
                 decimal = round_money(decimal, currency, stored_rounding(&column.rounding)?)?;
             }
             Ok(StoredValue::Decimal(decimal))
@@ -682,26 +717,34 @@ async fn update_derived_value(
                 .fetch_optional(&mut **tx)
                 .await
         }
-        StoredValue::Text(value) => sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-            .bind(value)
-            .bind(row_id)
-            .fetch_optional(&mut **tx)
-            .await,
-        StoredValue::Boolean(value) => sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-            .bind(value)
-            .bind(row_id)
-            .fetch_optional(&mut **tx)
-            .await,
-        StoredValue::Integer(value) => sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-            .bind(value)
-            .bind(row_id)
-            .fetch_optional(&mut **tx)
-            .await,
-        StoredValue::Decimal(value) => sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-            .bind(value)
-            .bind(row_id)
-            .fetch_optional(&mut **tx)
-            .await,
+        StoredValue::Text(value) => {
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+                .bind(value)
+                .bind(row_id)
+                .fetch_optional(&mut **tx)
+                .await
+        }
+        StoredValue::Boolean(value) => {
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+                .bind(value)
+                .bind(row_id)
+                .fetch_optional(&mut **tx)
+                .await
+        }
+        StoredValue::Integer(value) => {
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+                .bind(value)
+                .bind(row_id)
+                .fetch_optional(&mut **tx)
+                .await
+        }
+        StoredValue::Decimal(value) => {
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+                .bind(value)
+                .bind(row_id)
+                .fetch_optional(&mut **tx)
+                .await
+        }
     }
     .map_err(|error| Status::internal(format!("Failed to store derived value: {}", error)))?;
 

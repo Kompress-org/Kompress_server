@@ -4,8 +4,8 @@
 #[macro_use]
 extern crate serial_test;
 
-pub mod common;
 pub mod analytics;
+pub mod common;
 pub mod ecb;
 pub mod table_definition;
 pub mod table_script;

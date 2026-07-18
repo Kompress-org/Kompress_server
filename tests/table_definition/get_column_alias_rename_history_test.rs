@@ -30,11 +30,15 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![
-                ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+                ColumnDefinition {
+                    rounding: 0,
+                    recompute_on_dependency_change: false,
                     name: "amount".to_string(),
                     field_type: "text".to_string(),
                 },
-                ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+                ColumnDefinition {
+                    rounding: 0,
+                    recompute_on_dependency_change: false,
                     name: "status".to_string(),
                     field_type: "text".to_string(),
                 },
@@ -135,10 +139,12 @@ async fn get_column_alias_rename_history_returns_entries_and_supports_table_filt
     .expect("filtered history request should succeed");
 
     assert_eq!(filtered.entries.len(), 2);
-    assert!(filtered
-        .entries
-        .iter()
-        .all(|entry| entry.table_definition_id == orders_table_id));
+    assert!(
+        filtered
+            .entries
+            .iter()
+            .all(|entry| entry.table_definition_id == orders_table_id)
+    );
 }
 
 #[tokio::test]

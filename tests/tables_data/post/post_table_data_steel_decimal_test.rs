@@ -5,8 +5,8 @@ use common::proto::komp_ac::{
     table_script::PostTableScriptRequest,
     tables_data::PostTableDataRequest,
 };
-use prost_types::value::Kind;
 use prost_types::Value as ProtoValue;
+use prost_types::value::Kind;
 use sqlx::PgPool;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -36,20 +36,11 @@ async fn discover_steel_decimal_output(
             )
         })
         .collect();
-    let context = SteelContext::new(
-        column_values,
-        HashMap::new(),
-        present_variables,
-        None,
-    );
+    let context = SteelContext::new(column_values, HashMap::new(), present_variables, None);
 
-    let script_result = execution::execute_script(
-        script.to_string(),
-        "STRINGS",
-        context,
-    )
-    .await
-    .map_err(|e| format!("Script execution failed: {}", e))?;
+    let script_result = execution::execute_script(script.to_string(), "STRINGS", context)
+        .await
+        .map_err(|e| format!("Script execution failed: {}", e))?;
 
     let Value::Strings(mut script_output) = script_result else {
         return Err("Script must return string values".to_string());
@@ -60,12 +51,14 @@ async fn discover_steel_decimal_output(
         .ok_or_else(|| "Script returned no values".to_string())?;
 
     // See how PostgreSQL formats this value when cast to the target column type
-    let stored_value =
-        sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!("SELECT ($1::{})::TEXT", column_type)))
-            .bind(&steel_value)
-            .fetch_one(pool)
-            .await
-            .map_err(|e| format!("Failed to cast value: {}", e))?;
+    let stored_value = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+        "SELECT ($1::{})::TEXT",
+        column_type
+    )))
+    .bind(&steel_value)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| format!("Failed to cast value: {}", e))?;
 
     println!(
         "STEEL_DECIMAL DEBUG: Script '{}' -> Raw: '{}' -> DB Formatted: '{}'",
@@ -82,19 +75,27 @@ async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) 
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "price".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "quantity".to_string(),
                 field_type: "int".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "total".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "percentage".to_string(),
                 field_type: "decimal(5, 2)".to_string(),
             },
@@ -147,7 +148,9 @@ async fn test_basic_arithmetic_validation_success(pool: PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: r#"(* (steel_get_column "invoice" "price") (steel_get_column "invoice" "quantity"))"#.to_string(),
+        script:
+            r#"(* (steel_get_column "invoice" "price") (steel_get_column "invoice" "quantity"))"#
+                .to_string(),
         description: "Total = Price × Quantity".to_string(),
     };
 
@@ -197,7 +200,9 @@ async fn test_basic_arithmetic_validation_failure(pool: PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: r#"(* (steel_get_column "invoice" "price") (steel_get_column "invoice" "quantity"))"#.to_string(),
+        script:
+            r#"(* (steel_get_column "invoice" "price") (steel_get_column "invoice" "quantity"))"#
+                .to_string(),
         description: "Total = Price × Quantity".to_string(),
     };
 
@@ -450,15 +455,21 @@ async fn test_advanced_math_functions(pool: PgPool) {
         profile_name: "test_advanced_math".to_string(),
         table_name: "calculations".to_string(),
         columns: vec![
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "input".to_string(),
                 field_type: "decimal(10, 4)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "square_root".to_string(),
                 field_type: "decimal(10, 4)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "power_result".to_string(),
                 field_type: "decimal(10, 4)".to_string(),
             },
@@ -551,23 +562,33 @@ async fn test_financial_calculations(pool: PgPool) {
         profile_name: "test_financial".to_string(),
         table_name: "finance".to_string(),
         columns: vec![
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "principal".to_string(),
                 field_type: "decimal(12, 2)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "rate".to_string(),
                 field_type: "decimal(6, 4)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "time".to_string(),
                 field_type: "decimal(4, 1)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "compound_result".to_string(),
                 field_type: "decimal(12, 2)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "percentage_result".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
@@ -611,7 +632,9 @@ async fn test_financial_calculations(pool: PgPool) {
     let percentage_script = PostTableScriptRequest {
         table_definition_id: table_row.id,
         target_column: "percentage_result".to_string(),
-        script: r#"(* (steel_get_column "finance" "principal") (steel_get_column "finance" "rate"))"#.to_string(),
+        script:
+            r#"(* (steel_get_column "finance" "principal") (steel_get_column "finance" "rate"))"#
+                .to_string(),
         description: "Percentage calculation".to_string(),
     };
 

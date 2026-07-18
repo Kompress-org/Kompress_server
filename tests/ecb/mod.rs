@@ -5,9 +5,8 @@ use common::proto::komp_ac::ecb::{
 };
 use rust_decimal_macros::dec;
 use server::ecb::{
-    EcbConversionContext, EcbError, PostedValueReference, convert_to_eur,
-    preview_ecb_conversion, rate_before, rate_on_or_before,
-    save_conversion_evidence_in_transaction,
+    EcbConversionContext, EcbError, PostedValueReference, convert_to_eur, preview_ecb_conversion,
+    rate_before, rate_on_or_before, save_conversion_evidence_in_transaction,
 };
 use server::tables_data::handlers::list_ecb_conversion_evidence;
 use sqlx::{PgPool, Row};
@@ -89,10 +88,19 @@ async fn ordinary_and_statement_lookups_use_different_date_boundaries() {
     )
     .await;
 
-    assert_eq!(rate_before(&pool, monday, "USD").await.unwrap().rate_date, friday);
-    assert_eq!(rate_before(&pool, tuesday, "USD").await.unwrap().rate_date, monday);
     assert_eq!(
-        rate_on_or_before(&pool, monday, "USD").await.unwrap().rate_date,
+        rate_before(&pool, monday, "USD").await.unwrap().rate_date,
+        friday
+    );
+    assert_eq!(
+        rate_before(&pool, tuesday, "USD").await.unwrap().rate_date,
+        monday
+    );
+    assert_eq!(
+        rate_on_or_before(&pool, monday, "USD")
+            .await
+            .unwrap()
+            .rate_date,
         monday
     );
 }
@@ -123,14 +131,7 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
     let pool = setup_isolated_db().await;
     let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
     let monday = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
-    import_observations(
-        &pool,
-        friday,
-        friday,
-        'd',
-        &[(friday, "USD", dec!(2))],
-    )
-    .await;
+    import_observations(&pool, friday, friday, 'd', &[(friday, "USD", dec!(2))]).await;
 
     let response = preview_ecb_conversion(
         &pool,
@@ -151,12 +152,11 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
     assert_eq!(response.units_per_eur.as_deref(), Some("2"));
     assert_eq!(response.source_endpoint.as_deref(), Some("test"));
     assert_eq!(response.rounding_method, "none");
-    let evidence_count = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM ecb_conversion_evidence",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let evidence_count =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM ecb_conversion_evidence")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(evidence_count, 0);
 }
 
@@ -165,14 +165,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     let pool = setup_isolated_db().await;
     let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
     let monday = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
-    import_observations(
-        &pool,
-        friday,
-        friday,
-        'c',
-        &[(friday, "USD", dec!(2))],
-    )
-    .await;
+    import_observations(&pool, friday, friday, 'c', &[(friday, "USD", dec!(2))]).await;
 
     let table_definition_id = sqlx::query(
         r#"INSERT INTO table_definitions (

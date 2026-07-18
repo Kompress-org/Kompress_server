@@ -1,18 +1,18 @@
 use crate::analytics::catalog::AnalyticsTableMetadata;
 use crate::analytics::error::AnalyticsError;
 use crate::db::DatabaseConfig;
+use datafusion::arrow::record_batch::RecordBatch;
+use datafusion::catalog::TableProvider;
 use datafusion::catalog::memory::{MemoryCatalogProvider, MemorySchemaProvider};
 use datafusion::catalog::{CatalogProvider, SchemaProvider};
 use datafusion::execution::memory_pool::FairSpillPool;
 use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
-use datafusion::catalog::TableProvider;
-use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::physical_plan::SendableRecordBatchStream;
-use datafusion::prelude::{col, lit, SessionConfig, SessionContext};
+use datafusion::prelude::{SessionConfig, SessionContext, col, lit};
+use datafusion::sql::TableReference;
 use datafusion::sql::parser::{DFParser, Statement};
 use datafusion::sql::sqlparser::ast::Statement as SqlStatement;
 use datafusion::sql::sqlparser::dialect::PostgreSqlDialect;
-use datafusion::sql::TableReference;
 use datafusion_table_providers::postgres::PostgresTableFactory;
 use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresConnectionPool;
 use datafusion_table_providers::util::secrets::to_secret_map;
@@ -170,14 +170,11 @@ impl AnalyticsEngine {
                 AnalyticsError::Unavailable("Analytics execution is shutting down".to_string())
             })?;
 
-        let context = tokio::time::timeout(
-            QUERY_TIMEOUT,
-            self.build_context(profile_name, tables),
-        )
-        .await
-        .map_err(|_| {
-            AnalyticsError::DeadlineExceeded("Analytics catalog setup timed out".to_string())
-        })??;
+        let context = tokio::time::timeout(QUERY_TIMEOUT, self.build_context(profile_name, tables))
+            .await
+            .map_err(|_| {
+                AnalyticsError::DeadlineExceeded("Analytics catalog setup timed out".to_string())
+            })??;
 
         let dataframe = tokio::time::timeout(QUERY_TIMEOUT, context.sql(sql))
             .await
@@ -386,7 +383,7 @@ fn map_query_error(error: datafusion::error::DataFusionError) -> AnalyticsError 
 #[cfg(test)]
 mod tests {
     use super::{
-        alias_view, normalize_max_rows, validate_read_only_query, DEFAULT_MAX_ROWS, MAX_ROWS,
+        DEFAULT_MAX_ROWS, MAX_ROWS, alias_view, normalize_max_rows, validate_read_only_query,
     };
     use crate::analytics::catalog::{AnalyticsColumnMetadata, AnalyticsTableMetadata};
     use datafusion::arrow::array::{ArrayRef, BooleanArray, Int64Array};
@@ -399,8 +396,9 @@ mod tests {
     #[test]
     fn accepts_selects_and_ctes() {
         assert!(validate_read_only_query("SELECT 1").is_ok());
-        assert!(validate_read_only_query("WITH totals AS (SELECT 1 AS n) SELECT n FROM totals")
-            .is_ok());
+        assert!(
+            validate_read_only_query("WITH totals AS (SELECT 1 AS n) SELECT n FROM totals").is_ok()
+        );
     }
 
     #[test]

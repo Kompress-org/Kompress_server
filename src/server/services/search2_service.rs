@@ -1,13 +1,13 @@
 // src/server/services/search2_service.rs
 use crate::shared::column_mapping::{
-    display_to_physical_map, load_table_column_mappings, remap_row_json_to_display_names,
-    TableColumnMapping,
+    TableColumnMapping, display_to_physical_map, load_table_column_mappings,
+    remap_row_json_to_display_names,
 };
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::table_definition::handlers::post_table_definition::validate_identifier_format;
 use common::proto::komp_ac::search2::{
-    search2_response::Hit, search2_server::Search2, ColumnFilter, FilterType, Search2Request,
-    Search2Response,
+    ColumnFilter, FilterType, Search2Request, Search2Response, search2_response::Hit,
+    search2_server::Search2,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use sqlx::PgPool;
@@ -38,8 +38,8 @@ impl Search2 for Search2Service {
             &column_mappings,
             &row_display_column,
         )
-            .await
-            .map_err(|e| Status::internal(format!("Database error: {}", e)))?;
+        .await
+        .map_err(|e| Status::internal(format!("Database error: {}", e)))?;
 
         let total_count = execute_count_query(&self.db_pool, &count_sql, &bind_values)
             .await
@@ -71,16 +71,7 @@ struct QueryRow {
 async fn build_search_query(
     db_pool: &PgPool,
     request: &Search2Request,
-) -> Result<
-    (
-        String,
-        Vec<String>,
-        String,
-        Vec<TableColumnMapping>,
-        String,
-    ),
-    String,
-> {
+) -> Result<(String, Vec<String>, String, Vec<TableColumnMapping>, String), String> {
     let profile_name = request.profile_name.trim();
     if profile_name.is_empty() {
         return Err("profile_name is required".to_string());
@@ -172,7 +163,13 @@ async fn build_search_query(
         qualified_table, where_clause
     );
 
-    Ok((sql, bind_values, count_sql, column_mappings, row_display_column))
+    Ok((
+        sql,
+        bind_values,
+        count_sql,
+        column_mappings,
+        row_display_column,
+    ))
 }
 
 fn build_filter_condition(

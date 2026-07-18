@@ -2,15 +2,15 @@
 
 use chrono::Utc;
 use futures::future::join_all;
-use prost_types::{value::Kind, Value};
-use rand::distr::Alphanumeric;
-use rand::RngExt;
+use prost_types::{Value, value::Kind};
 use rand::Rng;
+use rand::RngExt;
+use rand::distr::Alphanumeric;
 use rstest::{fixture, rstest};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex}; // Corrected import
+use tokio::sync::{Mutex, mpsc}; // Corrected import
 
 // Common imports from other modules
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
@@ -129,7 +129,9 @@ async fn existing_table(
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
-        columns: vec![TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+        columns: vec![TableColumnDefinition {
+            rounding: 0,
+            recompute_on_dependency_change: false,
             name: "test_data".into(),
             field_type: "text".into(),
         }],
@@ -226,7 +228,9 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: category_table.clone(),
-        columns: vec![TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+        columns: vec![TableColumnDefinition {
+            rounding: 0,
+            recompute_on_dependency_change: false,
             name: "name".into(),
             field_type: "text".into(),
         }],
@@ -240,7 +244,9 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: product_table.clone(),
-        columns: vec![TableColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+        columns: vec![TableColumnDefinition {
+            rounding: 0,
+            recompute_on_dependency_change: false,
             name: "name".into(),
             field_type: "text".into(),
         }],

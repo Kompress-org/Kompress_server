@@ -1,5 +1,5 @@
 use rust_decimal::Decimal;
-use rusty_money::{iso, Money};
+use rusty_money::{Money, iso};
 use std::str::FromStr;
 use steel::rvals::Custom;
 
@@ -20,8 +20,8 @@ impl SteelMoney {
     }
 
     pub fn from_strings(currency_code: String, amount: String) -> Result<Self, String> {
-        let amount = Decimal::from_str(&amount)
-            .map_err(|_| format!("Invalid money amount: {}", amount))?;
+        let amount =
+            Decimal::from_str(&amount).map_err(|_| format!("Invalid money amount: {}", amount))?;
         Self::new(amount, &currency_code)
     }
 
@@ -47,12 +47,18 @@ pub fn money_new(currency: String, amount: String) -> Result<SteelMoney, String>
 }
 
 pub fn money_add(left: SteelMoney, right: SteelMoney) -> Result<SteelMoney, String> {
-    let result = left.as_money().add(right.as_money()).map_err(|error| error.to_string())?;
+    let result = left
+        .as_money()
+        .add(right.as_money())
+        .map_err(|error| error.to_string())?;
     SteelMoney::new(*result.amount(), result.currency().iso_alpha_code)
 }
 
 pub fn money_sub(left: SteelMoney, right: SteelMoney) -> Result<SteelMoney, String> {
-    let result = left.as_money().sub(right.as_money()).map_err(|error| error.to_string())?;
+    let result = left
+        .as_money()
+        .sub(right.as_money())
+        .map_err(|error| error.to_string())?;
     SteelMoney::new(*result.amount(), result.currency().iso_alpha_code)
 }
 
@@ -97,23 +103,33 @@ pub fn money_amount(money: SteelMoney, expected_currency: String) -> Result<Stri
 }
 
 pub fn money_eq(left: SteelMoney, right: SteelMoney) -> Result<bool, String> {
-    left.as_money().eq(&right.as_money()).map_err(|error| error.to_string())
+    left.as_money()
+        .eq(&right.as_money())
+        .map_err(|error| error.to_string())
 }
 
 pub fn money_gt(left: SteelMoney, right: SteelMoney) -> Result<bool, String> {
-    left.as_money().gt(&right.as_money()).map_err(|error| error.to_string())
+    left.as_money()
+        .gt(&right.as_money())
+        .map_err(|error| error.to_string())
 }
 
 pub fn money_gte(left: SteelMoney, right: SteelMoney) -> Result<bool, String> {
-    left.as_money().gte(&right.as_money()).map_err(|error| error.to_string())
+    left.as_money()
+        .gte(&right.as_money())
+        .map_err(|error| error.to_string())
 }
 
 pub fn money_lt(left: SteelMoney, right: SteelMoney) -> Result<bool, String> {
-    left.as_money().lt(&right.as_money()).map_err(|error| error.to_string())
+    left.as_money()
+        .lt(&right.as_money())
+        .map_err(|error| error.to_string())
 }
 
 pub fn money_lte(left: SteelMoney, right: SteelMoney) -> Result<bool, String> {
-    left.as_money().lte(&right.as_money()).map_err(|error| error.to_string())
+    left.as_money()
+        .lte(&right.as_money())
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

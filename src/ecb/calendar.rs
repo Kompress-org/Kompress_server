@@ -61,17 +61,13 @@ pub fn expected_publication_dates(
     Ok(dates)
 }
 
-pub fn latest_target_business_day_on_or_before(
-    date: NaiveDate,
-) -> Result<NaiveDate, EcbError> {
+pub fn latest_target_business_day_on_or_before(date: NaiveDate) -> Result<NaiveDate, EcbError> {
     let mut candidate = date;
     while !is_target_business_day(candidate) {
-        candidate = candidate
-            .pred_opt()
-            .ok_or(EcbError::InvalidDateRange {
-                from: ecb_history_start(),
-                through: date,
-            })?;
+        candidate = candidate.pred_opt().ok_or(EcbError::InvalidDateRange {
+            from: ecb_history_start(),
+            through: date,
+        })?;
         if candidate < ecb_history_start() {
             return Err(EcbError::InvalidDateRange {
                 from: ecb_history_start(),
@@ -97,8 +93,7 @@ fn easter_sunday(year: i32) -> NaiveDate {
     let m = (a + 11 * h + 22 * l) / 451;
     let month = (h + l - 7 * m + 114) / 31;
     let day = ((h + l - 7 * m + 114) % 31) + 1;
-    NaiveDate::from_ymd_opt(year, month as u32, day as u32)
-        .unwrap_or(NaiveDate::MAX)
+    NaiveDate::from_ymd_opt(year, month as u32, day as u32).unwrap_or(NaiveDate::MAX)
 }
 
 #[cfg(test)]
@@ -107,15 +102,27 @@ mod tests {
 
     #[test]
     fn historical_target_exceptions_are_preserved() {
-        assert!(is_target_business_day(NaiveDate::from_ymd_opt(1999, 4, 2).unwrap()));
-        assert!(!is_target_business_day(NaiveDate::from_ymd_opt(1999, 12, 31).unwrap()));
-        assert!(!is_target_business_day(NaiveDate::from_ymd_opt(2001, 12, 31).unwrap()));
+        assert!(is_target_business_day(
+            NaiveDate::from_ymd_opt(1999, 4, 2).unwrap()
+        ));
+        assert!(!is_target_business_day(
+            NaiveDate::from_ymd_opt(1999, 12, 31).unwrap()
+        ));
+        assert!(!is_target_business_day(
+            NaiveDate::from_ymd_opt(2001, 12, 31).unwrap()
+        ));
     }
 
     #[test]
     fn modern_target_closings_are_excluded() {
-        assert!(!is_target_business_day(NaiveDate::from_ymd_opt(2026, 4, 3).unwrap()));
-        assert!(!is_target_business_day(NaiveDate::from_ymd_opt(2026, 4, 6).unwrap()));
-        assert!(is_target_business_day(NaiveDate::from_ymd_opt(2026, 4, 7).unwrap()));
+        assert!(!is_target_business_day(
+            NaiveDate::from_ymd_opt(2026, 4, 3).unwrap()
+        ));
+        assert!(!is_target_business_day(
+            NaiveDate::from_ymd_opt(2026, 4, 6).unwrap()
+        ));
+        assert!(is_target_business_day(
+            NaiveDate::from_ymd_opt(2026, 4, 7).unwrap()
+        ));
     }
 }

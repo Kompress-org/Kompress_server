@@ -7,13 +7,13 @@ use common::proto::komp_ac::table_definition::{
 };
 use rstest::{fixture, rstest};
 use server::table_definition::handlers::post_table_definition;
-use sqlx::{postgres::PgPoolOptions, Connection, Executor, PgConnection, PgPool, Row}; // Add PgConnection etc.
+use sqlx::{Connection, Executor, PgConnection, PgPool, Row, postgres::PgPoolOptions}; // Add PgConnection etc.
 use tonic::Code;
 // Add these two new use statements for the isolation logic
 use dotenvy;
-use rand::distr::Alphanumeric;
-use rand::RngExt;
 use rand::Rng;
+use rand::RngExt;
+use rand::distr::Alphanumeric;
 use std::env;
 use std::path::Path;
 
@@ -37,7 +37,10 @@ async fn setup_isolated_gen_schema_db() -> PgPool {
 
     // Create the test schema
     root_conn
-        .execute(sqlx::AssertSqlSafe(format!("CREATE SCHEMA \"{}\"", unique_schema_name)))
+        .execute(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA \"{}\"",
+            unique_schema_name
+        )))
         .await
         .unwrap();
 
@@ -64,12 +67,10 @@ async fn setup_isolated_gen_schema_db() -> PgPool {
             let schema = unique_schema_name.clone();
             Box::pin(async move {
                 // Set search path to include test schema, default, A, B, and public
-                conn.execute(sqlx::AssertSqlSafe(
-                    format!(
-                        "SET search_path = '{}', 'default', 'A', 'B', 'public'",
-                        schema
-                    )
-                ))
+                conn.execute(sqlx::AssertSqlSafe(format!(
+                    "SET search_path = '{}', 'default', 'A', 'B', 'public'",
+                    schema
+                )))
                 .await?;
                 Ok(())
             })
@@ -118,7 +119,9 @@ async fn pool_with_preexisting_table(#[future] pool: PgPool) -> PgPool {
         base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "customers".into(),
-        columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+        columns: vec![ColumnDefinition {
+            rounding: 0,
+            recompute_on_dependency_change: false,
             name: "customer_name".into(),
             field_type: "text".into(),
         }],
@@ -228,11 +231,15 @@ async fn test_create_table_success(#[future] pool: PgPool) {
         profile_name: "default".into(),
         table_name: "invoices".into(),
         columns: vec![
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "invoice_number".into(),
                 field_type: "text".into(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "amount".into(),
                 field_type: "decimal(10, 2)".into(),
             },
@@ -247,14 +254,18 @@ async fn test_create_table_success(#[future] pool: PgPool) {
 
     // Assert
     assert!(response.success);
-    assert!(response
-        .sql
-        .contains("CREATE TABLE \"default\".\"invoices\""));
+    assert!(
+        response
+            .sql
+            .contains("CREATE TABLE \"default\".\"invoices\"")
+    );
     assert!(response.sql.contains("\"1\" TEXT"));
     assert!(response.sql.contains("\"2\" NUMERIC(10, 2)"));
-    assert!(response
-        .sql
-        .contains("CREATE INDEX \"idx_invoices_invoice_number\""));
+    assert!(
+        response
+            .sql
+            .contains("CREATE INDEX \"idx_invoices_invoice_number\"")
+    );
 
     let row_display_column: String = sqlx::query_scalar(
         r#"
@@ -304,7 +315,9 @@ async fn test_fail_on_invalid_decimal_format(#[future] pool: PgPool) {
             base_currency: String::new(),
             profile_name: "default".into(),
             table_name: format!("table_{}", invalid_type),
-            columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            columns: vec![ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "amount".into(),
                 field_type: invalid_type.into(),
             }],
@@ -342,12 +355,16 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPo
 
     // Assert
     assert!(response.success);
-    assert!(response
-        .sql
-        .contains("\"customers_id\" BIGINT NOT NULL REFERENCES \"default\".\"customers\"(id)"));
-    assert!(response
-        .sql
-        .contains("CREATE INDEX \"idx_orders_customers_fk\""));
+    assert!(
+        response
+            .sql
+            .contains("\"customers_id\" BIGINT NOT NULL REFERENCES \"default\".\"customers\"(id)")
+    );
+    assert!(
+        response
+            .sql
+            .contains("CREATE INDEX \"idx_orders_customers_fk\"")
+    );
 
     // Verify actual DB state - FIXED: Added schema parameter
     assert_table_structure_is_correct(
@@ -415,7 +432,9 @@ async fn test_fail_on_invalid_column_type(#[future] pool: PgPool) {
         base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "bad_col_type".into(),
-        columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+        columns: vec![ColumnDefinition {
+            rounding: 0,
+            recompute_on_dependency_change: false,
             name: "some_col".into(),
             field_type: "super_string_9000".into(), // Invalid type
         }],
@@ -442,7 +461,9 @@ async fn test_fail_on_index_for_nonexistent_column(#[future] pool: PgPool) {
         base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "bad_index".into(),
-        columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+        columns: vec![ColumnDefinition {
+            rounding: 0,
+            recompute_on_dependency_change: false,
             name: "real_column".into(),
             field_type: "text".into(),
         }],
@@ -454,9 +475,10 @@ async fn test_fail_on_index_for_nonexistent_column(#[future] pool: PgPool) {
     let result = post_table_definition(&pool, request).await;
     assert!(result.is_err());
     if let Err(err) = result {
-        assert!(err
-            .message()
-            .contains("Index column 'fake_column' not found"));
+        assert!(
+            err.message()
+                .contains("Index column 'fake_column' not found")
+        );
     }
 }
 
@@ -485,9 +507,10 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: PgPool) {
     // Assert
     let err = result.unwrap_err();
     assert_eq!(err.code(), Code::NotFound);
-    assert!(err
-        .message()
-        .contains("Linked table i_do_not_exist not found"));
+    assert!(
+        err.message()
+            .contains("Linked table i_do_not_exist not found")
+    );
 }
 
 #[rstest]
@@ -529,7 +552,9 @@ async fn test_valid_decimal_variants(#[future] pool: PgPool) {
             base_currency: String::new(),
             profile_name: "default".into(),
             table_name: format!("dec_valid_{}", i),
-            columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            columns: vec![ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "amount".into(),
                 field_type: typ.into(),
             }],
@@ -566,7 +591,9 @@ async fn test_fail_on_malformed_decimal_inputs(#[future] pool: PgPool) {
             base_currency: String::new(),
             profile_name: "default".into(),
             table_name: format!("dec_bad_{}", i),
-            columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            columns: vec![ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "amt".into(),
                 field_type: typ.into(),
             }],
@@ -591,7 +618,9 @@ async fn test_fail_on_invalid_column_names(#[future] pool: PgPool) {
             base_currency: String::new(),
             profile_name: "default".into(),
             table_name: "tbl_invalid_cols".into(),
-            columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            columns: vec![ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: name.into(),
                 field_type: "text".into(),
             }],
@@ -614,7 +643,9 @@ async fn test_fail_on_column_name_suffix_id(#[future] pool: PgPool) {
         base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "valid_table".into(), // FIXED: Use valid table name
-        columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+        columns: vec![ColumnDefinition {
+            rounding: 0,
+            recompute_on_dependency_change: false,
             name: "invalid_column_id".into(), // FIXED: Test invalid COLUMN name
             field_type: "text".into(),
         }],
@@ -641,7 +672,9 @@ async fn test_invalid_characters_are_rejected(#[future] pool: PgPool) {
         base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "My-Table!".into(), // Invalid characters
-        columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+        columns: vec![ColumnDefinition {
+            rounding: 0,
+            recompute_on_dependency_change: false,
             name: "col".into(),
             field_type: "text".into(),
         }],
@@ -653,9 +686,11 @@ async fn test_invalid_characters_are_rejected(#[future] pool: PgPool) {
     assert!(result.is_err());
     if let Err(status) = result {
         assert_eq!(status.code(), tonic::Code::InvalidArgument);
-        assert!(status
-            .message()
-            .contains("Table name contains invalid characters"));
+        assert!(
+            status
+                .message()
+                .contains("Table name contains invalid characters")
+        );
     }
 }
 
@@ -669,7 +704,9 @@ async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
         base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "produits_😂".into(), // Invalid unicode
-        columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+        columns: vec![ColumnDefinition {
+            rounding: 0,
+            recompute_on_dependency_change: false,
             name: "col_normal".into(), // Valid name
             field_type: "text".into(),
         }],
@@ -681,9 +718,11 @@ async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
     assert!(result.is_err());
     if let Err(status) = result {
         assert_eq!(status.code(), tonic::Code::InvalidArgument);
-        assert!(status
-            .message()
-            .contains("Table name contains invalid characters"));
+        assert!(
+            status
+                .message()
+                .contains("Table name contains invalid characters")
+        );
     }
 }
 
@@ -696,7 +735,9 @@ async fn test_sql_injection_attempts_are_rejected(#[future] pool: PgPool) {
         base_currency: String::new(),
         profile_name: "default".into(),
         table_name: "users; DROP TABLE users;".into(), // SQL injection attempt
-        columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+        columns: vec![ColumnDefinition {
+            rounding: 0,
+            recompute_on_dependency_change: false,
             name: "col_normal".into(), // Valid name
             field_type: "text".into(),
         }],
@@ -708,9 +749,11 @@ async fn test_sql_injection_attempts_are_rejected(#[future] pool: PgPool) {
     assert!(result.is_err());
     if let Err(status) = result {
         assert_eq!(status.code(), tonic::Code::InvalidArgument);
-        assert!(status
-            .message()
-            .contains("Table name contains invalid characters"));
+        assert!(
+            status
+                .message()
+                .contains("Table name contains invalid characters")
+        );
     }
 }
 

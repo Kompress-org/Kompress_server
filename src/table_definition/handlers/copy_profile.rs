@@ -204,7 +204,8 @@ async fn execute_copy_profile(
     }
 
     copy_validation_rules(tx, &table_id_map).await?;
-    let scripts_copied = copy_scripts(tx, source_schema_id, target_schema_id, &table_id_map).await?;
+    let scripts_copied =
+        copy_scripts(tx, source_schema_id, target_schema_id, &table_id_map).await?;
 
     Ok(CopyStats {
         tables_copied: source_tables.len() as i32,
@@ -522,7 +523,10 @@ async fn copy_column_mappings(
     Ok(())
 }
 
-async fn load_links(tx: &mut Transaction<'_, Postgres>, schema_id: i64) -> Result<Vec<Link>, Status> {
+async fn load_links(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<Vec<Link>, Status> {
     let rows = sqlx::query(
         r#"
         SELECT
@@ -675,8 +679,12 @@ async fn create_indexes<'a>(
 }
 
 fn parse_indexes(indexes: &Value, table_name: &str) -> Result<Vec<String>, Status> {
-    serde_json::from_value(indexes.clone())
-        .map_err(|e| Status::internal(format!("Failed to parse indexes for '{}': {}", table_name, e)))
+    serde_json::from_value(indexes.clone()).map_err(|e| {
+        Status::internal(format!(
+            "Failed to parse indexes for '{}': {}",
+            table_name, e
+        ))
+    })
 }
 
 async fn copy_validation_rules(

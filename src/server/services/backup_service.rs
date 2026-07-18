@@ -1,9 +1,9 @@
 use crate::auth::logic::jwt::Claims;
 use common::proto::komp_ac::{
     backup::{
-        backup_service_server::BackupService, BackupInfoResponse, BackupOperationResponse,
-        BackupType, GetOperationStatusRequest, OperationKind, OperationStatus,
-        RestoreLatestRequest, RestoreTargetRequest, StartBackupRequest,
+        BackupInfoResponse, BackupOperationResponse, BackupType, GetOperationStatusRequest,
+        OperationKind, OperationStatus, RestoreLatestRequest, RestoreTargetRequest,
+        StartBackupRequest, backup_service_server::BackupService,
     },
     common::Empty,
 };
@@ -99,7 +99,9 @@ impl BackupService for BackupServiceImpl {
             BackupType::Diff => "diff",
             BackupType::Incr => "incr",
             BackupType::Unspecified => {
-                return Err(Status::invalid_argument("backup_type must be full, diff, or incr"));
+                return Err(Status::invalid_argument(
+                    "backup_type must be full, diff, or incr",
+                ));
             }
         };
 

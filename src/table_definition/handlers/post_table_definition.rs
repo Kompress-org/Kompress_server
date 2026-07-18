@@ -1,7 +1,7 @@
 // src/table_definition/handlers/post_table_definition.rs
 
-use crate::table_definition::models::map_field_type;
 use crate::shared::money::normalize_currency_code;
+use crate::table_definition::models::map_field_type;
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::proto::komp_ac::table_definition::{
@@ -271,7 +271,6 @@ async fn save_table_definition(
     db_pool: &PgPool,
     prepared: PreparedTableDefinition,
 ) -> Result<TableDefinitionResponse, Status> {
-
     let mut tx = db_pool
         .begin()
         .await
@@ -599,18 +598,16 @@ mod tests {
 
     #[test]
     fn money_definition_uses_unconstrained_numeric_and_currency() {
-        let prepared = prepare_table_definition(
-            PostTableDefinitionRequest {
-                base_currency: "eur".into(),
-                columns: vec![ColumnDefinition {
-                    name: "total".into(),
-                    field_type: "money".into(),
-                    rounding: MoneyRounding::HalfUp.into(),
-                    recompute_on_dependency_change: false,
-                }],
-                ..money_request()
-            },
-        )
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            base_currency: "eur".into(),
+            columns: vec![ColumnDefinition {
+                name: "total".into(),
+                field_type: "money".into(),
+                rounding: MoneyRounding::HalfUp.into(),
+                recompute_on_dependency_change: false,
+            }],
+            ..money_request()
+        })
         .unwrap();
 
         assert_eq!(prepared.base_currency.as_deref(), Some("EUR"));
@@ -620,9 +617,7 @@ mod tests {
 
     #[test]
     fn money_definition_requires_currency() {
-        let error = prepare_table_definition(money_request())
-            .err()
-            .unwrap();
+        let error = prepare_table_definition(money_request()).err().unwrap();
         assert_eq!(
             error.message(),
             "Base currency is required when the table has MONEY columns"

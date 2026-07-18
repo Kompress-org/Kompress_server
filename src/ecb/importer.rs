@@ -9,8 +9,7 @@ use super::{
     parse_ecb_csv, sha256_hex,
 };
 
-pub const ECB_DATA_ENDPOINT: &str =
-    "https://data-api.ecb.europa.eu/service/data/EXR/D..EUR.SP00.A";
+pub const ECB_DATA_ENDPOINT: &str = "https://data-api.ecb.europa.eu/service/data/EXR/D..EUR.SP00.A";
 
 const ECB_IMPORT_ADVISORY_LOCK: i64 = 4_543_422_023_071_999_001;
 const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
@@ -59,7 +58,9 @@ impl EcbImporter {
         if !acquire_import_lock(&mut connection).await? {
             return Ok(EcbImportOutcome::SkippedBecauseAnotherImporterIsRunning);
         }
-        let result = self.import_range_locked(&mut connection, from, through).await;
+        let result = self
+            .import_range_locked(&mut connection, from, through)
+            .await;
         release_import_lock(&mut connection).await;
         result
     }
@@ -120,11 +121,7 @@ impl EcbImporter {
         }
     }
 
-    async fn fetch_range(
-        &self,
-        from: NaiveDate,
-        through: NaiveDate,
-    ) -> Result<Vec<u8>, EcbError> {
+    async fn fetch_range(&self, from: NaiveDate, through: NaiveDate) -> Result<Vec<u8>, EcbError> {
         let mut response = self
             .client
             .get(ECB_DATA_ENDPOINT)
@@ -185,13 +182,8 @@ async fn persist_successful_batch(
     payload: &ParsedEcbPayload,
 ) -> Result<EcbImportOutcome, EcbError> {
     let mut transaction = connection.begin().await?;
-    let result = persist_successful_batch_in_transaction(
-        &mut transaction,
-        from,
-        through,
-        payload,
-    )
-    .await;
+    let result =
+        persist_successful_batch_in_transaction(&mut transaction, from, through, payload).await;
     let outcome = match result {
         Ok(outcome) => outcome,
         Err(error) => {
@@ -241,9 +233,7 @@ async fn persist_successful_batch_in_transaction(
                 .push_bind(&observation.observation_hash)
                 .push_bind(batch_id);
         });
-        query.push(
-            " ON CONFLICT (rate_date, currency, observation_hash) DO NOTHING",
-        );
+        query.push(" ON CONFLICT (rate_date, currency, observation_hash) DO NOTHING");
         inserted_observation_count += query
             .build()
             .execute(&mut **transaction)

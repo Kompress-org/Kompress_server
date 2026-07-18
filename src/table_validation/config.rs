@@ -304,7 +304,7 @@ fn proto_position_to_core(position: &pb::PatternPosition) -> Result<PositionRang
             PatternPositionKind::Unspecified => {
                 return Err(Status::invalid_argument(
                     "Pattern position kind must be specified",
-                ))
+                ));
             }
             PatternPositionKind::PatternPositionSingle => {
                 PositionRange::Single(position.single as usize)

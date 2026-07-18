@@ -5,8 +5,8 @@ use crate::auth::handlers::{
 };
 use crate::auth::logic::jwt;
 use common::proto::komp_ac::auth::{
-    auth_service_server::AuthService, AuthResponse, AuthorizationSnapshot, GetAuthorizationRequest,
-    LoginRequest, LoginResponse, RegisterRequest,
+    AuthResponse, AuthorizationSnapshot, GetAuthorizationRequest, LoginRequest, LoginResponse,
+    RegisterRequest, auth_service_server::AuthService,
 };
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};

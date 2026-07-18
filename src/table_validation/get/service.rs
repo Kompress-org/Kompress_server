@@ -5,19 +5,19 @@ use crate::table_validation::config::{
     validate_and_normalize_reusable_validation, validate_field_keys_exist,
 };
 use crate::table_validation::post::repo;
-use common::proto::komp_ac::table_validation::{
-    table_validation_service_server::TableValidationService, ApplyValidationSetRequest,
-    ApplyValidationSetResponse, DeleteValidationRuleRequest, DeleteValidationRuleResponse,
-    DeleteValidationSetRequest, DeleteValidationSetResponse, FieldValidation,
-    GetTableValidationRequest, ListValidationRulesRequest, ListValidationRulesResponse,
-    ListValidationSetsRequest, ListValidationSetsResponse, LockFieldValidationRequest,
-    LockFieldValidationResponse, ReplaceTableValidationRequest, ReplaceTableValidationResponse,
-    TableValidationResponse, UpdateFieldValidationRequest, UpdateFieldValidationResponse,
-    UpsertValidationRuleRequest, UpsertValidationRuleResponse, UpsertValidationSetRequest,
-    UpsertValidationSetResponse, ValidationRuleDefinition, ValidationSetDefinition,
-    ValidationSetRuleItem,
-};
 use common::proto::komp_ac::table_validation::validation_set_rule_item::Source as ValidationSetRuleItemSource;
+use common::proto::komp_ac::table_validation::{
+    ApplyValidationSetRequest, ApplyValidationSetResponse, DeleteValidationRuleRequest,
+    DeleteValidationRuleResponse, DeleteValidationSetRequest, DeleteValidationSetResponse,
+    FieldValidation, GetTableValidationRequest, ListValidationRulesRequest,
+    ListValidationRulesResponse, ListValidationSetsRequest, ListValidationSetsResponse,
+    LockFieldValidationRequest, LockFieldValidationResponse, ReplaceTableValidationRequest,
+    ReplaceTableValidationResponse, TableValidationResponse, UpdateFieldValidationRequest,
+    UpdateFieldValidationResponse, UpsertValidationRuleRequest, UpsertValidationRuleResponse,
+    UpsertValidationSetRequest, UpsertValidationSetResponse, ValidationRuleDefinition,
+    ValidationSetDefinition, ValidationSetRuleItem,
+    table_validation_service_server::TableValidationService,
+};
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tonic::{Request, Response, Status}; // repo still lives in post
@@ -108,7 +108,7 @@ impl TableValidationService for TableValidationSvc {
                     config = EXCLUDED.config,
                     locked = table_validation_rules.locked OR EXCLUDED.locked,
                     updated_at = now()
-                "#
+                "#,
             )
             .bind(table_def_id)
             .bind(&req.data_key)
@@ -202,7 +202,7 @@ impl TableValidationService for TableValidationSvc {
                     table_def_id, data_key, config, locked, updated_at
                 )
                 VALUES ($1, $2, $3, $4, now())
-                "#
+                "#,
             )
             .bind(table_def_id)
             .bind(&field.data_key)
@@ -241,14 +241,9 @@ impl TableValidationService for TableValidationSvc {
         let validation = validate_and_normalize_reusable_validation(validation)?;
         let json_value = serialize_field_validation(&validation)?;
 
-        repo::upsert_reusable_rule(
-            &self.db,
-            &name,
-            rule.description.as_deref(),
-            json_value,
-        )
-        .await
-        .map_err(|e| Status::internal(format!("DB error: {e}")))?;
+        repo::upsert_reusable_rule(&self.db, &name, rule.description.as_deref(), json_value)
+            .await
+            .map_err(|e| Status::internal(format!("DB error: {e}")))?;
 
         Ok(Response::new(UpsertValidationRuleResponse {
             success: true,
@@ -316,14 +311,9 @@ impl TableValidationService for TableValidationSvc {
         merge_reusable_validations("", validations)?;
         let items = serialize_set_items(&items)?;
 
-        repo::upsert_validation_set(
-            &self.db,
-            &name,
-            set.description.as_deref(),
-            &items,
-        )
-        .await
-        .map_err(|e| Status::internal(format!("DB error: {e}")))?;
+        repo::upsert_validation_set(&self.db, &name, set.description.as_deref(), &items)
+            .await
+            .map_err(|e| Status::internal(format!("DB error: {e}")))?;
 
         Ok(Response::new(UpsertValidationSetResponse {
             success: true,
@@ -419,7 +409,7 @@ impl TableValidationService for TableValidationSvc {
             DO UPDATE SET
                 config = EXCLUDED.config,
                 updated_at = now()
-            "#
+            "#,
         )
         .bind(table_def_id)
         .bind(&req.data_key)
@@ -574,9 +564,9 @@ fn serialize_set_items(
     items
         .iter()
         .map(|item| match item {
-            ValidationSetItemDraft::GlobalRuleName(rule_name) => {
-                Ok(repo::ValidationSetItemInput::GlobalRuleName(rule_name.clone()))
-            }
+            ValidationSetItemDraft::GlobalRuleName(rule_name) => Ok(
+                repo::ValidationSetItemInput::GlobalRuleName(rule_name.clone()),
+            ),
             ValidationSetItemDraft::GlobalRuleId(rule_id) => {
                 Ok(repo::ValidationSetItemInput::GlobalRuleId(*rule_id))
             }
@@ -636,16 +626,14 @@ fn resolve_set_item_validations(
                         rule_name
                     ))
                 }),
-            ValidationSetItemDraft::GlobalRuleId(rule_id) => available_rules
-                .by_id
-                .get(rule_id)
-                .cloned()
-                .ok_or_else(|| {
+            ValidationSetItemDraft::GlobalRuleId(rule_id) => {
+                available_rules.by_id.get(rule_id).cloned().ok_or_else(|| {
                     Status::invalid_argument(format!(
                         "Validation rule id '{}' does not exist",
                         rule_id
                     ))
-                }),
+                })
+            }
             ValidationSetItemDraft::InlineRule { validation, .. } => Ok(validation.clone()),
         })
         .collect()

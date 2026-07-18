@@ -102,7 +102,9 @@ pub enum EcbError {
     UnexpectedFixtureDate(NaiveDate),
     #[error("ECB payload is missing the expected fixture for TARGET business day {0}")]
     MissingFixtureDate(NaiveDate),
-    #[error("ECB fixture for {date} contains only {actual} currencies; at least {minimum} are required")]
+    #[error(
+        "ECB fixture for {date} contains only {actual} currencies; at least {minimum} are required"
+    )]
     FixtureTooSmall {
         date: NaiveDate,
         actual: usize,
@@ -116,7 +118,9 @@ pub enum EcbError {
     Database(String),
     #[error("ECB scheduling failed: {0}")]
     Scheduling(String),
-    #[error("ECB data are verified only through {verified_through:?}, but {required_through} is required")]
+    #[error(
+        "ECB data are verified only through {verified_through:?}, but {required_through} is required"
+    )]
     CoverageIncomplete {
         verified_through: Option<NaiveDate>,
         required_through: NaiveDate,

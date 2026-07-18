@@ -28,7 +28,7 @@ pub async fn get_table_data_count(
             return Err(Status::not_found(format!(
                 "Profile '{}' not found",
                 request.profile_name
-            )))
+            )));
         }
     };
 

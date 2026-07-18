@@ -2,7 +2,7 @@
 use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::tables_data::handlers::derived_recompute::{
-    propagate_derived_changes, recomputed_row_responses, FieldChange,
+    FieldChange, propagate_derived_changes, recomputed_row_responses,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
@@ -13,7 +13,7 @@ use tonic::Status; // Import schema qualifier
 use tracing::{error, warn};
 
 use super::row_stale_status;
-use super::{is_serialization_failure, wait_before_serialization_retry, SERIALIZABLE_MAX_ATTEMPTS};
+use super::{SERIALIZABLE_MAX_ATTEMPTS, is_serialization_failure, wait_before_serialization_retry};
 
 pub async fn delete_table_data(
     db_pool: &PgPool,
@@ -24,8 +24,7 @@ pub async fn delete_table_data(
         let result = delete_table_data_attempt(db_pool, request.clone(), indexer_tx).await;
         match result {
             Err(status)
-                if attempt < SERIALIZABLE_MAX_ATTEMPTS
-                    && is_serialization_failure(&status) =>
+                if attempt < SERIALIZABLE_MAX_ATTEMPTS && is_serialization_failure(&status) =>
             {
                 warn!(attempt, "Retrying serialized table-data delete");
                 wait_before_serialization_retry(attempt).await;
@@ -76,42 +75,43 @@ async fn delete_table_data_attempt(
     .await
     .map_err(|e| Status::internal(format!("Table verification error: {}", e)))?;
 
-    let table_definition = table_definition
-        .ok_or_else(|| Status::not_found("Table not found in profile"))?;
+    let table_definition =
+        table_definition.ok_or_else(|| Status::not_found("Table not found in profile"))?;
     let columns = serde_json::from_value::<Vec<ColumnDefinition>>(table_definition.columns)
         .map_err(|error| Status::internal(format!("Invalid table columns: {}", error)))?;
     // Qualify table name with schema
     let qualified_table =
         qualify_table_name_for_data(db_pool, &request.profile_name, &request.table_name).await?;
 
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to start delete transaction: {}", error)))?;
+    let mut tx = db_pool.begin().await.map_err(|error| {
+        Status::internal(format!("Failed to start delete transaction: {}", error))
+    })?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         .execute(&mut *tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to isolate delete transaction: {}", error)))?;
+        .map_err(|error| {
+            Status::internal(format!("Failed to isolate delete transaction: {}", error))
+        })?;
     let context_query = format!(
         "SELECT to_jsonb(row_data), row_revision, deleted FROM {} row_data WHERE id = $1 FOR UPDATE",
         qualified_table
     );
-    let previous_row = sqlx::query_as::<_, (serde_json::Value, i64, bool)>(sqlx::AssertSqlSafe(context_query))
-        .bind(request.record_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|error| {
-            if error
-                .as_database_error()
-                .is_some_and(|db_error| db_error.code() == Some(std::borrow::Cow::Borrowed("42P01")))
-            {
-                return Status::internal(format!(
-                    "Table '{}' is defined but does not physically exist in the database as {}",
-                    request.table_name, qualified_table
-                ));
-            }
-            Status::internal(format!("Failed to load deleted row context: {}", error))
-        })?;
+    let previous_row =
+        sqlx::query_as::<_, (serde_json::Value, i64, bool)>(sqlx::AssertSqlSafe(context_query))
+            .bind(request.record_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| {
+                if error.as_database_error().is_some_and(|db_error| {
+                    db_error.code() == Some(std::borrow::Cow::Borrowed("42P01"))
+                }) {
+                    return Status::internal(format!(
+                        "Table '{}' is defined but does not physically exist in the database as {}",
+                        request.table_name, qualified_table
+                    ));
+                }
+                Status::internal(format!("Failed to load deleted row context: {}", error))
+            })?;
 
     let Some((previous_json, current_revision, deleted)) = previous_row else {
         return Err(Status::not_found(format!(
@@ -186,12 +186,7 @@ async fn delete_table_data_attempt(
             .map(|column| column.name)
             .collect::<HashSet<_>>();
         if let Some(context) = &previous_context {
-            changed_columns.extend(
-                context
-                    .keys()
-                    .filter(|key| key.ends_with("_id"))
-                    .cloned(),
-            );
+            changed_columns.extend(context.keys().filter(|key| key.ends_with("_id")).cloned());
         }
         derived_rows = propagate_derived_changes(
             &mut tx,
@@ -208,9 +203,9 @@ async fn delete_table_data_attempt(
         )
         .await?;
     }
-    tx.commit()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to commit delete transaction: {}", error)))?;
+    tx.commit().await.map_err(|error| {
+        Status::internal(format!("Failed to commit delete transaction: {}", error))
+    })?;
     let recomputed_rows = recomputed_row_responses(&derived_rows);
 
     if success {
@@ -233,7 +228,10 @@ async fn delete_table_data_attempt(
                 row_id: row.row_id,
             });
             if let Err(error) = indexer_tx.send(command).await {
-                error!("Failed to queue aggregate-derived row for indexing: {}", error);
+                error!(
+                    "Failed to queue aggregate-derived row for indexing: {}",
+                    error
+                );
             }
         }
     }

@@ -3,9 +3,9 @@ use crate::table_script::handlers::dependency_analyzer::ScriptDependencyContext;
 use crate::table_script::handlers::{hydrate_script_dependencies, post_table_script};
 use crate::table_script::repo::{get_dependencies_for_script, get_scripts_for_table};
 use common::proto::komp_ac::table_script::{
-    table_script_server::TableScript, GetTableScriptsRequest, GetTableScriptsResponse,
-    HydrateScriptDependenciesRequest, HydrateScriptDependenciesResponse, PostTableScriptRequest,
-    ScriptDependency, StoredTableScript, TableScriptResponse,
+    GetTableScriptsRequest, GetTableScriptsResponse, HydrateScriptDependenciesRequest,
+    HydrateScriptDependenciesResponse, PostTableScriptRequest, ScriptDependency, StoredTableScript,
+    TableScriptResponse, table_script_server::TableScript,
 };
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};

@@ -15,9 +15,8 @@ pub async fn preview_ecb_conversion(
     pool: &PgPool,
     request: PreviewEcbConversionRequest,
 ) -> Result<PreviewEcbConversionResponse, Status> {
-    let amount = Decimal::from_str(request.original_amount.trim()).map_err(|_| {
-        Status::invalid_argument("original_amount must be an exact decimal string")
-    })?;
+    let amount = Decimal::from_str(request.original_amount.trim())
+        .map_err(|_| Status::invalid_argument("original_amount must be an exact decimal string"))?;
     let anchor_date_text = request.anchor_date.trim();
     let anchor_date = NaiveDate::parse_from_str(anchor_date_text, "%Y-%m-%d")
         .ok()
@@ -26,16 +25,12 @@ pub async fn preview_ecb_conversion(
     let proto_context = ProtoConversionContext::try_from(request.conversion_context)
         .map_err(|_| Status::invalid_argument("conversion_context is invalid"))?;
     let context = match proto_context {
-        ProtoConversionContext::OrdinaryTransaction => {
-            EcbConversionContext::OrdinaryTransaction {
-                transaction_date: anchor_date,
-            }
-        }
-        ProtoConversionContext::FinancialStatement => {
-            EcbConversionContext::FinancialStatement {
-                statement_date: anchor_date,
-            }
-        }
+        ProtoConversionContext::OrdinaryTransaction => EcbConversionContext::OrdinaryTransaction {
+            transaction_date: anchor_date,
+        },
+        ProtoConversionContext::FinancialStatement => EcbConversionContext::FinancialStatement {
+            statement_date: anchor_date,
+        },
         ProtoConversionContext::DecisiveDate => EcbConversionContext::DecisiveDate {
             decisive_date: anchor_date,
         },

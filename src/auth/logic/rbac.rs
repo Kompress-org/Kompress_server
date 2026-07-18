@@ -208,7 +208,11 @@ pub fn effective_permissions(role: &str) -> Result<Vec<(String, String)>, AuthEr
 
 /// Handler-facing check: reads `Claims` placed in extensions by `AuthInterceptor`
 /// and enforces the policy, mapping failures onto gRPC statuses.
-pub fn authorize<T>(request: &tonic::Request<T>, resource: &str, action: &str) -> Result<(), Status> {
+pub fn authorize<T>(
+    request: &tonic::Request<T>,
+    resource: &str,
+    action: &str,
+) -> Result<(), Status> {
     let claims = request
         .extensions()
         .get::<Claims>()

@@ -16,16 +16,16 @@ use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::money::{round_money, stored_rounding};
 use crate::steel::server::execution::{self, Value};
-use crate::tables_data::handlers::derived_recompute::{
-    propagate_derived_changes, recomputed_row_responses, FieldChange,
-};
 use crate::table_definition::models::map_field_type;
 use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
+use crate::tables_data::handlers::derived_recompute::{
+    FieldChange, propagate_derived_changes, recomputed_row_responses,
+};
 use tokio::sync::mpsc;
 use tracing::{error, warn};
 
+use super::{SERIALIZABLE_MAX_ATTEMPTS, is_serialization_failure, wait_before_serialization_retry};
 use super::{computed_value_mismatch_status, row_stale_status};
-use super::{is_serialization_failure, wait_before_serialization_retry, SERIALIZABLE_MAX_ATTEMPTS};
 
 #[derive(sqlx::FromRow)]
 struct ScriptValidationRecord {
@@ -50,8 +50,7 @@ pub async fn put_table_data(
         let result = put_table_data_attempt(db_pool, request.clone(), indexer_tx).await;
         match result {
             Err(status)
-                if attempt < SERIALIZABLE_MAX_ATTEMPTS
-                    && is_serialization_failure(&status) =>
+                if attempt < SERIALIZABLE_MAX_ATTEMPTS && is_serialization_failure(&status) =>
             {
                 warn!(attempt, "Retrying serialized table-data update");
                 wait_before_serialization_retry(attempt).await;
@@ -95,7 +94,11 @@ async fn put_table_data_attempt(
     .map_err(|e| Status::internal(format!("Table lookup error: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
-    let changed_columns = request.data.keys().cloned().collect::<std::collections::HashSet<_>>();
+    let changed_columns = request
+        .data
+        .keys()
+        .cloned()
+        .collect::<std::collections::HashSet<_>>();
 
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
@@ -150,14 +153,15 @@ async fn put_table_data_attempt(
     )
     .await?;
 
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to start data transaction: {}", error)))?;
+    let mut tx = db_pool.begin().await.map_err(|error| {
+        Status::internal(format!("Failed to start data transaction: {}", error))
+    })?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         .execute(&mut *tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to isolate data transaction: {}", error)))?;
+        .map_err(|error| {
+            Status::internal(format!("Failed to isolate data transaction: {}", error))
+        })?;
     let scripts = sqlx::query_as::<_, ScriptValidationRecord>(
         r#"SELECT id, target_column, script
            FROM table_scripts
@@ -285,7 +289,7 @@ async fn put_table_data_attempt(
                 return Err(Status::invalid_argument(format!(
                     "Unsupported type for column '{}'",
                     key
-                )))
+                )));
             }
         };
         update_data.insert(key.clone(), str_val);
@@ -318,19 +322,16 @@ async fn put_table_data_attempt(
             &HashMap::new(),
         )
         .await?;
-        let script_result = execution::execute_script(
-            script_record.script.clone(),
-            "STRINGS",
-            script_context,
-        )
-        .await
-        .map_err(|e| {
-            error!("Script execution failed for '{}': {:?}", target_column, e);
-            Status::invalid_argument(format!(
-                "Script execution failed for '{}': {}",
-                target_column, e
-            ))
-        })?;
+        let script_result =
+            execution::execute_script(script_record.script.clone(), "STRINGS", script_context)
+                .await
+                .map_err(|e| {
+                    error!("Script execution failed for '{}': {:?}", target_column, e);
+                    Status::invalid_argument(format!(
+                        "Script execution failed for '{}': {}",
+                        target_column, e
+                    ))
+                })?;
 
         let Value::Strings(mut script_output_vec) = script_result;
 
@@ -352,65 +353,65 @@ async fn put_table_data_attempt(
                 user_value == &script_output
             } else {
                 match target_sql_type {
-                s if s.starts_with("NUMERIC") => {
-                    let user_decimal = Decimal::from_str(user_value).map_err(|_| {
-                        Status::invalid_argument(format!(
-                            "Invalid decimal format for column '{}'",
-                            target_column
-                        ))
-                    })?;
-                    let script_decimal = Decimal::from_str(&script_output).map_err(|_| {
-                        Status::internal(format!(
-                            "Script for '{}' produced invalid decimal",
-                            target_column
-                        ))
-                    })?;
-                    if let Some(mapping) = column_mappings
-                        .iter()
-                        .find(|mapping| mapping.display_name == target_column)
-                        .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
-                    {
-                        let currency = table_def.base_currency.as_deref().ok_or_else(|| {
-                            Status::internal("MONEY table is missing its base currency")
+                    s if s.starts_with("NUMERIC") => {
+                        let user_decimal = Decimal::from_str(user_value).map_err(|_| {
+                            Status::invalid_argument(format!(
+                                "Invalid decimal format for column '{}'",
+                                target_column
+                            ))
                         })?;
-                        let rounding = stored_rounding(&mapping.rounding)?;
-                        round_money(user_decimal, currency, rounding)?
-                            == round_money(script_decimal, currency, rounding)?
-                    } else {
-                        user_decimal == script_decimal
+                        let script_decimal = Decimal::from_str(&script_output).map_err(|_| {
+                            Status::internal(format!(
+                                "Script for '{}' produced invalid decimal",
+                                target_column
+                            ))
+                        })?;
+                        if let Some(mapping) = column_mappings
+                            .iter()
+                            .find(|mapping| mapping.display_name == target_column)
+                            .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
+                        {
+                            let currency = table_def.base_currency.as_deref().ok_or_else(|| {
+                                Status::internal("MONEY table is missing its base currency")
+                            })?;
+                            let rounding = stored_rounding(&mapping.rounding)?;
+                            round_money(user_decimal, currency, rounding)?
+                                == round_money(script_decimal, currency, rounding)?
+                        } else {
+                            user_decimal == script_decimal
+                        }
                     }
-                }
-                "INTEGER" | "BIGINT" => {
-                    let user_int: i64 = user_value.parse().map_err(|_| {
-                        Status::invalid_argument(format!(
-                            "Invalid integer format for column '{}'",
-                            target_column
-                        ))
-                    })?;
-                    let script_int: i64 = script_output.parse().map_err(|_| {
-                        Status::internal(format!(
-                            "Script for '{}' produced invalid integer",
-                            target_column
-                        ))
-                    })?;
-                    user_int == script_int
-                }
-                "BOOLEAN" => {
-                    let user_bool: bool = user_value.parse().map_err(|_| {
-                        Status::invalid_argument(format!(
-                            "Invalid boolean format for column '{}'",
-                            target_column
-                        ))
-                    })?;
-                    let script_bool: bool = script_output.parse().map_err(|_| {
-                        Status::internal(format!(
-                            "Script for '{}' produced invalid boolean",
-                            target_column
-                        ))
-                    })?;
-                    user_bool == script_bool
-                }
-                _ => user_value == &script_output,
+                    "INTEGER" | "BIGINT" => {
+                        let user_int: i64 = user_value.parse().map_err(|_| {
+                            Status::invalid_argument(format!(
+                                "Invalid integer format for column '{}'",
+                                target_column
+                            ))
+                        })?;
+                        let script_int: i64 = script_output.parse().map_err(|_| {
+                            Status::internal(format!(
+                                "Script for '{}' produced invalid integer",
+                                target_column
+                            ))
+                        })?;
+                        user_int == script_int
+                    }
+                    "BOOLEAN" => {
+                        let user_bool: bool = user_value.parse().map_err(|_| {
+                            Status::invalid_argument(format!(
+                                "Invalid boolean format for column '{}'",
+                                target_column
+                            ))
+                        })?;
+                        let script_bool: bool = script_output.parse().map_err(|_| {
+                            Status::internal(format!(
+                                "Script for '{}' produced invalid boolean",
+                                target_column
+                            ))
+                        })?;
+                        user_bool == script_bool
+                    }
+                    _ => user_value == &script_output,
                 }
             };
 
@@ -435,65 +436,65 @@ async fn put_table_data_attempt(
                 current_value == script_output
             } else {
                 match target_sql_type {
-                s if s.starts_with("NUMERIC") => {
-                    let current_decimal = Decimal::from_str(&current_value).map_err(|_| {
-                        Status::internal(format!(
-                            "Current value for '{}' is not a valid decimal",
-                            target_column
-                        ))
-                    })?;
-                    let script_decimal = Decimal::from_str(&script_output).map_err(|_| {
-                        Status::internal(format!(
-                            "Script for '{}' produced invalid decimal",
-                            target_column
-                        ))
-                    })?;
-                    if let Some(mapping) = column_mappings
-                        .iter()
-                        .find(|mapping| mapping.display_name == target_column)
-                        .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
-                    {
-                        let currency = table_def.base_currency.as_deref().ok_or_else(|| {
-                            Status::internal("MONEY table is missing its base currency")
+                    s if s.starts_with("NUMERIC") => {
+                        let current_decimal = Decimal::from_str(&current_value).map_err(|_| {
+                            Status::internal(format!(
+                                "Current value for '{}' is not a valid decimal",
+                                target_column
+                            ))
                         })?;
-                        let rounding = stored_rounding(&mapping.rounding)?;
-                        round_money(current_decimal, currency, rounding)?
-                            == round_money(script_decimal, currency, rounding)?
-                    } else {
-                        current_decimal == script_decimal
+                        let script_decimal = Decimal::from_str(&script_output).map_err(|_| {
+                            Status::internal(format!(
+                                "Script for '{}' produced invalid decimal",
+                                target_column
+                            ))
+                        })?;
+                        if let Some(mapping) = column_mappings
+                            .iter()
+                            .find(|mapping| mapping.display_name == target_column)
+                            .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
+                        {
+                            let currency = table_def.base_currency.as_deref().ok_or_else(|| {
+                                Status::internal("MONEY table is missing its base currency")
+                            })?;
+                            let rounding = stored_rounding(&mapping.rounding)?;
+                            round_money(current_decimal, currency, rounding)?
+                                == round_money(script_decimal, currency, rounding)?
+                        } else {
+                            current_decimal == script_decimal
+                        }
                     }
-                }
-                "INTEGER" | "BIGINT" => {
-                    let current_int: i64 = current_value.parse().map_err(|_| {
-                        Status::internal(format!(
-                            "Current value for '{}' is not a valid integer",
-                            target_column
-                        ))
-                    })?;
-                    let script_int: i64 = script_output.parse().map_err(|_| {
-                        Status::internal(format!(
-                            "Script for '{}' produced invalid integer",
-                            target_column
-                        ))
-                    })?;
-                    current_int == script_int
-                }
-                "BOOLEAN" => {
-                    let current_bool: bool = current_value.parse().map_err(|_| {
-                        Status::internal(format!(
-                            "Current value for '{}' is not a valid boolean",
-                            target_column
-                        ))
-                    })?;
-                    let script_bool: bool = script_output.parse().map_err(|_| {
-                        Status::internal(format!(
-                            "Script for '{}' produced invalid boolean",
-                            target_column
-                        ))
-                    })?;
-                    current_bool == script_bool
-                }
-                _ => current_value == script_output,
+                    "INTEGER" | "BIGINT" => {
+                        let current_int: i64 = current_value.parse().map_err(|_| {
+                            Status::internal(format!(
+                                "Current value for '{}' is not a valid integer",
+                                target_column
+                            ))
+                        })?;
+                        let script_int: i64 = script_output.parse().map_err(|_| {
+                            Status::internal(format!(
+                                "Script for '{}' produced invalid integer",
+                                target_column
+                            ))
+                        })?;
+                        current_int == script_int
+                    }
+                    "BOOLEAN" => {
+                        let current_bool: bool = current_value.parse().map_err(|_| {
+                            Status::internal(format!(
+                                "Current value for '{}' is not a valid boolean",
+                                target_column
+                            ))
+                        })?;
+                        let script_bool: bool = script_output.parse().map_err(|_| {
+                            Status::internal(format!(
+                                "Script for '{}' produced invalid boolean",
+                                target_column
+                            ))
+                        })?;
+                        current_bool == script_bool
+                    }
+                    _ => current_value == script_output,
                 }
             };
 
@@ -550,7 +551,7 @@ async fn put_table_data_attempt(
                         return Err(Status::invalid_argument(format!(
                             "Unsupported type for null value: {}",
                             sql_type
-                        )))
+                        )));
                     }
                 }
                 .map_err(|e| {
@@ -648,10 +649,12 @@ async fn put_table_data_attempt(
                             col
                         ))
                     })?,
-                    _ => return Err(Status::invalid_argument(format!(
-                        "Expected number or integer string for column '{}'",
-                        col
-                    ))),
+                    _ => {
+                        return Err(Status::invalid_argument(format!(
+                            "Expected number or integer string for column '{}'",
+                            col
+                        )));
+                    }
                 };
 
                 params.add(value).map_err(|e| {
@@ -727,7 +730,7 @@ async fn put_table_data_attempt(
                 return Err(Status::invalid_argument(format!(
                     "Unsupported type {}",
                     sql_type
-                )))
+                )));
             }
         }
 
@@ -770,7 +773,8 @@ async fn put_table_data_attempt(
                     || db_err.code() == Some(std::borrow::Cow::Borrowed("22003"))
                 {
                     return Err(Status::invalid_argument(format!(
-                        "Numeric field overflow or invalid format. Check precision and scale. Details: {}", db_err.message()
+                        "Numeric field overflow or invalid format. Check precision and scale. Details: {}",
+                        db_err.message()
                     )));
                 }
             }
@@ -797,10 +801,12 @@ async fn put_table_data_attempt(
         .bind(updated_id)
         .fetch_one(&mut *tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to read updated row revision: {}", error)))?;
-    tx.commit()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to commit data transaction: {}", error)))?;
+        .map_err(|error| {
+            Status::internal(format!("Failed to read updated row revision: {}", error))
+        })?;
+    tx.commit().await.map_err(|error| {
+        Status::internal(format!("Failed to commit data transaction: {}", error))
+    })?;
     let recomputed_rows = recomputed_row_responses(&derived_rows);
 
     // Queue record for search index update

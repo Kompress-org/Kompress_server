@@ -1,12 +1,12 @@
-use tonic::transport::Server;
 use tonic::service::interceptor::InterceptedService;
+use tonic::transport::Server;
 use tonic_reflection::server::Builder as ReflectionBuilder;
 
 use crate::analytics::{AnalyticsEngine, AnalyticsRuntime, AnalyticsServiceImpl};
 use crate::auth::logic::middleware::AuthInterceptor;
 use crate::db::DatabaseConfig;
 use crate::ecb::spawn_ecb_importer;
-use crate::indexer::{indexer_task, IndexCommand};
+use crate::indexer::{IndexCommand, indexer_task};
 use tokio::sync::mpsc;
 
 #[rustfmt::skip]
@@ -25,10 +25,10 @@ use crate::table_validation::get::service::TableValidationSvc;
 use common::proto::komp_ac::FILE_DESCRIPTOR_SET;
 use common::proto::komp_ac::{
     analytics::analytics_service_server::AnalyticsServiceServer,
-    auth::auth_service_server::AuthServiceServer, search2::search2_server::Search2Server,
+    auth::auth_service_server::AuthServiceServer,
     backup::backup_service_server::BackupServiceServer,
     document_data::document_data_service_server::DocumentDataServiceServer,
-    ecb::ecb_service_server::EcbServiceServer,
+    ecb::ecb_service_server::EcbServiceServer, search2::search2_server::Search2Server,
     table_definition::table_definition_server::TableDefinitionServer,
     table_script::table_script_server::TableScriptServer,
     table_structure::table_structure_service_server::TableStructureServiceServer,
@@ -87,10 +87,8 @@ pub async fn run_server(
     };
     // The analytics gRPC service owns the DataFusion memory pool, PostgreSQL
     // table factory, and concurrency limit.
-    let analytics_runtime = AnalyticsRuntime::new(
-        db_pool.clone(),
-        AnalyticsEngine::new(db_config).await?,
-    );
+    let analytics_runtime =
+        AnalyticsRuntime::new(db_pool.clone(), AnalyticsEngine::new(db_config).await?);
     let table_script_service = TableScriptService {
         db_pool: db_pool.clone(),
     };

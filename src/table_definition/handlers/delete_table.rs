@@ -25,13 +25,10 @@ pub async fn delete_table(
         .map_err(|e| Status::internal(format!("Failed to start transaction: {}", e)))?;
 
     // Get schema and validate existence
-    let schema = sqlx::query!(
-        "SELECT id, name FROM schemas WHERE name = $1",
-        profile_name
-    )
-    .fetch_optional(&mut *transaction)
-    .await
-    .map_err(|e| Status::internal(format!("Schema lookup failed: {}", e)))?;
+    let schema = sqlx::query!("SELECT id, name FROM schemas WHERE name = $1", profile_name)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|e| Status::internal(format!("Schema lookup failed: {}", e)))?;
 
     let (schema_id, schema_name) = match schema {
         Some(s) => (s.id, s.name),

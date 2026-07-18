@@ -10,16 +10,14 @@ use tonic::{Request, Response, Status};
 
 use crate::auth::logic::jwt::Claims;
 use crate::document_data::{
-    DocumentDataChangeKind, DocumentDataRunInput, DocumentDataSnapshotInput, create_run,
-    get_latest_snapshot_for_run, get_snapshot_version_for_run,
-    list_latest_document_archive_snapshots, save_snapshot_version, DocumentDataSnapshotRow,
+    DocumentDataChangeKind, DocumentDataRunInput, DocumentDataSnapshotInput,
+    DocumentDataSnapshotRow, create_run, get_latest_snapshot_for_run, get_snapshot_version_for_run,
+    list_latest_document_archive_snapshots, save_snapshot_version,
 };
 
 #[derive(Debug)]
 pub struct DocumentDataServiceImpl {
     pub db_pool: PgPool,
-
-
 }
 
 #[tonic::async_trait]
@@ -28,7 +26,10 @@ impl DocumentDataService for DocumentDataServiceImpl {
         &self,
         request: Request<SaveDocumentRequest>,
     ) -> Result<Response<SaveDocumentResponse>, Status> {
-        let changed_by = request.extensions().get::<Claims>().map(|claims| claims.sub);
+        let changed_by = request
+            .extensions()
+            .get::<Claims>()
+            .map(|claims| claims.sub);
         let request = request.into_inner();
         let data = serde_json::from_str(&request.data_json)
             .map_err(|error| Status::invalid_argument(format!("Invalid print JSON: {error}")))?;
@@ -41,7 +42,9 @@ impl DocumentDataService for DocumentDataServiceImpl {
             },
         )
         .await
-        .map_err(|error| Status::internal(format!("Failed to create document data run: {error}")))?;
+        .map_err(|error| {
+            Status::internal(format!("Failed to create document data run: {error}"))
+        })?;
 
         let source_records = request
             .source_records
@@ -86,7 +89,10 @@ impl DocumentDataService for DocumentDataServiceImpl {
         &self,
         request: Request<UpdateDocumentRequest>,
     ) -> Result<Response<UpdateDocumentResponse>, Status> {
-        let changed_by = request.extensions().get::<Claims>().map(|claims| claims.sub);
+        let changed_by = request
+            .extensions()
+            .get::<Claims>()
+            .map(|claims| claims.sub);
         let request = request.into_inner();
         let data = serde_json::from_str(&request.data_json)
             .map_err(|error| Status::invalid_argument(format!("Invalid print JSON: {error}")))?;
@@ -182,7 +188,6 @@ impl DocumentDataService for DocumentDataServiceImpl {
 
         Ok(Response::new(GetDocumentVersionResponse { document }))
     }
-
 }
 
 fn snapshot_to_document(snapshot: DocumentDataSnapshotRow) -> Document {
@@ -210,8 +215,8 @@ fn snapshot_to_document(snapshot: DocumentDataSnapshotRow) -> Document {
                 .unwrap_or_default(),
         })
         .collect::<Vec<_>>();
-    let data_json = serde_json::to_string_pretty(&snapshot.data)
-        .unwrap_or_else(|_| snapshot.data.to_string());
+    let data_json =
+        serde_json::to_string_pretty(&snapshot.data).unwrap_or_else(|_| snapshot.data.to_string());
 
     Document {
         snapshot_id: snapshot.id,

@@ -30,7 +30,9 @@ async fn create_table(
             base_currency: String::new(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
-            columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            columns: vec![ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: column_name.to_string(),
                 field_type: field_type.to_string(),
             }],

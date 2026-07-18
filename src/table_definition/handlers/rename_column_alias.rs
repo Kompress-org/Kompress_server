@@ -1,7 +1,7 @@
+use crate::shared::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
 use crate::table_definition::handlers::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
-use crate::shared::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
 use crate::table_script::handlers::DependencyAnalyzer;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, RenameColumnAliasRequest, RenameColumnAliasResponse,
@@ -421,18 +421,17 @@ mod tests {
     fn rewrites_cross_table_column_access() {
         let script = r#"(steel_get_column "orders" "amount")"#;
 
-        let rewritten =
-            rewrite_script_alias_references(script, "orders", "amount", "total_amount");
+        let rewritten = rewrite_script_alias_references(script, "orders", "amount", "total_amount");
 
         assert_eq!(rewritten, r#"(steel_get_column "orders" "total_amount")"#);
     }
 
     #[test]
     fn rewrites_all_matching_column_access() {
-        let script = r#"(+ (steel_get_column "orders" "amount") (steel_get_column "invoices" "amount"))"#;
+        let script =
+            r#"(+ (steel_get_column "orders" "amount") (steel_get_column "invoices" "amount"))"#;
 
-        let rewritten =
-            rewrite_script_alias_references(script, "orders", "amount", "total_amount");
+        let rewritten = rewrite_script_alias_references(script, "orders", "amount", "total_amount");
 
         assert_eq!(
             rewritten,

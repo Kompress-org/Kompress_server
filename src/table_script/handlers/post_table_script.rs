@@ -11,9 +11,9 @@ use std::collections::HashSet;
 use steel_decimal::SteelDecimal;
 use tonic::Status;
 
-use crate::table_script::handlers::dependency_analyzer::DependencyAnalyzer;
 use crate::shared::table_data_state::table_column_has_data_in_tx;
 use crate::steel::server::script_safety::validate_script_is_read_only;
+use crate::table_script::handlers::dependency_analyzer::DependencyAnalyzer;
 
 const SYSTEM_COLUMNS: &[&str] = &["id", "deleted", "created_at", "row_revision"];
 
@@ -434,15 +434,12 @@ fn validate_target_column(
     let columns: Vec<ColumnDefinition> = serde_json::from_value(table_columns.clone())
         .map_err(|e| format!("Invalid column data: {}", e))?;
 
-    let column = columns
-        .iter()
-        .find(|c| c.name == target)
-        .ok_or_else(|| {
-            format!(
-                "Target column '{}' not defined in table '{}'",
-                target, table_name
-            )
-        })?;
+    let column = columns.iter().find(|c| c.name == target).ok_or_else(|| {
+        format!(
+            "Target column '{}' not defined in table '{}'",
+            target, table_name
+        )
+    })?;
     let column_type = column.field_type.clone();
     let recompute_on_dependency_change = column.recompute_on_dependency_change;
 
@@ -459,7 +456,10 @@ fn validate_target_column(
     // Add helpful info for boolean columns
     let normalized_type = normalize_data_type(&column_type);
     if normalized_type == "BOOLEAN" || normalized_type == "BOOL" {
-        tracing::info!("Target column '{}' is boolean type. Values will be converted to Steel format (#true/#false)", target);
+        tracing::info!(
+            "Target column '{}' is boolean type. Values will be converted to Steel format (#true/#false)",
+            target
+        );
     }
 
     Ok((column_type, recompute_on_dependency_change))
@@ -640,17 +640,21 @@ fn validate_referenced_column_type(
     if let Some(col_def) = columns.iter().find(|c| c.name == column_name) {
         if is_prohibited_type(&col_def.field_type) {
             return Err(format!(
-                    "Script references column '{}' in table '{}' which has prohibited type '{}'. Steel scripts cannot access columns of type: {}",
-                    column_name,
-                    table_name,
-                    col_def.field_type,
-                    PROHIBITED_TYPES.join(", ")
+                "Script references column '{}' in table '{}' which has prohibited type '{}'. Steel scripts cannot access columns of type: {}",
+                column_name,
+                table_name,
+                col_def.field_type,
+                PROHIBITED_TYPES.join(", ")
             ));
         }
 
         let normalized_type = normalize_data_type(&col_def.field_type);
         if normalized_type == "BOOLEAN" || normalized_type == "BOOL" {
-            tracing::info!("Script references boolean column '{}' in table '{}'. Values will be converted to Steel format (#true/#false)", column_name, table_name);
+            tracing::info!(
+                "Script references boolean column '{}' in table '{}'. Values will be converted to Steel format (#true/#false)",
+                column_name,
+                table_name
+            );
         }
     } else {
         return Err(format!(
@@ -713,8 +717,7 @@ fn infer_money_expression_type(
                 Ok(ScriptValueType::Boolean)
             }
             SExpr::Atom(value)
-                if value.starts_with('"')
-                    || value.parse::<rust_decimal::Decimal>().is_ok() =>
+                if value.starts_with('"') || value.parse::<rust_decimal::Decimal>().is_ok() =>
             {
                 Ok(ScriptValueType::Decimal)
             }
@@ -814,23 +817,23 @@ fn infer_money_expression_type(
         "money-mul" | "money-div" => {
             let currency = require_money(0)?;
             if matches!(argument_types.get(1), Some(ScriptValueType::Money(_))) {
-                return Err(format!("{} second argument must be a decimal scalar", function));
+                return Err(format!(
+                    "{} second argument must be a decimal scalar",
+                    function
+                ));
             }
             Ok(ScriptValueType::Money(currency))
         }
         "money-abs" => Ok(ScriptValueType::Money(require_money(0)?)),
         "money-amount" => {
             if elements.len() != 3 {
-                return Err(
-                    "money-amount requires a money value and expected currency".to_string(),
-                );
+                return Err("money-amount requires a money value and expected currency".to_string());
             }
             let actual_currency = require_money(0)?;
             let SExpr::Atom(expected_currency) = &elements[2] else {
                 return Err("money-amount currency must be a string literal".to_string());
             };
-            let expected_currency =
-                unquote_type_literal(expected_currency)?.to_ascii_uppercase();
+            let expected_currency = unquote_type_literal(expected_currency)?.to_ascii_uppercase();
             rusty_money::iso::find(&expected_currency)
                 .ok_or_else(|| format!("Unknown ISO-4217 currency: {}", expected_currency))?;
             if actual_currency != expected_currency {
@@ -873,7 +876,15 @@ fn infer_money_expression_type(
             }
             if matches!(
                 function,
-                ">" | "<" | "=" | ">=" | "<=" | "decimal-gt" | "decimal-lt" | "decimal-eq" | "decimal-gte" | "decimal-lte"
+                ">" | "<"
+                    | "="
+                    | ">="
+                    | "<="
+                    | "decimal-gt"
+                    | "decimal-lt"
+                    | "decimal-eq"
+                    | "decimal-gte"
+                    | "decimal-lte"
             ) {
                 Ok(ScriptValueType::Boolean)
             } else {
@@ -1151,9 +1162,9 @@ pub async fn post_table_script(
     analyzer
         .save_dependencies(
             &mut tx,
-            script_record
-                .try_get("id")
-                .map_err(|error| Status::internal(format!("Failed to read script id: {}", error)))?,
+            script_record.try_get("id").map_err(|error| {
+                Status::internal(format!("Failed to read script id: {}", error))
+            })?,
             table_def.id,
             &dependencies,
         )
@@ -1238,8 +1249,9 @@ fn generate_warnings(
 #[cfg(test)]
 mod tests {
     use super::{
-        infer_money_expression_type, validate_no_target_column_self_reference,
-        validate_script_is_read_only, validate_target_column, Parser, ScriptValueType,
+        Parser, ScriptValueType, infer_money_expression_type,
+        validate_no_target_column_self_reference, validate_script_is_read_only,
+        validate_target_column,
     };
     use std::collections::HashMap;
 
@@ -1276,8 +1288,9 @@ mod tests {
 
     #[test]
     fn accepts_normal_math_table_script_shape() {
-        let result =
-            validate_script_is_read_only(r#"(+ (steel_get_column "orders" "amount") (steel_get_column "orders" "tax"))"#);
+        let result = validate_script_is_read_only(
+            r#"(+ (steel_get_column "orders" "amount") (steel_get_column "orders" "tax"))"#,
+        );
 
         assert!(result.is_ok());
     }
@@ -1300,9 +1313,8 @@ mod tests {
 
     #[test]
     fn money_type_inference_accepts_scalar_math_before_money_mul() {
-        let mut parser = Parser::new(
-            r#"(money-mul (steel_get_column "invoice" "price") (+ "1" "1.5"))"#,
-        );
+        let mut parser =
+            Parser::new(r#"(money-mul (steel_get_column "invoice" "price") (+ "1" "1.5"))"#);
         let expressions = parser.parse().unwrap();
         let columns = HashMap::from([(
             ("invoice".to_string(), "price".to_string()),
@@ -1317,9 +1329,7 @@ mod tests {
 
     #[test]
     fn money_type_inference_rejects_generic_decimal_arithmetic() {
-        let mut parser = Parser::new(
-            r#"(decimal-add (steel_get_column "invoice" "price") "1")"#,
-        );
+        let mut parser = Parser::new(r#"(decimal-add (steel_get_column "invoice" "price") "1")"#);
         let expressions = parser.parse().unwrap();
         let columns = HashMap::from([(
             ("invoice".to_string(), "price".to_string()),
@@ -1349,9 +1359,8 @@ mod tests {
 
     #[test]
     fn money_type_inference_rejects_amount_currency_mismatch() {
-        let mut parser = Parser::new(
-            r#"(money-amount (steel_get_column "invoice" "price") "USD")"#,
-        );
+        let mut parser =
+            Parser::new(r#"(money-amount (steel_get_column "invoice" "price") "USD")"#);
         let expressions = parser.parse().unwrap();
         let columns = HashMap::from([(
             ("invoice".to_string(), "price".to_string()),

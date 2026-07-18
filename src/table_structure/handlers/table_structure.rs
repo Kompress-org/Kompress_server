@@ -135,12 +135,7 @@ pub async fn get_table_structure(
             table_name.clone(),
             stored_columns
                 .iter()
-                .map(|column| {
-                    (
-                        column.name.clone(),
-                        column.recompute_on_dependency_change,
-                    )
-                })
+                .map(|column| (column.name.clone(), column.recompute_on_dependency_change))
                 .collect(),
         );
         let mappings = load_table_column_mappings(db_pool, table_definition_id, &stored_columns)

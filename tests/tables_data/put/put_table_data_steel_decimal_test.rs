@@ -5,8 +5,8 @@ use common::proto::komp_ac::{
     table_script::PostTableScriptRequest,
     tables_data::{PostTableDataRequest, PutTableDataRequest},
 };
-use prost_types::value::Kind;
 use prost_types::Value as ProtoValue;
+use prost_types::value::Kind;
 use sqlx::PgPool;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -24,19 +24,27 @@ async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) 
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "price".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "quantity".to_string(),
                 field_type: "int".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "total".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "percentage".to_string(),
                 field_type: "decimal(28, 24)".to_string(),
             },
@@ -228,7 +236,9 @@ async fn test_put_basic_arithmetic_validation_success(pool: PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: r#"(* (steel_get_column "invoice" "price") (steel_get_column "invoice" "quantity"))"#.to_string(),
+        script:
+            r#"(* (steel_get_column "invoice" "price") (steel_get_column "invoice" "quantity"))"#
+                .to_string(),
         description: "Total = Price × Quantity".to_string(),
     };
     post_table_script(&pool, script_request).await.unwrap();
@@ -279,7 +289,9 @@ async fn test_put_basic_arithmetic_validation_failure(pool: PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: r#"(* (steel_get_column "invoice" "price") (steel_get_column "invoice" "quantity"))"#.to_string(),
+        script:
+            r#"(* (steel_get_column "invoice" "price") (steel_get_column "invoice" "quantity"))"#
+                .to_string(),
         description: "Total = Price × Quantity".to_string(),
     };
     post_table_script(&pool, script_request).await.unwrap();
@@ -441,15 +453,21 @@ async fn test_put_advanced_math_functions(pool: PgPool) {
         profile_name: "test_put_advanced_math".to_string(),
         table_name: "calculations".to_string(),
         columns: vec![
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "input".to_string(),
                 field_type: "decimal(10, 4)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "square_root".to_string(),
                 field_type: "decimal(28, 24)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "power_result".to_string(),
                 field_type: "decimal(10, 4)".to_string(),
             },
@@ -564,23 +582,33 @@ async fn test_put_financial_calculations(pool: PgPool) {
         profile_name: "test_put_financial".to_string(),
         table_name: "finance".to_string(),
         columns: vec![
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "principal".to_string(),
                 field_type: "decimal(12, 2)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "rate".to_string(),
                 field_type: "decimal(6, 4)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "time".to_string(),
                 field_type: "decimal(4, 1)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "compound_result".to_string(),
                 field_type: "decimal(12, 4)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "percentage_result".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
@@ -619,7 +647,9 @@ async fn test_put_financial_calculations(pool: PgPool) {
     let percentage_script = PostTableScriptRequest {
         table_definition_id: table_row.id,
         target_column: "percentage_result".to_string(),
-        script: r#"(* (steel_get_column "finance" "principal") (steel_get_column "finance" "rate"))"#.to_string(),
+        script:
+            r#"(* (steel_get_column "finance" "principal") (steel_get_column "finance" "rate"))"#
+                .to_string(),
         description: "Percentage calculation".to_string(),
     };
     post_table_script(&pool, percentage_script).await.unwrap();
@@ -719,7 +749,9 @@ async fn test_put_partial_update_with_validation(pool: PgPool) {
     let script_request = PostTableScriptRequest {
         table_definition_id: table_def_id,
         target_column: "total".to_string(),
-        script: r#"( * (steel_get_column "invoice" "price") (steel_get_column "invoice" "quantity") )"#.to_string(),
+        script:
+            r#"( * (steel_get_column "invoice" "price") (steel_get_column "invoice" "quantity") )"#
+                .to_string(),
         description: "Total = Price × Quantity".to_string(),
     };
     post_table_script(&pool, script_request).await.unwrap();
@@ -904,15 +936,21 @@ async fn test_decimal_precision_behavior(pool: PgPool) {
         profile_name: "test_precision".to_string(),
         table_name: "precision_test".to_string(),
         columns: vec![
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "dividend".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "divisor".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "result".to_string(),
                 field_type: "decimal(28, 24)".to_string(), // High precision
             },
@@ -1036,19 +1074,27 @@ async fn setup_test_schema_via_handler(
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "price".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "quantity".to_string(),
                 field_type: "int".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "total".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
-            ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
+            ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
                 name: "percentage".to_string(),
                 field_type: "decimal(28, 24)".to_string(),
             },

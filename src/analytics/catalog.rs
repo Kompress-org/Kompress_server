@@ -79,9 +79,7 @@ pub async fn load_profile_catalog(
     .bind(schema_id)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| {
-        AnalyticsError::Internal(format!("Table catalog lookup failed: {}", error))
-    })?;
+    .map_err(|error| AnalyticsError::Internal(format!("Table catalog lookup failed: {}", error)))?;
 
     let table_ids = table_rows.iter().map(|row| row.id).collect::<Vec<_>>();
     let column_rows = if table_ids.is_empty() {
@@ -120,9 +118,7 @@ pub async fn load_profile_catalog(
         .bind(&table_ids)
         .fetch_all(db_pool)
         .await
-        .map_err(|error| {
-            AnalyticsError::Internal(format!("Table link lookup failed: {}", error))
-        })?
+        .map_err(|error| AnalyticsError::Internal(format!("Table link lookup failed: {}", error)))?
     };
 
     let mut columns_by_table = HashMap::<i64, Vec<AnalyticsColumnMetadata>>::new();
