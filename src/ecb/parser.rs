@@ -227,6 +227,54 @@ mod tests {
         assert!(parsed.observations.is_empty());
     }
 
+    fn single_row_payload(obs_value: &str) -> Vec<u8> {
+        let mut csv = fixture("2026-07-17", 20);
+        csv.extend_from_slice(
+            format!("EXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-07-17,{obs_value}\n").as_bytes(),
+        );
+        csv
+    }
+
+    // rust_decimal's FromStr accepts scientific notation, so an exotic but
+    // exact OBS_VALUE like "1.08e0" is accepted. ECB never sends this form;
+    // the value stays exact, so this leniency is harmless.
+    #[test]
+    fn scientific_notation_rates_parse_to_the_exact_value() {
+        let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
+        let parsed = parse_ecb_csv(&single_row_payload("1.08e0"), date, date).unwrap();
+        let usd = parsed
+            .observations
+            .iter()
+            .find(|observation| observation.currency == "USD")
+            .unwrap();
+        assert_eq!(usd.units_per_eur, rust_decimal_macros::dec!(1.08));
+    }
+
+    #[test]
+    fn rejects_zero_and_negative_rates() {
+        let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
+        for value in ["0", "-1.08"] {
+            let error = parse_ecb_csv(&single_row_payload(value), date, date).unwrap_err();
+            assert!(matches!(error, EcbError::InvalidPayloadRow { .. }));
+        }
+    }
+
+    #[test]
+    fn rejects_duplicate_currency_on_same_date() {
+        let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
+        let mut csv = single_row_payload("1.08");
+        csv.extend_from_slice(b"EXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-07-17,1.09\n");
+        let error = parse_ecb_csv(&csv, date, date).unwrap_err();
+        assert!(matches!(error, EcbError::DuplicateObservation { .. }));
+    }
+
+    #[test]
+    fn rejects_observation_outside_requested_range() {
+        let requested = NaiveDate::from_ymd_opt(2026, 7, 16).unwrap();
+        let error = parse_ecb_csv(&fixture("2026-07-17", 20), requested, requested).unwrap_err();
+        assert!(matches!(error, EcbError::InvalidPayloadRow { .. }));
+    }
+
     #[test]
     fn rejects_missing_target_business_day() {
         let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();

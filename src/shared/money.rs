@@ -68,6 +68,26 @@ mod tests {
         );
     }
 
+    // Council Regulation (EC) No 1103/97, Art. 5: amounts exactly at the
+    // midpoint are rounded up; for negative amounts standard practice is
+    // half away from zero. rusty-money HalfUp maps to MidpointAwayFromZero,
+    // which satisfies this for both signs.
+    #[test]
+    fn half_up_rounds_away_from_zero_for_negative_amounts() {
+        assert_eq!(
+            round_money(dec!(-12.345), "EUR", MoneyRounding::HalfUp).unwrap(),
+            dec!(-12.35)
+        );
+        assert_eq!(
+            round_money(dec!(0.005), "EUR", MoneyRounding::HalfUp).unwrap(),
+            dec!(0.01)
+        );
+        assert_eq!(
+            round_money(dec!(-0.005), "EUR", MoneyRounding::HalfUp).unwrap(),
+            dec!(-0.01)
+        );
+    }
+
     #[test]
     fn none_preserves_decimal() {
         let amount = dec!(12.345678901234567890123456);

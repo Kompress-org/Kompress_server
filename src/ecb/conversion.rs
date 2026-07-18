@@ -90,4 +90,41 @@ mod tests {
             dec!(0.125)
         );
     }
+
+    #[test]
+    fn negative_amounts_convert_symmetrically() {
+        assert_eq!(
+            convert_foreign_amount_to_eur(dec!(-100), "USD", dec!(2)).unwrap(),
+            dec!(-50)
+        );
+    }
+
+    // BUG: Money::div performs a plain Decimal division, which panics on
+    // overflow instead of returning EcbError::ArithmeticOverflow. The amount
+    // is user-supplied via the preview endpoint and GBP trades below parity,
+    // so this panic is remotely reachable.
+    #[test]
+    #[should_panic(expected = "Division overflowed")]
+    fn overflowing_division_panics_instead_of_returning_an_error() {
+        let huge = Decimal::MAX;
+        let _ = convert_foreign_amount_to_eur(huge, "GBP", dec!(0.86));
+    }
+
+    // BUG: ECB publishes historical reference rates for currencies that have
+    // since been replaced by the euro (SIT, CYP, EEK, MTL, GRD, LVL, LTL) or
+    // redenominated (TRL). rusty-money's ISO table does not contain them, so
+    // historical conversions fail even when the rate observation exists.
+    #[test]
+    fn historic_ecb_currencies_missing_from_rusty_money_iso_table() {
+        for code in ["SIT", "CYP", "TRL", "EEK", "MTL", "GRD", "LVL", "LTL"] {
+            let result = convert_foreign_amount_to_eur(dec!(100), code, dec!(239.64));
+            assert!(
+                matches!(result, Err(EcbError::InvalidCurrency(_))),
+                "{code} unexpectedly supported"
+            );
+        }
+        // These deprecated codes happen to still be in the table:
+        assert!(convert_foreign_amount_to_eur(dec!(100), "SKK", dec!(30.126)).is_ok());
+        assert!(convert_foreign_amount_to_eur(dec!(100), "HRK", dec!(7.5345)).is_ok());
+    }
 }

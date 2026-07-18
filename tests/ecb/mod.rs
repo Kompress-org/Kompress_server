@@ -127,11 +127,138 @@ async fn currency_missing_from_expected_fixture_does_not_fall_back() {
 }
 
 #[tokio::test]
+async fn coverage_gap_from_manual_import_fails_instead_of_serving_stale_rate() {
+    let pool = setup_isolated_db().await;
+    let old_date = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
+    let later_date = NaiveDate::from_ymd_opt(2026, 7, 10).unwrap();
+    // First batch covers through Monday 7/6; second manual batch covers only
+    // Friday 7/10, so 7/7–7/9 were never imported even though
+    // MAX(verified_through_date) now claims coverage through 7/10.
+    import_observations(&pool, old_date, old_date, 'e', &[(old_date, "USD", dec!(1.10))]).await;
+    import_observations(
+        &pool,
+        later_date,
+        later_date,
+        'f',
+        &[(later_date, "USD", dec!(1.20))],
+    )
+    .await;
+
+    // Transaction on Thursday 7/9 needs Wednesday 7/8's rate, which is in the
+    // hole. The strict expected-rate-date filter must reject the stale 7/6
+    // observation rather than silently using it.
+    let transaction_date = NaiveDate::from_ymd_opt(2026, 7, 9).unwrap();
+    let error = rate_before(&pool, transaction_date, "USD").await.unwrap_err();
+    assert!(matches!(error, EcbError::UnsupportedCurrencyForDate { .. }));
+}
+
+#[tokio::test]
+async fn new_year_holiday_falls_back_to_last_december_business_day() {
+    let pool = setup_isolated_db().await;
+    let december_31 = NaiveDate::from_ymd_opt(2025, 12, 31).unwrap();
+    let january_2 = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
+    import_observations(
+        &pool,
+        december_31,
+        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+        '1',
+        &[(december_31, "CZK", dec!(25.0))],
+    )
+    .await;
+
+    // Transaction on Jan 2: the preceding day (Jan 1) is a TARGET holiday, so
+    // the applicable rate is Dec 31's.
+    assert_eq!(
+        rate_before(&pool, january_2, "CZK").await.unwrap().rate_date,
+        december_31
+    );
+}
+
+#[tokio::test]
+async fn sunday_statement_date_uses_friday_rate() {
+    let pool = setup_isolated_db().await;
+    let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
+    let sunday = NaiveDate::from_ymd_opt(2026, 7, 5).unwrap();
+    import_observations(&pool, friday, sunday, '2', &[(friday, "USD", dec!(1.17))]).await;
+
+    assert_eq!(
+        rate_on_or_before(&pool, sunday, "USD").await.unwrap().rate_date,
+        friday
+    );
+}
+
+#[tokio::test]
+async fn eur_amounts_pass_through_untouched_without_coverage() {
+    let pool = setup_isolated_db().await;
+    // No imports at all: EUR must not require rate coverage.
+    let conversion = convert_to_eur(
+        &pool,
+        dec!(123.456),
+        " eur ",
+        EcbConversionContext::OrdinaryTransaction {
+            transaction_date: NaiveDate::from_ymd_opt(2026, 7, 6).unwrap(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(conversion.eur_amount, dec!(123.456));
+    assert_eq!(conversion.original_currency, "EUR");
+    assert!(conversion.rate_observation.is_none());
+}
+
+#[tokio::test]
+async fn missing_coverage_is_reported_before_any_rate_is_used() {
+    let pool = setup_isolated_db().await;
+    let error = convert_to_eur(
+        &pool,
+        dec!(100),
+        "USD",
+        EcbConversionContext::OrdinaryTransaction {
+            transaction_date: NaiveDate::from_ymd_opt(2026, 7, 6).unwrap(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(error, EcbError::CoverageIncomplete { .. }));
+}
+
+#[tokio::test]
+async fn preview_rejects_malformed_amounts_and_dates() {
+    let pool = setup_isolated_db().await;
+    let bad_amount = preview_ecb_conversion(
+        &pool,
+        PreviewEcbConversionRequest {
+            original_amount: "not-a-number".to_string(),
+            original_currency: "USD".to_string(),
+            conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
+            anchor_date: "2026-07-06".to_string(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(bad_amount.code(), tonic::Code::InvalidArgument);
+
+    let bad_date = preview_ecb_conversion(
+        &pool,
+        PreviewEcbConversionRequest {
+            original_amount: "100".to_string(),
+            original_currency: "USD".to_string(),
+            conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
+            anchor_date: "2026-7-6".to_string(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(bad_date.code(), tonic::Code::InvalidArgument);
+}
+
+#[tokio::test]
 async fn preview_returns_exact_conversion_without_persisting_evidence() {
     let pool = setup_isolated_db().await;
     let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
     let monday = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
-    import_observations(&pool, friday, friday, 'd', &[(friday, "USD", dec!(2))]).await;
+    let sunday = NaiveDate::from_ymd_opt(2026, 7, 5).unwrap();
+    import_observations(&pool, friday, sunday, 'd', &[(friday, "USD", dec!(2))]).await;
 
     let response = preview_ecb_conversion(
         &pool,
@@ -165,7 +292,8 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     let pool = setup_isolated_db().await;
     let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
     let monday = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
-    import_observations(&pool, friday, friday, 'c', &[(friday, "USD", dec!(2))]).await;
+    let sunday = NaiveDate::from_ymd_opt(2026, 7, 5).unwrap();
+    import_observations(&pool, friday, sunday, 'c', &[(friday, "USD", dec!(2))]).await;
 
     let table_definition_id = sqlx::query(
         r#"INSERT INTO table_definitions (

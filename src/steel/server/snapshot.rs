@@ -434,13 +434,16 @@ fn parse_money_aggregate_amount(
     column: &str,
 ) -> Result<Decimal, Status> {
     Decimal::from_str(value).map_err(|error| {
-        if matches!(
+        // rust_decimal reports digit overflow from FromStr as a plain
+        // ErrorString rather than a typed variant, so match its message too.
+        let is_out_of_range = matches!(
             error,
             DecimalError::ExceedsMaximumPossibleValue
                 | DecimalError::LessThanMinimumPossibleValue
                 | DecimalError::Underflow
                 | DecimalError::ScaleExceedsMaximumPrecision(_)
-        ) {
+        ) || error.to_string().contains("overflow");
+        if is_out_of_range {
             Status::out_of_range(format!(
                 "Money aggregate '{}' on '{}.{}' is outside the supported MONEY range",
                 operation, target_table, column
