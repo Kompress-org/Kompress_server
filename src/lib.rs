@@ -8,7 +8,6 @@ pub mod auth;
 pub mod analytics;
 pub mod db;
 pub mod document_data;
-pub mod fx;
 pub mod indexer;
 pub mod search_schema;
 pub mod server;

@@ -16,7 +16,6 @@ use crate::server::services::{
     TableScriptService,
     AuthServiceImpl,
     BackupServiceImpl,
-    CurrencyConversionService,
     DocumentDataServiceImpl,
     Search2Service,
 };
@@ -26,7 +25,6 @@ use common::proto::komp_ac::{
     analytics::analytics_service_server::AnalyticsServiceServer,
     auth::auth_service_server::AuthServiceServer, search2::search2_server::Search2Server,
     backup::backup_service_server::BackupServiceServer,
-    currency_conversion::currency_conversion_server::CurrencyConversionServer,
     document_data::document_data_service_server::DocumentDataServiceServer,
     table_definition::table_definition_server::TableDefinitionServer,
     table_script::table_script_server::TableScriptServer,
@@ -77,9 +75,6 @@ pub async fn run_server(
     let document_data_service = DocumentDataServiceImpl {
         db_pool: db_pool.clone(),
     };
-    let currency_conversion_service = CurrencyConversionService {
-        db_pool: db_pool.clone(),
-    };
     let search_service = SearcherService::new(db_pool.clone());
     let search2_service = Search2Service {
         db_pool: db_pool.clone(),
@@ -117,7 +112,6 @@ pub async fn run_server(
             DocumentDataServiceServer::new(document_data_service),
             AuthInterceptor,
         ))
-        .add_service(CurrencyConversionServer::new(currency_conversion_service))
         .add_service(SearcherServer::new(search_service))
         .add_service(Search2Server::new(search2_service))
         .add_service(InterceptedService::new(

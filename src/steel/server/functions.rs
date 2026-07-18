@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 use steel::rvals::{IntoSteelVal, SteelVal};
 use thiserror::Error;
 
-use crate::fx::{ResolvedFxRate, convert_decimal_money};
 use super::money::SteelMoney;
 
 #[derive(Debug, Error)]
@@ -23,7 +22,6 @@ pub struct SteelContext {
     aggregate_values: HashMap<(String, String, String, String), ScriptValue>,
     present_variables: HashSet<String>,
     target_money_currency: Option<String>,
-    fx_rates: HashMap<(String, String, String, String), ResolvedFxRate>,
 }
 
 #[derive(Clone, Debug)]
@@ -49,14 +47,12 @@ impl SteelContext {
         aggregate_values: HashMap<(String, String, String, String), ScriptValue>,
         present_variables: HashSet<String>,
         target_money_currency: Option<String>,
-        fx_rates: HashMap<(String, String, String, String), ResolvedFxRate>,
     ) -> Self {
         Self {
             column_values,
             aggregate_values,
             present_variables,
             target_money_currency,
-            fx_rates,
         }
     }
 
@@ -132,30 +128,6 @@ impl SteelContext {
 
     pub fn target_money_currency(&self) -> Option<&str> {
         self.target_money_currency.as_deref()
-    }
-
-    pub fn steel_money_convert(
-        &self,
-        money: SteelMoney,
-        to_currency: &str,
-        source: &str,
-        as_of_date: &str,
-    ) -> Result<SteelMoney, String> {
-        let key = (
-            money.currency_code().to_string(),
-            to_currency.to_ascii_uppercase(),
-            source.trim().to_string(),
-            as_of_date.trim().to_string(),
-        );
-        let rate = self.fx_rates.get(&key).cloned().ok_or_else(|| {
-            format!(
-                "Script requested undeclared FX conversion {} to {} from '{}' as of '{}'",
-                key.0, key.1, key.2, key.3
-            )
-        })?;
-        let converted = convert_decimal_money(money.amount(), money.currency(), rate)
-            .map_err(|error| error.to_string())?;
-        SteelMoney::new(converted.amount, converted.currency.iso_alpha_code)
     }
 
     fn aggregate_value(

@@ -33,10 +33,6 @@ impl SteelMoney {
         self.currency.iso_alpha_code
     }
 
-    pub fn currency(&self) -> &'static iso::Currency {
-        self.currency
-    }
-
     fn as_money(&self) -> Money<'static, iso::Currency> {
         Money::from_decimal(self.amount, self.currency)
     }

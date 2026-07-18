@@ -41,7 +41,6 @@ async fn discover_steel_decimal_output(
         HashMap::new(),
         present_variables,
         None,
-        HashMap::new(),
     );
 
     let script_result = execution::execute_script(

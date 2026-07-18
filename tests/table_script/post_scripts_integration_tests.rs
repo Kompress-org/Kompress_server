@@ -825,13 +825,7 @@ mod steel_decimal_integration_tests {
                 ((table.to_string(), column), ScriptValue::Plain(value))
             })
             .collect();
-        SteelContext::new(
-            column_values,
-            HashMap::new(),
-            present_variables,
-            None,
-            HashMap::new(),
-        )
+        SteelContext::new(column_values, HashMap::new(), present_variables, None)
     }
 
     #[tokio::test]
