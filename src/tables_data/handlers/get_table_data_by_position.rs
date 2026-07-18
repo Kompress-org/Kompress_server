@@ -1,5 +1,4 @@
 // src/tables_data/handlers/get_table_data_by_position.rs
-use super::get_table_data;
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use common::proto::komp_ac::tables_data::{
     GetTableDataByPositionRequest, GetTableDataRequest, GetTableDataResponse,
@@ -10,6 +9,14 @@ use tonic::Status;
 pub async fn get_table_data_by_position(
     db_pool: &PgPool,
     request: GetTableDataByPositionRequest,
+) -> Result<GetTableDataResponse, Status> {
+    get_table_data_by_position_for_timezone(db_pool, request, "UTC").await
+}
+
+pub async fn get_table_data_by_position_for_timezone(
+    db_pool: &PgPool,
+    request: GetTableDataByPositionRequest,
+    user_timezone: &str,
 ) -> Result<GetTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
@@ -75,13 +82,14 @@ pub async fn get_table_data_by_position(
         }
     };
 
-    get_table_data(
+    super::get_table_data::get_table_data_for_timezone(
         db_pool,
         GetTableDataRequest {
             profile_name,
             table_name,
             id,
         },
+        user_timezone,
     )
     .await
 }

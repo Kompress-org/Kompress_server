@@ -18,8 +18,32 @@ use crate::table_script::handlers::dependency_analyzer::DependencyAnalyzer;
 const SYSTEM_COLUMNS: &[&str] = &["id", "deleted", "created_at", "row_revision"];
 
 // Define prohibited data types for Steel scripts (boolean is explicitly allowed)
-const PROHIBITED_TYPES: &[&str] = &["BIGINT", "DATE", "TIMESTAMPTZ"];
-const MATH_PROHIBITED_TYPES: &[&str] = &["BIGINT", "TEXT", "BOOLEAN", "DATE", "TIMESTAMPTZ"];
+const PROHIBITED_TYPES: &[&str] = &[
+    "BIGINT",
+    "DATE",
+    "TIME",
+    "INSTANT",
+    "USER_DATETIME",
+    "RAW_DATETIME",
+    "DURATION",
+    "PERIOD",
+    "TIMESTAMPTZ",
+    "TIMESTAMP",
+];
+const MATH_PROHIBITED_TYPES: &[&str] = &[
+    "BIGINT",
+    "TEXT",
+    "BOOLEAN",
+    "DATE",
+    "TIME",
+    "INSTANT",
+    "USER_DATETIME",
+    "RAW_DATETIME",
+    "DURATION",
+    "PERIOD",
+    "TIMESTAMPTZ",
+    "TIMESTAMP",
+];
 
 // Math operations that Steel Decimal will transform
 const MATH_OPERATIONS: &[&str] = &[

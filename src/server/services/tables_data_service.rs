@@ -6,8 +6,9 @@ use tonic::{Request, Response, Status};
 
 use crate::auth::logic::jwt::Claims;
 use crate::tables_data::handlers::{
-    delete_table_data, get_table_data, get_table_data_by_position, get_table_data_count,
-    post_table_data, post_table_data_bulk, put_table_data,
+    delete_table_data, get_table_data_count,
+    post_table_data_for_timezone, post_table_data_bulk_for_timezone, put_table_data_for_timezone,
+    get_table_data_for_timezone, get_table_data_by_position_for_timezone,
 };
 use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
@@ -55,6 +56,23 @@ fn authorize_admin<T>(request: &Request<T>) -> Result<(), Status> {
     Ok(())
 }
 
+async fn load_user_timezone(
+    db_pool: &PgPool,
+    request: &Request<impl Send + Sync>,
+) -> Result<String, Status> {
+    let claims = request
+        .extensions()
+        .get::<Claims>()
+        .ok_or(Status::unauthenticated("Missing authentication claims"))?;
+
+    sqlx::query_scalar::<_, String>("SELECT timezone FROM users WHERE id = $1")
+        .bind(claims.sub)
+        .fetch_optional(db_pool)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to load user timezone: {}", error)))?
+        .ok_or_else(|| Status::unauthenticated("Authenticated user not found"))
+}
+
 #[tonic::async_trait]
 impl TablesData for TablesDataService {
     async fn post_table_data(
@@ -62,8 +80,9 @@ impl TablesData for TablesDataService {
         request: Request<PostTableDataRequest>,
     ) -> Result<Response<PostTableDataResponse>, Status> {
         authorize_accountant(&request)?;
+        let user_timezone = load_user_timezone(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let response = post_table_data(&self.db_pool, request, &self.indexer_tx).await?;
+        let response = post_table_data_for_timezone(&self.db_pool, request, &self.indexer_tx, &user_timezone).await?;
         Ok(Response::new(response))
     }
 
@@ -73,8 +92,9 @@ impl TablesData for TablesDataService {
         request: Request<PostTableDataBulkRequest>,
     ) -> Result<Response<PostTableDataBulkResponse>, Status> {
         authorize_admin(&request)?;
+        let user_timezone = load_user_timezone(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let response = post_table_data_bulk(&self.db_pool, request, &self.indexer_tx).await?;
+        let response = post_table_data_bulk_for_timezone(&self.db_pool, request, &self.indexer_tx, &user_timezone).await?;
         Ok(Response::new(response))
     }
 
@@ -83,8 +103,9 @@ impl TablesData for TablesDataService {
         request: Request<PutTableDataRequest>,
     ) -> Result<Response<PutTableDataResponse>, Status> {
         authorize_accountant(&request)?;
+        let user_timezone = load_user_timezone(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let response = put_table_data(&self.db_pool, request, &self.indexer_tx).await?;
+        let response = put_table_data_for_timezone(&self.db_pool, request, &self.indexer_tx, &user_timezone).await?;
         Ok(Response::new(response))
     }
 
@@ -102,8 +123,9 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<GetTableDataRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
+        let user_timezone = load_user_timezone(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let response = get_table_data(&self.db_pool, request).await?;
+        let response = get_table_data_for_timezone(&self.db_pool, request, &user_timezone).await?;
         Ok(Response::new(response))
     }
 
@@ -120,8 +142,9 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<GetTableDataByPositionRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
+        let user_timezone = load_user_timezone(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let response = get_table_data_by_position(&self.db_pool, request).await?;
+        let response = get_table_data_by_position_for_timezone(&self.db_pool, request, &user_timezone).await?;
         Ok(Response::new(response))
     }
 }

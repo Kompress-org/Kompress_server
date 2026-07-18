@@ -1,16 +1,23 @@
 // src/table_definition/models.rs
 use tonic::Status;
 
+use crate::shared::temporal::TemporalKind;
+
 /// Predefined static field mappings
 // TODO CRITICAL add decimal with optional precision"
 pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("text", "TEXT"),
     ("boolean", "BOOLEAN"),
-    ("timestamptz", "TIMESTAMPTZ"),
+    ("instant", "TIMESTAMPTZ"),
+    ("user_datetime", "TIMESTAMPTZ"),
+    ("raw_datetime", "TIMESTAMP"),
     ("money", "NUMERIC"),
     ("int", "INTEGER"),
     ("bigint", "BIGINT"),
     ("date", "DATE"),
+    ("time", "TIME"),
+    ("duration", "INTERVAL"),
+    ("period", "INTERVAL"),
 ];
 
 /// reusable decimal number validation
@@ -53,6 +60,10 @@ pub fn validate_decimal_number_format(num_str: &str, param_name: &str) -> Result
 /// reusable field type mapper
 pub fn map_field_type(field_type: &str) -> Result<String, Status> {
     let lower_field_type = field_type.to_lowercase();
+
+    if let Ok(kind) = TemporalKind::parse(&lower_field_type) {
+        return Ok(kind.sql_type().to_string());
+    }
 
     if lower_field_type.starts_with("decimal(") && lower_field_type.ends_with(')') {
         let args = lower_field_type

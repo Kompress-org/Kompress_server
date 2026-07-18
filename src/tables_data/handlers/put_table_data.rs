@@ -1,6 +1,5 @@
 // src/tables_data/handlers/put_table_data.rs
 
-use chrono::{DateTime, Utc};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{PutTableDataRequest, PutTableDataResponse};
 use sqlx::postgres::PgArguments;
@@ -15,6 +14,7 @@ use std::str::FromStr;
 use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::money::{round_money, stored_rounding};
+use crate::shared::temporal::{TemporalKind, parse_for_storage};
 use crate::steel::server::execution::{self, Value};
 use crate::table_definition::models::map_field_type;
 use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
@@ -26,6 +26,15 @@ use tracing::{error, warn};
 
 use super::{SERIALIZABLE_MAX_ATTEMPTS, is_serialization_failure, wait_before_serialization_retry};
 use super::{computed_value_mismatch_status, row_stale_status};
+
+fn typed_placeholder(index: usize, sql_type: &str) -> String {
+    match sql_type {
+        "TIMESTAMPTZ" | "TIMESTAMP" | "DATE" | "TIME" | "INTERVAL" => {
+            format!("${}::{}", index, sql_type)
+        }
+        _ => format!("${}", index),
+    }
+}
 
 #[derive(sqlx::FromRow)]
 struct ScriptValidationRecord {
@@ -46,8 +55,17 @@ pub async fn put_table_data(
     request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<PutTableDataResponse, Status> {
+    put_table_data_for_timezone(db_pool, request, indexer_tx, "UTC").await
+}
+
+pub async fn put_table_data_for_timezone(
+    db_pool: &PgPool,
+    request: PutTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+) -> Result<PutTableDataResponse, Status> {
     for attempt in 1..=SERIALIZABLE_MAX_ATTEMPTS {
-        let result = put_table_data_attempt(db_pool, request.clone(), indexer_tx).await;
+        let result = put_table_data_attempt(db_pool, request.clone(), indexer_tx, user_timezone).await;
         match result {
             Err(status)
                 if attempt < SERIALIZABLE_MAX_ATTEMPTS && is_serialization_failure(&status) =>
@@ -65,6 +83,7 @@ async fn put_table_data_attempt(
     db_pool: &PgPool,
     request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
 ) -> Result<PutTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
@@ -109,14 +128,17 @@ async fn put_table_data_attempt(
     let display_to_physical = display_to_physical_map(&column_mappings);
 
     let mut columns = Vec::new();
+    let mut logical_types = HashMap::new();
     for col_def in stored_columns {
         let col_name = col_def.name.trim().to_string();
         let sql_type = map_field_type(&col_def.field_type).map_err(|e| {
             Status::invalid_argument(format!("Invalid type for column '{}': {}", col_name, e))
         })?;
+        logical_types.insert(col_name.clone(), col_def.field_type);
         columns.push((col_name, sql_type));
     }
     let column_types: HashMap<String, String> = columns.iter().cloned().collect();
+    let mut raw_temporal_updates: Vec<(String, Option<String>, Option<String>)> = Vec::new();
 
     let fk_columns = sqlx::query!(
         r#"SELECT ltd.table_name
@@ -543,7 +565,9 @@ async fn put_table_data_attempt(
                 match sql_type {
                     "BOOLEAN" => params.add(None::<bool>),
                     "TEXT" => params.add(None::<String>),
-                    "TIMESTAMPTZ" => params.add(None::<DateTime<Utc>>),
+                    "TIMESTAMPTZ" | "TIMESTAMP" | "DATE" | "TIME" | "INTERVAL" => {
+                        params.add(None::<String>)
+                    }
                     "BIGINT" => params.add(None::<i64>),
                     "INTEGER" => params.add(None::<i32>),
                     s if s.starts_with("NUMERIC") => params.add(None::<Decimal>),
@@ -558,7 +582,14 @@ async fn put_table_data_attempt(
                     Status::internal(format!("Failed to add null parameter for {}: {}", col, e))
                 })?;
 
-                set_clauses.push(format!("\"{}\" = ${}", sql_column_name, param_idx));
+                set_clauses.push(format!(
+                    "\"{}\" = {}",
+                    sql_column_name,
+                    typed_placeholder(param_idx, sql_type)
+                ));
+                if matches!(sql_type, "TIMESTAMPTZ" | "TIMESTAMP" | "DATE" | "TIME" | "INTERVAL") {
+                    raw_temporal_updates.push((sql_column_name.to_string(), None, None));
+                }
                 param_idx += 1;
                 continue;
             }
@@ -601,14 +632,25 @@ async fn put_table_data_attempt(
                     )));
                 }
             }
-            "TIMESTAMPTZ" => {
+            "TIMESTAMPTZ" | "TIMESTAMP" | "DATE" | "TIME" | "INTERVAL" => {
                 if let Kind::StringValue(value) = kind {
-                    let dt = DateTime::parse_from_rfc3339(value).map_err(|_| {
-                        Status::invalid_argument(format!("Invalid timestamp for {}", col))
+                    let field_type = logical_types.get(&col).ok_or_else(|| {
+                        Status::invalid_argument(format!("Missing type for column {}", col))
                     })?;
-                    params.add(dt.with_timezone(&Utc)).map_err(|e| {
+                    let temporal_kind = TemporalKind::parse(field_type)?;
+                    let normalized = parse_for_storage(value, temporal_kind, user_timezone)
+                        .map_err(|error| {
+                            Status::invalid_argument(format!("Invalid temporal value for {}: {}", col, error.message()))
+                        })?;
+                    raw_temporal_updates.push((
+                        sql_column_name.to_string(),
+                        Some(value.clone()),
+                        matches!(temporal_kind, TemporalKind::Instant | TemporalKind::UserDateTime)
+                            .then(|| user_timezone.to_string()),
+                    ));
+                    params.add(normalized).map_err(|e| {
                         Status::invalid_argument(format!(
-                            "Failed to add timestamp parameter for {}: {}",
+                            "Failed to add temporal parameter for {}: {}",
                             col, e
                         ))
                     })?;
@@ -734,7 +776,11 @@ async fn put_table_data_attempt(
             }
         }
 
-        set_clauses.push(format!("\"{}\" = ${}", sql_column_name, param_idx));
+        set_clauses.push(format!(
+            "\"{}\" = {}",
+            sql_column_name,
+            typed_placeholder(param_idx, sql_type)
+        ));
         param_idx += 1;
     }
 
@@ -781,6 +827,37 @@ async fn put_table_data_attempt(
             return Err(Status::internal(format!("Update failed: {}", e)));
         }
     };
+
+    for (physical_column, raw_value, source_timezone) in raw_temporal_updates {
+        if let Some(raw_value) = raw_value {
+            sqlx::query(
+                r#"INSERT INTO table_temporal_raw_values
+                   (table_definition_id, row_id, physical_column, raw_value, source_timezone)
+                   VALUES ($1, $2, $3, $4, $5)
+                   ON CONFLICT (table_definition_id, row_id, physical_column)
+                   DO UPDATE SET raw_value = EXCLUDED.raw_value,
+                                 source_timezone = EXCLUDED.source_timezone"#,
+            )
+            .bind(table_def.id)
+            .bind(updated_id)
+            .bind(physical_column)
+            .bind(raw_value)
+            .bind(source_timezone)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| Status::internal(format!("Failed to store raw temporal value: {}", error)))?;
+        } else {
+            sqlx::query(
+                "DELETE FROM table_temporal_raw_values WHERE table_definition_id = $1 AND row_id = $2 AND physical_column = $3",
+            )
+            .bind(table_def.id)
+            .bind(updated_id)
+            .bind(physical_column)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| Status::internal(format!("Failed to clear raw temporal value: {}", error)))?;
+        }
+    }
 
     let derived_rows = propagate_derived_changes(
         &mut tx,

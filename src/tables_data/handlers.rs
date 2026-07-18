@@ -52,8 +52,8 @@ fn row_id_conflict_status(message: String) -> tonic::Status {
 
 pub use delete_table_data::delete_table_data;
 pub use get_ecb_conversion_evidence::list_ecb_conversion_evidence;
-pub use get_table_data::get_table_data;
-pub use get_table_data_by_position::get_table_data_by_position;
+pub use get_table_data::{get_table_data, get_table_data_for_timezone};
+pub use get_table_data_by_position::{get_table_data_by_position, get_table_data_by_position_for_timezone};
 pub use get_table_data_count::get_table_data_count;
-pub use post_table_data::{post_table_data, post_table_data_bulk};
-pub use put_table_data::put_table_data;
+pub use post_table_data::{post_table_data, post_table_data_bulk, post_table_data_bulk_for_timezone, post_table_data_for_timezone};
+pub use put_table_data::{put_table_data, put_table_data_for_timezone};

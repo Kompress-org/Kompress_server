@@ -2,6 +2,7 @@
 
 use crate::shared::column_mapping::{load_table_column_mappings, ordered_display_names};
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
+use crate::shared::temporal::{TemporalKind, format_for_user};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, GetTableDataResponse};
 use sqlx::{PgPool, Row};
@@ -11,6 +12,14 @@ use tonic::Status;
 pub async fn get_table_data(
     db_pool: &PgPool,
     request: GetTableDataRequest,
+) -> Result<GetTableDataResponse, Status> {
+    get_table_data_for_timezone(db_pool, request, "UTC").await
+}
+
+pub async fn get_table_data_for_timezone(
+    db_pool: &PgPool,
+    request: GetTableDataRequest,
+    user_timezone: &str,
 ) -> Result<GetTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
@@ -56,6 +65,14 @@ pub async fn get_table_data(
         .map_err(|e| Status::internal(format!("Column mapping lookup error: {}", e)))?;
 
     let user_columns = ordered_display_names(&column_mappings);
+    let temporal_types = column_mappings
+        .iter()
+        .filter_map(|mapping| {
+            TemporalKind::parse(&mapping.field_type)
+                .ok()
+                .map(|kind| (mapping.display_name.clone(), kind))
+        })
+        .collect::<HashMap<_, _>>();
 
     let fk_columns_query = sqlx::query!(
         r#"SELECT ltd.table_name
@@ -88,10 +105,20 @@ pub async fn get_table_data(
                 .iter()
                 .find(|mapping| mapping.display_name == *name)
             {
-                format!(
-                    "COALESCE(\"{}\"::TEXT, '') AS \"{}\"",
-                    mapping.physical_name, mapping.display_name
-                )
+                if matches!(
+                    temporal_types.get(&mapping.display_name),
+                    Some(TemporalKind::Instant | TemporalKind::UserDateTime)
+                ) {
+                    format!(
+                        "COALESCE((\"{}\" AT TIME ZONE 'UTC')::TEXT, '') AS \"{}\"",
+                        mapping.physical_name, mapping.display_name
+                    )
+                } else {
+                    format!(
+                        "COALESCE(\"{}\"::TEXT, '') AS \"{}\"",
+                        mapping.physical_name, mapping.display_name
+                    )
+                }
             } else {
                 format!("COALESCE(\"{0}\"::TEXT, '') AS \"{0}\"", name)
             }
@@ -132,6 +159,20 @@ pub async fn get_table_data(
             Status::internal(format!("Failed to get column {}: {}", column_name, e))
         })?;
         data.insert(column_name.clone(), value);
+    }
+
+    for (column_name, kind) in temporal_types {
+        if let Some(value) = data.get_mut(&column_name) {
+            if value.is_empty() {
+                continue;
+            }
+            let canonical = if matches!(kind, TemporalKind::Instant | TemporalKind::UserDateTime) {
+                format!("{}Z", value)
+            } else {
+                value.clone()
+            };
+            *value = format_for_user(&canonical, kind, user_timezone)?;
+        }
     }
 
     let row_display_value = data.get(&row_display_column).cloned().unwrap_or_default();

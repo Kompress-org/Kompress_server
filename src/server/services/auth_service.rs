@@ -2,11 +2,12 @@
 use crate::auth::handlers::{
     login::{authorization_snapshot, login},
     register::register,
+    timezone::set_timezone as save_timezone,
 };
 use crate::auth::logic::jwt;
 use common::proto::komp_ac::auth::{
     AuthResponse, AuthorizationSnapshot, GetAuthorizationRequest, LoginRequest, LoginResponse,
-    RegisterRequest, auth_service_server::AuthService,
+    RegisterRequest, SetTimezoneRequest, UserPreferences, auth_service_server::AuthService,
 };
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
@@ -49,5 +50,12 @@ impl AuthService for AuthServiceImpl {
         let snapshot = authorization_snapshot(&claims.role)?;
 
         Ok(Response::new(snapshot))
+    }
+
+    async fn set_timezone(
+        &self,
+        request: Request<SetTimezoneRequest>,
+    ) -> Result<Response<UserPreferences>, Status> {
+        save_timezone(&self.db_pool, request).await
     }
 }

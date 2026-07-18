@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS users (
     email VARCHAR(255) UNIQUE,
     password_hash VARCHAR(255),
     role VARCHAR(20) NOT NULL DEFAULT 'accountant',
+    timezone TEXT NOT NULL DEFAULT 'UTC',
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT valid_roles CHECK (role IN (
         'superadmin',
@@ -32,5 +33,4 @@ CREATE TABLE user_sessions (
 -- Add indexes
 CREATE INDEX idx_sessions_user ON user_sessions(user_id);
 CREATE INDEX idx_sessions_expires ON user_sessions(expires_at);
-
 
