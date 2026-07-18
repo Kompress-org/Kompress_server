@@ -1,0 +1,529 @@
+# Changelog
+
+All notable changes to the **komp_ac server** — a gRPC-based accounting and bookkeeping
+backend — are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+---
+
+## [Unreleased]
+
+## [v0.8.28] — 2026-07-18
+
+### Added
+
+- **ECB exchange rate integration** — the server now fetches and serves European Central
+  Bank reference exchange rates, with dedicated gRPC endpoints for current and historical
+  rates.
+- **Historical exchange rate import** — historical ECB rate records can be imported
+  manually, with the system using only rates from previous dates for calculations.
+- **Exchange rate preview endpoint** — a preview endpoint shows what rate would be used
+  before finalizing a transaction, improving transparency in currency conversions.
+- **Proto definitions for exchange rates** — exchange rate types moved to a dedicated
+  proto file for better API organization.
+
+### Changed
+
+- **Exchange currencies system replaced** — the previous exchange rate implementation was
+  fully replaced with the new ECB-based system, removing legacy code paths.
+- **Rounding consolidated** — removed rounding from places where it didn't belong,
+  centralizing rounding logic in the decimal layer.
+
+---
+
+## [v0.8.27] — 2026-07-18
+
+### Changed
+
+- **Money type migrated to decimal** — the `money` data type was fully replaced with
+  `decimal` for precise financial arithmetic, with correct rounding behavior across all
+  monetary operations.
+- **Steel VM DB management removed** — the Steel Scheme runtime no longer manages
+  database operations directly. All variables are extracted from the DB before being
+  pushed to the VM, simplifying the scripting layer and improving security.
+- **Steel dependencies optimized** — Datafusion was removed from Steel's dependency
+  tree on the client side; the server-side steel runtime was similarly streamlined.
+
+### Fixed
+
+- **Script auto fields** — scripts can now handle missing auto-fields gracefully instead
+  of failing.
+- **Number overflow** — fixed overflowing numbers in monetary calculations with large
+  values.
+- **Type-safe currencies in scripts** — Steel scripts now enforce currency type safety,
+  preventing arithmetic mismatches.
+
+---
+
+## [v0.8.26] — 2026-07-17
+
+### Added
+
+- **Multi-client setup** — the server now supports multiple concurrent client
+  connections with proper session isolation and state management.
+- **Cross-table indirect FK references** — the data propagation system can now traverse
+  multiple foreign key hops to resolve computed field dependencies and picker data.
+- **Client-side cache clearing** — when cross-table references change, a notification
+  mechanism triggers cache invalidation on connected clients.
+- **Error propagation for indirect FK resolution** — errors from unresolved FK chains
+  are propagated with clear diagnostic messages.
+
+### Changed
+
+- **Test infrastructure improved** — tests now run with multithreaded execution by
+  default (faster CI). Tests with DB races must be explicitly marked for serial
+  execution. Steel VM runs single-threaded to prevent memory leaks.
+- **Soft delete error handling** — soft-delete operations now properly report errors
+  when attempting to delete already-deleted records.
+
+---
+
+## [v0.8.25] — 2026-07-16
+
+### Changed
+
+- **`get-var` removed entirely** — the legacy `get-var` function for script access was
+  fully removed, as all its functionality is superseded by the `@` variable syntax and
+  the steel_get_column optimization.
+- **Indexing optimization** — the `created_at` column index was removed to reduce write
+  overhead on high-frequency insert tables without impacting query performance.
+- **Steel get_column optimized** — the `steel_get_column` function was optimized to
+  remove `get-var` dependency, with improved display column name handling.
+
+---
+
+## [v0.8.24] — 2026-07-16
+
+### Added
+
+- **Apache Datafusion integration** — the server now includes Datafusion as an internal
+  analytical query engine, enabling SQL-based data analysis across tables within a
+  profile.
+- **Datafusion exposed via gRPC** — the internal Datafusion API is accessible through
+  new gRPC endpoints, allowing the client (and future web frontends) to run analytical
+  queries.
+- **Auto-recomputation fields** — computed fields can now be marked for automatic
+  recomputation. When any dependency changes, the field's script re-executes without
+  manual triggering.
+- **Row display column** — table definitions include a designated display column used
+  for human-readable row labels in pickers and cross-references.
+- **Documentation for analytics API** — the internal Datafusion API and its role in the
+  future steel engine SQL integration are documented in `docs/analytics_internal_api.md`.
+
+### Removed
+
+- **Steel SQL queries removed** — the legacy SQL query capability within Steel scripts
+  was removed. Data access now goes through the server's Datafusion layer or gRPC
+  services.
+
+---
+
+## [v0.8.23] — 2026-07-15
+
+### Added
+
+- **Money type system** — a dedicated `money` data type was introduced at the database
+  and API level, with proper precision handling and formatting.
+- **Mutable/immutable field mode** — table columns can be marked as mutable
+  (automatically updated by dependency changes) or immutable (only changeable via direct
+  POST/PUT), giving administrators fine-grained data integrity control.
+- **Index-based column dependency** — column dependencies in scripts are now tracked by
+  index rather than by name, improving performance and reducing ambiguity in column
+  references.
+
+### Changed
+
+- **Money operations without backward compatibility** — the new money type required a
+  breaking migration; legacy money columns are migrated to the new format.
+- **Recomputation guards** — the server now raises errors when attempting to recompute
+  already-deleted data, preventing silent failures.
+
+---
+
+## [v0.8.20] — 2026-07-12
+
+### Added
+
+- **Money legal framework** — `money_legal.md` documents rounding rules, precision
+  requirements, and legal compliance for financial calculations.
+- **Server-side RBAC enforcement** — role-based access control decisions are now enforced
+  on the server (via Casbin), rather than relying solely on client-side checks.
+- **Profile migration guard** — profile migration (creating a new year's profile from
+  the previous one) now validates foreign key integrity before proceeding.
+
+### Fixed
+
+- **Form error propagation** — validation errors from form submissions are now properly
+  propagated from the server to the client with detailed field-level messages.
+
+---
+
+## [v0.8.19] — 2026-07-09
+
+### Added
+
+- **Documents backend API** — gRPC endpoints for document template management, data
+  merging, and document generation.
+- **Snapshot system** — document snapshots capture the exact state of form data at
+  generation time, ensuring printed documents remain consistent even if source data
+  changes.
+- **JSON storage for invoices** — generated documents and their source data are stored
+  as JSON blobs in the database, enabling later retrieval and audit.
+- **Profile year migration** — profiles can now be migrated to a new accounting year,
+  carrying forward selected data while resetting period-specific fields.
+- **Data versioning** — users can adjust data with full versioning support, tracking
+  who changed what and when.
+
+---
+
+## [v0.8.18] — 2026-07-03
+
+### Added
+
+- **Casbin authorization** — the Casbin authorization library was integrated for
+  fine-grained, policy-based access control, replacing ad-hoc permission checks.
+- **Thread-safe steel decimal engine** — the steel decimal engine clone system is now
+  thread-locked and published, preventing race conditions in concurrent script
+  execution.
+
+---
+
+## [v0.8.17] — 2026-07-01
+
+### Added
+
+- **Bulk import with indexing** — bulk data import now properly indexes imported records
+  during ingestion, improving post-import search performance.
+- **Parallel script execution** — Steel scripts now execute in parallel across
+  independent field computations, significantly reducing form load times for
+  script-heavy tables.
+- **Steel decimal directly** — script execution uses the steel decimal library directly
+  instead of through an abstraction layer, improving arithmetic precision.
+
+### Changed
+
+- **Chunk API threading** — the chunk import API now uses a thread-safe engine clone,
+  while other APIs follow the same pattern.
+- **Performance logging** — debug-level performance logging added for identifying
+  bottlenecks in script execution and data fetching.
+
+---
+
+## [v0.8.16] — 2026-06-29
+
+### Changed
+
+- **Test normalization** — the test suite was ported to work with the updated server
+  architecture. Test normalization removed from the codebase, simplifying test setup
+  and reducing false positives.
+
+---
+
+## [v0.8.15] — 2026-06-29
+
+### Added
+
+- **PostgreSQL backup system** — automated PostgreSQL backup via `pg_dump`, with
+  scripts for backup scheduling and rotation.
+
+### Changed
+
+- **Steel engine lifecycle** — the steel engine is now created fresh per request instead
+  of being deep-cloned or mutably borrowed, avoiding borrow-checker complexity. A TODO
+  remains to optimize this for performance.
+- **Bulk API restricted to admin** — the bulk data import API is now limited to admin
+  users only.
+
+---
+
+## [v0.8.2] — 2026-06-10
+
+### Changed
+
+- **Steel decimal updated** — the steel decimal library was updated to v1.0.3 for
+  improved financial arithmetic precision.
+- **Dependency compatibility upgrades** — several transitive dependencies were upgraded
+  to resolve compatibility issues. Edition 2024 Rust conventions adopted.
+- **Crates.io publishing** — switched from local path dependencies to published crates
+  where applicable.
+
+---
+
+## [v0.8.1] — 2026-06-07
+
+### Added
+
+- **Bulk post table data** — a bulk data insertion endpoint for efficiently loading
+  large datasets into user-created tables.
+
+### Changed
+
+- **Validation core relocated** — the validation core library moved to its proper
+  location within the project structure, improving modularity.
+
+---
+
+## [v0.7.5] — 2026-05-29
+
+### Changed
+
+- **Validation rules relaxed** — field masks and minimum character enforcement are no
+  longer required for validation rules, giving more flexibility in rule definitions.
+- **Rule formatter removed** — the automatic formatter for validation rules was removed
+  to simplify the rule authoring workflow.
+
+---
+
+## [v0.6.13] — 2026-05-19
+
+### Changed
+
+- **Script immutability enforced** — once data exists in a column with a script, the
+  script can no longer be changed, preventing data inconsistency from retroactive
+  logic changes.
+
+---
+
+## [v0.6.11] — 2026-05-15
+
+### Changed
+
+- **Validation sets made profile-agnostic** — validation rules and sets are now
+  defined at the profile level rather than being table-specific, enabling reuse across
+  multiple tables within a profile.
+- **Global profile indexing** — full-text search indexing operates at the profile level
+  rather than per-table, improving cross-table search capabilities.
+
+---
+
+## [v0.6.8] — 2026-05-06
+
+### Changed
+
+- **Validation core extracted** — the validation engine was separated into its own
+  core library, making it independently testable and reusable across different parts
+  of the system.
+
+---
+
+## [v0.6.7] — 2026-05-03
+
+### Added
+
+- **Server-side validation engine** — the server now validates incoming data against
+  the same rules defined for the frontend, ensuring data integrity regardless of
+  client implementation.
+- **RBAC claims for data operations** — POST and PUT operations now require proper
+  role-based claims, preventing unauthorized data modifications.
+- **Column rename history** — the server tracks column rename history, enabling the
+  client to display column evolution over time.
+- **Input trimming** — user input is now trimmed of leading/trailing whitespace on the
+  server side.
+
+### Changed
+
+- **Auth redundancy fixed** — authentication checks were streamlined to remove
+  redundant verification steps.
+
+---
+
+## [v0.6.6] — 2026-05-02
+
+### Added
+
+- **Column aliases** — table columns can now have user-defined aliases, providing
+  human-readable names alongside the system identifiers.
+- **Batch structure requests** — multiple table structure queries can now be batched
+  into a single gRPC request, reducing round-trips for the client.
+
+### Changed
+
+- **Chronological column ordering** — columns are now returned in chronological
+  creation order by default.
+
+---
+
+## [v0.6.5] — 2026-04-29
+
+### Changed
+
+- **Table definition API improved** — table creation and schema modification endpoints
+  were hardened with better validation and error reporting.
+
+---
+
+## [v0.6.4] — 2026-04-29
+
+### Added
+
+- **Multi-query search** — the search API now supports multiple query terms with
+  boolean logic, improving search precision.
+- **Profile-based indexing** — search indexing is organized by profile, enabling
+  isolated search within each accounting context.
+- **Column name indexing** — individual column names are indexed for field-level
+  search.
+
+### Changed
+
+- **gRPC get endpoint hardened** — the GET data endpoint was hardened against edge-case
+  inputs.
+
+---
+
+## [v0.6.3] — 2026-04-27
+
+### Added
+
+- **Profile details endpoint** — a new gRPC endpoint returns complete profile details
+  including associated scripts, table definitions, and column metadata in a single
+  request.
+
+---
+
+## [v0.6.2] — 2026-04-25
+
+### Added
+
+- **Backend steel script execution** — the server now executes Steel Scheme scripts for
+  computed fields. Scripts attached to table columns are evaluated server-side when
+  data is created or updated.
+- **Self-referencing scripts** — scripts can reference the same table's other columns,
+  enabling computed fields that depend on sibling fields within the same row.
+
+---
+
+## [v0.5.10] — 2025-02-22 to 2026-04-25
+
+Over 30 commits from initial project creation through v0.5.10. Key milestones:
+
+### 2025-02 Project Inception
+
+- **Complete redesign from monorepo** — the server was split from a combined
+  client/server workspace into a standalone project with its own build system
+  (`9d2f54c`, `7c02e3a`).
+- **Initial gRPC service structure** — Tonic-based gRPC services with protobuf type
+  definitions (`bc98137`, `6bdd774`).
+- **Basic CRUD operations** — POST, GET, PUT, and DELETE endpoints for user-created
+  tables (`29f1ab0`, `f296b27`, `7632816`).
+- **RSTest test framework** — comprehensive test suite using `rstest` with database
+  lifecycle management (`2db49cf`, `8da4b13`, `da0bdf4`).
+- **Dynamic table creation per profile** — users can create custom table schemas within
+  profiles, with dynamic migration generation (`8bb673e`, `814697a`, `251fd6c`).
+
+### 2025-03 Feature Development
+
+- **Steel Scheme runtime on the server** — the `steel-core` library was integrated for
+  server-side computed field execution (`c4309d0`, `1285558`, `8ae4f3d`).
+- **Validation infrastructure** — server-side validation rules with schema enforcement
+  (`7a71a37`, `4fe67f6`).
+- **Search & analytics** — full-text search indexing with Tantivy, data export
+  capabilities (`2a99cd6`, `8d7bb0b`).
+- **gRPC connection pooling** — persistent gRPC connections with reuse across requests
+  (`e014bfe`).
+- **Table schema management** — column definition, type system, and foreign key
+  relationships (`5ab435b`, `4fdf321`, `7ce1927`).
+
+### 2025-04 Onward
+
+- **Search redesign** — multi-profile search with improved query parsing.
+- **Validation sets** — reusable groups of validation rules.
+- **Auth system** — JWT-based authentication with role-based access (Admin, Moderator,
+  Accountant, Viewer).
+- **Script execution engine** — Steel Scheme scripts for computed fields with
+  dependency tracking.
+
+---
+
+## About This Repository
+
+**komp_ac/server** is a gRPC-based accounting backend server written in Rust. It
+provides data storage, validation, computation, and search services for the
+`komp_ac/client` terminal application.
+
+### Domain Model
+
+- **Profiles** — top-level organizational units (accounting years, company entities).
+- **Tables** — user-defined data tables with typed schemas, primary/foreign keys, and
+  column metadata.
+- **Entries / Rows** — individual records with CRUD operations and positional
+  navigation.
+- **Columns** — typed fields supporting text, numbers, money, dates, booleans, enums,
+  and linked-table references.
+- **Scripts** — computed fields powered by **Steel** (an embedded Scheme/Lisp dialect)
+  that auto-calculate values based on other fields and cross-table references.
+- **Validation Rules / Sets** — field-level constraints organized into reusable groups.
+- **Users & Roles** — four access tiers: Admin, Moderator, Accountant, Viewer.
+- **Documents** — template-based document generation with snapshot versioning.
+
+### Technology Stack
+
+| Component | Technology |
+|-----------|-----------|
+| Language | Rust (edition 2024, workspace-managed) |
+| API Protocol | gRPC via `tonic` with `prost` codegen |
+| Database | PostgreSQL with `sqlx` async driver |
+| Query Engine | Apache Datafusion (analytical queries) |
+| Scripting Runtime | `steel-core` + `steel-decimal` |
+| Authorization | Casbin (policy-based access control) |
+| Search | Tantivy full-text search |
+| Async Runtime | `tokio` (multi-threaded) |
+| Testing | `rstest`, `sqlx::test`, integration test pattern |
+| Migrations | `sqlx migrate` with versioned SQL files |
+
+### Project Structure
+
+```
+├── src/
+│   ├── main.rs                 # Entry point, server initialization
+│   ├── api/                    # gRPC service implementations
+│   │   ├── data.rs             # Data CRUD operations
+│   │   ├── admin.rs            # Admin/profiles/tables management
+│   │   ├── auth.rs             # Authentication & authorization
+│   │   ├── validation.rs       # Validation rule management
+│   │   ├── scripts.rs          # Script management & execution
+│   │   ├── search.rs           # Full-text search
+│   │   ├── documents.rs        # Document generation
+│   │   ├── exchange.rs         # Currency exchange rates
+│   │   └── analytics.rs        # Datafusion analytical queries
+│   ├── db/                     # Database layer
+│   │   ├── queries/            # SQL query modules
+│   │   ├── migrations/         # SQL migration files
+│   │   └── models/             # Database model types
+│   ├── steel/                  # Steel Scheme runtime adapter
+│   ├── validation/             # Validation engine
+│   ├── auth/                   # JWT & Casbin authorization
+│   ├── search/                 # Tantivy search index
+│   ├── config/                 # Server configuration
+│   ├── exchange/               # Exchange rate integration (ECB)
+│   ├── analytics/              # Datafusion query engine
+│   └── documents/              # Document template & snapshot system
+├── proto/                      # Protobuf definitions
+├── tests/                      # Integration tests
+├── docs/                       # Documentation files
+└── Cargo.toml                  # Crate manifest
+```
+
+### Key Workflows
+
+1. **Data entry** — clients submit structured data via gRPC, validated server-side
+   against schema and validation rules.
+2. **Computed fields** — Steel scripts execute on data changes, auto-calculating
+   derived values with dependency tracking.
+3. **Cross-table references** — foreign key relationships enable computed fields to
+   reference data across multiple tables, including indirect FK chains.
+4. **Document generation** — templates are populated with live data, with snapshotting
+   for consistency.
+5. **Currency conversion** — ECB exchange rates power multi-currency calculations with
+   historical rate lookup.
+6. **Analytical queries** — Datafusion enables SQL-based analysis across profile data.
+7. **Profile management** — yearly profile migration with data carry-forward.
+
+### Compile-time Features
+
+- `validation` (default) — enables field validation in forms.
+- `search` (default) — enables Tantivy full-text search.
+- `analytics` — enables Apache Datafusion analytical query engine.
+- `exchange` — enables ECB currency exchange rate integration.
+- `documents` — enables document generation and snapshot system.
