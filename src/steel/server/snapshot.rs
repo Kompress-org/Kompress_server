@@ -8,6 +8,7 @@ use tonic::Status;
 use crate::table_script::handlers::dependency_analyzer::{
     RelationshipHop, ScriptDependencyContext,
 };
+use crate::fx::{currency, resolve_rate_with_connection};
 
 use super::functions::{ScriptValue, SteelContext};
 use super::money::SteelMoney;
@@ -59,6 +60,7 @@ pub async fn prepare_script_context(
 
     let mut column_values = HashMap::new();
     let mut aggregate_values = HashMap::new();
+    let mut fx_rates = HashMap::new();
 
     for dependency in dependencies {
         let table: String = dependency
@@ -208,11 +210,48 @@ pub async fn prepare_script_context(
         }
     }
 
+    let fx_dependencies = sqlx::query(
+        r#"SELECT from_currency, to_currency, source, as_of_date
+           FROM script_fx_dependencies
+           WHERE script_id = $1
+           ORDER BY id"#,
+    )
+    .bind(script_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load script FX inputs: {}", error)))?;
+    for dependency in fx_dependencies {
+        let from_currency: String = dependency.try_get("from_currency").map_err(internal_row_error)?;
+        let to_currency: String = dependency.try_get("to_currency").map_err(internal_row_error)?;
+        let source: String = dependency.try_get("source").map_err(internal_row_error)?;
+        let as_of_date: Option<chrono::NaiveDate> =
+            dependency.try_get("as_of_date").map_err(internal_row_error)?;
+        let rate = resolve_rate_with_connection(
+            &mut **tx,
+            &source,
+            as_of_date,
+            currency(&from_currency).map_err(|error| Status::failed_precondition(error.to_string()))?,
+            currency(&to_currency).map_err(|error| Status::failed_precondition(error.to_string()))?,
+        )
+        .await
+        .map_err(|error| Status::failed_precondition(error.to_string()))?;
+        fx_rates.insert(
+            (
+                from_currency,
+                to_currency,
+                source,
+                as_of_date.map(|date| date.to_string()).unwrap_or_default(),
+            ),
+            rate,
+        );
+    }
+
     Ok(SteelContext::new(
         column_values,
         aggregate_values,
         row_data.keys().cloned().collect::<HashSet<_>>(),
         target_money_currency,
+        fx_rates,
     ))
 }
 

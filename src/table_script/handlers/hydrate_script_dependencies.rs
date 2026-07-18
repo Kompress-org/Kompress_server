@@ -2,11 +2,12 @@ use crate::steel::server::{ScriptValue, aggregate_dependency_value};
 use crate::table_script::handlers::dependency_analyzer::{RelationshipHop, ScriptDependencyContext};
 use common::proto::komp_ac::table_script::{
     HydrateScriptDependenciesRequest, HydrateScriptDependenciesResponse,
-    HydratedAggregateValue, HydratedColumnValue,
+    HydratedAggregateValue, HydratedColumnValue, HydratedFxRate,
 };
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
+use crate::fx::{currency, resolve_rate_with_connection};
 
 struct RequestedAggregate {
     operation: String,
@@ -194,6 +195,59 @@ pub async fn hydrate_script_dependencies(
             base_currency: aggregate.base_currency.unwrap_or_default(),
         });
     }
+    let fx_dependency_rows = sqlx::query(
+        r#"SELECT DISTINCT dependency.from_currency, dependency.to_currency,
+                  dependency.source, dependency.as_of_date
+           FROM table_scripts script
+           JOIN script_fx_dependencies dependency ON dependency.script_id = script.id
+           WHERE script.schema_id = $1 AND script.target_table = $2
+           ORDER BY dependency.from_currency, dependency.to_currency,
+                    dependency.source, dependency.as_of_date"#,
+    )
+    .bind(schema_id)
+    .bind(&request.table_name)
+    .fetch_all(&mut *transaction)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load FX dependencies: {}", error)))?;
+    let mut fx_rates = Vec::with_capacity(fx_dependency_rows.len());
+    for row in fx_dependency_rows {
+        let from_currency: String = row
+            .try_get("from_currency")
+            .map_err(|error| Status::internal(format!("Invalid FX dependency: {}", error)))?;
+        let to_currency: String = row
+            .try_get("to_currency")
+            .map_err(|error| Status::internal(format!("Invalid FX dependency: {}", error)))?;
+        let source: String = row
+            .try_get("source")
+            .map_err(|error| Status::internal(format!("Invalid FX dependency: {}", error)))?;
+        let as_of_date: Option<chrono::NaiveDate> = row
+            .try_get("as_of_date")
+            .map_err(|error| Status::internal(format!("Invalid FX dependency: {}", error)))?;
+        let rate = resolve_rate_with_connection(
+            &mut *transaction,
+            &source,
+            as_of_date,
+            currency(&from_currency)
+                .map_err(|error| Status::failed_precondition(error.to_string()))?,
+            currency(&to_currency)
+                .map_err(|error| Status::failed_precondition(error.to_string()))?,
+        )
+        .await
+        .map_err(|error| Status::failed_precondition(error.to_string()))?;
+        fx_rates.push(HydratedFxRate {
+            from_currency,
+            to_currency,
+            source,
+            requested_as_of_date: as_of_date
+                .map(|date| date.to_string())
+                .unwrap_or_default(),
+            rate: rate.rate.to_string(),
+            effective_date: rate.effective_date.to_string(),
+            rate_set_id: rate.rate_set_id,
+            revision: rate.revision,
+            base_currency: rate.base_currency.iso_alpha_code.to_string(),
+        });
+    }
     transaction
         .commit()
         .await
@@ -201,6 +255,7 @@ pub async fn hydrate_script_dependencies(
     Ok(HydrateScriptDependenciesResponse {
         columns,
         aggregates,
+        fx_rates,
     })
 }
 

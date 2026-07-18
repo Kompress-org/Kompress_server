@@ -303,6 +303,21 @@ fn register_money_functions(vm: &mut Engine) {
     vm.register_fn("money-div", money_div);
     vm.register_fn("money-abs", money_abs);
     vm.register_fn("money-amount", money_amount);
+    vm.register_fn(
+        "money-convert",
+        |money: SteelMoney,
+         to_currency: String,
+         source: String,
+         as_of_date: String|
+         -> Result<SteelMoney, String> {
+            current_context()?.steel_money_convert(
+                money,
+                &to_currency,
+                &source,
+                &as_of_date,
+            )
+        },
+    );
     vm.register_fn("money-eq", money_eq);
     vm.register_fn("money-gt", money_gt);
     vm.register_fn("money-gte", money_gte);
@@ -357,6 +372,7 @@ fn process_string_results(
 mod tests {
     use super::*;
     use crate::steel::server::functions::ScriptValue;
+    use std::collections::HashSet;
 
     fn single_string_result(results: Vec<SteelVal>) -> String {
         match results.as_slice() {
@@ -381,6 +397,7 @@ mod tests {
             HashMap::new(),
             present_variables,
             None,
+            HashMap::new(),
         ))
     }
 
@@ -440,6 +457,65 @@ mod tests {
             .expect("money amount should feed decimal arithmetic");
 
         assert_eq!(single_string_result(results), "12.5");
+    }
+
+    #[test]
+    fn money_conversion_uses_only_the_hydrated_declared_rate() {
+        let rate = crate::fx::ResolvedFxRate {
+            from: rusty_money::iso::EUR,
+            to: rusty_money::iso::CZK,
+            rate: rust_decimal::Decimal::new(251, 1),
+            effective_date: chrono::NaiveDate::from_ymd_opt(2026, 7, 18).unwrap(),
+            source: "TEST".to_string(),
+            rate_set_id: 7,
+            revision: 1,
+            base_currency: rusty_money::iso::EUR,
+            components: Vec::new(),
+        };
+        let context = Arc::new(SteelContext::new(
+            HashMap::new(),
+            HashMap::new(),
+            HashSet::new(),
+            Some("CZK".to_string()),
+            HashMap::from([(
+                (
+                    "EUR".to_string(),
+                    "CZK".to_string(),
+                    "TEST".to_string(),
+                    "2026-07-18".to_string(),
+                ),
+                rate,
+            )]),
+        ));
+        let _guard = ContextGuard::enter(context);
+        let mut vm = get_fresh_engine().expect("engine should initialize");
+        let results = vm
+            .compile_and_run_raw_program(
+                r#"(money-convert (money-new "EUR" "100") "CZK" "TEST" "2026-07-18")"#,
+            )
+            .expect("declared money conversion should execute");
+
+        let Value::Strings(values) = process_string_results(results, Some("CZK")).unwrap();
+        assert_eq!(values, vec!["2510.0".to_string()]);
+    }
+
+    #[test]
+    fn money_conversion_rejects_an_undeclared_rate() {
+        let _guard = ContextGuard::enter(Arc::new(SteelContext::new(
+            HashMap::new(),
+            HashMap::new(),
+            HashSet::new(),
+            None,
+            HashMap::new(),
+        )));
+        let mut vm = get_fresh_engine().expect("engine should initialize");
+
+        assert!(
+            vm.compile_and_run_raw_program(
+                r#"(money-convert (money-new "EUR" "100") "CZK" "TEST" "2026-07-18")"#,
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]

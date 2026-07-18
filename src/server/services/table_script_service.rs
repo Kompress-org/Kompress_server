@@ -79,7 +79,7 @@ impl TableScript for TableScriptService {
                     ))
                 })?;
 
-            let dependencies = deps
+            let mut dependencies = deps
                 .into_iter()
                 .map(|dep| {
                     let (column, operation, via_table) = match dep.context {
@@ -102,9 +102,51 @@ impl TableScript for TableScriptService {
                         query_fragment: String::new(),
                         operation,
                         via_table,
+                        from_currency: String::new(),
+                        to_currency: String::new(),
+                        source: String::new(),
+                        as_of_date: String::new(),
                     }
                 })
-                .collect();
+                .collect::<Vec<_>>();
+            let fx_dependencies = sqlx::query(
+                r#"SELECT from_currency, to_currency, source, as_of_date
+                   FROM script_fx_dependencies
+                   WHERE script_id = $1
+                   ORDER BY id"#,
+            )
+            .bind(script.id)
+            .fetch_all(&self.db_pool)
+            .await
+            .map_err(|error| {
+                Status::internal(format!(
+                    "Failed to fetch FX dependencies for script {}: {}",
+                    script.id, error
+                ))
+            })?;
+            for dependency in fx_dependencies {
+                let from_currency: String = sqlx::Row::try_get(&dependency, "from_currency")
+                    .map_err(|error| Status::internal(format!("Invalid FX dependency: {}", error)))?;
+                let to_currency: String = sqlx::Row::try_get(&dependency, "to_currency")
+                    .map_err(|error| Status::internal(format!("Invalid FX dependency: {}", error)))?;
+                let source: String = sqlx::Row::try_get(&dependency, "source")
+                    .map_err(|error| Status::internal(format!("Invalid FX dependency: {}", error)))?;
+                let as_of_date: Option<chrono::NaiveDate> =
+                    sqlx::Row::try_get(&dependency, "as_of_date")
+                        .map_err(|error| Status::internal(format!("Invalid FX dependency: {}", error)))?;
+                dependencies.push(ScriptDependency {
+                    target_table: String::new(),
+                    dependency_type: "fx_conversion".to_string(),
+                    column: String::new(),
+                    query_fragment: String::new(),
+                    operation: String::new(),
+                    via_table: String::new(),
+                    from_currency,
+                    to_currency,
+                    source,
+                    as_of_date: as_of_date.map(|date| date.to_string()).unwrap_or_default(),
+                });
+            }
 
             out.push(StoredTableScript {
                 id: script.id,

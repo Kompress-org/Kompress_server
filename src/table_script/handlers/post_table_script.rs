@@ -671,6 +671,14 @@ enum ScriptValueType {
     Unknown,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FxScriptDependency {
+    from_currency: String,
+    to_currency: String,
+    source: String,
+    as_of_date: Option<chrono::NaiveDate>,
+}
+
 fn unquote_type_literal(value: &str) -> Result<String, String> {
     unquote_string(value).map_err(|error| error.message().to_string())
 }
@@ -841,6 +849,10 @@ fn infer_money_expression_type(
             }
             Ok(ScriptValueType::Decimal)
         }
+        "money-convert" => {
+            let dependency = parse_fx_dependency(elements, column_types)?;
+            Ok(ScriptValueType::Money(dependency.to_currency))
+        }
         "money-eq" | "money-gt" | "money-gte" | "money-lt" | "money-lte" => {
             require_same_money()?;
             Ok(ScriptValueType::Boolean)
@@ -896,13 +908,76 @@ fn infer_money_expression_type(
     }
 }
 
+fn parse_fx_dependency(
+    elements: &[SExpr],
+    column_types: &HashMap<(String, String), ScriptValueType>,
+) -> Result<FxScriptDependency, String> {
+    if elements.len() != 5 {
+        return Err(
+            "money-convert requires money, target currency, source, and as-of date"
+                .to_string(),
+        );
+    }
+    let from_currency = match infer_money_expression_type(&elements[1], column_types)? {
+        ScriptValueType::Money(currency) => currency,
+        _ => return Err("money-convert first argument must be money".to_string()),
+    };
+    let (SExpr::Atom(to_currency), SExpr::Atom(source), SExpr::Atom(as_of_date)) =
+        (&elements[2], &elements[3], &elements[4])
+    else {
+        return Err(
+            "money-convert currency, source, and as-of date must be string literals"
+                .to_string(),
+        );
+    };
+    let to_currency = unquote_type_literal(to_currency)?.to_ascii_uppercase();
+    rusty_money::iso::find(&to_currency)
+        .ok_or_else(|| format!("Unknown ISO-4217 currency: {}", to_currency))?;
+    let source = unquote_type_literal(source)?;
+    if source.trim().is_empty() {
+        return Err("money-convert exchange-rate source cannot be empty".to_string());
+    }
+    let as_of_date = unquote_type_literal(as_of_date)?;
+    let as_of_date = if as_of_date.is_empty() {
+        None
+    } else {
+        Some(
+            chrono::NaiveDate::parse_from_str(&as_of_date, "%Y-%m-%d")
+                .map_err(|_| "money-convert as-of date must use YYYY-MM-DD".to_string())?,
+        )
+    };
+    Ok(FxScriptDependency {
+        from_currency,
+        to_currency,
+        source: source.trim().to_string(),
+        as_of_date,
+    })
+}
+
+fn collect_fx_dependencies(
+    expression: &SExpr,
+    column_types: &HashMap<(String, String), ScriptValueType>,
+    dependencies: &mut HashSet<FxScriptDependency>,
+) -> Result<(), String> {
+    let SExpr::List(elements) = expression else {
+        return Ok(());
+    };
+    for child in elements.iter().skip(1) {
+        collect_fx_dependencies(child, column_types, dependencies)?;
+    }
+    if matches!(elements.first(), Some(SExpr::Atom(function)) if function == "money-convert") {
+        dependencies.insert(parse_fx_dependency(elements, column_types)?);
+    }
+    Ok(())
+}
+
 async fn validate_money_expression(
     db_pool: &PgPool,
     schema_id: i64,
     script: &str,
     target_type: &str,
     target_currency: Option<&str>,
-) -> Result<(), Status> {
+) -> Result<Vec<FxScriptDependency>, Status> {
     let table_rows = sqlx::query(
         "SELECT table_name, columns, base_currency FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE",
     )
@@ -969,7 +1044,42 @@ async fn validate_money_expression(
         ))
     } else {
         Ok(())
+    }?;
+
+    let mut fx_dependencies = HashSet::new();
+    for expression in &expressions {
+        collect_fx_dependencies(expression, &column_types, &mut fx_dependencies)
+            .map_err(Status::invalid_argument)?;
     }
+    Ok(fx_dependencies.into_iter().collect())
+}
+
+async fn save_fx_dependencies(
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    script_id: i64,
+    dependencies: &[FxScriptDependency],
+) -> Result<(), Status> {
+    sqlx::query("DELETE FROM script_fx_dependencies WHERE script_id = $1")
+        .bind(script_id)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to replace FX dependencies: {}", error)))?;
+    for dependency in dependencies {
+        sqlx::query(
+            r#"INSERT INTO script_fx_dependencies
+               (script_id, from_currency, to_currency, source, as_of_date)
+               VALUES ($1, $2, $3, $4, $5)"#,
+        )
+        .bind(script_id)
+        .bind(&dependency.from_currency)
+        .bind(&dependency.to_currency)
+        .bind(&dependency.source)
+        .bind(dependency.as_of_date)
+        .execute(&mut **transaction)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to save FX dependency: {}", error)))?;
+    }
+    Ok(())
 }
 
 /// Handles the creation of a new table script with dependency validation.
@@ -1056,7 +1166,7 @@ pub async fn post_table_script(
     // THEN general column validation (catches non-math prohibited access)
     validate_script_column_references(db_pool, table_def.schema_id, &request.script).await?;
     validate_related_aggregates(db_pool, table_def.schema_id, &request.script).await?;
-    validate_money_expression(
+    let fx_dependencies = validate_money_expression(
         db_pool,
         table_def.schema_id,
         &request.script,
@@ -1148,17 +1258,19 @@ pub async fn post_table_script(
     })?;
 
     // Save the dependencies within the same transaction
+    let script_id: i64 = script_record
+        .try_get("id")
+        .map_err(|error| Status::internal(format!("Failed to read script id: {}", error)))?;
     analyzer
         .save_dependencies(
             &mut tx,
-            script_record
-                .try_get("id")
-                .map_err(|error| Status::internal(format!("Failed to read script id: {}", error)))?,
+            script_id,
             table_def.id,
             &dependencies,
         )
         .await
         .map_err(Status::from)?;
+    save_fx_dependencies(&mut tx, script_id, &fx_dependencies).await?;
 
     // Only now commit the entire transaction - script + dependencies together
     tx.commit()
@@ -1169,9 +1281,7 @@ pub async fn post_table_script(
     let warnings = generate_warnings(&dependencies, &table_def.table_name);
 
     Ok(TableScriptResponse {
-        id: script_record
-            .try_get("id")
-            .map_err(|error| Status::internal(format!("Failed to read script id: {}", error)))?,
+        id: script_id,
         warnings,
     })
 }
@@ -1238,10 +1348,10 @@ fn generate_warnings(
 #[cfg(test)]
 mod tests {
     use super::{
-        infer_money_expression_type, validate_no_target_column_self_reference,
+        collect_fx_dependencies, infer_money_expression_type, validate_no_target_column_self_reference,
         validate_script_is_read_only, validate_target_column, Parser, ScriptValueType,
     };
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
 
     #[test]
     fn rejects_explicit_self_reference_via_steel_get_column() {
@@ -1360,5 +1470,29 @@ mod tests {
 
         let error = infer_money_expression_type(&expressions[0], &columns).unwrap_err();
         assert!(error.contains("expected USD, got EUR"));
+    }
+
+    #[test]
+    fn money_conversion_changes_the_static_currency_and_declares_the_rate() {
+        let mut parser = Parser::new(
+            r#"(money-convert (steel_get_column "invoice" "price") "CZK" "ECB" "2026-07-18")"#,
+        );
+        let expressions = parser.parse().unwrap();
+        let columns = HashMap::from([(
+            ("invoice".to_string(), "price".to_string()),
+            ScriptValueType::Money("EUR".to_string()),
+        )]);
+
+        assert_eq!(
+            infer_money_expression_type(&expressions[0], &columns).unwrap(),
+            ScriptValueType::Money("CZK".to_string())
+        );
+        let mut dependencies = HashSet::new();
+        collect_fx_dependencies(&expressions[0], &columns, &mut dependencies).unwrap();
+        let dependency = dependencies.into_iter().next().unwrap();
+        assert_eq!(dependency.from_currency, "EUR");
+        assert_eq!(dependency.to_currency, "CZK");
+        assert_eq!(dependency.source, "ECB");
+        assert_eq!(dependency.as_of_date.unwrap().to_string(), "2026-07-18");
     }
 }
