@@ -1,6 +1,8 @@
 use chrono::NaiveDate;
+use common::proto::komp_ac::tables_data::ListEcbConversionEvidenceRequest;
 use rust_decimal_macros::dec;
 use server::ecb::{EcbError, rate_before, rate_on_or_before};
+use server::tables_data::handlers::list_ecb_conversion_evidence;
 use sqlx::{PgPool, Row};
 
 use crate::common::setup_isolated_db;
@@ -107,4 +109,111 @@ async fn currency_missing_from_expected_fixture_does_not_fall_back() {
         .await
         .unwrap_err();
     assert!(matches!(error, EcbError::UnsupportedCurrencyForDate { .. }));
+}
+
+#[tokio::test]
+async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
+    let pool = setup_isolated_db().await;
+    let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
+    let monday = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
+    import_observations(
+        &pool,
+        friday,
+        friday,
+        'c',
+        &[(friday, "USD", dec!(2))],
+    )
+    .await;
+
+    let table_definition_id = sqlx::query(
+        r#"INSERT INTO table_definitions (
+               table_name, columns, indexes, base_currency, schema_id
+           )
+           SELECT 'invoice', '[]'::JSONB, '[]'::JSONB, 'EUR', id
+           FROM schemas
+           WHERE name = 'default'
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap()
+    .get::<i64, _>("id");
+    sqlx::query(
+        r#"INSERT INTO table_definition_columns (
+               table_definition_id, ordinal, physical_name, display_name,
+               field_type, rounding
+           )
+           VALUES ($1, 0, 'column_0', 'total_eur', 'money', 'none')"#,
+    )
+    .bind(table_definition_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let observation = sqlx::query(
+        r#"SELECT id, source_payload_hash, observation_hash
+           FROM ecb_reference_rate_observations
+           WHERE rate_date = $1 AND currency = 'USD'"#,
+    )
+    .bind(friday)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let observation_id = observation.get::<i64, _>("id");
+    let expected_observation_hash = observation.get::<String, _>("observation_hash");
+    let expected_source_payload_hash = observation.get::<String, _>("source_payload_hash");
+
+    sqlx::query(
+        r#"INSERT INTO ecb_conversion_evidence (
+               table_definition_id, record_id, column_physical_name,
+               original_amount, original_currency, eur_amount,
+               conversion_context, anchor_date, determination_method,
+               rounding_method, rate_date, units_per_eur, rate_observation_id
+           )
+           VALUES (
+               $1, 42, 'column_0', 100, 'USD', 50,
+               'ordinary_transaction', $2, 'ecb_reference_rate',
+               'none', $3, 2, $4
+           )"#,
+    )
+    .bind(table_definition_id)
+    .bind(monday)
+    .bind(friday)
+    .bind(observation_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let response = list_ecb_conversion_evidence(
+        &pool,
+        ListEcbConversionEvidenceRequest {
+            profile_name: "default".to_string(),
+            table_name: "invoice".to_string(),
+            record_id: 42,
+            column_name: "total_eur".to_string(),
+            limit: 0,
+            before_evidence_id: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(response.has_exchange);
+    assert!(!response.has_more);
+    assert_eq!(response.evidence.len(), 1);
+    let evidence = &response.evidence[0];
+    assert_eq!(evidence.original_amount, "100");
+    assert_eq!(evidence.original_currency, "USD");
+    assert_eq!(evidence.eur_amount, "50");
+    assert_eq!(evidence.rate_date.as_deref(), Some("2026-07-03"));
+    assert_eq!(evidence.units_per_eur.as_deref(), Some("2"));
+    assert_eq!(evidence.rate_observation_id, Some(observation_id));
+    assert_eq!(
+        evidence.observation_hash.as_deref(),
+        Some(expected_observation_hash.as_str())
+    );
+    assert_eq!(
+        evidence.source_payload_hash.as_deref(),
+        Some(expected_source_payload_hash.as_str())
+    );
 }
