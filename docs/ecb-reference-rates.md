@@ -34,7 +34,8 @@ available to evidence that already references them.
 - its unrounded EUR result;
 - the conversion context and accounting date;
 - the exact immutable ECB observation;
-- the dynamic table definition, record id, and stable physical money column.
+- the dynamic table definition, record id, committed row revision, and stable
+  physical money column.
 
 Evidence is append-only. A EUR input can be recorded with
 `determination_method = already_eur` and no rate observation.
@@ -157,9 +158,9 @@ grpcurl -plaintext \
 
 `has_exchange` is true when at least one evidence row for that cell used an
 ECB observation. `evidence` contains the original and EUR amounts, context,
-anchor date, rate date, units per EUR, observation and payload hashes, import
-batch, ECB endpoint, and timestamps. Decimal amounts and dates are returned as
-strings to preserve their exact representation.
+anchor date, committed `row_revision`, rate date, units per EUR, observation
+and payload hashes, import batch, ECB endpoint, and timestamps. Decimal amounts
+and dates are returned as strings to preserve their exact representation.
 
 The default page size is 100 and the maximum is 500. When `has_more` is true,
 send the last returned `evidence_id` as `before_evidence_id`.

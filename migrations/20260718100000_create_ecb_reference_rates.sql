@@ -246,6 +246,7 @@ CREATE TABLE ecb_conversion_evidence (
     table_definition_id BIGINT NOT NULL
         REFERENCES table_definitions(id) ON DELETE RESTRICT,
     record_id BIGINT NOT NULL,
+    row_revision BIGINT NOT NULL CHECK (row_revision > 0),
     column_physical_name TEXT NOT NULL
         CHECK (BTRIM(column_physical_name) <> ''),
     original_amount NUMERIC NOT NULL,

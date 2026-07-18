@@ -87,6 +87,7 @@ pub async fn list_ecb_conversion_evidence(
     let fetch_limit = i64::from(limit) + 1;
     let rows = sqlx::query(
         r#"SELECT evidence.id,
+                  evidence.row_revision,
                   evidence.original_amount,
                   evidence.original_currency,
                   evidence.eur_amount,
@@ -158,6 +159,7 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
 
     Ok(EcbConversionEvidence {
         evidence_id: row.try_get("id").map_err(row_read_error)?,
+        row_revision: row.try_get("row_revision").map_err(row_read_error)?,
         original_amount: row
             .try_get::<Decimal, _>("original_amount")
             .map_err(row_read_error)?

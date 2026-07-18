@@ -4,7 +4,11 @@ use common::proto::komp_ac::ecb::{
     PreviewEcbConversionRequest,
 };
 use rust_decimal_macros::dec;
-use server::ecb::{EcbError, preview_ecb_conversion, rate_before, rate_on_or_before};
+use server::ecb::{
+    EcbConversionContext, EcbError, PostedValueReference, convert_to_eur,
+    preview_ecb_conversion, rate_before, rate_on_or_before,
+    save_conversion_evidence_in_transaction,
+};
 use server::tables_data::handlers::list_ecb_conversion_evidence;
 use sqlx::{PgPool, Row};
 
@@ -208,26 +212,30 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     let expected_observation_hash = observation.get::<String, _>("observation_hash");
     let expected_source_payload_hash = observation.get::<String, _>("source_payload_hash");
 
-    sqlx::query(
-        r#"INSERT INTO ecb_conversion_evidence (
-               table_definition_id, record_id, column_physical_name,
-               original_amount, original_currency, eur_amount,
-               conversion_context, anchor_date, determination_method,
-               rounding_method, rate_date, units_per_eur, rate_observation_id
-           )
-           VALUES (
-               $1, 42, 'column_0', 100, 'USD', 50,
-               'ordinary_transaction', $2, 'ecb_reference_rate',
-               'none', $3, 2, $4
-           )"#,
+    let conversion = convert_to_eur(
+        &pool,
+        dec!(100),
+        "USD",
+        EcbConversionContext::OrdinaryTransaction {
+            transaction_date: monday,
+        },
     )
-    .bind(table_definition_id)
-    .bind(monday)
-    .bind(friday)
-    .bind(observation_id)
-    .execute(&pool)
     .await
     .unwrap();
+    let mut transaction = pool.begin().await.unwrap();
+    let evidence_id = save_conversion_evidence_in_transaction(
+        &mut transaction,
+        &PostedValueReference {
+            table_definition_id,
+            record_id: 42,
+            row_revision: 7,
+            column_physical_name: "column_0".to_string(),
+        },
+        &conversion,
+    )
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
 
     let response = list_ecb_conversion_evidence(
         &pool,
@@ -247,6 +255,8 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     assert!(!response.has_more);
     assert_eq!(response.evidence.len(), 1);
     let evidence = &response.evidence[0];
+    assert_eq!(evidence.evidence_id, evidence_id);
+    assert_eq!(evidence.row_revision, 7);
     assert_eq!(evidence.original_amount, "100");
     assert_eq!(evidence.original_currency, "USD");
     assert_eq!(evidence.eur_amount, "50");

@@ -24,6 +24,11 @@ async fn save_conversion_evidence_on_connection(
     posted_value: &PostedValueReference,
     conversion: &EurConversion,
 ) -> Result<i64, EcbError> {
+    if posted_value.row_revision <= 0 {
+        return Err(EcbError::InvalidEvidence(
+            "row revision must be greater than zero".to_string(),
+        ));
+    }
     let column_is_money = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1
@@ -59,16 +64,17 @@ async fn save_conversion_evidence_on_connection(
         .unwrap_or((None, None, None));
     let row = sqlx::query(
         r#"INSERT INTO ecb_conversion_evidence (
-               table_definition_id, record_id, column_physical_name,
+               table_definition_id, record_id, row_revision, column_physical_name,
                original_amount, original_currency, eur_amount,
                conversion_context, anchor_date, determination_method,
                rounding_method, rate_date, units_per_eur, rate_observation_id
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
            RETURNING id"#,
     )
     .bind(posted_value.table_definition_id)
     .bind(posted_value.record_id)
+    .bind(posted_value.row_revision)
     .bind(&posted_value.column_physical_name)
     .bind(conversion.original_amount)
     .bind(&conversion.original_currency)
