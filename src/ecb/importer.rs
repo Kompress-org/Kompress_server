@@ -227,7 +227,7 @@ async fn persist_successful_batch_in_transaction(
         query.push_values(chunk, |mut values, observation| {
             values
                 .push_bind(observation.rate_date)
-                .push_bind(&observation.currency)
+                .push_bind(observation.currency.code())
                 .push_bind(observation.units_per_eur)
                 .push_bind(&payload.source_payload_hash)
                 .push_bind(&observation.observation_hash)

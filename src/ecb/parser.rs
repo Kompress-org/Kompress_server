@@ -7,7 +7,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::{
-    EcbError, ParsedEcbObservation, ParsedEcbPayload, expected_publication_dates,
+    EcbCurrency, EcbError, ParsedEcbObservation, ParsedEcbPayload, expected_publication_dates,
     is_target_business_day,
 };
 
@@ -52,15 +52,17 @@ pub fn parse_ecb_csv(
             reason: error.to_string(),
         })?;
         let parsed_row = parse_row(row, row_number, requested_from, requested_through)?;
-        let key = (parsed_row.rate_date, parsed_row.currency.clone());
-        if !seen.insert(key) {
-            return Err(EcbError::DuplicateObservation {
-                date: parsed_row.rate_date,
-                currency: parsed_row.currency,
-            });
+        if parsed_row.fixture_present {
+            let key = (parsed_row.rate_date, parsed_row.source_currency.clone());
+            if !seen.insert(key) {
+                return Err(EcbError::DuplicateObservation {
+                    date: parsed_row.rate_date,
+                    currency: parsed_row.source_currency,
+                });
+            }
+            *fixture_counts.entry(parsed_row.rate_date).or_default() += 1;
         }
         if let Some(observation) = parsed_row.observation {
-            *fixture_counts.entry(observation.rate_date).or_default() += 1;
             observations.push(observation);
         }
     }
@@ -85,7 +87,7 @@ pub fn parse_ecb_csv(
     observations.sort_by(|left, right| {
         left.rate_date
             .cmp(&right.rate_date)
-            .then_with(|| left.currency.cmp(&right.currency))
+            .then_with(|| left.currency.code().cmp(right.currency.code()))
     });
     Ok(ParsedEcbPayload {
         source_payload_hash,
@@ -99,7 +101,8 @@ pub fn sha256_hex(value: &[u8]) -> String {
 
 struct ParsedCsvRow {
     rate_date: NaiveDate,
-    currency: String,
+    source_currency: String,
+    fixture_present: bool,
     observation: Option<ParsedEcbObservation>,
 }
 
@@ -149,7 +152,8 @@ fn parse_row(
     if row.observation_value.is_empty() {
         return Ok(ParsedCsvRow {
             rate_date,
-            currency: row.currency,
+            source_currency: row.currency,
+            fixture_present: false,
             observation: None,
         });
     }
@@ -161,15 +165,24 @@ fn parse_row(
     if units_per_eur <= Decimal::ZERO {
         return invalid_row(row_number, "OBS_VALUE must be greater than zero");
     }
+    let Ok(currency) = EcbCurrency::from_stored_code(&row.currency) else {
+        return Ok(ParsedCsvRow {
+            rate_date,
+            source_currency: row.currency,
+            fixture_present: true,
+            observation: None,
+        });
+    };
     let normalized = units_per_eur.normalize().to_string();
     let observation_hash =
-        sha256_hex(format!("{}|{}|{}", rate_date, row.currency, normalized).as_bytes());
+        sha256_hex(format!("{}|{}|{}", rate_date, currency.code(), normalized).as_bytes());
     Ok(ParsedCsvRow {
         rate_date,
-        currency: row.currency.clone(),
+        source_currency: row.currency,
+        fixture_present: true,
         observation: Some(ParsedEcbObservation {
             rate_date,
-            currency: row.currency,
+            currency,
             units_per_eur,
             observation_hash,
         }),
@@ -188,14 +201,14 @@ mod tests {
     use super::*;
 
     fn fixture(date: &str, currencies: usize) -> Vec<u8> {
+        const CURRENCIES: [&str; 20] = [
+            "JPY", "BGN", "CZK", "DKK", "GBP", "HUF", "PLN", "RON", "SEK", "CHF", "ISK",
+            "NOK", "TRY", "AUD", "BRL", "CAD", "CNY", "HKD", "IDR", "ILS",
+        ];
         let mut csv = String::from(
             "KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n",
         );
-        for index in 0..currencies {
-            let first = ((index / (26 * 26)) % 26) as u8 + b'A';
-            let second = ((index / 26) % 26) as u8 + b'A';
-            let third = (index % 26) as u8 + b'A';
-            let currency = String::from_utf8(vec![first, second, third]).unwrap();
+        for (index, currency) in CURRENCIES.iter().take(currencies).enumerate() {
             csv.push_str(&format!(
                 "EXR.D.{currency}.EUR.SP00.A,D,{currency},EUR,SP00,A,{date},1.{index:04}\n"
             ));
@@ -245,9 +258,26 @@ mod tests {
         let usd = parsed
             .observations
             .iter()
-            .find(|observation| observation.currency == "USD")
+            .find(|observation| observation.currency.code() == "USD")
             .unwrap();
         assert_eq!(usd.units_per_eur, rust_decimal_macros::dec!(1.08));
+    }
+
+    #[test]
+    fn unsupported_currency_is_not_imported() {
+        let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
+        let mut csv = fixture("2026-07-17", 20);
+        csv.extend_from_slice(
+            b"EXR.D.SIT.EUR.SP00.A,D,SIT,EUR,SP00,A,2026-07-17,239.64\n",
+        );
+        let parsed = parse_ecb_csv(&csv, date, date).unwrap();
+        assert_eq!(parsed.observations.len(), 20);
+        assert!(
+            parsed
+                .observations
+                .iter()
+                .all(|observation| observation.currency.code() != "SIT")
+        );
     }
 
     #[test]

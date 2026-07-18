@@ -15,9 +15,19 @@ pub async fn preview_ecb_conversion(
     pool: &PgPool,
     request: PreviewEcbConversionRequest,
 ) -> Result<PreviewEcbConversionResponse, Status> {
-    let amount = Decimal::from_str(request.original_amount.trim())
+    if request.original_amount != request.original_amount.trim() {
+        return Err(Status::invalid_argument(
+            "original_amount cannot have leading or trailing whitespace",
+        ));
+    }
+    let amount = Decimal::from_str(&request.original_amount)
         .map_err(|_| Status::invalid_argument("original_amount must be an exact decimal string"))?;
-    let anchor_date_text = request.anchor_date.trim();
+    if request.anchor_date != request.anchor_date.trim() {
+        return Err(Status::invalid_argument(
+            "anchor_date cannot have leading or trailing whitespace",
+        ));
+    }
+    let anchor_date_text = request.anchor_date.as_str();
     let anchor_date = NaiveDate::parse_from_str(anchor_date_text, "%Y-%m-%d")
         .ok()
         .filter(|date| date.to_string() == anchor_date_text)
@@ -75,7 +85,7 @@ pub async fn preview_ecb_conversion(
 
     Ok(PreviewEcbConversionResponse {
         original_amount: conversion.original_amount.to_string(),
-        original_currency: conversion.original_currency,
+        original_currency: conversion.original_currency.code().to_string(),
         eur_amount: conversion.eur_amount.to_string(),
         conversion_context: proto_context as i32,
         anchor_date: anchor_date.to_string(),

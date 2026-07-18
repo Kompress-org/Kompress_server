@@ -2,10 +2,12 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use thiserror::Error;
 
+use super::EcbCurrency;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedEcbObservation {
     pub rate_date: NaiveDate,
-    pub currency: String,
+    pub currency: EcbCurrency,
     pub units_per_eur: Decimal,
     pub observation_hash: String,
 }
@@ -20,7 +22,7 @@ pub struct ParsedEcbPayload {
 pub struct EcbRateObservation {
     pub id: i64,
     pub rate_date: NaiveDate,
-    pub currency: String,
+    pub currency: EcbCurrency,
     pub units_per_eur: Decimal,
     pub fetched_at: DateTime<Utc>,
     pub source_payload_hash: String,
@@ -72,7 +74,7 @@ impl EcbConversionContext {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EurConversion {
     pub original_amount: Decimal,
-    pub original_currency: String,
+    pub original_currency: EcbCurrency,
     pub eur_amount: Decimal,
     pub context: EcbConversionContext,
     pub rate_observation: Option<EcbRateObservation>,

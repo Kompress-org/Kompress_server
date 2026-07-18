@@ -68,10 +68,6 @@ mod tests {
         );
     }
 
-    // Council Regulation (EC) No 1103/97, Art. 5: amounts exactly at the
-    // midpoint are rounded up; for negative amounts standard practice is
-    // half away from zero. rusty-money HalfUp maps to MidpointAwayFromZero,
-    // which satisfies this for both signs.
     #[test]
     fn half_up_rounds_away_from_zero_for_negative_amounts() {
         assert_eq!(

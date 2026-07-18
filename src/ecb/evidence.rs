@@ -77,7 +77,7 @@ async fn save_conversion_evidence_on_connection(
     .bind(posted_value.row_revision)
     .bind(&posted_value.column_physical_name)
     .bind(conversion.original_amount)
-    .bind(&conversion.original_currency)
+    .bind(conversion.original_currency.code())
     .bind(conversion.eur_amount)
     .bind(conversion.context.database_name())
     .bind(conversion.context.anchor_date())

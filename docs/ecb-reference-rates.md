@@ -28,6 +28,13 @@ storage, not binary floating point. Identical observations are skipped.
 Genuine ECB corrections create new observations; old observations remain
 available to evidence that already references them.
 
+Currency text is parsed at the API, ECB payload, and PostgreSQL boundaries.
+Inside the ECB domain, currencies are represented by
+`rusty_money::iso::Currency`. Codes missing from that ISO table are rejected;
+arbitrary three-letter strings cannot enter conversion logic. Unsupported
+series in an otherwise valid ECB fixture are not imported. API currency codes
+must use their canonical uppercase ISO spelling and are never normalized.
+
 `ecb_conversion_evidence` connects a conversion to:
 
 - its original amount and currency;
@@ -67,13 +74,15 @@ and idempotency rules as the background importer.
 An ordinary transaction dated `D` requires the currency observation from the
 exact latest TARGET publication date before `D`. Monday normally uses Friday.
 If Friday is a TARGET closing day, the calendar selects the exact preceding
-TARGET publication day. Missing coverage or a currency missing from that
-expected fixture stops the conversion; no older currency observation is used.
+TARGET publication day. A successful import batch must explicitly cover that
+publication date. A later disjoint batch does not count as coverage. Missing
+coverage or a currency missing from the expected fixture stops the conversion;
+no older currency observation is used.
 
 A financial-statement or decisive-date conversion requires the exact latest
 TARGET publication date on or before `D`.
 
-Foreign-to-EUR arithmetic is performed through `rusty_money::Money::div`:
+Foreign-to-EUR arithmetic uses checked exact-decimal division:
 
 ```text
 foreign amount / units per EUR = EUR amount
@@ -96,11 +105,11 @@ The preview endpoint is:
 komp_ac.ecb.EcbService/PreviewEcbConversion
 ```
 
-It accepts an exact decimal amount, ISO currency, accounting context, and
-anchor date. It calls the authoritative `convert_to_eur` function that
-posting and script integrations must also call, including its strict coverage
-and expected-fixture checks. It performs no rounding and writes no conversion
-evidence.
+It accepts an exact decimal amount, a three-letter currency code, accounting
+context, and anchor date. It calls the authoritative `convert_to_eur` function
+that posting and script integrations must also call, including its strict
+coverage and expected-fixture checks. It performs no rounding and writes no
+conversion evidence.
 
 Example ordinary-transaction preview:
 
