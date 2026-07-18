@@ -733,6 +733,7 @@ async fn copy_scripts(
     let mut copied = 0;
 
     for row in rows {
+        let source_script_id = row.get::<i64, _>("id");
         let source_table_id = row.get::<i64, _>("table_definitions_id");
         let Some(target_table_id) = table_id_map.get(&source_table_id).copied() else {
             continue;
@@ -776,6 +777,26 @@ async fn copy_scripts(
             .save_dependencies(tx, new_script_id, target_table_id, &dependencies)
             .await
             .map_err(Status::from)?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO script_fx_dependencies (
+                script_id,
+                from_currency,
+                to_currency,
+                source,
+                as_of_date
+            )
+            SELECT $1, from_currency, to_currency, source, as_of_date
+            FROM script_fx_dependencies
+            WHERE script_id = $2
+            "#,
+        )
+        .bind(new_script_id)
+        .bind(source_script_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Failed to copy script FX dependencies: {}", e)))?;
 
         copied += 1;
     }
