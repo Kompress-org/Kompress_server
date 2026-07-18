@@ -2,7 +2,7 @@ use crate::shared::money::normalize_currency_code;
 use crate::table_definition::handlers::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
-use crate::table_definition::models::map_field_type;
+use crate::table_definition::models::{expand_phone_columns, map_field_type};
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, MoneyRounding, TableDefinitionResponse,
@@ -93,10 +93,16 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
         ));
     }
 
+    let requested_column_names = request
+        .columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect::<HashSet<_>>();
+    let requested_columns = expand_phone_columns(request.columns)?;
     let mut seen_columns = HashSet::new();
-    let mut columns = Vec::with_capacity(request.columns.len());
+    let mut columns = Vec::with_capacity(requested_columns.len());
     let mut has_money = false;
-    for column in request.columns {
+    for column in requested_columns {
         let display_name = validate_table_identifier(&column.name, "Column name")?;
         if !seen_columns.insert(display_name.clone()) {
             return Err(Status::invalid_argument(format!(
@@ -136,10 +142,6 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
     };
 
     let mut seen_indexes = HashSet::new();
-    let column_names = columns
-        .iter()
-        .map(|column| column.display_name.as_str())
-        .collect::<HashSet<_>>();
     let mut indexes = Vec::with_capacity(request.indexes.len());
     for index in request.indexes {
         let index = validate_exact_identifier(&index, "Index name")?;
@@ -149,7 +151,7 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
                 index
             )));
         }
-        if !column_names.contains(index.as_str()) {
+        if !requested_column_names.contains(index.as_str()) {
             return Err(Status::invalid_argument(format!(
                 "Index column '{}' must be one of the new columns",
                 index

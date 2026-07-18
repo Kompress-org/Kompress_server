@@ -21,6 +21,11 @@ const SYSTEM_COLUMNS: &[&str] = &["id", "deleted", "created_at", "row_revision"]
 // Define prohibited data types for Steel script targets (boolean is explicitly allowed)
 const PROHIBITED_TARGET_TYPES: &[&str] = &[
     "BIGINT",
+    "PHONE",
+    "PHONE_EXTENSION",
+    "PHONE_TYPE",
+    "PHONE_COUNTRY",
+    "PHONE_CALLING_CODE",
     "DATE",
     "TIME",
     "INSTANT",
@@ -36,6 +41,10 @@ const MATH_PROHIBITED_TYPES: &[&str] = &[
     "BIGINT",
     "TEXT",
     "PHONE",
+    "PHONE_EXTENSION",
+    "PHONE_TYPE",
+    "PHONE_COUNTRY",
+    "PHONE_CALLING_CODE",
     "BOOLEAN",
     "DATE",
     "TIME",

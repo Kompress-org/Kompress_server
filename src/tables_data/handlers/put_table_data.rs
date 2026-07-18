@@ -14,7 +14,7 @@ use std::str::FromStr;
 use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::money::{round_money, stored_rounding};
-use crate::shared::phone_number::normalize_phone_number;
+use crate::shared::phone_number::enrich_phone_values;
 use crate::shared::temporal::{
     add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx, TemporalType,
 };
@@ -49,7 +49,7 @@ pub async fn put_table_data(
     request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<PutTableDataResponse, Status> {
-    put_table_data_for_timezone(db_pool, request, indexer_tx, "UTC").await
+    put_table_data_for_timezone(db_pool, request, indexer_tx, "UTC", None).await
 }
 
 pub async fn put_table_data_for_timezone(
@@ -57,9 +57,17 @@ pub async fn put_table_data_for_timezone(
     request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
+    phone_country: Option<&str>,
 ) -> Result<PutTableDataResponse, Status> {
     for attempt in 1..=SERIALIZABLE_MAX_ATTEMPTS {
-        let result = put_table_data_attempt(db_pool, request.clone(), indexer_tx, user_timezone).await;
+        let result = put_table_data_attempt(
+            db_pool,
+            request.clone(),
+            indexer_tx,
+            user_timezone,
+            phone_country,
+        )
+        .await;
         match result {
             Err(status)
                 if attempt < SERIALIZABLE_MAX_ATTEMPTS && is_serialization_failure(&status) =>
@@ -75,9 +83,10 @@ pub async fn put_table_data_for_timezone(
 
 async fn put_table_data_attempt(
     db_pool: &PgPool,
-    request: PutTableDataRequest,
+    mut request: PutTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
+    phone_country: Option<&str>,
 ) -> Result<PutTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
@@ -107,7 +116,7 @@ async fn put_table_data_attempt(
     .map_err(|e| Status::internal(format!("Table lookup error: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
-    let changed_columns = request
+    let mut changed_columns = request
         .data
         .keys()
         .cloned()
@@ -133,6 +142,8 @@ async fn put_table_data_attempt(
     }
     let column_types: HashMap<String, String> = columns.iter().cloned().collect();
     let mut raw_temporal_updates: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    enrich_phone_values(&mut request.data, &logical_types, phone_country, false)?;
+    changed_columns.extend(request.data.keys().cloned());
 
     let fk_columns = sqlx::query!(
         r#"SELECT ltd.table_name
@@ -198,6 +209,14 @@ async fn put_table_data_attempt(
     }
     for key in request.data.keys() {
         required_columns.insert(key.clone());
+        if logical_types
+            .get(key)
+            .is_some_and(|field_type| field_type.eq_ignore_ascii_case("phone_extension"))
+        {
+            if let Some(phone_name) = key.strip_suffix("_extension") {
+                required_columns.insert(phone_name.to_string());
+            }
+        }
     }
 
     if !scripts.is_empty() {
@@ -314,6 +333,26 @@ async fn put_table_data_attempt(
     // Create final context by merging current data with updates
     let mut final_context_data = current_row_data.clone();
     final_context_data.extend(update_data.clone());
+    for (column_name, field_type) in &logical_types {
+        if !field_type.eq_ignore_ascii_case("phone_extension") {
+            continue;
+        }
+        let Some(phone_name) = column_name.strip_suffix("_extension") else {
+            continue;
+        };
+        if final_context_data
+            .get(column_name)
+            .is_some_and(|extension| !extension.is_empty())
+            && !final_context_data
+                .get(phone_name)
+                .is_some_and(|phone| !phone.is_empty())
+        {
+            return Err(Status::invalid_argument(format!(
+                "Phone extension '{}' requires a non-empty phone number '{}'",
+                column_name, phone_name
+            )));
+        }
+    }
 
     // Execute and validate scripts for computed columns
     for script_record in scripts {
@@ -597,20 +636,6 @@ async fn put_table_data_attempt(
         match sql_type {
             "TEXT" => {
                 if let Kind::StringValue(value) = kind {
-                    let value = if logical_types
-                        .get(&col)
-                        .is_some_and(|field_type| field_type.eq_ignore_ascii_case("phone"))
-                    {
-                        normalize_phone_number(value).map_err(|error| {
-                            Status::invalid_argument(format!(
-                                "Invalid phone number for {}: {}",
-                                col,
-                                error.message()
-                            ))
-                        })?
-                    } else {
-                        value.clone()
-                    };
                     params.add(value).map_err(|e| {
                         Status::invalid_argument(format!(
                             "Failed to add text parameter for {}: {}",

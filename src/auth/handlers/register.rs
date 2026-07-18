@@ -2,11 +2,20 @@
 use crate::auth::models::AuthError;
 use crate::db::PgPool;
 use crate::shared::temporal::validate_timezone;
+use crate::shared::phone_number::validate_phone_country;
 use bcrypt::{DEFAULT_COST, hash};
 use common::proto::komp_ac::auth::{AuthResponse, RegisterRequest};
 use tonic::{Response, Status};
 
 const DEFAULT_ROLE: &str = "accountant";
+
+#[derive(sqlx::FromRow)]
+struct RegisteredUser {
+    id: uuid::Uuid,
+    username: String,
+    email: Option<String>,
+    role: String,
+}
 
 pub async fn register(
     pool: &PgPool,
@@ -25,6 +34,7 @@ pub async fn register(
     }
 
     validate_timezone(&payload.timezone)?;
+    let phone_country = validate_phone_country(&payload.phone_country)?;
 
     // Hash password
     let password_hash = hash(payload.password, DEFAULT_COST)
@@ -37,18 +47,19 @@ pub async fn register(
     };
 
     // Insert user
-    let user = sqlx::query!(
+    let user = sqlx::query_as::<_, RegisteredUser>(
         r#"
-        INSERT INTO users (username, email, password_hash, role, timezone)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO users (username, email, password_hash, role, timezone, phone_country)
+        VALUES ($1, $2, $3, $4, $5, $6)
         RETURNING id, username, email, role
         "#,
-        payload.username,
-        payload.email,
-        password_hash,
-        role_to_insert,
-        payload.timezone
     )
+    .bind(payload.username)
+    .bind(payload.email)
+    .bind(password_hash)
+    .bind(role_to_insert)
+    .bind(payload.timezone)
+    .bind(phone_country.as_ref())
     .fetch_one(pool)
     .await
     .map_err(|e| {

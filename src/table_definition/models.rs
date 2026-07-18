@@ -1,7 +1,9 @@
 // src/table_definition/models.rs
 use tonic::Status;
+use std::collections::HashSet;
 
 use crate::shared::temporal::{TemporalKind, TemporalType};
+use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 
 /// Predefined static field mappings
 // TODO CRITICAL add decimal with optional precision"
@@ -12,6 +14,10 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     // ("user_datetime", "TIMESTAMPTZ(0)"),
     ("raw_datetime", "TIMESTAMP(0)"),
     ("phone", "TEXT"),
+    ("phone_extension", "TEXT"),
+    ("phone_type", "TEXT"),
+    ("phone_country", "TEXT"),
+    ("phone_calling_code", "INTEGER"),
     ("money", "NUMERIC"),
     ("int", "INTEGER"),
     ("bigint", "BIGINT"),
@@ -20,6 +26,68 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("duration", "INTERVAL(0)"),
     ("period", "INTERVAL"),
 ];
+
+pub fn is_generated_phone_field_type(field_type: &str) -> bool {
+    matches!(
+        field_type.to_ascii_lowercase().as_str(),
+        "phone_extension" | "phone_type" | "phone_country" | "phone_calling_code"
+    )
+}
+
+pub fn phone_companion_fields(phone_name: &str) -> [(String, &'static str); 4] {
+    [
+        (format!("{}_extension", phone_name), "phone_extension"),
+        (format!("{}_type", phone_name), "phone_type"),
+        (format!("{}_country", phone_name), "phone_country"),
+        (
+            format!("{}_calling_code", phone_name),
+            "phone_calling_code",
+        ),
+    ]
+}
+
+pub fn expand_phone_columns(
+    columns: Vec<ColumnDefinition>,
+) -> Result<Vec<ColumnDefinition>, Status> {
+    let requested_names = columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect::<HashSet<_>>();
+    let mut generated_names = HashSet::new();
+    let mut expanded = Vec::with_capacity(columns.len());
+
+    for column in columns {
+        if is_generated_phone_field_type(&column.field_type) {
+            return Err(Status::invalid_argument(format!(
+                "Field type '{}' is generated automatically for PHONE columns",
+                column.field_type
+            )));
+        }
+        let is_phone = column.field_type.eq_ignore_ascii_case("phone");
+        let phone_name = column.name.clone();
+        expanded.push(column);
+        if !is_phone {
+            continue;
+        }
+
+        for (name, field_type) in phone_companion_fields(&phone_name) {
+            if requested_names.contains(name.as_str()) || !generated_names.insert(name.clone()) {
+                return Err(Status::invalid_argument(format!(
+                    "Column '{}' conflicts with a companion generated for PHONE column '{}'",
+                    name, phone_name
+                )));
+            }
+            expanded.push(ColumnDefinition {
+                name,
+                field_type: field_type.to_string(),
+                rounding: MoneyRounding::None.into(),
+                recompute_on_dependency_change: false,
+            });
+        }
+    }
+
+    Ok(expanded)
+}
 
 /// reusable decimal number validation
 pub fn validate_decimal_number_format(num_str: &str, param_name: &str) -> Result<(), Status> {
@@ -114,4 +182,50 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
         .find(|(key, _)| *key == lower_field_type.as_str())
         .map(|(_, sql_type)| sql_type.to_string())
         .ok_or_else(|| Status::invalid_argument(format!("Invalid field type: {}", field_type)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expand_phone_columns;
+    use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
+
+    fn column(name: &str, field_type: &str) -> ColumnDefinition {
+        ColumnDefinition {
+            name: name.to_string(),
+            field_type: field_type.to_string(),
+            rounding: MoneyRounding::None.into(),
+            recompute_on_dependency_change: false,
+        }
+    }
+
+    #[test]
+    fn phone_column_expands_to_separate_companions() {
+        let columns = expand_phone_columns(vec![column("work_phone", "phone")]).unwrap();
+        let fields = columns
+            .iter()
+            .map(|column| (column.name.as_str(), column.field_type.as_str()))
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            fields,
+            vec![
+                ("work_phone", "phone"),
+                ("work_phone_extension", "phone_extension"),
+                ("work_phone_type", "phone_type"),
+                ("work_phone_country", "phone_country"),
+                ("work_phone_calling_code", "phone_calling_code"),
+            ]
+        );
+    }
+
+    #[test]
+    fn phone_companion_name_collision_is_rejected() {
+        assert!(
+            expand_phone_columns(vec![
+                column("work_phone", "phone"),
+                column("work_phone_type", "text"),
+            ])
+            .is_err()
+        );
+    }
 }

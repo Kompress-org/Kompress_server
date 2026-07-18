@@ -1,7 +1,7 @@
 // src/table_definition/handlers/post_table_definition.rs
 
 use crate::shared::money::normalize_currency_code;
-use crate::table_definition::models::map_field_type;
+use crate::table_definition::models::{expand_phone_columns, map_field_type};
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::proto::komp_ac::table_definition::{
@@ -143,11 +143,17 @@ fn prepare_table_definition(
 
     let table_name = validate_table_identifier(&request.table_name, "Table name")?;
 
+    let requested_column_names = request
+        .columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect::<HashSet<_>>();
+    let columns = expand_phone_columns(request.columns)?;
     let mut seen_columns = HashSet::new();
     let mut stored_columns = Vec::new();
     let mut sql_columns = Vec::new();
     let mut has_money = false;
-    for (idx, col_def) in request.columns.into_iter().enumerate() {
+    for (idx, col_def) in columns.into_iter().enumerate() {
         let col_name = validate_table_identifier(&col_def.name, "Column name")?;
 
         if !seen_columns.insert(col_name.clone()) {
@@ -184,7 +190,7 @@ fn prepare_table_definition(
         });
     }
 
-    if row_display_column != "id" && !seen_columns.contains(&row_display_column) {
+    if row_display_column != "id" && !requested_column_names.contains(&row_display_column) {
         return Err(Status::invalid_argument(format!(
             "Row display column '{}' does not exist in the table definition",
             row_display_column
@@ -220,7 +226,7 @@ fn prepare_table_definition(
             )));
         }
 
-        if !seen_columns.contains(&idx_name) {
+        if !requested_column_names.contains(&idx_name) {
             return Err(Status::invalid_argument(format!(
                 "Index column '{}' not found",
                 idx_name

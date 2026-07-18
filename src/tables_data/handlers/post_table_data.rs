@@ -21,7 +21,7 @@ use crate::table_validation::runtime::{load_runtime_validations, validate_post_i
 use crate::indexer::{BulkIndexCommandData, IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::money::{round_money, stored_rounding};
-use crate::shared::phone_number::normalize_phone_number;
+use crate::shared::phone_number::enrich_phone_values;
 use crate::shared::temporal::{
     add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx, TemporalType,
 };
@@ -109,7 +109,7 @@ pub async fn post_table_data(
     request: PostTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<PostTableDataResponse, Status> {
-    post_table_data_for_timezone(db_pool, request, indexer_tx, "UTC").await
+    post_table_data_for_timezone(db_pool, request, indexer_tx, "UTC", None).await
 }
 
 pub async fn post_table_data_for_timezone(
@@ -117,9 +117,10 @@ pub async fn post_table_data_for_timezone(
     request: PostTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
+    phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
     post_table_data_with_script_engine(
-        db_pool, request, indexer_tx, None, None, true, user_timezone,
+        db_pool, request, indexer_tx, None, None, true, user_timezone, phone_country,
     )
     .await
 }
@@ -132,6 +133,7 @@ async fn post_table_data_with_script_engine(
     mut bulk_metrics: Option<&mut BulkPostPerformanceMetrics>,
     queue_index_update: bool,
     user_timezone: &str,
+    phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
     for attempt in 1..=SERIALIZABLE_MAX_ATTEMPTS {
         let result = post_table_data_attempt(
@@ -142,6 +144,7 @@ async fn post_table_data_with_script_engine(
             bulk_metrics.as_deref_mut(),
             queue_index_update,
             user_timezone,
+            phone_country,
         )
         .await;
         match result {
@@ -159,12 +162,13 @@ async fn post_table_data_with_script_engine(
 
 async fn post_table_data_attempt(
     db_pool: &PgPool,
-    request: PostTableDataRequest,
+    mut request: PostTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     mut script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
     mut bulk_metrics: Option<&mut BulkPostPerformanceMetrics>,
     queue_index_update: bool,
     user_timezone: &str,
+    phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
@@ -199,7 +203,7 @@ async fn post_table_data_attempt(
 
     let table_def = table_def.ok_or_else(|| Status::not_found("Table not found"))?;
 
-    let changed_columns = request
+    let mut changed_columns = request
         .data
         .keys()
         .cloned()
@@ -233,6 +237,8 @@ async fn post_table_data_attempt(
     }
     let column_types: HashMap<String, String> = columns.iter().cloned().collect();
     let mut raw_temporal_values: Vec<(String, String, Option<String>)> = Vec::new();
+    enrich_phone_values(&mut request.data, &logical_types, phone_country, true)?;
+    changed_columns.extend(request.data.keys().cloned());
 
     let phase_start = Instant::now();
     let fk_columns = sqlx::query!(
@@ -495,20 +501,6 @@ async fn post_table_data_attempt(
         match sql_type {
             "TEXT" => {
                 if let Kind::StringValue(value) = kind {
-                    let value = if logical_types
-                        .get(&col)
-                        .is_some_and(|field_type| field_type.eq_ignore_ascii_case("phone"))
-                    {
-                        normalize_phone_number(value).map_err(|error| {
-                            Status::invalid_argument(format!(
-                                "Invalid phone number for {}: {}",
-                                col,
-                                error.message()
-                            ))
-                        })?
-                    } else {
-                        value.clone()
-                    };
                     params.add(value).map_err(|e| {
                         Status::invalid_argument(format!(
                             "Failed to add text parameter for {}: {}",
@@ -837,7 +829,7 @@ pub async fn post_table_data_bulk(
     request: PostTableDataBulkRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<PostTableDataBulkResponse, Status> {
-    post_table_data_bulk_for_timezone(db_pool, request, indexer_tx, "UTC").await
+    post_table_data_bulk_for_timezone(db_pool, request, indexer_tx, "UTC", None).await
 }
 
 pub async fn post_table_data_bulk_for_timezone(
@@ -845,6 +837,7 @@ pub async fn post_table_data_bulk_for_timezone(
     request: PostTableDataBulkRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
+    phone_country: Option<&str>,
 ) -> Result<PostTableDataBulkResponse, Status> {
     let row_count = request.rows.len();
     let bulk_start = Instant::now();
@@ -895,6 +888,7 @@ pub async fn post_table_data_bulk_for_timezone(
             Some(&mut perf_metrics),
             false,
             user_timezone,
+            phone_country,
         )
         .await
         {

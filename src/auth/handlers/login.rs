@@ -14,6 +14,7 @@ struct LoginUser {
     password_hash: Option<String>,
     role: String,
     timezone: String,
+    phone_country: String,
 }
 
 pub async fn login(
@@ -22,7 +23,7 @@ pub async fn login(
 ) -> Result<Response<LoginResponse>, Status> {
     let user = sqlx::query_as::<_, LoginUser>(
         r#"
-        SELECT id, username, password_hash, role, timezone
+        SELECT id, username, password_hash, role, timezone, phone_country
         FROM users
         WHERE username = $1 OR email = $1
         "#,
@@ -56,6 +57,7 @@ pub async fn login(
         username: user.username,
         authorization: Some(authorization),
         timezone: user.timezone,
+        phone_country: user.phone_country,
     }))
 }
 
