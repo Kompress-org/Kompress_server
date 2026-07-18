@@ -1,3 +1,4 @@
+-- Add migration script here
 CREATE TABLE table_temporal_raw_values (
     table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
     row_id BIGINT NOT NULL,
