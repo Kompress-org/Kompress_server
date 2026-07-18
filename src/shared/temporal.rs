@@ -15,6 +15,12 @@ pub enum TemporalKind {
     Period,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TemporalType {
+    kind: TemporalKind,
+    precision: u8,
+}
+
 pub enum SqlxTemporalValue {
     Timestamp(jiff_sqlx::Timestamp),
     DateTime(jiff_sqlx::DateTime),
@@ -52,18 +58,87 @@ impl TemporalKind {
         }
     }
 
-    pub fn sql_type(self) -> &'static str {
-        match self {
-            Self::Instant | Self::UserDateTime => "TIMESTAMPTZ",
-            Self::RawDateTime => "TIMESTAMP",
-            Self::Date => "DATE",
-            Self::Time => "TIME",
-            Self::Duration | Self::Period => "INTERVAL",
-        }
-    }
-
     pub fn source_timezone(self, user_timezone: &str) -> Option<String> {
         matches!(self, Self::UserDateTime).then(|| user_timezone.to_string())
+    }
+}
+
+impl TemporalType {
+    pub const DEFAULT_PRECISION: u8 = 0;
+    pub const MAX_PRECISION: u8 = 6;
+
+    pub fn parse(field_type: &str) -> Result<Self, Status> {
+        let normalized = field_type.trim().to_ascii_lowercase();
+        let (kind_name, precision) = if let Some((kind_name, precision_with_suffix)) =
+            normalized.split_once('(')
+        {
+            let precision = precision_with_suffix.strip_suffix(')').ok_or_else(|| {
+                Status::invalid_argument(format!(
+                    "Invalid temporal field type '{}': missing closing ')'",
+                    field_type
+                ))
+            })?;
+            if precision.is_empty() || !precision.chars().all(|character| character.is_ascii_digit())
+            {
+                return Err(Status::invalid_argument(format!(
+                    "Invalid temporal precision in '{}': expected a number from 0 to 6",
+                    field_type
+                )));
+            }
+            if precision.len() > 1 && precision.starts_with('0') {
+                return Err(Status::invalid_argument(format!(
+                    "Invalid temporal precision in '{}': leading zeros are not allowed",
+                    field_type
+                )));
+            }
+            let precision = precision.parse::<u8>().map_err(|_| {
+                Status::invalid_argument(format!(
+                    "Invalid temporal precision in '{}': expected a number from 0 to 6",
+                    field_type
+                ))
+            })?;
+            (kind_name, Some(precision))
+        } else {
+            (normalized.as_str(), None)
+        };
+
+        let kind = TemporalKind::parse(kind_name)?;
+        if precision.is_some() && matches!(kind, TemporalKind::Date | TemporalKind::Period) {
+            return Err(Status::invalid_argument(format!(
+                "Temporal type '{}' does not support fractional-second precision",
+                kind_name
+            )));
+        }
+        let precision = precision.unwrap_or(Self::DEFAULT_PRECISION);
+        if precision > Self::MAX_PRECISION {
+            return Err(Status::invalid_argument(format!(
+                "Temporal precision {} is not supported; PostgreSQL allows 0 to 6",
+                precision
+            )));
+        }
+
+        Ok(Self { kind, precision })
+    }
+
+    pub fn kind(self) -> TemporalKind {
+        self.kind
+    }
+
+    pub fn precision(self) -> u8 {
+        self.precision
+    }
+
+    pub fn sql_type(self) -> String {
+        match self.kind {
+            TemporalKind::Instant | TemporalKind::UserDateTime => {
+                format!("TIMESTAMPTZ({})", self.precision)
+            }
+            TemporalKind::RawDateTime => format!("TIMESTAMP({})", self.precision),
+            TemporalKind::Date => "DATE".to_string(),
+            TemporalKind::Time => format!("TIME({})", self.precision),
+            TemporalKind::Duration => format!("INTERVAL({})", self.precision),
+            TemporalKind::Period => "INTERVAL".to_string(),
+        }
     }
 }
 
@@ -76,11 +151,24 @@ pub fn validate_timezone(timezone: &str) -> Result<TimeZone, Status> {
         .map_err(|_| Status::invalid_argument(format!("Invalid IANA timezone: {}", timezone)))
 }
 
-fn require_postgres_precision(nanoseconds: i64, value_name: &str) -> Result<(), Status> {
-    if nanoseconds % 1_000 != 0 {
+pub fn is_temporal_sql_type(sql_type: &str) -> bool {
+    let base_type = sql_type
+        .split_once('(')
+        .map(|(base_type, _)| base_type)
+        .unwrap_or(sql_type);
+    matches!(base_type, "TIMESTAMPTZ" | "TIMESTAMP" | "DATE" | "TIME" | "INTERVAL")
+}
+
+fn require_configured_precision(
+    nanoseconds: i64,
+    precision: u8,
+    value_name: &str,
+) -> Result<(), Status> {
+    let precision_unit = 10_i64.pow(u32::from(9 - precision));
+    if nanoseconds % precision_unit != 0 {
         return Err(Status::invalid_argument(format!(
-            "{} has sub-microsecond precision, but PostgreSQL stores only microseconds",
-            value_name
+            "{} exceeds the configured precision of {} fractional-second digits",
+            value_name, precision
         )));
     }
     Ok(())
@@ -144,14 +232,18 @@ fn parse_civil_datetime(value: &str, value_name: &str) -> Result<civil::DateTime
     Ok(civil::DateTime::from_parts(date, time))
 }
 
-fn parse_duration(value: &str) -> Result<PgInterval, Status> {
+fn parse_duration(value: &str, precision: u8) -> Result<PgInterval, Status> {
     let duration = value.parse::<SignedDuration>().map_err(|error| {
         Status::invalid_argument(format!(
             "Invalid duration; use elapsed time units from hours through nanoseconds: {}",
             error
         ))
     })?;
-    require_postgres_precision(i64::from(duration.subsec_nanos()), "Duration")?;
+    require_configured_precision(
+        i64::from(duration.subsec_nanos()),
+        precision,
+        "Duration",
+    )?;
     let microseconds = i64::try_from(duration.as_micros()).map_err(|_| {
         Status::invalid_argument("Duration is outside PostgreSQL INTERVAL range")
     })?;
@@ -202,20 +294,22 @@ fn parse_period(value: &str) -> Result<PgInterval, Status> {
 
 pub fn parse_for_sqlx(
     value: &str,
-    kind: TemporalKind,
+    temporal_type: TemporalType,
     user_timezone: &str,
 ) -> Result<SqlxTemporalValue, Status> {
     if value.is_empty() {
         return Err(Status::invalid_argument("Temporal value cannot be empty"));
     }
 
-    match kind {
+    let precision = temporal_type.precision();
+    match temporal_type.kind() {
         TemporalKind::Instant => {
             let timestamp = value.parse::<Timestamp>().map_err(|error| {
                 Status::invalid_argument(format!("Invalid instant: {}", error))
             })?;
-            require_postgres_precision(
+            require_configured_precision(
                 i64::from(timestamp.subsec_nanosecond()),
+                precision,
                 "Instant",
             )?;
             Ok(SqlxTemporalValue::Timestamp(timestamp.to_sqlx()))
@@ -223,8 +317,9 @@ pub fn parse_for_sqlx(
         TemporalKind::UserDateTime => {
             let timezone = validate_timezone(user_timezone)?;
             let local = parse_civil_datetime(value, "User datetime")?;
-            require_postgres_precision(
+            require_configured_precision(
                 i64::from(local.subsec_nanosecond()),
+                precision,
                 "User datetime",
             )?;
             let zoned = timezone
@@ -240,8 +335,9 @@ pub fn parse_for_sqlx(
         }
         TemporalKind::RawDateTime => {
             let datetime = parse_civil_datetime(value, "Raw datetime")?;
-            require_postgres_precision(
+            require_configured_precision(
                 i64::from(datetime.subsec_nanosecond()),
+                precision,
                 "Raw datetime",
             )?;
             Ok(SqlxTemporalValue::DateTime(datetime.to_sqlx()))
@@ -252,19 +348,25 @@ pub fn parse_for_sqlx(
         }
         TemporalKind::Time => {
             let time = parse_civil_time(value, "Time")?;
-            require_postgres_precision(i64::from(time.subsec_nanosecond()), "Time")?;
+            require_configured_precision(
+                i64::from(time.subsec_nanosecond()),
+                precision,
+                "Time",
+            )?;
             Ok(SqlxTemporalValue::Time(time.to_sqlx()))
         }
-        TemporalKind::Duration => Ok(SqlxTemporalValue::Interval(parse_duration(value)?)),
+        TemporalKind::Duration => {
+            Ok(SqlxTemporalValue::Interval(parse_duration(value, precision)?))
+        }
         TemporalKind::Period => Ok(SqlxTemporalValue::Interval(parse_period(value)?)),
     }
 }
 
 pub fn add_null_for_sqlx(
     arguments: &mut PgArguments,
-    kind: TemporalKind,
+    temporal_type: TemporalType,
 ) -> Result<(), sqlx::error::BoxDynError> {
-    match kind {
+    match temporal_type.kind() {
         TemporalKind::Instant | TemporalKind::UserDateTime => {
             arguments.add(None::<jiff_sqlx::Timestamp>)
         }
@@ -315,8 +417,12 @@ pub fn format_interval_for_kind(
 mod tests {
     use super::{
         format_interval_for_kind, format_timestamp_for_user, parse_for_sqlx, SqlxTemporalValue,
-        TemporalKind,
+        TemporalKind, TemporalType,
     };
+
+    fn field_type(value: &str) -> TemporalType {
+        TemporalType::parse(value).unwrap()
+    }
 
     fn timestamp(value: SqlxTemporalValue) -> jiff::Timestamp {
         match value {
@@ -335,7 +441,7 @@ mod tests {
     #[test]
     fn instant_is_formatted_in_viewer_timezone() {
         let stored = timestamp(
-            parse_for_sqlx("2026-07-18T13:00:00Z", TemporalKind::Instant, "UTC").unwrap(),
+            parse_for_sqlx("2026-07-18T13:00:00Z", field_type("instant"), "UTC").unwrap(),
         );
         let displayed = format_timestamp_for_user(stored, "Europe/Bratislava").unwrap();
 
@@ -348,7 +454,7 @@ mod tests {
         let stored = timestamp(
             parse_for_sqlx(
                 "2026-07-18 15:00:00",
-                TemporalKind::UserDateTime,
+                field_type("user_datetime"),
                 "Europe/Bratislava",
             )
             .unwrap(),
@@ -361,12 +467,12 @@ mod tests {
     fn user_datetime_rejects_dst_gap_and_fold() {
         let gap = parse_for_sqlx(
             "2026-03-29 02:30:00",
-            TemporalKind::UserDateTime,
+            field_type("user_datetime"),
             "Europe/Bratislava",
         );
         let fold = parse_for_sqlx(
             "2026-10-25 02:30:00",
-            TemporalKind::UserDateTime,
+            field_type("user_datetime"),
             "Europe/Bratislava",
         );
 
@@ -377,7 +483,12 @@ mod tests {
     #[test]
     fn duration_is_a_fixed_elapsed_interval() {
         let stored = interval(
-            parse_for_sqlx("PT2H30M1.123456S", TemporalKind::Duration, "UTC").unwrap(),
+            parse_for_sqlx(
+                "PT2H30M1.123456S",
+                field_type("duration(6)"),
+                "UTC",
+            )
+            .unwrap(),
         );
 
         assert_eq!(stored.months, 0);
@@ -387,16 +498,16 @@ mod tests {
 
     #[test]
     fn duration_rejects_calendar_units_and_unrepresentable_precision() {
-        assert!(parse_for_sqlx("P1D", TemporalKind::Duration, "UTC").is_err());
+        assert!(parse_for_sqlx("P1D", field_type("duration"), "UTC").is_err());
         assert!(
-            parse_for_sqlx("PT0.000000001S", TemporalKind::Duration, "UTC").is_err()
+            parse_for_sqlx("PT0.000000001S", field_type("duration(6)"), "UTC").is_err()
         );
     }
 
     #[test]
     fn period_preserves_calendar_components() {
         let stored = interval(
-            parse_for_sqlx("P1Y2M3W4D", TemporalKind::Period, "UTC").unwrap(),
+            parse_for_sqlx("P1Y2M3W4D", field_type("period"), "UTC").unwrap(),
         );
 
         assert_eq!(stored.months, 14);
@@ -406,7 +517,7 @@ mod tests {
 
     #[test]
     fn period_rejects_elapsed_time_components() {
-        assert!(parse_for_sqlx("P1DT1H", TemporalKind::Period, "UTC").is_err());
+        assert!(parse_for_sqlx("P1DT1H", field_type("period"), "UTC").is_err());
     }
 
     #[test]
@@ -414,14 +525,81 @@ mod tests {
         assert!(
             parse_for_sqlx(
                 "2026-07-18T13:00:00.000000001Z",
-                TemporalKind::Instant,
+                field_type("instant(6)"),
                 "UTC",
             )
             .is_err()
         );
         assert!(
-            parse_for_sqlx("13:00:00.000000001", TemporalKind::Time, "UTC").is_err()
+            parse_for_sqlx("13:00:00.000000001", field_type("time(6)"), "UTC").is_err()
         );
+    }
+
+    #[test]
+    fn temporal_precision_defaults_to_whole_seconds() {
+        assert!(
+            parse_for_sqlx(
+                "2026-07-18T13:00:00Z",
+                field_type("instant"),
+                "UTC",
+            )
+            .is_ok()
+        );
+        assert!(
+            parse_for_sqlx(
+                "2026-07-18T13:00:00.001Z",
+                field_type("instant"),
+                "UTC",
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn declared_precision_controls_fractional_seconds() {
+        assert!(
+            parse_for_sqlx(
+                "2026-07-18T13:00:00.123Z",
+                field_type("instant(3)"),
+                "UTC",
+            )
+            .is_ok()
+        );
+        assert!(
+            parse_for_sqlx(
+                "2026-07-18T13:00:00.123456Z",
+                field_type("instant(3)"),
+                "UTC",
+            )
+            .is_err()
+        );
+        assert!(
+            parse_for_sqlx(
+                "2026-07-18T13:00:00.123456Z",
+                field_type("instant(6)"),
+                "UTC",
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn temporal_precision_drives_postgres_types() {
+        assert_eq!(field_type("instant").sql_type(), "TIMESTAMPTZ(0)");
+        assert_eq!(field_type("user_datetime(3)").sql_type(), "TIMESTAMPTZ(3)");
+        assert_eq!(field_type("raw_datetime(6)").sql_type(), "TIMESTAMP(6)");
+        assert_eq!(field_type("time(2)").sql_type(), "TIME(2)");
+        assert_eq!(field_type("duration(6)").sql_type(), "INTERVAL(6)");
+        assert_eq!(field_type("date").sql_type(), "DATE");
+        assert_eq!(field_type("period").sql_type(), "INTERVAL");
+    }
+
+    #[test]
+    fn nanosecond_and_non_fractional_precision_are_rejected() {
+        assert!(TemporalType::parse("instant(7)").is_err());
+        assert!(TemporalType::parse("instant(9)").is_err());
+        assert!(TemporalType::parse("date(0)").is_err());
+        assert!(TemporalType::parse("period(0)").is_err());
     }
 
     #[test]
@@ -429,7 +607,7 @@ mod tests {
         assert!(
             parse_for_sqlx(
                 "2026-07-18T13:00:00+02:00",
-                TemporalKind::UserDateTime,
+                field_type("user_datetime"),
                 "Europe/Bratislava",
             )
             .is_err()
@@ -437,15 +615,17 @@ mod tests {
         assert!(
             parse_for_sqlx(
                 "2026-07-18T13:00:00+02:00",
-                TemporalKind::RawDateTime,
+                field_type("raw_datetime"),
                 "UTC",
             )
             .is_err()
         );
         assert!(
-            parse_for_sqlx("2026-07-18T13:00:00", TemporalKind::Date, "UTC").is_err()
+            parse_for_sqlx("2026-07-18T13:00:00", field_type("date"), "UTC").is_err()
         );
-        assert!(parse_for_sqlx("2026-07-18T13:00:00", TemporalKind::Time, "UTC").is_err());
+        assert!(
+            parse_for_sqlx("2026-07-18T13:00:00", field_type("time"), "UTC").is_err()
+        );
     }
 
     #[test]

@@ -15,7 +15,7 @@ use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::money::{round_money, stored_rounding};
 use crate::shared::temporal::{
-    add_null_for_sqlx, parse_for_sqlx, TemporalKind,
+    add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx, TemporalType,
 };
 use crate::steel::server::execution::{self, Value};
 use crate::table_definition::models::map_field_type;
@@ -558,11 +558,11 @@ async fn put_table_data_attempt(
                 match sql_type {
                     "BOOLEAN" => params.add(None::<bool>),
                     "TEXT" => params.add(None::<String>),
-                    "TIMESTAMPTZ" | "TIMESTAMP" | "DATE" | "TIME" | "INTERVAL" => {
+                    sql_type if is_temporal_sql_type(sql_type) => {
                         let field_type = logical_types.get(&col).ok_or_else(|| {
                             Status::invalid_argument(format!("Missing type for column {}", col))
                         })?;
-                        add_null_for_sqlx(&mut params, TemporalKind::parse(field_type)?)
+                        add_null_for_sqlx(&mut params, TemporalType::parse(field_type)?)
                     }
                     "BIGINT" => params.add(None::<i64>),
                     "INTEGER" => params.add(None::<i32>),
@@ -583,7 +583,7 @@ async fn put_table_data_attempt(
                     sql_column_name,
                     format!("${}", param_idx)
                 ));
-                if matches!(sql_type, "TIMESTAMPTZ" | "TIMESTAMP" | "DATE" | "TIME" | "INTERVAL") {
+                if is_temporal_sql_type(sql_type) {
                     raw_temporal_updates.push((sql_column_name.to_string(), None, None));
                 }
                 param_idx += 1;
@@ -628,20 +628,20 @@ async fn put_table_data_attempt(
                     )));
                 }
             }
-            "TIMESTAMPTZ" | "TIMESTAMP" | "DATE" | "TIME" | "INTERVAL" => {
+            sql_type if is_temporal_sql_type(sql_type) => {
                 if let Kind::StringValue(value) = kind {
                     let field_type = logical_types.get(&col).ok_or_else(|| {
                         Status::invalid_argument(format!("Missing type for column {}", col))
                     })?;
-                    let temporal_kind = TemporalKind::parse(field_type)?;
-                    let normalized = parse_for_sqlx(value, temporal_kind, user_timezone)
+                    let temporal_type = TemporalType::parse(field_type)?;
+                    let normalized = parse_for_sqlx(value, temporal_type, user_timezone)
                         .map_err(|error| {
                             Status::invalid_argument(format!("Invalid temporal value for {}: {}", col, error.message()))
                         })?;
                     raw_temporal_updates.push((
                         sql_column_name.to_string(),
                         Some(value.clone()),
-                        temporal_kind.source_timezone(user_timezone),
+                        temporal_type.kind().source_timezone(user_timezone),
                     ));
                     normalized.add_to(&mut params).map_err(|e| {
                         Status::invalid_argument(format!(

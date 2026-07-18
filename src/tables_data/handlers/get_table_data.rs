@@ -3,7 +3,7 @@
 use crate::shared::column_mapping::{load_table_column_mappings, ordered_display_names};
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::shared::temporal::{
-    format_interval_for_kind, format_timestamp_for_user, TemporalKind,
+    format_interval_for_kind, format_timestamp_for_user, TemporalKind, TemporalType,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, GetTableDataResponse};
@@ -74,9 +74,9 @@ pub async fn get_table_data_for_timezone(
     let temporal_types = column_mappings
         .iter()
         .filter_map(|mapping| {
-            TemporalKind::parse(&mapping.field_type)
+            TemporalType::parse(&mapping.field_type)
                 .ok()
-                .map(|kind| (mapping.display_name.clone(), kind))
+                .map(|temporal_type| (mapping.display_name.clone(), temporal_type))
         })
         .collect::<HashMap<_, _>>();
 
@@ -158,11 +158,12 @@ pub async fn get_table_data_for_timezone(
 
     let mut data = HashMap::new();
     for column_name in &all_column_names {
-        let value = if let Some(kind) = temporal_types.get(column_name) {
+        let value = if let Some(temporal_type) = temporal_types.get(column_name) {
             let mapping = column_mappings
                 .iter()
                 .find(|mapping| mapping.display_name == *column_name)
                 .ok_or_else(|| Status::internal(format!("Missing mapping for {}", column_name)))?;
+            let kind = temporal_type.kind();
             match kind {
                 TemporalKind::Instant | TemporalKind::UserDateTime => {
                     let stored = row
@@ -220,7 +221,7 @@ pub async fn get_table_data_for_timezone(
                             ))
                         })?;
                     match stored {
-                        Some(value) => format_interval_for_kind(value, *kind)?,
+                        Some(value) => format_interval_for_kind(value, kind)?,
                         None => String::new(),
                     }
                 }
