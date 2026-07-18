@@ -36,6 +36,7 @@ impl EcbImporter {
     pub async fn sync_catch_up(&self) -> Result<EcbImportOutcome, EcbError> {
         let through = latest_verifiable_date()?;
         let mut connection = self.pool.acquire().await?;
+        connection.close_on_drop();
         if !acquire_import_lock(&mut connection).await? {
             return Ok(EcbImportOutcome::SkippedBecauseAnotherImporterIsRunning);
         }
@@ -54,6 +55,7 @@ impl EcbImporter {
             return Err(EcbError::InvalidDateRange { from, through });
         }
         let mut connection = self.pool.acquire().await?;
+        connection.close_on_drop();
         if !acquire_import_lock(&mut connection).await? {
             return Ok(EcbImportOutcome::SkippedBecauseAnotherImporterIsRunning);
         }
@@ -74,10 +76,10 @@ impl EcbImporter {
         )
         .fetch_one(&mut *connection)
         .await?;
-        if verified_through.is_some_and(|date| date >= through) {
-            return Ok(EcbImportOutcome::UpToDate {
-                verified_through: verified_through.unwrap_or(through),
-            });
+        if let Some(verified_through) = verified_through {
+            if verified_through >= through {
+                return Ok(EcbImportOutcome::UpToDate { verified_through });
+            }
         }
         let from = verified_through
             .and_then(|date| date.checked_sub_days(Days::new(CORRECTION_OVERLAP_DAYS)))
@@ -122,7 +124,7 @@ impl EcbImporter {
         from: NaiveDate,
         through: NaiveDate,
     ) -> Result<Vec<u8>, EcbError> {
-        let response = self
+        let mut response = self
             .client
             .get(ECB_DATA_ENDPOINT)
             .query(&[
@@ -142,14 +144,18 @@ impl EcbImporter {
         {
             return Err(EcbError::PayloadTooLarge);
         }
-        let bytes = response
-            .bytes()
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
             .await
-            .map_err(|error| EcbError::Network(error.to_string()))?;
-        if bytes.len() as u64 > MAX_RESPONSE_BYTES {
-            return Err(EcbError::PayloadTooLarge);
+            .map_err(|error| EcbError::Network(error.to_string()))?
+        {
+            if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES as usize {
+                return Err(EcbError::PayloadTooLarge);
+            }
+            bytes.extend_from_slice(&chunk);
         }
-        Ok(bytes.to_vec())
+        Ok(bytes)
     }
 }
 

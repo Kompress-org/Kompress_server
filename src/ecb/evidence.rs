@@ -1,9 +1,26 @@
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 
 use super::{EcbError, EurConversion, PostedValueReference};
 
 pub async fn save_conversion_evidence(
     pool: &PgPool,
+    posted_value: &PostedValueReference,
+    conversion: &EurConversion,
+) -> Result<i64, EcbError> {
+    let mut connection = pool.acquire().await?;
+    save_conversion_evidence_on_connection(&mut connection, posted_value, conversion).await
+}
+
+pub async fn save_conversion_evidence_in_transaction(
+    transaction: &mut Transaction<'_, Postgres>,
+    posted_value: &PostedValueReference,
+    conversion: &EurConversion,
+) -> Result<i64, EcbError> {
+    save_conversion_evidence_on_connection(&mut **transaction, posted_value, conversion).await
+}
+
+async fn save_conversion_evidence_on_connection(
+    connection: &mut PgConnection,
     posted_value: &PostedValueReference,
     conversion: &EurConversion,
 ) -> Result<i64, EcbError> {
@@ -21,7 +38,7 @@ pub async fn save_conversion_evidence(
     )
     .bind(posted_value.table_definition_id)
     .bind(&posted_value.column_physical_name)
-    .fetch_one(pool)
+    .fetch_one(&mut *connection)
     .await?;
     if !column_is_money {
         return Err(EcbError::InvalidEvidence(
@@ -63,7 +80,7 @@ pub async fn save_conversion_evidence(
     .bind(rate_date)
     .bind(units_per_eur)
     .bind(rate_observation_id)
-    .fetch_one(pool)
+    .fetch_one(&mut *connection)
     .await?;
     row.try_get("id").map_err(EcbError::from)
 }

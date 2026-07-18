@@ -124,7 +124,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn publication_cutoff_uses_bratistlava_civil_time() {
+    fn publication_cutoff_uses_bratislava_civil_time() {
         let before: Timestamp = "2026-07-18T14:59:59Z".parse().unwrap();
         let after: Timestamp = "2026-07-18T15:00:00Z".parse().unwrap();
         assert_eq!(

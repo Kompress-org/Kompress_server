@@ -8,6 +8,7 @@ use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 use server::db;
+use server::ecb::EcbImporter;
 use server::run_server;
 
 #[tokio::main]
@@ -27,7 +28,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     match env::args().nth(1).as_deref() {
         Some("server") => run_server(db_pool, &db_config).await?,
-        _ => info!("Usage: cargo run -- [server|client]"),
+        Some("sync-ecb") => {
+            let outcome = EcbImporter::new(db_pool)?.sync_catch_up().await?;
+            info!(?outcome, "ECB reference-rate synchronization completed");
+        }
+        _ => info!("Usage: cargo run -- [server|sync-ecb]"),
     }
 
     Ok(())

@@ -6,6 +6,7 @@ extern crate serial_test;
 
 pub mod common;
 pub mod analytics;
+pub mod ecb;
 pub mod table_definition;
 pub mod table_script;
 pub mod table_structure;

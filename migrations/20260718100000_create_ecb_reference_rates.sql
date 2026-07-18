@@ -146,10 +146,13 @@ DECLARE
     batch_payload_hash TEXT;
     batch_started_at TIMESTAMPTZ;
     batch_completed_at TIMESTAMPTZ;
+    batch_requested_from DATE;
+    batch_requested_through DATE;
 BEGIN
-    SELECT status, source_payload_hash, started_at, completed_at
+    SELECT status, source_payload_hash, started_at, completed_at,
+           requested_from, requested_through
     INTO batch_status, batch_payload_hash, batch_started_at,
-         batch_completed_at
+         batch_completed_at, batch_requested_from, batch_requested_through
     FROM ecb_import_batches
     WHERE id = NEW.import_batch_id;
 
@@ -166,6 +169,13 @@ BEGIN
     IF batch_payload_hash <> NEW.source_payload_hash THEN
         RAISE EXCEPTION
             'ECB observation payload hash must match its import batch';
+    END IF;
+
+    IF NEW.rate_date < batch_requested_from
+        OR NEW.rate_date > batch_requested_through
+    THEN
+        RAISE EXCEPTION
+            'ECB observation date must fall within its import batch range';
     END IF;
 
     IF NEW.fetched_at < batch_started_at
@@ -309,6 +319,26 @@ BEGIN
     THEN
         RAISE EXCEPTION
             'ECB conversion evidence must match its immutable rate observation';
+    END IF;
+
+    IF NEW.eur_amount <> ROUND(NEW.original_amount / NEW.units_per_eur, 2) THEN
+        RAISE EXCEPTION
+            'ECB conversion evidence amount does not match its reference rate';
+    END IF;
+
+    IF NEW.conversion_context = 'ordinary_transaction'
+        AND (NEW.rate_date >= NEW.anchor_date
+            OR NEW.anchor_date - NEW.rate_date > 5)
+    THEN
+        RAISE EXCEPTION
+            'Ordinary ECB conversion evidence must use a recent rate strictly before its transaction date';
+    END IF;
+
+    IF NEW.conversion_context <> 'ordinary_transaction'
+        AND NEW.rate_date > NEW.anchor_date
+    THEN
+        RAISE EXCEPTION
+            'ECB revaluation evidence cannot use a rate after its anchor date';
     END IF;
 
     RETURN NEW;
