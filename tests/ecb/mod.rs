@@ -1,5 +1,5 @@
 use chrono::NaiveDate;
-use common::proto::komp_ac::tables_data::ListEcbConversionEvidenceRequest;
+use common::proto::komp_ac::ecb::ListEcbConversionEvidenceRequest;
 use rust_decimal_macros::dec;
 use server::ecb::{EcbError, rate_before, rate_on_or_before};
 use server::tables_data::handlers::list_ecb_conversion_evidence;

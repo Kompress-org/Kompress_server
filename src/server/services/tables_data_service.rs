@@ -7,14 +7,13 @@ use tonic::{Request, Response, Status};
 use crate::auth::logic::jwt::Claims;
 use crate::tables_data::handlers::{
     delete_table_data, get_table_data, get_table_data_by_position, get_table_data_count,
-    list_ecb_conversion_evidence, post_table_data, post_table_data_bulk, put_table_data,
+    post_table_data, post_table_data_bulk, put_table_data,
 };
 use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
 use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, DeleteTableDataResponse, GetTableDataByPositionRequest,
-    GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse,
-    ListEcbConversionEvidenceRequest, ListEcbConversionEvidenceResponse, PostTableDataBulkRequest,
+    GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse, PostTableDataBulkRequest,
     PostTableDataBulkResponse, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
     PutTableDataResponse,
 };
@@ -123,15 +122,6 @@ impl TablesData for TablesDataService {
     ) -> Result<Response<GetTableDataResponse>, Status> {
         let request = request.into_inner();
         let response = get_table_data_by_position(&self.db_pool, request).await?;
-        Ok(Response::new(response))
-    }
-
-    async fn list_ecb_conversion_evidence(
-        &self,
-        request: Request<ListEcbConversionEvidenceRequest>,
-    ) -> Result<Response<ListEcbConversionEvidenceResponse>, Status> {
-        let request = request.into_inner();
-        let response = list_ecb_conversion_evidence(&self.db_pool, request).await?;
         Ok(Response::new(response))
     }
 }

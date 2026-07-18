@@ -1,5 +1,5 @@
 use chrono::{DateTime, NaiveDate, Utc};
-use common::proto::komp_ac::tables_data::{
+use common::proto::komp_ac::ecb::{
     EcbConversionEvidence, ListEcbConversionEvidenceRequest,
     ListEcbConversionEvidenceResponse,
 };

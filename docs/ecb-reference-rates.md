@@ -87,8 +87,12 @@ when configured, remains a later and separate operation.
 The authenticated gRPC endpoint is:
 
 ```text
-komp_ac.tables_data.TablesData/ListEcbConversionEvidence
+komp_ac.ecb.EcbService/ListEcbConversionEvidence
 ```
+
+Its contract lives in `common/proto/ecb.proto`, separate from table row APIs.
+This is a read-only audit service; it does not import rates, trigger a sync, or
+change table data.
 
 It accepts the logical profile, table, row id, and current display name of a
 money column. The server resolves the display name to the stable physical
@@ -107,7 +111,7 @@ grpcurl -plaintext \
     "limit": 100
   }' \
   localhost:50051 \
-  komp_ac.tables_data.TablesData/ListEcbConversionEvidence
+  komp_ac.ecb.EcbService/ListEcbConversionEvidence
 ```
 
 `has_exchange` is true when at least one evidence row for that cell used an
