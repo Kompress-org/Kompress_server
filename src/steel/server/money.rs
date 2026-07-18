@@ -55,41 +55,70 @@ fn parse_scalar(value: String) -> Result<Decimal, String> {
     Decimal::from_str(&value).map_err(|_| format!("Invalid decimal scalar: {}", value))
 }
 
+fn require_same_currency(left: &SteelMoney, right: &SteelMoney) -> Result<(), String> {
+    if left.currency == right.currency {
+        Ok(())
+    } else {
+        Err(format!(
+            "Currency mismatch: expected {}, got {}",
+            left.currency_code(),
+            right.currency_code()
+        ))
+    }
+}
+
 pub fn money_new(currency: String, amount: String) -> Result<SteelMoney, String> {
     SteelMoney::from_strings(currency, amount)
 }
 
 pub fn money_add(left: SteelMoney, right: SteelMoney) -> Result<SteelMoney, String> {
-    let result = left
-        .as_money()
-        .add(right.as_money())
-        .map_err(|error| error.to_string())?;
-    SteelMoney::new(*result.amount(), result.currency().iso_alpha_code)
+    require_same_currency(&left, &right)?;
+    let amount = left
+        .amount
+        .checked_add(right.amount)
+        .ok_or_else(|| "Money addition overflow".to_string())?;
+    Ok(SteelMoney {
+        amount,
+        currency: left.currency,
+    })
 }
 
 pub fn money_sub(left: SteelMoney, right: SteelMoney) -> Result<SteelMoney, String> {
-    let result = left
-        .as_money()
-        .sub(right.as_money())
-        .map_err(|error| error.to_string())?;
-    SteelMoney::new(*result.amount(), result.currency().iso_alpha_code)
+    require_same_currency(&left, &right)?;
+    let amount = left
+        .amount
+        .checked_sub(right.amount)
+        .ok_or_else(|| "Money subtraction overflow".to_string())?;
+    Ok(SteelMoney {
+        amount,
+        currency: left.currency,
+    })
 }
 
 pub fn money_mul(money: SteelMoney, scalar: String) -> Result<SteelMoney, String> {
-    let result = money
-        .as_money()
-        .mul(parse_scalar(scalar)?)
-        .map_err(|error| error.to_string())?;
-    SteelMoney::new(*result.amount(), result.currency().iso_alpha_code)
+    let amount = money
+        .amount
+        .checked_mul(parse_scalar(scalar)?)
+        .ok_or_else(|| "Money multiplication overflow".to_string())?;
+    Ok(SteelMoney {
+        amount,
+        currency: money.currency,
+    })
 }
 
 pub fn money_div(money: SteelMoney, scalar: String) -> Result<SteelMoney, String> {
     let scalar = parse_scalar(scalar)?;
-    let result = money
-        .as_money()
-        .div(scalar)
-        .map_err(|error| error.to_string())?;
-    SteelMoney::new(*result.amount(), result.currency().iso_alpha_code)
+    if scalar.is_zero() {
+        return Err("Money division by zero".to_string());
+    }
+    let amount = money
+        .amount
+        .checked_div(scalar)
+        .ok_or_else(|| "Money division overflow".to_string())?;
+    Ok(SteelMoney {
+        amount,
+        currency: money.currency,
+    })
 }
 
 pub fn money_abs(money: SteelMoney) -> SteelMoney {
@@ -180,5 +209,37 @@ mod tests {
         for currency in ["eur", " EUR", "EUR ", "AAA"] {
             assert!(SteelMoney::new(dec!(10), currency).is_err());
         }
+    }
+
+    #[test]
+    fn money_arithmetic_reports_invalid_results_without_panicking() {
+        assert!(
+            money_add(
+                SteelMoney::new(Decimal::MAX, "EUR").unwrap(),
+                SteelMoney::new(Decimal::ONE, "EUR").unwrap(),
+            )
+            .is_err()
+        );
+        assert!(
+            money_mul(
+                SteelMoney::new(Decimal::MAX, "EUR").unwrap(),
+                "2".to_string(),
+            )
+            .is_err()
+        );
+        assert!(
+            money_div(
+                SteelMoney::new(Decimal::MAX, "EUR").unwrap(),
+                "0.1".to_string(),
+            )
+            .is_err()
+        );
+        assert!(
+            money_div(
+                SteelMoney::new(dec!(10), "EUR").unwrap(),
+                "0".to_string(),
+            )
+            .is_err()
+        );
     }
 }
