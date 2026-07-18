@@ -230,3 +230,107 @@ CREATE TRIGGER ecb_reference_rate_observations_append_only
 BEFORE UPDATE OR DELETE ON ecb_reference_rate_observations
 FOR EACH ROW
 EXECUTE FUNCTION prevent_ecb_reference_rate_observation_mutation();
+
+CREATE TABLE ecb_conversion_evidence (
+    id BIGSERIAL PRIMARY KEY,
+    table_definition_id BIGINT NOT NULL
+        REFERENCES table_definitions(id) ON DELETE RESTRICT,
+    record_id BIGINT NOT NULL,
+    column_physical_name TEXT NOT NULL
+        CHECK (BTRIM(column_physical_name) <> ''),
+    original_amount NUMERIC NOT NULL,
+    original_currency TEXT NOT NULL
+        CHECK (original_currency ~ '^[A-Z]{3}$'),
+    eur_amount NUMERIC NOT NULL,
+    conversion_context TEXT NOT NULL
+        CHECK (conversion_context IN (
+            'ordinary_transaction',
+            'financial_statement',
+            'decisive_date'
+        )),
+    anchor_date DATE NOT NULL,
+    determination_method TEXT NOT NULL
+        CHECK (determination_method IN ('ecb_reference_rate', 'already_eur')),
+    rounding_method TEXT NOT NULL
+        CHECK (rounding_method IN ('midpoint_away_from_zero_2dp', 'none')),
+    rate_date DATE,
+    units_per_eur NUMERIC CHECK (units_per_eur > 0),
+    rate_observation_id BIGINT
+        REFERENCES ecb_reference_rate_observations(id) ON DELETE RESTRICT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CHECK (
+        (determination_method = 'already_eur'
+            AND original_currency = 'EUR'
+            AND original_amount = eur_amount
+            AND rounding_method = 'none'
+            AND rate_date IS NULL
+            AND units_per_eur IS NULL
+            AND rate_observation_id IS NULL)
+        OR
+        (determination_method = 'ecb_reference_rate'
+            AND original_currency <> 'EUR'
+            AND rounding_method = 'midpoint_away_from_zero_2dp'
+            AND rate_date IS NOT NULL
+            AND units_per_eur IS NOT NULL
+            AND rate_observation_id IS NOT NULL)
+    )
+);
+
+CREATE INDEX idx_ecb_conversion_evidence_posted_value
+    ON ecb_conversion_evidence
+       (table_definition_id, record_id, column_physical_name, created_at DESC, id DESC);
+
+CREATE INDEX idx_ecb_conversion_evidence_observation
+    ON ecb_conversion_evidence (rate_observation_id)
+    WHERE rate_observation_id IS NOT NULL;
+
+CREATE FUNCTION validate_ecb_conversion_evidence()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    observation_currency TEXT;
+    observation_rate_date DATE;
+    observation_units_per_eur NUMERIC;
+BEGIN
+    IF NEW.determination_method = 'already_eur' THEN
+        RETURN NEW;
+    END IF;
+
+    SELECT currency, rate_date, units_per_eur
+    INTO observation_currency, observation_rate_date, observation_units_per_eur
+    FROM ecb_reference_rate_observations
+    WHERE id = NEW.rate_observation_id;
+
+    IF NOT FOUND
+        OR observation_currency <> NEW.original_currency
+        OR observation_rate_date <> NEW.rate_date
+        OR observation_units_per_eur <> NEW.units_per_eur
+    THEN
+        RAISE EXCEPTION
+            'ECB conversion evidence must match its immutable rate observation';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER ecb_conversion_evidence_validate_observation
+BEFORE INSERT ON ecb_conversion_evidence
+FOR EACH ROW
+EXECUTE FUNCTION validate_ecb_conversion_evidence();
+
+CREATE FUNCTION prevent_ecb_conversion_evidence_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION
+        'ECB conversion evidence is immutable; insert explicit correction evidence instead';
+END;
+$$;
+
+CREATE TRIGGER ecb_conversion_evidence_append_only
+BEFORE UPDATE OR DELETE ON ecb_conversion_evidence
+FOR EACH ROW
+EXECUTE FUNCTION prevent_ecb_conversion_evidence_mutation();

@@ -1,0 +1,139 @@
+use chrono::{DateTime, NaiveDate, Utc};
+use rust_decimal::Decimal;
+use thiserror::Error;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedEcbObservation {
+    pub rate_date: NaiveDate,
+    pub currency: String,
+    pub units_per_eur: Decimal,
+    pub observation_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedEcbPayload {
+    pub source_payload_hash: String,
+    pub observations: Vec<ParsedEcbObservation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EcbRateObservation {
+    pub id: i64,
+    pub rate_date: NaiveDate,
+    pub currency: String,
+    pub units_per_eur: Decimal,
+    pub fetched_at: DateTime<Utc>,
+    pub source_payload_hash: String,
+    pub observation_hash: String,
+    pub import_batch_id: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EcbImportOutcome {
+    Imported {
+        batch_id: i64,
+        requested_from: NaiveDate,
+        requested_through: NaiveDate,
+        observation_count: usize,
+        inserted_observation_count: u64,
+        correction_count: usize,
+    },
+    UpToDate {
+        verified_through: NaiveDate,
+    },
+    SkippedBecauseAnotherImporterIsRunning,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EcbConversionContext {
+    OrdinaryTransaction { transaction_date: NaiveDate },
+    FinancialStatement { statement_date: NaiveDate },
+    DecisiveDate { decisive_date: NaiveDate },
+}
+
+impl EcbConversionContext {
+    pub fn anchor_date(self) -> NaiveDate {
+        match self {
+            Self::OrdinaryTransaction { transaction_date } => transaction_date,
+            Self::FinancialStatement { statement_date } => statement_date,
+            Self::DecisiveDate { decisive_date } => decisive_date,
+        }
+    }
+
+    pub fn database_name(self) -> &'static str {
+        match self {
+            Self::OrdinaryTransaction { .. } => "ordinary_transaction",
+            Self::FinancialStatement { .. } => "financial_statement",
+            Self::DecisiveDate { .. } => "decisive_date",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EurConversion {
+    pub original_amount: Decimal,
+    pub original_currency: String,
+    pub eur_amount: Decimal,
+    pub context: EcbConversionContext,
+    pub rate_observation: Option<EcbRateObservation>,
+    pub determination_method: &'static str,
+    pub rounding_method: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostedValueReference {
+    pub table_definition_id: i64,
+    pub record_id: i64,
+    pub column_physical_name: String,
+}
+
+#[derive(Debug, Error)]
+pub enum EcbError {
+    #[error("Invalid ECB date range: {from} through {through}")]
+    InvalidDateRange { from: NaiveDate, through: NaiveDate },
+    #[error("ECB payload is not valid UTF-8 CSV: {0}")]
+    InvalidCsv(String),
+    #[error("ECB payload row {row} is invalid: {reason}")]
+    InvalidPayloadRow { row: usize, reason: String },
+    #[error("ECB payload contains duplicate observation {currency} on {date}")]
+    DuplicateObservation { date: NaiveDate, currency: String },
+    #[error("ECB payload contains a fixture for TARGET closing day {0}")]
+    UnexpectedFixtureDate(NaiveDate),
+    #[error("ECB payload is missing the expected fixture for TARGET business day {0}")]
+    MissingFixtureDate(NaiveDate),
+    #[error("ECB fixture for {date} contains only {actual} currencies; at least {minimum} are required")]
+    FixtureTooSmall {
+        date: NaiveDate,
+        actual: usize,
+        minimum: usize,
+    },
+    #[error("ECB response exceeded the maximum accepted payload size")]
+    PayloadTooLarge,
+    #[error("ECB request failed: {0}")]
+    Network(String),
+    #[error("ECB database operation failed: {0}")]
+    Database(String),
+    #[error("ECB scheduling failed: {0}")]
+    Scheduling(String),
+    #[error("ECB data are verified only through {verified_through:?}, but {required_through} is required")]
+    CoverageIncomplete {
+        verified_through: Option<NaiveDate>,
+        required_through: NaiveDate,
+    },
+    #[error("Currency {currency} has no ECB reference rate applicable to {date}")]
+    UnsupportedCurrencyForDate { currency: String, date: NaiveDate },
+    #[error("Invalid currency code: {0}")]
+    InvalidCurrency(String),
+    #[error("ECB conversion arithmetic overflowed")]
+    ArithmeticOverflow,
+    #[error("Observation count does not fit the database representation")]
+    ObservationCountOverflow,
+    #[error("ECB conversion evidence is invalid: {0}")]
+    InvalidEvidence(String),
+}
+
+impl From<sqlx::Error> for EcbError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Database(error.to_string())
+    }
+}

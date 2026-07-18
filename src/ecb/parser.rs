@@ -1,0 +1,228 @@
+use std::collections::{HashMap, HashSet};
+use std::str::FromStr;
+
+use chrono::NaiveDate;
+use rust_decimal::Decimal;
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use super::{
+    EcbError, ParsedEcbObservation, ParsedEcbPayload, expected_publication_dates,
+    is_target_business_day,
+};
+
+const MINIMUM_FIXTURE_CURRENCIES: usize = 20;
+
+#[derive(Debug, Deserialize)]
+struct CsvObservation {
+    #[serde(rename = "KEY")]
+    key: String,
+    #[serde(rename = "FREQ")]
+    frequency: String,
+    #[serde(rename = "CURRENCY")]
+    currency: String,
+    #[serde(rename = "CURRENCY_DENOM")]
+    denominator: String,
+    #[serde(rename = "EXR_TYPE")]
+    exchange_rate_type: String,
+    #[serde(rename = "EXR_SUFFIX")]
+    suffix: String,
+    #[serde(rename = "TIME_PERIOD")]
+    time_period: String,
+    #[serde(rename = "OBS_VALUE")]
+    observation_value: String,
+}
+
+pub fn parse_ecb_csv(
+    payload: &[u8],
+    requested_from: NaiveDate,
+    requested_through: NaiveDate,
+) -> Result<ParsedEcbPayload, EcbError> {
+    let expected_dates = expected_publication_dates(requested_from, requested_through)?;
+    let source_payload_hash = sha256_hex(payload);
+    let mut reader = csv::ReaderBuilder::new().from_reader(payload);
+    let mut observations = Vec::new();
+    let mut seen = HashSet::new();
+    let mut fixture_counts = HashMap::<NaiveDate, usize>::new();
+
+    for (index, result) in reader.deserialize::<CsvObservation>().enumerate() {
+        let row_number = index + 2;
+        let row = result.map_err(|error| EcbError::InvalidPayloadRow {
+            row: row_number,
+            reason: error.to_string(),
+        })?;
+        let parsed_row = parse_row(row, row_number, requested_from, requested_through)?;
+        let key = (parsed_row.rate_date, parsed_row.currency.clone());
+        if !seen.insert(key) {
+            return Err(EcbError::DuplicateObservation {
+                date: parsed_row.rate_date,
+                currency: parsed_row.currency,
+            });
+        }
+        if let Some(observation) = parsed_row.observation {
+            *fixture_counts.entry(observation.rate_date).or_default() += 1;
+            observations.push(observation);
+        }
+    }
+
+    let actual_dates = fixture_counts.keys().copied().collect::<HashSet<_>>();
+    if let Some(date) = actual_dates.difference(&expected_dates).copied().min() {
+        return Err(EcbError::UnexpectedFixtureDate(date));
+    }
+    if let Some(date) = expected_dates.difference(&actual_dates).copied().min() {
+        return Err(EcbError::MissingFixtureDate(date));
+    }
+    for (date, count) in fixture_counts {
+        if count < MINIMUM_FIXTURE_CURRENCIES {
+            return Err(EcbError::FixtureTooSmall {
+                date,
+                actual: count,
+                minimum: MINIMUM_FIXTURE_CURRENCIES,
+            });
+        }
+    }
+
+    observations.sort_by(|left, right| {
+        left.rate_date
+            .cmp(&right.rate_date)
+            .then_with(|| left.currency.cmp(&right.currency))
+    });
+    Ok(ParsedEcbPayload {
+        source_payload_hash,
+        observations,
+    })
+}
+
+pub fn sha256_hex(value: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(value))
+}
+
+struct ParsedCsvRow {
+    rate_date: NaiveDate,
+    currency: String,
+    observation: Option<ParsedEcbObservation>,
+}
+
+fn parse_row(
+    row: CsvObservation,
+    row_number: usize,
+    requested_from: NaiveDate,
+    requested_through: NaiveDate,
+) -> Result<ParsedCsvRow, EcbError> {
+    if row.frequency != "D"
+        || row.denominator != "EUR"
+        || row.exchange_rate_type != "SP00"
+        || row.suffix != "A"
+    {
+        return invalid_row(row_number, "expected daily EUR-denominated SP00.A reference series");
+    }
+    if row.currency.len() != 3
+        || !row.currency.chars().all(|character| character.is_ascii_uppercase())
+    {
+        return invalid_row(row_number, "currency must be a three-letter uppercase code");
+    }
+    let expected_key = format!("EXR.D.{}.EUR.SP00.A", row.currency);
+    if row.key != expected_key {
+        return invalid_row(row_number, "series key does not match the observation dimensions");
+    }
+    let rate_date = NaiveDate::parse_from_str(&row.time_period, "%Y-%m-%d")
+        .map_err(|_| EcbError::InvalidPayloadRow {
+            row: row_number,
+            reason: "TIME_PERIOD must use YYYY-MM-DD".to_string(),
+        })?;
+    if rate_date < requested_from || rate_date > requested_through {
+        return invalid_row(row_number, "observation is outside the requested range");
+    }
+    if !is_target_business_day(rate_date) && !row.observation_value.is_empty() {
+        return Err(EcbError::UnexpectedFixtureDate(rate_date));
+    }
+    if row.observation_value.is_empty() {
+        return Ok(ParsedCsvRow {
+            rate_date,
+            currency: row.currency,
+            observation: None,
+        });
+    }
+    let units_per_eur = Decimal::from_str(&row.observation_value).map_err(|_| {
+        EcbError::InvalidPayloadRow {
+            row: row_number,
+            reason: "OBS_VALUE must be an exact decimal".to_string(),
+        }
+    })?;
+    if units_per_eur <= Decimal::ZERO {
+        return invalid_row(row_number, "OBS_VALUE must be greater than zero");
+    }
+    let normalized = units_per_eur.normalize().to_string();
+    let observation_hash = sha256_hex(
+        format!("{}|{}|{}", rate_date, row.currency, normalized).as_bytes(),
+    );
+    Ok(ParsedCsvRow {
+        rate_date,
+        currency: row.currency.clone(),
+        observation: Some(ParsedEcbObservation {
+            rate_date,
+            currency: row.currency,
+            units_per_eur,
+            observation_hash,
+        }),
+    })
+}
+
+fn invalid_row<T>(row: usize, reason: &str) -> Result<T, EcbError> {
+    Err(EcbError::InvalidPayloadRow {
+        row,
+        reason: reason.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(date: &str, currencies: usize) -> Vec<u8> {
+        let mut csv = String::from(
+            "KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n",
+        );
+        for index in 0..currencies {
+            let first = ((index / (26 * 26)) % 26) as u8 + b'A';
+            let second = ((index / 26) % 26) as u8 + b'A';
+            let third = (index % 26) as u8 + b'A';
+            let currency = String::from_utf8(vec![first, second, third]).unwrap();
+            csv.push_str(&format!(
+                "EXR.D.{currency}.EUR.SP00.A,D,{currency},EUR,SP00,A,{date},1.{index:04}\n"
+            ));
+        }
+        csv.into_bytes()
+    }
+
+    #[test]
+    fn parses_complete_exact_decimal_fixture() {
+        let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
+        let parsed = parse_ecb_csv(&fixture("2026-07-17", 20), date, date).unwrap();
+        assert_eq!(parsed.observations.len(), 20);
+        assert_eq!(parsed.source_payload_hash.len(), 64);
+    }
+
+    #[test]
+    fn rejects_truncated_but_well_formed_fixture() {
+        let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
+        let error = parse_ecb_csv(&fixture("2026-07-17", 19), date, date).unwrap_err();
+        assert!(matches!(error, EcbError::FixtureTooSmall { .. }));
+    }
+
+    #[test]
+    fn accepts_empty_authoritative_target_closing_day() {
+        let date = NaiveDate::from_ymd_opt(2026, 7, 18).unwrap();
+        let payload = b"KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n";
+        let parsed = parse_ecb_csv(payload, date, date).unwrap();
+        assert!(parsed.observations.is_empty());
+    }
+
+    #[test]
+    fn rejects_missing_target_business_day() {
+        let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
+        let payload = b"KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n";
+        let error = parse_ecb_csv(payload, date, date).unwrap_err();
+        assert!(matches!(error, EcbError::MissingFixtureDate(_)));
+    }
+}

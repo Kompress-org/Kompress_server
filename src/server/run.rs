@@ -5,6 +5,7 @@ use tonic_reflection::server::Builder as ReflectionBuilder;
 use crate::analytics::{AnalyticsEngine, AnalyticsRuntime, AnalyticsServiceImpl};
 use crate::auth::logic::middleware::AuthInterceptor;
 use crate::db::DatabaseConfig;
+use crate::ecb::spawn_ecb_importer;
 use crate::indexer::{indexer_task, IndexCommand};
 use tokio::sync::mpsc;
 
@@ -90,6 +91,7 @@ pub async fn run_server(
     };
     let analytics_service = AnalyticsServiceImpl::new(analytics_runtime);
     let _analytics_graphs = analytics_graphs::spawn();
+    let _ecb_importer = spawn_ecb_importer(db_pool.clone())?;
 
     Server::builder()
         .add_service(TableStructureServiceServer::new(TableStructureHandler {

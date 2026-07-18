@@ -1,0 +1,353 @@
+use std::time::Duration;
+
+use chrono::{Days, NaiveDate};
+use reqwest::Client;
+use sqlx::{Acquire, PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
+
+use super::{
+    EcbError, EcbImportOutcome, ParsedEcbPayload, ecb_history_start, latest_verifiable_date,
+    parse_ecb_csv, sha256_hex,
+};
+
+pub const ECB_DATA_ENDPOINT: &str =
+    "https://data-api.ecb.europa.eu/service/data/EXR/D..EUR.SP00.A";
+
+const ECB_IMPORT_ADVISORY_LOCK: i64 = 4_543_422_023_071_999_001;
+const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
+const INSERT_CHUNK_SIZE: usize = 5_000;
+const CORRECTION_OVERLAP_DAYS: u64 = 90;
+
+#[derive(Clone)]
+pub struct EcbImporter {
+    pool: PgPool,
+    client: Client,
+}
+
+impl EcbImporter {
+    pub fn new(pool: PgPool) -> Result<Self, EcbError> {
+        let client = Client::builder()
+            .timeout(Duration::from_secs(60))
+            .user_agent("komp-ac-ecb-reference-rate-importer")
+            .build()
+            .map_err(|error| EcbError::Network(error.to_string()))?;
+        Ok(Self { pool, client })
+    }
+
+    pub async fn sync_catch_up(&self) -> Result<EcbImportOutcome, EcbError> {
+        let through = latest_verifiable_date()?;
+        let mut connection = self.pool.acquire().await?;
+        if !acquire_import_lock(&mut connection).await? {
+            return Ok(EcbImportOutcome::SkippedBecauseAnotherImporterIsRunning);
+        }
+
+        let result = self.sync_catch_up_locked(&mut connection, through).await;
+        release_import_lock(&mut connection).await;
+        result
+    }
+
+    pub async fn import_range(
+        &self,
+        from: NaiveDate,
+        through: NaiveDate,
+    ) -> Result<EcbImportOutcome, EcbError> {
+        if from > through || from < ecb_history_start() {
+            return Err(EcbError::InvalidDateRange { from, through });
+        }
+        let mut connection = self.pool.acquire().await?;
+        if !acquire_import_lock(&mut connection).await? {
+            return Ok(EcbImportOutcome::SkippedBecauseAnotherImporterIsRunning);
+        }
+        let result = self.import_range_locked(&mut connection, from, through).await;
+        release_import_lock(&mut connection).await;
+        result
+    }
+
+    async fn sync_catch_up_locked(
+        &self,
+        connection: &mut PgConnection,
+        through: NaiveDate,
+    ) -> Result<EcbImportOutcome, EcbError> {
+        let verified_through = sqlx::query_scalar::<_, Option<NaiveDate>>(
+            r#"SELECT MAX(verified_through_date)
+               FROM ecb_import_batches
+               WHERE status = 'succeeded'"#,
+        )
+        .fetch_one(&mut *connection)
+        .await?;
+        if verified_through.is_some_and(|date| date >= through) {
+            return Ok(EcbImportOutcome::UpToDate {
+                verified_through: verified_through.unwrap_or(through),
+            });
+        }
+        let from = verified_through
+            .and_then(|date| date.checked_sub_days(Days::new(CORRECTION_OVERLAP_DAYS)))
+            .map(|date| date.max(ecb_history_start()))
+            .unwrap_or_else(ecb_history_start);
+        self.import_range_locked(connection, from, through).await
+    }
+
+    async fn import_range_locked(
+        &self,
+        connection: &mut PgConnection,
+        from: NaiveDate,
+        through: NaiveDate,
+    ) -> Result<EcbImportOutcome, EcbError> {
+        let payload = match self.fetch_range(from, through).await {
+            Ok(payload) => payload,
+            Err(error) => {
+                record_failed_batch(connection, from, through, None, &error).await?;
+                return Err(error);
+            }
+        };
+        let payload_hash = sha256_hex(&payload);
+        let parsed = match parse_ecb_csv(&payload, from, through) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                record_failed_batch(connection, from, through, Some(&payload_hash), &error).await?;
+                return Err(error);
+            }
+        };
+
+        match persist_successful_batch(connection, from, through, &parsed).await {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => {
+                record_failed_batch(connection, from, through, Some(&payload_hash), &error).await?;
+                Err(error)
+            }
+        }
+    }
+
+    async fn fetch_range(
+        &self,
+        from: NaiveDate,
+        through: NaiveDate,
+    ) -> Result<Vec<u8>, EcbError> {
+        let response = self
+            .client
+            .get(ECB_DATA_ENDPOINT)
+            .query(&[
+                ("startPeriod", from.to_string()),
+                ("endPeriod", through.to_string()),
+                ("format", "csvdata".to_string()),
+                ("detail", "dataonly".to_string()),
+            ])
+            .send()
+            .await
+            .map_err(|error| EcbError::Network(error.to_string()))?
+            .error_for_status()
+            .map_err(|error| EcbError::Network(error.to_string()))?;
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_RESPONSE_BYTES)
+        {
+            return Err(EcbError::PayloadTooLarge);
+        }
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|error| EcbError::Network(error.to_string()))?;
+        if bytes.len() as u64 > MAX_RESPONSE_BYTES {
+            return Err(EcbError::PayloadTooLarge);
+        }
+        Ok(bytes.to_vec())
+    }
+}
+
+async fn acquire_import_lock(connection: &mut PgConnection) -> Result<bool, EcbError> {
+    sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1)")
+        .bind(ECB_IMPORT_ADVISORY_LOCK)
+        .fetch_one(connection)
+        .await
+        .map_err(EcbError::from)
+}
+
+async fn release_import_lock(connection: &mut PgConnection) {
+    if let Err(error) = sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock($1)")
+        .bind(ECB_IMPORT_ADVISORY_LOCK)
+        .fetch_one(connection)
+        .await
+    {
+        tracing::error!(error = %error, "Failed to release ECB importer advisory lock");
+    }
+}
+
+async fn persist_successful_batch(
+    connection: &mut PgConnection,
+    from: NaiveDate,
+    through: NaiveDate,
+    payload: &ParsedEcbPayload,
+) -> Result<EcbImportOutcome, EcbError> {
+    let mut transaction = connection.begin().await?;
+    let result = persist_successful_batch_in_transaction(
+        &mut transaction,
+        from,
+        through,
+        payload,
+    )
+    .await;
+    let outcome = match result {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            transaction.rollback().await?;
+            return Err(error);
+        }
+    };
+    transaction.commit().await?;
+    Ok(outcome)
+}
+
+async fn persist_successful_batch_in_transaction(
+    transaction: &mut Transaction<'_, Postgres>,
+    from: NaiveDate,
+    through: NaiveDate,
+    payload: &ParsedEcbPayload,
+) -> Result<EcbImportOutcome, EcbError> {
+    let batch_id = sqlx::query_scalar::<_, i64>(
+        r#"INSERT INTO ecb_import_batches (requested_from, requested_through, endpoint)
+           VALUES ($1, $2, $3)
+           RETURNING id"#,
+    )
+    .bind(from)
+    .bind(through)
+    .bind(ECB_DATA_ENDPOINT)
+    .fetch_one(&mut **transaction)
+    .await?;
+    let had_existing_observations = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM ecb_reference_rate_observations LIMIT 1)",
+    )
+    .fetch_one(&mut **transaction)
+    .await?;
+
+    let mut inserted_observation_count = 0_u64;
+    for chunk in payload.observations.chunks(INSERT_CHUNK_SIZE) {
+        let mut query = QueryBuilder::<Postgres>::new(
+            r#"INSERT INTO ecb_reference_rate_observations
+               (rate_date, currency, units_per_eur, source_payload_hash,
+                observation_hash, import_batch_id) "#,
+        );
+        query.push_values(chunk, |mut values, observation| {
+            values
+                .push_bind(observation.rate_date)
+                .push_bind(&observation.currency)
+                .push_bind(observation.units_per_eur)
+                .push_bind(&payload.source_payload_hash)
+                .push_bind(&observation.observation_hash)
+                .push_bind(batch_id);
+        });
+        query.push(
+            " ON CONFLICT (rate_date, currency, observation_hash) DO NOTHING",
+        );
+        inserted_observation_count += query
+            .build()
+            .execute(&mut **transaction)
+            .await?
+            .rows_affected();
+    }
+
+    let correction_count = if had_existing_observations && inserted_observation_count > 0 {
+        log_corrections(transaction, batch_id).await?
+    } else {
+        0
+    };
+    let observation_count = i32::try_from(payload.observations.len())
+        .map_err(|_| EcbError::ObservationCountOverflow)?;
+    let inserted_count = i32::try_from(inserted_observation_count)
+        .map_err(|_| EcbError::ObservationCountOverflow)?;
+    sqlx::query(
+        r#"UPDATE ecb_import_batches
+           SET status = 'succeeded',
+               completed_at = CURRENT_TIMESTAMP,
+               verified_through_date = requested_through,
+               source_payload_hash = $2,
+               observation_count = $3,
+               inserted_observation_count = $4
+           WHERE id = $1"#,
+    )
+    .bind(batch_id)
+    .bind(&payload.source_payload_hash)
+    .bind(observation_count)
+    .bind(inserted_count)
+    .execute(&mut **transaction)
+    .await?;
+
+    Ok(EcbImportOutcome::Imported {
+        batch_id,
+        requested_from: from,
+        requested_through: through,
+        observation_count: payload.observations.len(),
+        inserted_observation_count,
+        correction_count,
+    })
+}
+
+async fn log_corrections(
+    transaction: &mut Transaction<'_, Postgres>,
+    batch_id: i64,
+) -> Result<usize, EcbError> {
+    let rows = sqlx::query(
+        r#"SELECT current_observation.id AS new_id,
+                  current_observation.rate_date,
+                  current_observation.currency,
+                  current_observation.units_per_eur AS new_units_per_eur,
+                  current_observation.observation_hash AS new_hash,
+                  previous_observation.id AS previous_id,
+                  previous_observation.units_per_eur AS previous_units_per_eur,
+                  previous_observation.observation_hash AS previous_hash
+           FROM ecb_reference_rate_observations current_observation
+           JOIN LATERAL (
+               SELECT previous.id, previous.units_per_eur, previous.observation_hash
+               FROM ecb_reference_rate_observations previous
+               WHERE previous.rate_date = current_observation.rate_date
+                 AND previous.currency = current_observation.currency
+                 AND previous.id <> current_observation.id
+               ORDER BY previous.fetched_at DESC, previous.id DESC
+               LIMIT 1
+           ) previous_observation ON TRUE
+           WHERE current_observation.import_batch_id = $1
+           ORDER BY current_observation.rate_date, current_observation.currency"#,
+    )
+    .bind(batch_id)
+    .fetch_all(&mut **transaction)
+    .await?;
+    for row in &rows {
+        tracing::warn!(
+            batch_id,
+            rate_date = %row.try_get::<NaiveDate, _>("rate_date")?,
+            currency = %row.try_get::<String, _>("currency")?,
+            previous_observation_id = row.try_get::<i64, _>("previous_id")?,
+            new_observation_id = row.try_get::<i64, _>("new_id")?,
+            previous_units_per_eur = %row.try_get::<rust_decimal::Decimal, _>("previous_units_per_eur")?,
+            new_units_per_eur = %row.try_get::<rust_decimal::Decimal, _>("new_units_per_eur")?,
+            previous_hash = %row.try_get::<String, _>("previous_hash")?,
+            new_hash = %row.try_get::<String, _>("new_hash")?,
+            "ECB reference-rate correction imported"
+        );
+    }
+    Ok(rows.len())
+}
+
+async fn record_failed_batch(
+    connection: &mut PgConnection,
+    from: NaiveDate,
+    through: NaiveDate,
+    payload_hash: Option<&str>,
+    error: &EcbError,
+) -> Result<(), EcbError> {
+    let mut message = error.to_string();
+    message.truncate(4_096);
+    sqlx::query(
+        r#"INSERT INTO ecb_import_batches (
+               requested_from, requested_through, endpoint, status,
+               completed_at, source_payload_hash, error_message
+           )
+           VALUES ($1, $2, $3, 'failed', CURRENT_TIMESTAMP, $4, $5)"#,
+    )
+    .bind(from)
+    .bind(through)
+    .bind(ECB_DATA_ENDPOINT)
+    .bind(payload_hash)
+    .bind(message)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
