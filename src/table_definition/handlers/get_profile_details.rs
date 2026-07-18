@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use tonic::{Request, Response, Status};
 
 use crate::table_definition::handlers::post_table_definition::validate_exact_identifier;
+use crate::table_definition::models::column_behavior;
 
 #[derive(sqlx::FromRow)]
 struct TableRecord {
@@ -86,6 +87,15 @@ pub async fn get_profile_details(
                         table_name, e
                     ))
                 })?;
+            let column_behaviors = columns
+                .iter()
+                .map(|column| {
+                    (
+                        column.name.clone(),
+                        column_behavior(&column.name, &column.field_type),
+                    )
+                })
+                .collect();
 
             let scripts = scripts_by_table.remove(&rec.id).unwrap_or_default();
 
@@ -96,6 +106,7 @@ pub async fn get_profile_details(
                 scripts,
                 base_currency: rec.base_currency.unwrap_or_default(),
                 row_display_column: rec.row_display_column,
+                column_behaviors,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
