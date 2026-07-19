@@ -15,6 +15,7 @@ use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::credit_card::validate_credit_card_values;
 use crate::shared::email_address::validate_email_address_values;
+use crate::shared::gtin::validate_gtin_values;
 use crate::shared::iban::enrich_iban_values;
 use crate::shared::money::{round_money, stored_rounding};
 use crate::shared::phone_number::enrich_phone_values;
@@ -149,6 +150,7 @@ async fn put_table_data_attempt(
     enrich_iban_values(&mut request.data, &logical_types)?;
     validate_credit_card_values(&mut request.data, &logical_types)?;
     validate_email_address_values(&mut request.data, &logical_types)?;
+    validate_gtin_values(&mut request.data, &logical_types)?;
     changed_columns.extend(request.data.keys().cloned());
 
     let fk_columns = sqlx::query!(

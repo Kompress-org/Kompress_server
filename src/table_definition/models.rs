@@ -25,6 +25,10 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("iban_branch_identifier", "TEXT"),
     ("credit_card", "TEXT"),
     ("email_address", "TEXT"),
+    ("gtin_8", "TEXT"),
+    ("gtin_12", "TEXT"),
+    ("gtin_13", "TEXT"),
+    ("gtin_14", "TEXT"),
     ("money", "NUMERIC"),
     ("int", "INTEGER"),
     ("bigint", "BIGINT"),
@@ -277,6 +281,13 @@ mod tests {
     #[test]
     fn email_address_maps_to_text() {
         assert_eq!(map_field_type("email_address").unwrap(), "TEXT");
+    }
+
+    #[test]
+    fn gtin_formats_map_to_text() {
+        for field_type in ["gtin_8", "gtin_12", "gtin_13", "gtin_14"] {
+            assert_eq!(map_field_type(field_type).unwrap(), "TEXT");
+        }
     }
 
     #[test]
