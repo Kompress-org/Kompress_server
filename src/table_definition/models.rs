@@ -24,6 +24,7 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("iban_bank_identifier", "TEXT"),
     ("iban_branch_identifier", "TEXT"),
     ("credit_card", "TEXT"),
+    ("email_address", "TEXT"),
     ("money", "NUMERIC"),
     ("int", "INTEGER"),
     ("bigint", "BIGINT"),
@@ -271,6 +272,11 @@ mod tests {
     #[test]
     fn credit_card_maps_to_text() {
         assert_eq!(map_field_type("credit_card").unwrap(), "TEXT");
+    }
+
+    #[test]
+    fn email_address_maps_to_text() {
+        assert_eq!(map_field_type("email_address").unwrap(), "TEXT");
     }
 
     #[test]
