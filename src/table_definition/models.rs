@@ -23,6 +23,7 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("iban_bban", "TEXT"),
     ("iban_bank_identifier", "TEXT"),
     ("iban_branch_identifier", "TEXT"),
+    ("credit_card", "TEXT"),
     ("money", "NUMERIC"),
     ("int", "INTEGER"),
     ("bigint", "BIGINT"),
@@ -255,7 +256,7 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
 
 #[cfg(test)]
 mod tests {
-    use super::{column_behavior, expand_generated_columns};
+    use super::{column_behavior, expand_generated_columns, map_field_type};
     use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 
     fn column(name: &str, field_type: &str) -> ColumnDefinition {
@@ -265,6 +266,11 @@ mod tests {
             rounding: MoneyRounding::None.into(),
             recompute_on_dependency_change: false,
         }
+    }
+
+    #[test]
+    fn credit_card_maps_to_text() {
+        assert_eq!(map_field_type("credit_card").unwrap(), "TEXT");
     }
 
     #[test]
