@@ -176,6 +176,59 @@ async fn get_profile_details_describes_generated_phone_columns() {
 
 #[tokio::test]
 #[parallel(db)]
+async fn get_profile_details_describes_generated_iban_columns() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("iban_column_behavior");
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            base_currency: String::new(),
+            profile_name: profile_name.clone(),
+            table_name: "bank_accounts".to_string(),
+            columns: vec![ColumnDefinition {
+                rounding: 0,
+                recompute_on_dependency_change: false,
+                name: "account".to_string(),
+                field_type: "iban".to_string(),
+            }],
+            indexes: vec![],
+            links: vec![],
+            row_display_column: "account".to_string(),
+        },
+    )
+    .await
+    .expect("failed to create IBAN table");
+
+    let response = get_profile_details(
+        &pool,
+        Request::new(GetProfileDetailsRequest { profile_name }),
+    )
+    .await
+    .expect("expected successful profile details response")
+    .into_inner();
+    let table = &response.tables[0];
+
+    let iban = &table.column_behaviors["account"];
+    assert!(!iban.generated);
+    assert!(!iban.read_only);
+    assert!(iban.generated_from.is_empty());
+
+    for name in [
+        "account_country",
+        "account_bban",
+        "account_bank_identifier",
+        "account_branch_identifier",
+    ] {
+        let behavior = &table.column_behaviors[name];
+        assert!(behavior.generated);
+        assert!(behavior.read_only);
+        assert_eq!(behavior.generated_from, "account");
+    }
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn get_profile_details_returns_empty_tables_for_existing_profile() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("empty_profile");

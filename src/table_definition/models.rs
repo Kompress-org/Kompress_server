@@ -19,6 +19,10 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("phone_country", "TEXT"),
     ("phone_calling_code", "INTEGER"),
     ("iban", "TEXT"),
+    ("iban_country", "TEXT"),
+    ("iban_bban", "TEXT"),
+    ("iban_bank_identifier", "TEXT"),
+    ("iban_branch_identifier", "TEXT"),
     ("money", "NUMERIC"),
     ("int", "INTEGER"),
     ("bigint", "BIGINT"),
@@ -35,18 +39,36 @@ pub fn is_generated_phone_field_type(field_type: &str) -> bool {
     )
 }
 
+pub fn is_generated_iban_field_type(field_type: &str) -> bool {
+    matches!(
+        field_type.to_ascii_lowercase().as_str(),
+        "iban_country" | "iban_bban" | "iban_bank_identifier" | "iban_branch_identifier"
+    )
+}
+
 pub fn column_behavior(column_name: &str, field_type: &str) -> ColumnBehavior {
     let normalized = field_type.to_ascii_lowercase();
-    let generated = is_generated_phone_field_type(&normalized);
+    let generated = is_generated_phone_field_type(&normalized)
+        || is_generated_iban_field_type(&normalized);
     let read_only = matches!(
         normalized.as_str(),
-        "phone_type" | "phone_country" | "phone_calling_code"
+        "phone_type"
+            | "phone_country"
+            | "phone_calling_code"
+            | "iban_country"
+            | "iban_bban"
+            | "iban_bank_identifier"
+            | "iban_branch_identifier"
     );
     let suffix = match normalized.as_str() {
         "phone_extension" => "_extension",
         "phone_type" => "_type",
         "phone_country" => "_country",
         "phone_calling_code" => "_calling_code",
+        "iban_country" => "_country",
+        "iban_bban" => "_bban",
+        "iban_bank_identifier" => "_bank_identifier",
+        "iban_branch_identifier" => "_branch_identifier",
         _ => "",
     };
 
@@ -71,7 +93,22 @@ pub fn phone_companion_fields(phone_name: &str) -> [(String, &'static str); 4] {
     ]
 }
 
-pub fn expand_phone_columns(
+pub fn iban_companion_fields(iban_name: &str) -> [(String, &'static str); 4] {
+    [
+        (format!("{}_country", iban_name), "iban_country"),
+        (format!("{}_bban", iban_name), "iban_bban"),
+        (
+            format!("{}_bank_identifier", iban_name),
+            "iban_bank_identifier",
+        ),
+        (
+            format!("{}_branch_identifier", iban_name),
+            "iban_branch_identifier",
+        ),
+    ]
+}
+
+pub fn expand_generated_columns(
     columns: Vec<ColumnDefinition>,
 ) -> Result<Vec<ColumnDefinition>, Status> {
     let requested_names = columns
@@ -82,29 +119,36 @@ pub fn expand_phone_columns(
     let mut expanded = Vec::with_capacity(columns.len());
 
     for column in columns {
-        if is_generated_phone_field_type(&column.field_type) {
+        if is_generated_phone_field_type(&column.field_type)
+            || is_generated_iban_field_type(&column.field_type)
+        {
             return Err(Status::invalid_argument(format!(
-                "Field type '{}' is generated automatically for PHONE columns",
+                "Field type '{}' is generated automatically",
                 column.field_type
             )));
         }
-        let is_phone = column.field_type.eq_ignore_ascii_case("phone");
-        let phone_name = column.name.clone();
+        let field_type = column.field_type.to_ascii_lowercase();
+        let source_name = column.name.clone();
         expanded.push(column);
-        if !is_phone {
-            continue;
-        }
+        let companions = match field_type.as_str() {
+            "phone" => Some(phone_companion_fields(&source_name)),
+            "iban" => Some(iban_companion_fields(&source_name)),
+            _ => None,
+        };
+        let Some(companions) = companions else { continue };
 
-        for (name, field_type) in phone_companion_fields(&phone_name) {
+        for (name, companion_type) in companions {
             if requested_names.contains(name.as_str()) || !generated_names.insert(name.clone()) {
                 return Err(Status::invalid_argument(format!(
-                    "Column '{}' conflicts with a companion generated for PHONE column '{}'",
-                    name, phone_name
+                    "Column '{}' conflicts with a companion generated for {} column '{}'",
+                    name,
+                    field_type.to_ascii_uppercase(),
+                    source_name
                 )));
             }
             expanded.push(ColumnDefinition {
                 name,
-                field_type: field_type.to_string(),
+                field_type: companion_type.to_string(),
                 rounding: MoneyRounding::None.into(),
                 recompute_on_dependency_change: false,
             });
@@ -211,7 +255,7 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
 
 #[cfg(test)]
 mod tests {
-    use super::{column_behavior, expand_phone_columns};
+    use super::{column_behavior, expand_generated_columns};
     use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 
     fn column(name: &str, field_type: &str) -> ColumnDefinition {
@@ -225,7 +269,7 @@ mod tests {
 
     #[test]
     fn phone_column_expands_to_separate_companions() {
-        let columns = expand_phone_columns(vec![column("work_phone", "phone")]).unwrap();
+        let columns = expand_generated_columns(vec![column("work_phone", "phone")]).unwrap();
         let fields = columns
             .iter()
             .map(|column| (column.name.as_str(), column.field_type.as_str()))
@@ -241,6 +285,33 @@ mod tests {
                 ("work_phone_calling_code", "phone_calling_code"),
             ]
         );
+    }
+
+    #[test]
+    fn iban_column_expands_to_read_only_companions() {
+        let columns = expand_generated_columns(vec![column("bank_account", "iban")]).unwrap();
+        let fields = columns
+            .iter()
+            .map(|column| (column.name.as_str(), column.field_type.as_str()))
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            fields,
+            vec![
+                ("bank_account", "iban"),
+                ("bank_account_country", "iban_country"),
+                ("bank_account_bban", "iban_bban"),
+                ("bank_account_bank_identifier", "iban_bank_identifier"),
+                ("bank_account_branch_identifier", "iban_branch_identifier"),
+            ]
+        );
+
+        for (name, field_type) in fields.into_iter().skip(1) {
+            let behavior = column_behavior(name, field_type);
+            assert!(behavior.generated);
+            assert!(behavior.read_only);
+            assert_eq!(behavior.generated_from, "bank_account");
+        }
     }
 
     #[test]
@@ -270,9 +341,20 @@ mod tests {
     #[test]
     fn phone_companion_name_collision_is_rejected() {
         assert!(
-            expand_phone_columns(vec![
+            expand_generated_columns(vec![
                 column("work_phone", "phone"),
                 column("work_phone_type", "text"),
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn iban_companion_name_collision_is_rejected() {
+        assert!(
+            expand_generated_columns(vec![
+                column("bank_account", "iban"),
+                column("bank_account_bban", "text"),
             ])
             .is_err()
         );

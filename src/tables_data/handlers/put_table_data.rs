@@ -13,7 +13,7 @@ use std::str::FromStr;
 
 use crate::indexer::{IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
-use crate::shared::iban::normalize_iban_values;
+use crate::shared::iban::enrich_iban_values;
 use crate::shared::money::{round_money, stored_rounding};
 use crate::shared::phone_number::enrich_phone_values;
 use crate::shared::temporal::{
@@ -144,7 +144,7 @@ async fn put_table_data_attempt(
     let column_types: HashMap<String, String> = columns.iter().cloned().collect();
     let mut raw_temporal_updates: Vec<(String, Option<String>, Option<String>)> = Vec::new();
     enrich_phone_values(&mut request.data, &logical_types, phone_country, false)?;
-    normalize_iban_values(&mut request.data, &logical_types)?;
+    enrich_iban_values(&mut request.data, &logical_types)?;
     changed_columns.extend(request.data.keys().cloned());
 
     let fk_columns = sqlx::query!(

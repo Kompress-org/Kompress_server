@@ -140,6 +140,49 @@ async fn get_table_structure_describes_generated_phone_columns() {
 
 #[tokio::test]
 #[parallel(db)]
+async fn get_table_structure_describes_generated_iban_columns() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("table_structure_iban");
+    let table_name = "bank_accounts";
+    create_table(&pool, &profile_name, table_name, "account", "iban").await;
+
+    let response = get_table_structure(
+        &pool,
+        GetTableStructureRequest {
+            profile_name,
+            table_names: vec![table_name.to_string()],
+        },
+    )
+    .await
+    .expect("expected IBAN table structure response");
+    let columns = &response.table_structures[table_name].columns;
+    let find = |name: &str| {
+        columns
+            .iter()
+            .find(|column| column.name == name)
+            .expect("missing IBAN column")
+    };
+
+    let iban = find("account");
+    assert!(!iban.generated);
+    assert!(!iban.read_only);
+    assert!(iban.generated_from.is_empty());
+
+    for name in [
+        "account_country",
+        "account_bban",
+        "account_bank_identifier",
+        "account_branch_identifier",
+    ] {
+        let column = find(name);
+        assert!(column.generated);
+        assert!(column.read_only);
+        assert_eq!(column.generated_from, "account");
+    }
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn get_table_structure_rejects_missing_table_in_batch() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("table_structure_missing");

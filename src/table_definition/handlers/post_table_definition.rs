@@ -1,7 +1,7 @@
 // src/table_definition/handlers/post_table_definition.rs
 
 use crate::shared::money::normalize_currency_code;
-use crate::table_definition::models::{expand_phone_columns, map_field_type};
+use crate::table_definition::models::{expand_generated_columns, map_field_type};
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::proto::komp_ac::table_definition::{
@@ -148,7 +148,7 @@ fn prepare_table_definition(
         .iter()
         .map(|column| column.name.clone())
         .collect::<HashSet<_>>();
-    let columns = expand_phone_columns(request.columns)?;
+    let columns = expand_generated_columns(request.columns)?;
     let mut seen_columns = HashSet::new();
     let mut stored_columns = Vec::new();
     let mut sql_columns = Vec::new();
