@@ -18,6 +18,7 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("phone_type", "TEXT"),
     ("phone_country", "TEXT"),
     ("phone_calling_code", "INTEGER"),
+    ("iban", "TEXT"),
     ("money", "NUMERIC"),
     ("int", "INTEGER"),
     ("bigint", "BIGINT"),

@@ -20,6 +20,7 @@ use crate::table_validation::runtime::{load_runtime_validations, validate_post_i
 
 use crate::indexer::{BulkIndexCommandData, IndexCommand, IndexCommandData};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
+use crate::shared::iban::normalize_iban_values;
 use crate::shared::money::{round_money, stored_rounding};
 use crate::shared::phone_number::enrich_phone_values;
 use crate::shared::temporal::{
@@ -238,6 +239,7 @@ async fn post_table_data_attempt(
     let column_types: HashMap<String, String> = columns.iter().cloned().collect();
     let mut raw_temporal_values: Vec<(String, String, Option<String>)> = Vec::new();
     enrich_phone_values(&mut request.data, &logical_types, phone_country, true)?;
+    normalize_iban_values(&mut request.data, &logical_types)?;
     changed_columns.extend(request.data.keys().cloned());
 
     let phase_start = Instant::now();
