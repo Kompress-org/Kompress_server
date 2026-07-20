@@ -51,7 +51,9 @@ pub async fn run_server(
     // Initialize the casbin RBAC enforcer (see auth::logic::rbac for the policy matrix)
     crate::auth::logic::rbac::init_rbac().await?;
 
-    let addr = "[::1]:50051".parse()?;
+    let listen_address = std::env::var("GRPC_LISTEN_ADDRESS")
+        .unwrap_or_else(|_| "[::1]:50051".to_string());
+    let addr = listen_address.parse()?;
     tracing::info!("Unified Server listening on {}", addr);
 
     let (indexer_tx, indexer_rx) = mpsc::channel::<IndexCommand>(100); // Buffer of 100 messages
@@ -99,7 +101,11 @@ pub async fn run_server(
     };
     let analytics_service = AnalyticsServiceImpl::new(analytics_runtime);
     let _analytics_graphs = analytics_graphs::spawn();
-    let _ecb_importer = spawn_ecb_importer(db_pool.clone())?;
+    let _ecb_importer = if std::env::var_os("DISABLE_ECB_IMPORTER").is_some() {
+        None
+    } else {
+        Some(spawn_ecb_importer(db_pool.clone())?)
+    };
 
     Server::builder()
         .add_service(TableStructureServiceServer::new(TableStructureHandler {

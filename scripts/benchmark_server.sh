@@ -1,24 +1,29 @@
 #!/usr/bin/env bash
 
-set -u
+set -eu
 set -o pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SERVER_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
-
-TARGET="${BENCH_TARGET:-[::1]:50051}"
-DURATION="${BENCH_DURATION:-5s}"
+WORKSPACE_DIR="$(cd -- "$SERVER_DIR/.." && pwd)"
+BINARY="${BENCH_SERVER_BINARY:-$WORKSPACE_DIR/target/release/server}"
+TARGET="${BENCH_TARGET:-[::1]:50052}"
+LISTEN_ADDRESS="${BENCH_LISTEN_ADDRESS:-[::1]:50052}"
+DURATION="${BENCH_DURATION:-3s}"
 CONCURRENCIES="${BENCH_CONCURRENCIES:-8 128}"
 CONNECTIONS="${BENCH_CONNECTIONS:-8}"
-TOKEN="${BENCH_TOKEN:-}"
-PROFILE_NAME="${BENCH_PROFILE:-}"
-TABLE_NAME="${BENCH_TABLE:-}"
-ROW_ID="${BENCH_ROW_ID:-}"
-SEARCH_QUERY="${BENCH_SEARCH_QUERY:-a}"
-RUN_ID="$(date +%Y%m%d-%H%M%S)"
+RUN_ID="$(date +%Y%m%d%H%M%S)"
+PROFILE_NAME="benchmark_erp_$RUN_ID"
 RESULT_DIR="$SERVER_DIR/benchmark-results/server-$RUN_ID"
-DISCOVERY_FILE="$RESULT_DIR/profile-tree.json"
 SUMMARY_FILE="$RESULT_DIR/summary.tsv"
+SERVER_LOG="$RESULT_DIR/server.log"
+METADATA_DIR="$(mktemp -d /tmp/komp-ac-benchmark-metadata.XXXXXX)"
+RESET_LOG="$METADATA_DIR/database-reset.log"
+CLEANUP_LOG="$METADATA_DIR/database-cleanup.log"
+ADMIN_METADATA_FILE="$METADATA_DIR/admin.json"
+ACCOUNTANT_METADATA_FILE="$METADATA_DIR/accountant.json"
+SERVER_PID=""
+DATABASE_WAS_RESET=0
 
 require_command() {
     if ! command -v "$1" >/dev/null 2>&1; then
@@ -28,93 +33,425 @@ require_command() {
     fi
 }
 
+cleanup() {
+    local exit_code=$?
+    trap - EXIT INT TERM
+
+    if [[ -n "$SERVER_PID" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
+        kill "$SERVER_PID" 2>/dev/null || true
+        wait "$SERVER_PID" 2>/dev/null || true
+    fi
+
+    if [[ "$DATABASE_WAS_RESET" == "1" && "${BENCH_KEEP_TEST_DB:-0}" != "1" ]]; then
+        echo "Cleaning the dedicated test database ..."
+        if ! "$SERVER_DIR/scripts/reset_test_db.sh" \
+            >"$CLEANUP_LOG" 2>&1; then
+            echo "Warning: test database cleanup failed."
+        fi
+    fi
+
+    rm -rf -- "$METADATA_DIR"
+    rm -rf -- "$SERVER_DIR/tantivy_indexes/$PROFILE_NAME"
+
+    exit "$exit_code"
+}
+
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
 require_command ghz
 require_command grpcurl
 require_command jq
+require_command psql
+require_command sqlx
 
 mkdir -p "$RESULT_DIR"
 
-echo "Checking gRPC server at $TARGET ..."
-if ! grpcurl -plaintext "$TARGET" list >/dev/null; then
-    echo "Cannot reach the reflected gRPC server at $TARGET."
-    echo "Start target/release/server and run this script again."
+if [[ ! -f "$SERVER_DIR/.env_test" ]]; then
+    echo "Missing $SERVER_DIR/.env_test"
     exit 1
 fi
 
-if ! grpcurl \
-    -plaintext \
-    -d '{}' \
-    "$TARGET" \
-    komp_ac.table_definition.TableDefinition/GetProfileTree \
-    >"$DISCOVERY_FILE"; then
-    echo "Could not retrieve the profile tree."
+set -a
+source "$SERVER_DIR/.env_test"
+set +a
+
+if [[ -z "${TEST_DATABASE_URL:-}" ]]; then
+    echo "TEST_DATABASE_URL is not set in .env_test"
     exit 1
 fi
 
-if [[ -z "$PROFILE_NAME" ]]; then
-    PROFILE_NAME="$(
-        jq -r \
-            '[.profiles[] | select((((.tables // []) | length) > 0)) | .name][0] // empty' \
-            "$DISCOVERY_FILE"
-    )"
+TEST_URL_WITHOUT_QUERY="${TEST_DATABASE_URL%%\?*}"
+TEST_DB_NAME="${TEST_URL_WITHOUT_QUERY##*/}"
+if [[ "$TEST_DB_NAME" != *test* && "$TEST_DB_NAME" != benchmark_* ]]; then
+    echo "Refusing to reset database '$TEST_DB_NAME': its name does not identify it as a test database."
+    exit 1
 fi
 
-if [[ -z "$TABLE_NAME" && -n "$PROFILE_NAME" ]]; then
-    TABLE_NAME="$(
-        jq -r \
-            --arg profile "$PROFILE_NAME" \
-            '.profiles[] | select(.name == $profile) | .tables[0].name // empty' \
-            "$DISCOVERY_FILE"
-    )"
+if [[ ! -x "$BINARY" ]]; then
+    echo "Release server binary not found at $BINARY"
+    echo "Run: cargo build --release -p server"
+    exit 1
 fi
 
-if [[ -z "$TOKEN" && -t 0 ]]; then
-    echo
-    read -r -p "Login identifier (required for the complete read-only suite): " LOGIN_IDENTIFIER
-    if [[ -n "$LOGIN_IDENTIFIER" ]]; then
-        read -r -s -p "Password: " LOGIN_PASSWORD
-        echo
-        LOGIN_JSON="$(
-            jq -cn \
-                --arg identifier "$LOGIN_IDENTIFIER" \
-                --arg password "$LOGIN_PASSWORD" \
-                '{identifier: $identifier, password: $password}'
-        )"
-        LOGIN_RESPONSE="$(
-            printf '%s' "$LOGIN_JSON" | grpcurl \
-                -plaintext \
-                -d @ \
-                "$TARGET" \
-                komp_ac.auth.AuthService/Login \
-                2>/dev/null
-        )"
-        TOKEN="$(jq -r '.accessToken // empty' <<<"$LOGIN_RESPONSE")"
-        unset LOGIN_PASSWORD LOGIN_JSON LOGIN_RESPONSE
+if [[ "$SERVER_DIR/src/server/run.rs" -nt "$BINARY" ]]; then
+    echo "The release server binary is older than the benchmark server changes."
+    echo "Run: cargo build --release -p server"
+    exit 1
+fi
 
+if grpcurl -plaintext "$TARGET" list >/dev/null 2>&1; then
+    echo "Another gRPC server is already listening at $TARGET"
+    exit 1
+fi
+
+echo "Resetting dedicated test database '$TEST_DB_NAME' ..."
+if ! "$SERVER_DIR/scripts/reset_test_db.sh" >"$RESET_LOG" 2>&1; then
+    echo "Test database reset failed."
+    sed -E 's#(://[^:]+:)[^@]+@#\1***@#' "$RESET_LOG" | tail -40
+    exit 1
+fi
+DATABASE_WAS_RESET=1
+
+DB_AUTHORITY_AND_PATH="${TEST_URL_WITHOUT_QUERY#*://}"
+DB_CREDENTIALS="${DB_AUTHORITY_AND_PATH%%@*}"
+DB_HOST_PORT_AND_NAME="${DB_AUTHORITY_AND_PATH#*@}"
+RUST_DB_USER="${DB_CREDENTIALS%%:*}"
+RUST_DB_PASSWORD="${DB_CREDENTIALS#*:}"
+DB_HOST_AND_PORT="${DB_HOST_PORT_AND_NAME%%/*}"
+RUST_DB_NAME="${DB_HOST_PORT_AND_NAME#*/}"
+RUST_DB_HOST="${DB_HOST_AND_PORT%%:*}"
+RUST_DB_PORT="${DB_HOST_AND_PORT##*:}"
+
+echo "Starting isolated benchmark server at $TARGET ..."
+RUST_DB_USER="$RUST_DB_USER" \
+RUST_DB_PASSWORD="$RUST_DB_PASSWORD" \
+RUST_DB_HOST="$RUST_DB_HOST" \
+RUST_DB_PORT="$RUST_DB_PORT" \
+RUST_DB_NAME="$RUST_DB_NAME" \
+JWT_SECRET="benchmark-only-$RUN_ID" \
+GRPC_LISTEN_ADDRESS="$LISTEN_ADDRESS" \
+DISABLE_ECB_IMPORTER=1 \
+RUST_LOG=warn \
+"$BINARY" server >"$SERVER_LOG" 2>&1 &
+SERVER_PID=$!
+
+SERVER_READY=0
+for _ in {1..80}; do
+    if grpcurl -plaintext "$TARGET" list >/dev/null 2>&1; then
+        SERVER_READY=1
+        break
     fi
-fi
+    if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+        break
+    fi
+    sleep 0.25
+done
 
-if [[ -z "$TOKEN" ]]; then
-    echo "Authentication is required; refusing to produce a partial benchmark."
-    echo "Run interactively and enter your login, or set BENCH_TOKEN."
+if [[ "$SERVER_READY" != "1" ]]; then
+    echo "Benchmark server did not start. Last server log lines:"
+    tail -40 "$SERVER_LOG"
     exit 1
 fi
 
-if [[ -z "$PROFILE_NAME" || -z "$TABLE_NAME" ]]; then
-    echo "No profile containing a table was discovered."
-    echo "Create benchmark fixtures or set BENCH_PROFILE and BENCH_TABLE."
+grpc_request() {
+    local call="$1"
+    local data="$2"
+    local token="${3:-}"
+    local -a auth_options=()
+
+    if [[ -n "$token" ]]; then
+        auth_options=(-H "authorization: Bearer $token")
+    fi
+
+    printf '%s' "$data" | grpcurl \
+        -plaintext \
+        "${auth_options[@]}" \
+        -d @ \
+        "$TARGET" \
+        "$call"
+}
+
+required_request() {
+    local description="$1"
+    local call="$2"
+    local data="$3"
+    local token="${4:-}"
+    local response
+
+    if ! response="$(grpc_request "$call" "$data" "$token" 2>&1)"; then
+        echo "Setup failed while $description:"
+        echo "$response"
+        exit 1
+    fi
+    printf '%s' "$response"
+}
+
+BENCH_PASSWORD="Benchmark-Only-2026!"
+ADMIN_USERNAME="benchmark_admin_$RUN_ID"
+ACCOUNTANT_USERNAME="benchmark_accountant_$RUN_ID"
+
+echo "Creating temporary admin and accountant users ..."
+ADMIN_REGISTER_JSON="$(
+    jq -cn \
+        --arg username "$ADMIN_USERNAME" \
+        --arg email "$ADMIN_USERNAME@example.invalid" \
+        --arg password "$BENCH_PASSWORD" \
+        '{
+            username: $username,
+            email: $email,
+            password: $password,
+            passwordConfirmation: $password,
+            role: "admin",
+            timezone: "Europe/Bratislava",
+            phoneCountry: "SK"
+        }'
+)"
+ACCOUNTANT_REGISTER_JSON="$(
+    jq -cn \
+        --arg username "$ACCOUNTANT_USERNAME" \
+        --arg email "$ACCOUNTANT_USERNAME@example.invalid" \
+        --arg password "$BENCH_PASSWORD" \
+        '{
+            username: $username,
+            email: $email,
+            password: $password,
+            passwordConfirmation: $password,
+            role: "accountant",
+            timezone: "Europe/Bratislava",
+            phoneCountry: "SK"
+        }'
+)"
+
+required_request \
+    "registering the admin" \
+    komp_ac.auth.AuthService/Register \
+    "$ADMIN_REGISTER_JSON" >/dev/null
+required_request \
+    "registering the accountant" \
+    komp_ac.auth.AuthService/Register \
+    "$ACCOUNTANT_REGISTER_JSON" >/dev/null
+
+ADMIN_LOGIN_JSON="$(
+    jq -cn --arg identifier "$ADMIN_USERNAME" --arg password "$BENCH_PASSWORD" \
+        '{identifier: $identifier, password: $password}'
+)"
+ACCOUNTANT_LOGIN_JSON="$(
+    jq -cn --arg identifier "$ACCOUNTANT_USERNAME" --arg password "$BENCH_PASSWORD" \
+        '{identifier: $identifier, password: $password}'
+)"
+ADMIN_LOGIN_RESPONSE="$(
+    required_request \
+        "logging in the admin" \
+        komp_ac.auth.AuthService/Login \
+        "$ADMIN_LOGIN_JSON"
+)"
+ACCOUNTANT_LOGIN_RESPONSE="$(
+    required_request \
+        "logging in the accountant" \
+        komp_ac.auth.AuthService/Login \
+        "$ACCOUNTANT_LOGIN_JSON"
+)"
+ADMIN_TOKEN="$(jq -r '.accessToken // empty' <<<"$ADMIN_LOGIN_RESPONSE")"
+ACCOUNTANT_TOKEN="$(jq -r '.accessToken // empty' <<<"$ACCOUNTANT_LOGIN_RESPONSE")"
+
+if [[ -z "$ADMIN_TOKEN" || -z "$ACCOUNTANT_TOKEN" ]]; then
+    echo "Failed to extract temporary JWT tokens."
     exit 1
 fi
 
-if [[ -n "${LOGIN_IDENTIFIER:-}" && -z "$TOKEN" ]]; then
-    echo "Login failed."
-    exit 1
-fi
+jq -cn --arg token "$ADMIN_TOKEN" '{authorization: ("Bearer " + $token)}' \
+    >"$ADMIN_METADATA_FILE"
+jq -cn --arg token "$ACCOUNTANT_TOKEN" '{authorization: ("Bearer " + $token)}' \
+    >"$ACCOUNTANT_METADATA_FILE"
+chmod 600 "$ADMIN_METADATA_FILE" "$ACCOUNTANT_METADATA_FILE"
+unset BENCH_PASSWORD ADMIN_LOGIN_RESPONSE ACCOUNTANT_LOGIN_RESPONSE
 
-AUTH_METADATA=""
-if [[ -n "$TOKEN" ]]; then
-    AUTH_METADATA="$(jq -cn --arg token "$TOKEN" '{authorization: ("Bearer " + $token)}')"
-fi
+create_table() {
+    local table_name="$1"
+    local columns="$2"
+    local links="$3"
+    local indexes="$4"
+    local row_display_column="$5"
+    local base_currency="$6"
+    local request
+
+    request="$(
+        jq -cn \
+            --arg profile "$PROFILE_NAME" \
+            --arg table "$table_name" \
+            --argjson columns "$columns" \
+            --argjson links "$links" \
+            --argjson indexes "$indexes" \
+            --arg display "$row_display_column" \
+            --arg currency "$base_currency" \
+            '{
+                profileName: $profile,
+                tableName: $table,
+                columns: $columns,
+                links: $links,
+                indexes: $indexes,
+                rowDisplayColumn: $display,
+                baseCurrency: $currency
+            }'
+    )"
+
+    required_request \
+        "creating $table_name" \
+        komp_ac.table_definition.TableDefinition/PostTableDefinition \
+        "$request" \
+        "$ADMIN_TOKEN" >/dev/null
+}
+
+echo "Provisioning temporary ERP/CRM profile '$PROFILE_NAME' ..."
+create_table \
+    customers \
+    '[{"name":"name","fieldType":"TEXT"},{"name":"email","fieldType":"TEXT"},{"name":"phone","fieldType":"PHONE"},{"name":"country","fieldType":"TEXT"},{"name":"credit_limit","fieldType":"MONEY"},{"name":"active","fieldType":"BOOLEAN"}]' \
+    '[]' \
+    '["name","email"]' \
+    name \
+    EUR
+create_table \
+    products \
+    '[{"name":"sku","fieldType":"TEXT"},{"name":"name","fieldType":"TEXT"},{"name":"unit_price","fieldType":"MONEY"},{"name":"stock","fieldType":"INT"},{"name":"active","fieldType":"BOOLEAN"}]' \
+    '[]' \
+    '["sku","name"]' \
+    name \
+    EUR
+create_table \
+    sales_orders \
+    '[{"name":"order_number","fieldType":"TEXT"},{"name":"status","fieldType":"TEXT"},{"name":"ordered_at","fieldType":"INSTANT"},{"name":"total","fieldType":"MONEY"}]' \
+    '[{"linkedTableName":"customers","required":true}]' \
+    '["order_number","status"]' \
+    order_number \
+    EUR
+create_table \
+    sales_order_lines \
+    '[{"name":"quantity","fieldType":"INT"},{"name":"unit_price","fieldType":"MONEY"},{"name":"line_total","fieldType":"MONEY"}]' \
+    '[{"linkedTableName":"sales_orders","required":true},{"linkedTableName":"products","required":true}]' \
+    '[]' \
+    id \
+    EUR
+create_table \
+    invoices \
+    '[{"name":"invoice_number","fieldType":"TEXT"},{"name":"issued_on","fieldType":"DATE"},{"name":"due_on","fieldType":"DATE"},{"name":"total","fieldType":"MONEY"},{"name":"paid","fieldType":"BOOLEAN"}]' \
+    '[{"linkedTableName":"customers","required":true},{"linkedTableName":"sales_orders","required":true}]' \
+    '["invoice_number"]' \
+    invoice_number \
+    EUR
+create_table \
+    activities \
+    '[{"name":"kind","fieldType":"TEXT"},{"name":"note","fieldType":"TEXT"},{"name":"occurred_at","fieldType":"INSTANT"}]' \
+    '[{"linkedTableName":"customers","required":true}]' \
+    '["kind"]' \
+    id \
+    ''
+
+PROFILE_TREE="$(
+    required_request \
+        "reading the provisioned profile" \
+        komp_ac.table_definition.TableDefinition/GetProfileTree \
+        '{}'
+)"
+LINE_TABLE_ID="$(
+    jq -r \
+        --arg profile "$PROFILE_NAME" \
+        '.profiles[] | select(.name == $profile) | .tables[] | select(.name == "sales_order_lines") | .id' \
+        <<<"$PROFILE_TREE"
+)"
+CUSTOMER_TABLE_ID="$(
+    jq -r \
+        --arg profile "$PROFILE_NAME" \
+        '.profiles[] | select(.name == $profile) | .tables[] | select(.name == "customers") | .id' \
+        <<<"$PROFILE_TREE"
+)"
+SCRIPT_JSON="$(
+    jq -cn \
+        --argjson table_id "$LINE_TABLE_ID" \
+        '{
+            tableDefinitionId: $table_id,
+            targetColumn: "line_total",
+            script: "(* (steel_get_column \"sales_order_lines\" \"quantity\") (steel_get_column \"sales_order_lines\" \"unit_price\"))",
+            description: "Quantity multiplied by unit price"
+        }'
+)"
+required_request \
+    "creating the order-line calculation" \
+    komp_ac.table_script.TableScript/PostTableScript \
+    "$SCRIPT_JSON" \
+    "$ADMIN_TOKEN" >/dev/null
+
+post_fixture_row() {
+    local table_name="$1"
+    local data="$2"
+    local request
+
+    request="$(
+        jq -cn \
+            --arg profile "$PROFILE_NAME" \
+            --arg table "$table_name" \
+            --argjson data "$data" \
+            '{profileName: $profile, tableName: $table, data: $data}'
+    )"
+    required_request \
+        "inserting a fixture into $table_name" \
+        komp_ac.tables_data.TablesData/PostTableData \
+        "$request" \
+        "$ACCOUNTANT_TOKEN"
+}
+
+echo "Creating linked seed records ..."
+CUSTOMER_RESPONSE="$(
+    post_fixture_row customers \
+        '{"name":"Benchmark Customer","email":"customer@example.invalid","phone":"+421901123456","country":"SK","credit_limit":"10000.00","active":true}'
+)"
+PRODUCT_RESPONSE="$(
+    post_fixture_row products \
+        '{"sku":"BENCH-001","name":"Benchmark Product","unit_price":"19.99","stock":1000,"active":true}'
+)"
+CUSTOMER_ID="$(jq -r '.insertedId' <<<"$CUSTOMER_RESPONSE")"
+PRODUCT_ID="$(jq -r '.insertedId' <<<"$PRODUCT_RESPONSE")"
+ORDER_DATA="$(
+    jq -cn \
+        --argjson customer_id "$CUSTOMER_ID" \
+        '{
+            order_number: "BENCH-ORDER-1",
+            status: "open",
+            ordered_at: "2026-07-20T12:00:00Z",
+            total: "39.98",
+            customers_id: $customer_id
+        }'
+)"
+ORDER_RESPONSE="$(post_fixture_row sales_orders "$ORDER_DATA")"
+ORDER_ID="$(jq -r '.insertedId' <<<"$ORDER_RESPONSE")"
+LINE_DATA="$(
+    jq -cn \
+        --argjson order_id "$ORDER_ID" \
+        --argjson product_id "$PRODUCT_ID" \
+        '{
+            quantity: 2,
+            unit_price: "19.99",
+            line_total: "39.98",
+            sales_orders_id: $order_id,
+            products_id: $product_id
+        }'
+)"
+post_fixture_row sales_order_lines "$LINE_DATA" >/dev/null
+INVOICE_DATA="$(
+    jq -cn \
+        --argjson customer_id "$CUSTOMER_ID" \
+        --argjson order_id "$ORDER_ID" \
+        '{
+            invoice_number: "BENCH-INV-1",
+            issued_on: "2026-07-20",
+            due_on: "2026-08-03",
+            total: "39.98",
+            paid: false,
+            customers_id: $customer_id,
+            sales_orders_id: $order_id
+        }'
+)"
+post_fixture_row invoices "$INVOICE_DATA" >/dev/null
 
 declare -a RESULT_FILES=()
 
@@ -122,18 +459,17 @@ run_case() {
     local name="$1"
     local call="$2"
     local data="$3"
-    local needs_auth="$4"
+    local role="$4"
     local concurrency
     local output
-    local -a auth_options=()
+    local -a metadata_options=()
 
-    if [[ "$needs_auth" == "yes" ]]; then
-        if [[ -z "$AUTH_METADATA" ]]; then
-            echo "SKIP $name: set BENCH_TOKEN to include authenticated routes"
-            return
-        fi
-        auth_options=(--metadata "$AUTH_METADATA")
-    fi
+    case "$role" in
+        admin) metadata_options=(--metadata-file "$ADMIN_METADATA_FILE") ;;
+        accountant) metadata_options=(--metadata-file "$ACCOUNTANT_METADATA_FILE") ;;
+        none) ;;
+        *) echo "Unknown benchmark role: $role"; exit 1 ;;
+    esac
 
     for concurrency in $CONCURRENCIES; do
         output="$RESULT_DIR/${name}-c${concurrency}.json"
@@ -146,195 +482,138 @@ run_case() {
             --connections "$CONNECTIONS" \
             --concurrency "$concurrency" \
             --duration "$DURATION" \
+            --duration-stop wait \
             --timeout 5s \
             --count-errors \
             --format json \
             --output "$output" \
-            "${auth_options[@]}" \
+            "${metadata_options[@]}" \
             "$TARGET"; then
             RESULT_FILES+=("$output")
         else
-            echo "FAIL $name at concurrency $concurrency; continuing with the suite"
+            echo "FAIL $name at concurrency $concurrency; continuing"
         fi
     done
 }
 
+PROFILE_JSON="$(jq -cn --arg profile "$PROFILE_NAME" '{profileName: $profile}')"
+CUSTOMERS_JSON="$(
+    jq -cn --arg profile "$PROFILE_NAME" \
+        '{profileName: $profile, tableName: "customers"}'
+)"
+CUSTOMER_POSITION_JSON="$(
+    jq -cn --arg profile "$PROFILE_NAME" \
+        '{profileName: $profile, tableName: "customers", position: 1}'
+)"
+CUSTOMER_ROW_JSON="$(
+    jq -cn \
+        --arg profile "$PROFILE_NAME" \
+        --argjson customer_id "$CUSTOMER_ID" \
+        '{profileName: $profile, tableName: "customers", id: $customer_id}'
+)"
+STRUCTURE_JSON="$(
+    jq -cn --arg profile "$PROFILE_NAME" \
+        '{profileName: $profile, tableNames: ["customers", "products", "sales_orders", "sales_order_lines", "invoices", "activities"]}'
+)"
+VALIDATION_JSON="$(
+    jq -cn --arg profile "$PROFILE_NAME" \
+        '{profileName: $profile, tableName: "customers"}'
+)"
+SEARCH_JSON="$(
+    jq -cn --arg profile "$PROFILE_NAME" \
+        '{profileName: $profile, tableName: "customers", freeQuery: "Benchmark", limit: 20}'
+)"
+SEARCH2_JSON="$(
+    jq -cn --arg profile "$PROFILE_NAME" \
+        '{profileName: $profile, tableName: "customers", textQuery: "Benchmark", limit: 20}'
+)"
+ACCOUNTING_QUEUE_JSON="$(
+    jq -cn --arg profile "$PROFILE_NAME" \
+        '{profileName: $profile, pageSize: 20}'
+)"
+RENAME_HISTORY_JSON="$(
+    jq -cn --arg profile "$PROFILE_NAME" '{profileName: $profile}'
+)"
+HYDRATE_SCRIPT_JSON="$(
+    jq -cn --arg profile "$PROFILE_NAME" \
+        '{
+            profileName: $profile,
+            tableName: "sales_order_lines",
+            rowId: 0,
+            rowData: {quantity: "2", unit_price: "19.99", line_total: "39.98"}
+        }'
+)"
+ANALYTICS_QUERY_JSON="$(
+    jq -cn --arg profile "$PROFILE_NAME" \
+        '{profileName: $profile, sql: "SELECT COUNT(*) AS customer_count FROM customers", maxRows: 100}'
+)"
+ECB_PREVIEW_JSON='{"originalAmount":"100.00","originalCurrency":"EUR","conversionContext":"ECB_CONVERSION_CONTEXT_ORDINARY_TRANSACTION","anchorDate":"2026-07-20"}'
+DOCUMENT_LIST_JSON='{"limit":20}'
+CUSTOMER_WRITE_JSON="$(
+    jq -cn --arg profile "$PROFILE_NAME" \
+        '{
+            profileName: $profile,
+            tableName: "customers",
+            data: {
+                name: "Benchmark Load Customer",
+                email: "load@example.invalid",
+                phone: "+421901123456",
+                country: "SK",
+                credit_limit: "1000.00",
+                active: true
+            }
+        }'
+)"
+JOURNAL_WRITE_JSON="$(
+    jq -cn --arg profile "$PROFILE_NAME" \
+        '{
+            profileName: $profile,
+            currency: "EUR",
+            description: "Benchmark journal",
+            lines: [{side: "JOURNAL_SIDE_DEBIT", accountCode: "311", amount: "10.00", description: "Benchmark line"}]
+        }'
+)"
+DOCUMENT_WRITE_JSON="$(
+    jq -cn \
+        --arg profile "$PROFILE_NAME" \
+        --argjson customer_id "$CUSTOMER_ID" \
+        --argjson customer_table_id "$CUSTOMER_TABLE_ID" \
+        '{
+            sourceRecords: [{profileName: $profile, tableName: "customers", tableDefId: $customer_table_id, recordId: $customer_id}],
+            templateName: "benchmark-invoice",
+            templateKind: "invoice",
+            dataJson: "{\"benchmark\":true}"
+        }'
+)"
+
 echo
-echo "Benchmark configuration"
-echo "  target:        $TARGET"
-echo "  profile:       ${PROFILE_NAME:-not discovered}"
-echo "  table:         ${TABLE_NAME:-not discovered}"
-echo "  duration:      $DURATION per load level"
-echo "  concurrencies: $CONCURRENCIES"
-echo "  results:       $RESULT_DIR"
-echo
+echo "Running the short full-stack benchmark suite ..."
+echo "Results: $RESULT_DIR"
 
-run_case \
-    profile-tree \
-    komp_ac.table_definition.TableDefinition.GetProfileTree \
-    '{}' \
-    no
-
-if [[ -n "$PROFILE_NAME" ]]; then
-    PROFILE_JSON="$(jq -cn --arg profile "$PROFILE_NAME" '{profile_name: $profile}')"
-
-    run_case \
-        profile-details \
-        komp_ac.table_definition.TableDefinition.GetProfileDetails \
-        "$PROFILE_JSON" \
-        no
-
-    SEARCH_JSON="$(
-        jq -cn \
-            --arg profile "$PROFILE_NAME" \
-            --arg query "$SEARCH_QUERY" \
-            '{profile_name: $profile, free_query: $query, limit: 20}'
-    )"
-    run_case \
-        search \
-        komp_ac.search.Searcher.Search \
-        "$SEARCH_JSON" \
-        no
-
-    run_case \
-        authorization \
-        komp_ac.auth.AuthService.GetAuthorization \
-        '{}' \
-        yes
-
-    run_case \
-        accounting-status \
-        komp_ac.accounting.Accounting.GetAccountingStatus \
-        "$PROFILE_JSON" \
-        yes
-
-    ACCOUNTING_QUEUE_JSON="$(
-        jq -cn --arg profile "$PROFILE_NAME" \
-            '{profile_name: $profile, page_size: 20}'
-    )"
-    run_case \
-        accounting-queue \
-        komp_ac.accounting.Accounting.ListUnbalancedJournals \
-        "$ACCOUNTING_QUEUE_JSON" \
-        yes
-
-    run_case \
-        analytics-catalog \
-        komp_ac.analytics.AnalyticsService.GetAnalyticsCatalog \
-        "$PROFILE_JSON" \
-        yes
-
-    run_case \
-        document-list \
-        komp_ac.document_data.DocumentDataService.GetDocuments \
-        '{"limit":20}' \
-        yes
-else
-    echo "SKIP profile-specific routes: no profile was discovered"
-fi
-
-if [[ -n "$PROFILE_NAME" && -n "$TABLE_NAME" ]]; then
-    TABLE_JSON="$(
-        jq -cn \
-            --arg profile "$PROFILE_NAME" \
-            --arg table "$TABLE_NAME" \
-            '{profile_name: $profile, table_name: $table}'
-    )"
-    STRUCTURE_JSON="$(
-        jq -cn \
-            --arg profile "$PROFILE_NAME" \
-            --arg table "$TABLE_NAME" \
-            '{profile_name: $profile, table_names: [$table]}'
-    )"
-    VALIDATION_JSON="$(
-        jq -cn \
-            --arg profile "$PROFILE_NAME" \
-            --arg table "$TABLE_NAME" \
-            '{profileName: $profile, tableName: $table}'
-    )"
-    SEARCH2_JSON="$(
-        jq -cn \
-            --arg profile "$PROFILE_NAME" \
-            --arg table "$TABLE_NAME" \
-            --arg query "$SEARCH_QUERY" \
-            '{profile_name: $profile, table_name: $table, text_query: $query, limit: 20}'
-    )"
-
-    run_case \
-        table-structure \
-        komp_ac.table_structure.TableStructureService.GetTableStructure \
-        "$STRUCTURE_JSON" \
-        no
-
-    run_case \
-        table-validation \
-        komp_ac.table_validation.TableValidationService.GetTableValidation \
-        "$VALIDATION_JSON" \
-        no
-
-    run_case \
-        table-scripts \
-        komp_ac.table_script.TableScript.GetTableScripts \
-        "$TABLE_JSON" \
-        no
-
-    run_case \
-        search2 \
-        komp_ac.search2.Search2.SearchTable \
-        "$SEARCH2_JSON" \
-        no
-
-    run_case \
-        table-count \
-        komp_ac.tables_data.TablesData.GetTableDataCount \
-        "$TABLE_JSON" \
-        yes
-
-    TABLE_POSITION_JSON="$(
-        jq -cn \
-            --arg profile "$PROFILE_NAME" \
-            --arg table "$TABLE_NAME" \
-            '{profile_name: $profile, table_name: $table, position: 1}'
-    )"
-    run_case \
-        table-first-row \
-        komp_ac.tables_data.TablesData.GetTableDataByPosition \
-        "$TABLE_POSITION_JSON" \
-        yes
-
-    if [[ -n "$ROW_ID" && "$ROW_ID" =~ ^[0-9]+$ ]]; then
-        ROW_JSON="$(
-            jq -cn \
-                --arg profile "$PROFILE_NAME" \
-                --arg table "$TABLE_NAME" \
-                --argjson id "$ROW_ID" \
-                '{profile_name: $profile, table_name: $table, id: $id}'
-        )"
-        run_case \
-            table-row \
-            komp_ac.tables_data.TablesData.GetTableData \
-            "$ROW_JSON" \
-            yes
-    elif [[ -n "$ROW_ID" ]]; then
-        echo "SKIP table-row: BENCH_ROW_ID must be a positive numeric ID"
-    else
-        echo "SKIP table-row: set BENCH_ROW_ID to an existing row ID"
-    fi
-else
-    echo "SKIP table-specific routes: no profile/table was discovered"
-fi
-
-run_case \
-    adresar-count \
-    komp_ac.adresar.Adresar.GetAdresarCount \
-    '{}' \
-    no
-
-run_case \
-    uctovnictvo-count \
-    komp_ac.uctovnictvo.Uctovnictvo.GetUctovnictvoCount \
-    '{}' \
-    no
+run_case customer-insert komp_ac.tables_data.TablesData.PostTableData "$CUSTOMER_WRITE_JSON" accountant
+run_case journal-insert komp_ac.accounting.Accounting.PostJournal "$JOURNAL_WRITE_JSON" accountant
+run_case document-insert komp_ac.document_data.DocumentDataService.SaveDocument "$DOCUMENT_WRITE_JSON" accountant
+run_case profile-tree komp_ac.table_definition.TableDefinition.GetProfileTree '{}' none
+run_case profile-details komp_ac.table_definition.TableDefinition.GetProfileDetails "$PROFILE_JSON" none
+run_case rename-history komp_ac.table_definition.TableDefinition.GetColumnAliasRenameHistory "$RENAME_HISTORY_JSON" none
+run_case table-structure komp_ac.table_structure.TableStructureService.GetTableStructure "$STRUCTURE_JSON" none
+run_case table-validation komp_ac.table_validation.TableValidationService.GetTableValidation "$VALIDATION_JSON" none
+run_case table-scripts komp_ac.table_script.TableScript.GetTableScripts "$CUSTOMERS_JSON" none
+run_case hydrate-script komp_ac.table_script.TableScript.HydrateScriptDependencies "$HYDRATE_SCRIPT_JSON" none
+run_case table-count komp_ac.tables_data.TablesData.GetTableDataCount "$CUSTOMERS_JSON" accountant
+run_case table-row komp_ac.tables_data.TablesData.GetTableData "$CUSTOMER_ROW_JSON" accountant
+run_case table-first-row komp_ac.tables_data.TablesData.GetTableDataByPosition "$CUSTOMER_POSITION_JSON" accountant
+run_case search komp_ac.search.Searcher.Search "$SEARCH_JSON" none
+run_case search2 komp_ac.search2.Search2.SearchTable "$SEARCH2_JSON" none
+run_case authorization komp_ac.auth.AuthService.GetAuthorization '{}' accountant
+run_case accounting-status komp_ac.accounting.Accounting.GetAccountingStatus "$PROFILE_JSON" accountant
+run_case accounting-queue komp_ac.accounting.Accounting.ListUnbalancedJournals "$ACCOUNTING_QUEUE_JSON" accountant
+run_case analytics-catalog komp_ac.analytics.AnalyticsService.GetAnalyticsCatalog "$PROFILE_JSON" accountant
+run_case analytics-query komp_ac.analytics.AnalyticsService.ExecuteAnalyticsQuery "$ANALYTICS_QUERY_JSON" accountant
+run_case ecb-preview komp_ac.ecb.EcbService.PreviewEcbConversion "$ECB_PREVIEW_JSON" accountant
+run_case document-list komp_ac.document_data.DocumentDataService.GetDocuments "$DOCUMENT_LIST_JSON" accountant
+run_case adresar-count komp_ac.adresar.Adresar.GetAdresarCount '{}' none
+run_case uctovnictvo-count komp_ac.uctovnictvo.Uctovnictvo.GetUctovnictvoCount '{}' none
 
 printf 'case\tconcurrency\trequests\trps\taverage_ms\tp50_ms\tp95_ms\tp99_ms\tok\terrors\n' \
     >"$SUMMARY_FILE"
@@ -364,9 +643,10 @@ done
 
 echo
 echo "Finished. Summary:"
-column -t -s $'\t' "$SUMMARY_FILE" 2>/dev/null || sed -n '1,240p' "$SUMMARY_FILE"
+column -t -s $'\t' "$SUMMARY_FILE" 2>/dev/null || sed -n '1,260p' "$SUMMARY_FILE"
 echo
-echo "All JSON results and the summary are stored in:"
+echo "Complete JSON results, logs, and summary:"
 echo "$RESULT_DIR"
 echo
-echo "This suite is read-only and intentionally excludes bulk import and every mutating RPC."
+echo "The dedicated test database and temporary search index will now be cleaned."
+echo "Bulk import, backup/restore, and destructive production operations are excluded."
