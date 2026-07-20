@@ -12,7 +12,7 @@ use rand::Rng;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use rstest::{fixture, rstest};
-use server::indexer::IndexCommand;
+use server::indexer::{IndexCommand, indexer_task};
 use server::table_definition::handlers::post_table_definition;
 use server::tables_data::handlers::post_table_data;
 use sqlx::PgPool;

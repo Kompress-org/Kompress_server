@@ -1,5 +1,8 @@
 // src/tables_data/handlers/delete_table_data.rs
-use crate::indexer::{IndexCommand, IndexCommandData};
+use crate::indexer::{
+    IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job,
+    notify_indexer,
+};
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::tables_data::handlers::derived_recompute::{
     FieldChange, propagate_derived_changes, recomputed_row_responses,
@@ -10,7 +13,7 @@ use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
 use tonic::Status; // Import schema qualifier
-use tracing::{error, warn};
+use tracing::warn;
 
 use super::row_stale_status;
 use super::{SERIALIZABLE_MAX_ATTEMPTS, is_serialization_failure, wait_before_serialization_retry};
@@ -209,6 +212,32 @@ async fn delete_table_data_attempt(
         )
         .await?;
     }
+    if success {
+        enqueue_search_index_job(
+            &mut tx,
+            &request.profile_name,
+            &request.table_name,
+            request.record_id,
+            SearchIndexOperation::Delete,
+        )
+        .await
+        .map_err(|error| {
+            Status::internal(format!("Failed to persist search-index delete job: {error}"))
+        })?;
+        for row in &derived_rows {
+            enqueue_search_index_job(
+                &mut tx,
+                &request.profile_name,
+                &row.table_name,
+                row.row_id,
+                SearchIndexOperation::Upsert,
+            )
+            .await
+            .map_err(|error| {
+                Status::internal(format!("Failed to persist derived-row indexing job: {error}"))
+            })?;
+        }
+    }
     tx.commit().await.map_err(|error| {
         Status::internal(format!("Failed to commit delete transaction: {}", error))
     })?;
@@ -221,25 +250,7 @@ async fn delete_table_data_attempt(
             row_id: request.record_id,
         });
 
-        if let Err(e) = indexer_tx.send(command).await {
-            error!(
-                "CRITICAL: DB delete for table '{}' in profile '{}' (id: {}) succeeded but failed to queue index delete: {}. Search index is now inconsistent.",
-                request.table_name, request.profile_name, request.record_id, e
-            );
-        }
-        for row in derived_rows {
-            let command = IndexCommand::AddOrUpdate(IndexCommandData {
-                profile_name: request.profile_name.clone(),
-                table_name: row.table_name,
-                row_id: row.row_id,
-            });
-            if let Err(error) = indexer_tx.send(command).await {
-                error!(
-                    "Failed to queue aggregate-derived row for indexing: {}",
-                    error
-                );
-            }
-        }
+        notify_indexer(indexer_tx, command);
     }
 
     Ok(DeleteTableDataResponse {

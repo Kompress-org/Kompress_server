@@ -453,6 +453,111 @@ async fn test_indexer_failure_resilience(#[future] test_context: TestContext) {
         .await
         .unwrap();
     assert_eq!(count, 1);
+
+    let operation: String = sqlx::query_scalar(
+        r#"SELECT operation
+           FROM search_index_outbox
+           WHERE profile_name = $1 AND table_name = $2 AND row_id = $3
+           ORDER BY id DESC
+           LIMIT 1"#,
+    )
+    .bind(&context.profile_name)
+    .bind(&context.table_name)
+    .bind(response.inserted_id)
+    .fetch_one(&context.pool)
+    .await
+    .unwrap();
+    assert_eq!(operation, "upsert");
+
+    let (restart_tx, restart_rx) = mpsc::channel(1);
+    let worker = tokio::spawn(indexer_task(context.pool.clone(), restart_rx));
+    let drained = tokio::time::timeout(tokio::time::Duration::from_secs(3), async {
+        loop {
+            let pending: i64 = sqlx::query_scalar(
+                r#"SELECT COUNT(*)
+                   FROM search_index_outbox
+                   WHERE profile_name = $1 AND table_name = $2 AND row_id = $3"#,
+            )
+            .bind(&context.profile_name)
+            .bind(&context.table_name)
+            .bind(response.inserted_id)
+            .fetch_one(&context.pool)
+            .await
+            .unwrap();
+            if pending == 0 {
+                break;
+            }
+            tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    drop(restart_tx);
+    worker.abort();
+    let _ = worker.await;
+
+    let index_path = common::search::search_index_path(
+        std::path::Path::new("./tantivy_indexes"),
+        &context.profile_name,
+    );
+    let index_was_committed = index_path.join("meta.json").exists();
+    let _ = std::fs::remove_dir_all(index_path);
+
+    assert!(drained.is_ok(), "Restarted indexer did not drain the durable job");
+    assert!(index_was_committed, "Durable job was removed before Tantivy committed");
+}
+
+#[rstest]
+#[tokio::test]
+#[parallel(db)]
+async fn test_failed_index_job_remains_durable(#[future] test_context: TestContext) {
+    let context = test_context.await;
+    let job_id: i64 = sqlx::query_scalar(
+        r#"INSERT INTO search_index_outbox
+           (profile_name, table_name, row_id, operation)
+           VALUES ($1, 'undefined_table', 1, 'upsert')
+           RETURNING id"#,
+    )
+    .bind(&context.profile_name)
+    .fetch_one(&context.pool)
+    .await
+    .unwrap();
+
+    let (indexer_tx, indexer_rx) = mpsc::channel(1);
+    let worker = tokio::spawn(indexer_task(context.pool.clone(), indexer_rx));
+    let retried = tokio::time::timeout(tokio::time::Duration::from_secs(3), async {
+        loop {
+            let attempts: i32 = sqlx::query_scalar(
+                "SELECT attempts FROM search_index_outbox WHERE id = $1",
+            )
+            .bind(job_id)
+            .fetch_one(&context.pool)
+            .await
+            .unwrap();
+            if attempts > 0 {
+                break;
+            }
+            tokio::time::sleep(tokio::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    drop(indexer_tx);
+    worker.abort();
+    let _ = worker.await;
+
+    assert!(retried.is_ok(), "Failed indexing job was not retried");
+    let (attempts, last_error): (i32, Option<String>) = sqlx::query_as(
+        "SELECT attempts, last_error FROM search_index_outbox WHERE id = $1",
+    )
+    .bind(job_id)
+    .fetch_one(&context.pool)
+    .await
+    .unwrap();
+    assert!(attempts >= 1);
+    assert!(
+        last_error
+            .as_deref()
+            .is_some_and(|message| message.contains("Cannot index undefined table"))
+    );
 }
 
 // ========= Profile and Table Validation =========

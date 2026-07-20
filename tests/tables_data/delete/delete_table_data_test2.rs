@@ -67,7 +67,7 @@ async fn test_soft_delete_does_not_break_foreign_key_references(
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_delete_does_not_send_indexer_command(
+async fn test_delete_persists_and_sends_indexer_command(
     #[future] advanced_delete_context: AdvancedDeleteContext,
 ) {
     // Arrange
@@ -93,16 +93,41 @@ async fn test_delete_does_not_send_indexer_command(
         expected_revision: 1,
     };
     
-    let delete_res = delete_table_data(&context.pool, delete_req).await.unwrap();
+    let delete_res = delete_table_data_handler(&context.pool, delete_req, &context.indexer_tx)
+        .await
+        .unwrap();
     assert!(delete_res.success);
 
-    // Assert: Check that NO command was sent. This verifies current behavior.
-    let recv_result = tokio::time::timeout(
-        std::time::Duration::from_millis(50),
-        context.indexer_rx.lock().await.recv()
-    ).await;
+    let command = tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        context.indexer_rx.lock().await.recv(),
+    )
+    .await
+    .expect("Expected an indexer wake-up for the delete")
+    .expect("Indexer channel closed unexpectedly");
+    match command {
+        IndexCommand::Delete(data) => {
+            assert_eq!(data.table_name, context.category_table);
+            assert_eq!(data.row_id, category_id);
+        }
+        IndexCommand::AddOrUpdate(_) => panic!("Expected Delete command, got AddOrUpdate"),
+        IndexCommand::BulkAddOrUpdate(_) => panic!("Expected Delete command, got BulkAddOrUpdate"),
+    }
 
-    assert!(recv_result.is_err(), "Expected no indexer command to be sent on delete, but one was received.");
+    let operation: String = sqlx::query_scalar(
+        r#"SELECT operation
+           FROM search_index_outbox
+           WHERE profile_name = $1 AND table_name = $2 AND row_id = $3
+           ORDER BY id DESC
+           LIMIT 1"#,
+    )
+    .bind(&context.profile_name)
+    .bind(&context.category_table)
+    .bind(category_id)
+    .fetch_one(&context.pool)
+    .await
+    .unwrap();
+    assert_eq!(operation, "delete");
 }
 
 // ========================================================================

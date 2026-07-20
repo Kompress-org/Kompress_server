@@ -1039,6 +1039,20 @@ async fn test_update_indexer_failure_resilience(#[future] test_context: TestCont
         .await
         .unwrap();
     assert_eq!(count, 1);
+
+    let queued_updates: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*)
+           FROM search_index_outbox
+           WHERE profile_name = $1 AND table_name = $2 AND row_id = $3
+             AND operation = 'upsert'"#,
+    )
+    .bind(&context.profile_name)
+    .bind(&context.table_name)
+    .bind(record_id)
+    .fetch_one(&context.pool)
+    .await
+    .unwrap();
+    assert_eq!(queued_updates, 2);
 }
 
 // ========================================================================

@@ -11,7 +11,10 @@ use rust_decimal::Decimal;
 use std::collections::HashMap;
 use std::str::FromStr;
 
-use crate::indexer::{IndexCommand, IndexCommandData};
+use crate::indexer::{
+    IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job,
+    notify_indexer,
+};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::credit_card::validate_credit_card_values;
 use crate::shared::email_address::validate_email_address_values;
@@ -920,6 +923,28 @@ async fn put_table_data_attempt(
         .map_err(|error| {
             Status::internal(format!("Failed to read updated row revision: {}", error))
         })?;
+    enqueue_search_index_job(
+        &mut tx,
+        &profile_name,
+        &table_name,
+        updated_id,
+        SearchIndexOperation::Upsert,
+    )
+    .await
+    .map_err(|error| Status::internal(format!("Failed to persist search indexing job: {error}")))?;
+    for row in &derived_rows {
+        enqueue_search_index_job(
+            &mut tx,
+            &profile_name,
+            &row.table_name,
+            row.row_id,
+            SearchIndexOperation::Upsert,
+        )
+        .await
+        .map_err(|error| {
+            Status::internal(format!("Failed to persist derived-row indexing job: {error}"))
+        })?;
+    }
     tx.commit().await.map_err(|error| {
         Status::internal(format!("Failed to commit data transaction: {}", error))
     })?;
@@ -932,23 +957,7 @@ async fn put_table_data_attempt(
         row_id: updated_id,
     });
 
-    if let Err(e) = indexer_tx.send(command).await {
-        error!(
-            "CRITICAL: DB update for table '{}' (id: {}) succeeded but failed to queue for indexing: {}. Search index is now inconsistent.",
-            table_name, updated_id, e
-        );
-    }
-
-    for row in derived_rows {
-        let command = IndexCommand::AddOrUpdate(IndexCommandData {
-            profile_name: profile_name.clone(),
-            table_name: row.table_name,
-            row_id: row.row_id,
-        });
-        if let Err(error) = indexer_tx.send(command).await {
-            error!("Failed to queue derived row for indexing: {}", error);
-        }
-    }
+    notify_indexer(indexer_tx, command);
 
     Ok(PutTableDataResponse {
         success: true,

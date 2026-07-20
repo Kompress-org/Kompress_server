@@ -18,7 +18,10 @@ use tonic::Status;
 use crate::steel::server::execution::{self, Value};
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 
-use crate::indexer::{BulkIndexCommandData, IndexCommand, IndexCommandData};
+use crate::indexer::{
+    BulkIndexCommandData, IndexCommand, IndexCommandData, SearchIndexOperation,
+    enqueue_search_index_job, notify_indexer,
+};
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::credit_card::validate_credit_card_values;
 use crate::shared::email_address::validate_email_address_values;
@@ -33,7 +36,7 @@ use crate::tables_data::handlers::derived_recompute::{
     FieldChange, propagate_derived_changes, recomputed_row_responses,
 };
 use tokio::sync::mpsc;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 use super::{SERIALIZABLE_MAX_ATTEMPTS, is_serialization_failure, wait_before_serialization_retry};
 use super::{computed_value_mismatch_status, row_id_conflict_status};
@@ -828,6 +831,28 @@ async fn post_table_data_attempt(
         requested_journal_id,
     )
     .await?;
+    enqueue_search_index_job(
+        &mut tx,
+        &profile_name,
+        &table_name,
+        inserted_id,
+        SearchIndexOperation::Upsert,
+    )
+    .await
+    .map_err(|error| Status::internal(format!("Failed to persist search indexing job: {error}")))?;
+    for row in &derived_rows {
+        enqueue_search_index_job(
+            &mut tx,
+            &profile_name,
+            &row.table_name,
+            row.row_id,
+            SearchIndexOperation::Upsert,
+        )
+        .await
+        .map_err(|error| {
+            Status::internal(format!("Failed to persist derived-row indexing job: {error}"))
+        })?;
+    }
     tx.commit().await.map_err(|error| {
         Status::internal(format!("Failed to commit data transaction: {}", error))
     })?;
@@ -842,25 +867,9 @@ async fn post_table_data_attempt(
         });
 
         let phase_start = Instant::now();
-        if let Err(e) = indexer_tx.send(command).await {
-            error!(
-                "CRITICAL: DB insert for table '{}' (id: {}) succeeded but failed to queue for indexing: {}. Search index is now inconsistent.",
-                table_name, inserted_id, e
-            );
-        }
+        notify_indexer(indexer_tx, command);
         if let Some(metrics) = bulk_metrics.as_deref_mut() {
             metrics.index_queue_ms += phase_start.elapsed().as_millis();
-        }
-    }
-
-    for row in derived_rows {
-        let command = IndexCommand::AddOrUpdate(IndexCommandData {
-            profile_name: profile_name.clone(),
-            table_name: row.table_name,
-            row_id: row.row_id,
-        });
-        if let Err(error) = indexer_tx.send(command).await {
-            error!("Failed to queue derived row for indexing: {}", error);
         }
     }
 
@@ -1091,12 +1100,7 @@ async fn queue_bulk_index_update(
         table_name: table_name.to_string(),
         row_ids,
     });
-    if let Err(e) = indexer_tx.send(command).await {
-        error!(
-            "CRITICAL: Bulk DB insert succeeded but failed to queue bulk indexing: {}. Search index is now inconsistent.",
-            e
-        );
-    }
+    notify_indexer(indexer_tx, command);
 }
 
 #[cfg(test)]

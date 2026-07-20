@@ -2,14 +2,18 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use crate::search_schema::{self, SchemaFields};
-use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use common::search::normalize_column_name;
 use serde_json::{Map, Value};
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use tantivy::schema::{OwnedValue, Schema, Term};
 use tantivy::{IndexWriter, TantivyDocument};
 use tokio::sync::mpsc::Receiver;
+use tokio::time::{Duration, MissedTickBehavior};
 use tracing::{debug, error, info, warn};
+
+const MAX_OUTBOX_BATCH_ROWS: i64 = 256;
+const OUTBOX_POLL_INTERVAL: Duration = Duration::from_secs(1);
+const OUTBOX_WORKER_LOCK_ID: i64 = 20_260_720_183_409;
 
 /// Defines the commands that can be sent to the indexer task.
 #[derive(Debug)]
@@ -36,35 +40,213 @@ pub struct BulkIndexCommandData {
     pub row_ids: Vec<i64>,
 }
 
+pub fn notify_indexer(sender: &tokio::sync::mpsc::Sender<IndexCommand>, command: IndexCommand) {
+    match sender.try_send(command) {
+        Ok(()) | Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {}
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+            error!("Search indexer wake-up channel is closed; durable jobs will resume on restart");
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SearchIndexOperation {
+    Upsert,
+    Delete,
+}
+
+impl SearchIndexOperation {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Upsert => "upsert",
+            Self::Delete => "delete",
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct SearchIndexOutboxJob {
+    id: i64,
+    profile_name: String,
+    table_name: String,
+    row_id: i64,
+    operation: String,
+}
+
+pub async fn enqueue_search_index_job(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_name: &str,
+    row_id: i64,
+    operation: SearchIndexOperation,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO search_index_outbox
+           (profile_name, table_name, row_id, operation)
+           VALUES ($1, $2, $3, $4)"#,
+    )
+    .bind(profile_name)
+    .bind(table_name)
+    .bind(row_id)
+    .bind(operation.as_str())
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// The main loop for the background indexer task.
 pub async fn indexer_task(pool: PgPool, mut receiver: Receiver<IndexCommand>) {
     info!("Background indexer task started.");
-    while let Some(command) = receiver.recv().await {
-        debug!("Indexer received command: {:?}", command);
-        let result = match command {
-            IndexCommand::AddOrUpdate(data) => handle_add_or_update(&pool, data).await,
-            IndexCommand::BulkAddOrUpdate(data) => handle_bulk_add_or_update(&pool, data).await,
-            IndexCommand::Delete(data) => handle_delete(&pool, data).await,
-        };
+    let mut poll = tokio::time::interval(OUTBOX_POLL_INTERVAL);
+    poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        if let Err(error) = drain_search_index_outbox(&pool).await {
+            error!(%error, "Failed to drain durable search-index outbox");
+        }
 
-        if let Err(e) = result {
-            error!("Failed to process index command: {}", e);
+        tokio::select! {
+            command = receiver.recv() => {
+                match command {
+                    Some(_) => debug!("Indexer wake-up received"),
+                    None => break,
+                }
+            }
+            _ = poll.tick() => {}
         }
     }
     warn!("Indexer channel closed. Task is shutting down.");
 }
 
+async fn drain_search_index_outbox(pool: &PgPool) -> anyhow::Result<()> {
+    loop {
+        let mut tx = pool.begin().await?;
+        let owns_worker_lock: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+                .bind(OUTBOX_WORKER_LOCK_ID)
+                .fetch_one(&mut *tx)
+                .await?;
+        if !owns_worker_lock {
+            return Ok(());
+        }
+
+        let jobs = sqlx::query_as::<_, SearchIndexOutboxJob>(
+            r#"SELECT job.id, job.profile_name, job.table_name, job.row_id, job.operation
+               FROM search_index_outbox job
+               WHERE job.available_at <= CURRENT_TIMESTAMP
+                 AND NOT EXISTS (
+                     SELECT 1
+                     FROM search_index_outbox earlier
+                     WHERE earlier.profile_name = job.profile_name
+                       AND earlier.table_name = job.table_name
+                       AND earlier.row_id = job.row_id
+                       AND earlier.id < job.id
+                 )
+               ORDER BY job.id
+               LIMIT $1"#,
+        )
+        .bind(MAX_OUTBOX_BATCH_ROWS)
+        .fetch_all(&mut *tx)
+        .await?;
+        let Some(first) = jobs.first() else {
+            tx.commit().await?;
+            return Ok(());
+        };
+        let prefix_len = jobs
+            .iter()
+            .take_while(|job| {
+                job.profile_name == first.profile_name
+                    && job.table_name == first.table_name
+                    && job.operation == first.operation
+            })
+            .count();
+        let jobs = &jobs[..prefix_len];
+        let job_ids = jobs.iter().map(|job| job.id).collect::<Vec<_>>();
+        let row_ids = jobs.iter().map(|job| job.row_id).collect::<Vec<_>>();
+        sqlx::query("SAVEPOINT search_index_batch")
+            .execute(&mut *tx)
+            .await?;
+        let result = match first.operation.as_str() {
+            "upsert" if row_ids.len() == 1 => {
+                handle_add_or_update(
+                    &mut tx,
+                    IndexCommandData {
+                        profile_name: first.profile_name.clone(),
+                        table_name: first.table_name.clone(),
+                        row_id: row_ids[0],
+                    },
+                )
+                .await
+            }
+            "upsert" => {
+                handle_bulk_add_or_update(
+                    &mut tx,
+                    BulkIndexCommandData {
+                        profile_name: first.profile_name.clone(),
+                        table_name: first.table_name.clone(),
+                        row_ids,
+                    },
+                )
+                .await
+            }
+            "delete" => {
+                handle_bulk_delete(
+                    &first.profile_name,
+                    &first.table_name,
+                    &row_ids,
+                )
+                .await
+            }
+            operation => Err(anyhow::anyhow!("Unknown search-index operation '{operation}'")),
+        };
+
+        match result {
+            Ok(()) => {
+                sqlx::query("RELEASE SAVEPOINT search_index_batch")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query("DELETE FROM search_index_outbox WHERE id = ANY($1)")
+                    .bind(&job_ids)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+            }
+            Err(error) => {
+                sqlx::query("ROLLBACK TO SAVEPOINT search_index_batch")
+                    .execute(&mut *tx)
+                    .await?;
+                sqlx::query(
+                    r#"UPDATE search_index_outbox
+                       SET attempts = attempts + 1,
+                           last_error = $2,
+                           available_at = CURRENT_TIMESTAMP
+                               + POWER(2, LEAST(attempts + 1, 6)) * INTERVAL '1 second'
+                       WHERE id = ANY($1)"#,
+                )
+                .bind(&job_ids)
+                .bind(error.to_string())
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                return Err(error);
+            }
+        }
+    }
+}
+
 /// Handles adding or updating a document in a Tantivy index.
-async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::Result<()> {
+async fn handle_add_or_update(
+    connection: &mut PgConnection,
+    data: IndexCommandData,
+) -> anyhow::Result<()> {
     let qualified_table =
-        qualify_table_name_for_data(pool, &data.profile_name, &data.table_name).await?;
+        qualify_index_table(connection, &data.profile_name, &data.table_name).await?;
     let query_str = format!(
         "SELECT to_jsonb(t) AS data FROM {} t WHERE id = $1",
         qualified_table
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(query_str))
         .bind(data.row_id)
-        .fetch_one(pool)
+        .fetch_one(&mut *connection)
         .await?;
     let raw_json: Value = row.try_get("data")?;
 
@@ -92,7 +274,7 @@ async fn handle_add_or_update(pool: &PgPool, data: IndexCommandData) -> anyhow::
 }
 
 async fn handle_bulk_add_or_update(
-    pool: &PgPool,
+    connection: &mut PgConnection,
     data: BulkIndexCommandData,
 ) -> anyhow::Result<()> {
     if data.row_ids.is_empty() {
@@ -102,14 +284,14 @@ async fn handle_bulk_add_or_update(
     let start = Instant::now();
     let requested_rows = data.row_ids.len();
     let qualified_table =
-        qualify_table_name_for_data(pool, &data.profile_name, &data.table_name).await?;
+        qualify_index_table(connection, &data.profile_name, &data.table_name).await?;
     let query_str = format!(
         "SELECT id, to_jsonb(t) AS data FROM {} t WHERE id = ANY($1)",
         qualified_table
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(query_str))
         .bind(&data.row_ids)
-        .fetch_all(pool)
+        .fetch_all(&mut *connection)
         .await?;
 
     let fetched_rows = rows.len();
@@ -143,18 +325,45 @@ async fn handle_bulk_add_or_update(
     Ok(())
 }
 
-/// Handles deleting a document from a Tantivy index.
-async fn handle_delete(_pool: &PgPool, data: IndexCommandData) -> anyhow::Result<()> {
-    let (mut writer, _schema, fields) = get_index_writer(&data.profile_name)?;
-    let row_key = search_schema::search_row_key(&data.table_name, data.row_id);
-    writer.delete_term(Term::from_field_text(fields.row_key, &row_key));
+async fn qualify_index_table(
+    connection: &mut PgConnection,
+    profile_name: &str,
+    table_name: &str,
+) -> anyhow::Result<String> {
+    let definition_exists: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM table_definitions td
+               JOIN schemas s ON td.schema_id = s.id
+               WHERE s.name = $1 AND td.table_name = $2
+           )"#,
+    )
+    .bind(profile_name)
+    .bind(table_name)
+    .fetch_one(&mut *connection)
+    .await?;
+    if !definition_exists {
+        return Err(anyhow::anyhow!(
+            "Cannot index undefined table '{profile_name}.{table_name}'"
+        ));
+    }
+    Ok(format!(r#""{profile_name}"."{table_name}""#))
+}
+
+async fn handle_bulk_delete(
+    profile_name: &str,
+    table_name: &str,
+    row_ids: &[i64],
+) -> anyhow::Result<()> {
+    if row_ids.is_empty() {
+        return Ok(());
+    }
+    let (mut writer, _schema, fields) = get_index_writer(profile_name)?;
+    for row_id in row_ids {
+        let row_key = search_schema::search_row_key(table_name, *row_id);
+        writer.delete_term(Term::from_field_text(fields.row_key, &row_key));
+    }
     writer.commit()?;
-
-    debug!(
-        "Successfully deleted document id:{} from table:{}",
-        data.row_id, data.table_name
-    );
-
     Ok(())
 }
 
