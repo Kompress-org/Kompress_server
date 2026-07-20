@@ -1,45 +1,111 @@
 use common::proto::komp_ac::accounting::{
-    AccountingStatus, AddJournalLineRequest, CreateJournalRequest, GetAccountingStatusRequest,
-    GetJournalRequest, Journal, JournalLine, JournalSide, ListUnbalancedJournalsRequest,
-    ListUnbalancedJournalsResponse, SoftDeleteJournalLineRequest, UnbalancedJournalSummary,
+    AccountingStatus, GetAccountingStatusRequest, GetJournalRequest, Journal, JournalLine,
+    JournalLineInput, JournalSide, ListUnbalancedJournalsRequest,
+    ListUnbalancedJournalsResponse, PostJournalRequest, SoftDeleteJournalLineRequest,
+    UnbalancedJournalSummary,
 };
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::steel::server::money::{SteelMoney, require_iso_currency_code};
 
-use super::{AccountSide, PostingLine};
+use super::{PostingLine, PostingPlan, ValidatedPosting};
 
 const MAX_JOURNAL_DESCRIPTION_LENGTH: usize = 1_000;
 const DEFAULT_UNBALANCED_JOURNAL_PAGE_SIZE: i32 = 50;
 const MAX_UNBALANCED_JOURNAL_PAGE_SIZE: i32 = 500;
 
-pub async fn create_journal(
+pub async fn post_journal(
     db_pool: &PgPool,
-    request: CreateJournalRequest,
+    request: PostJournalRequest,
 ) -> Result<Journal, Status> {
-    require_iso_currency_code(&request.currency).map_err(Status::invalid_argument)?;
-    if request.description.chars().count() > MAX_JOURNAL_DESCRIPTION_LENGTH {
-        return Err(Status::invalid_argument(format!(
-            "Journal description cannot exceed {} characters",
-            MAX_JOURNAL_DESCRIPTION_LENGTH
-        )));
+    let PostJournalRequest {
+        profile_name,
+        journal_id,
+        currency,
+        description,
+        lines,
+    } = request;
+    let new_schema_id = match journal_id {
+        None => {
+            require_iso_currency_code(&currency).map_err(Status::invalid_argument)?;
+            validate_journal_description(&description)?;
+            Some(schema_id(db_pool, &profile_name).await?)
+        }
+        Some(journal_id) => {
+            validate_journal_id(journal_id)?;
+            if !currency.is_empty() {
+                require_iso_currency_code(&currency).map_err(Status::invalid_argument)?;
+            }
+            if !description.is_empty() {
+                return Err(Status::invalid_argument(
+                    "Journal description may only be supplied when creating a journal",
+                ));
+            }
+            None
+        }
+    };
+
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to start journal transaction: {}", error)))?;
+    let (journal_id, journal_currency) = match journal_id {
+        None => {
+            let journal_id = sqlx::query_scalar::<_, i64>(
+                r#"INSERT INTO journal_entries (schema_id, currency, description)
+                   VALUES ($1, $2, $3)
+                   RETURNING id"#,
+            )
+            .bind(new_schema_id.ok_or_else(|| {
+                Status::internal("New journal profile was not resolved")
+            })?)
+            .bind(&currency)
+            .bind(&description)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| Status::internal(format!("Failed to create journal: {}", error)))?;
+            (journal_id, currency)
+        }
+        Some(journal_id) => {
+            let journal_currency = lock_journal(&mut tx, &profile_name, journal_id).await?;
+            if !currency.is_empty() && currency != journal_currency {
+                return Err(Status::failed_precondition(format!(
+                    "Journal {} uses {}, but the request specifies {}",
+                    journal_id, journal_currency, currency
+                )));
+            }
+            (journal_id, journal_currency)
+        }
+    };
+    let posting = validate_manual_posting(&journal_currency, lines)?;
+    let first_line_number = next_line_number(&mut tx, journal_id).await?;
+    for (index, line) in posting.lines().iter().enumerate() {
+        let line_offset = i32::try_from(index)
+            .map_err(|_| Status::out_of_range("Journal has too many lines"))?;
+        let line_number = first_line_number
+            .checked_add(line_offset)
+            .ok_or_else(|| Status::out_of_range("Journal line number overflow"))?;
+        sqlx::query(
+            r#"INSERT INTO journal_lines
+               (journal_entry_id, line_number, account_code, side, amount, description)
+               VALUES ($1, $2, $3, $4, $5, $6)"#,
+        )
+        .bind(journal_id)
+        .bind(line_number)
+        .bind(line.account_code())
+        .bind(line.side().as_str())
+        .bind(line.amount())
+        .bind(line.description())
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to post journal line: {}", error)))?;
     }
 
-    let schema_id = schema_id(db_pool, &request.profile_name).await?;
-    let journal_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO journal_entries (schema_id, currency, description)
-           VALUES ($1, $2, $3)
-           RETURNING id"#,
-    )
-    .bind(schema_id)
-    .bind(&request.currency)
-    .bind(&request.description)
-    .fetch_one(db_pool)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to create journal: {}", error)))?;
-
-    load_journal(db_pool, &request.profile_name, journal_id, false).await
+    tx.commit()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to commit journal posting: {}", error)))?;
+    load_journal(db_pool, &profile_name, journal_id, false).await
 }
 
 pub async fn get_journal(
@@ -179,65 +245,6 @@ pub async fn list_unbalanced_journals(
     })
 }
 
-pub async fn add_journal_line(
-    db_pool: &PgPool,
-    request: AddJournalLineRequest,
-) -> Result<Journal, Status> {
-    validate_journal_id(request.journal_id)?;
-    let side = JournalSide::try_from(request.side)
-        .map_err(|_| Status::invalid_argument("Invalid journal side"))?;
-    let side = match side {
-        JournalSide::Debit => AccountSide::Debit,
-        JournalSide::Credit => AccountSide::Credit,
-        JournalSide::Unspecified => {
-            return Err(Status::invalid_argument(
-                "Journal side must be debit or credit",
-            ));
-        }
-    };
-
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to start journal transaction: {}", error)))?;
-    let currency = lock_journal(
-        &mut tx,
-        &request.profile_name,
-        request.journal_id,
-    )
-    .await?;
-    let money = SteelMoney::from_strings(currency, request.amount)
-        .map_err(Status::invalid_argument)?;
-    let line = match side {
-        AccountSide::Debit => PostingLine::debit(request.account_code, money, request.description),
-        AccountSide::Credit => {
-            PostingLine::credit(request.account_code, money, request.description)
-        }
-    }
-    .map_err(Status::invalid_argument)?;
-    let line_number = next_line_number(&mut tx, request.journal_id).await?;
-
-    sqlx::query(
-        r#"INSERT INTO journal_lines
-           (journal_entry_id, line_number, account_code, side, amount, description)
-           VALUES ($1, $2, $3, $4, $5, $6)"#,
-    )
-    .bind(request.journal_id)
-    .bind(line_number)
-    .bind(line.account_code())
-    .bind(line.side().as_str())
-    .bind(line.amount())
-    .bind(line.description())
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to add journal line: {}", error)))?;
-
-    tx.commit()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to commit journal line: {}", error)))?;
-    load_journal(db_pool, &request.profile_name, request.journal_id, false).await
-}
-
 pub async fn soft_delete_journal_line(
     db_pool: &PgPool,
     request: SoftDeleteJournalLineRequest,
@@ -303,6 +310,65 @@ pub async fn soft_delete_source_lines(
             error
         ))
     })
+}
+
+fn validate_journal_description(description: &str) -> Result<(), Status> {
+    if description.chars().count() > MAX_JOURNAL_DESCRIPTION_LENGTH {
+        Err(Status::invalid_argument(format!(
+            "Journal description cannot exceed {} characters",
+            MAX_JOURNAL_DESCRIPTION_LENGTH
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+fn validate_manual_posting(
+    currency: &str,
+    inputs: Vec<JournalLineInput>,
+) -> Result<ValidatedPosting, Status> {
+    let lines = inputs
+        .into_iter()
+        .enumerate()
+        .map(|(index, input)| {
+            let line_number = index + 1;
+            let side = JournalSide::try_from(input.side).map_err(|_| {
+                Status::invalid_argument(format!(
+                    "Journal line {} has an invalid side",
+                    line_number
+                ))
+            })?;
+            let money = SteelMoney::from_strings(currency.to_string(), input.amount).map_err(
+                |error| {
+                    Status::invalid_argument(format!(
+                        "Journal line {}: {}",
+                        line_number, error
+                    ))
+                },
+            )?;
+            let line = match side {
+                JournalSide::Debit => {
+                    PostingLine::debit(input.account_code, money, input.description)
+                }
+                JournalSide::Credit => {
+                    PostingLine::credit(input.account_code, money, input.description)
+                }
+                JournalSide::Unspecified => {
+                    return Err(Status::invalid_argument(format!(
+                        "Journal line {} side must be debit or credit",
+                        line_number
+                    )));
+                }
+            };
+            line.map_err(|error| {
+                Status::invalid_argument(format!("Journal line {}: {}", line_number, error))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    PostingPlan::new(lines)
+        .validate()
+        .map_err(Status::invalid_argument)
 }
 
 async fn schema_id(db_pool: &PgPool, profile_name: &str) -> Result<i64, Status> {
@@ -563,5 +629,37 @@ mod tests {
         assert!(decode_page_token("0").is_err());
         assert!(decode_page_token("-1").is_err());
         assert!(decode_page_token("journal-84").is_err());
+    }
+
+    #[test]
+    fn manual_posting_accepts_multiple_unbalanced_lines() {
+        let posting = validate_manual_posting(
+            "EUR",
+            vec![
+                JournalLineInput {
+                    side: JournalSide::Debit.into(),
+                    account_code: "311".to_string(),
+                    amount: "120".to_string(),
+                    description: "Receivable".to_string(),
+                },
+                JournalLineInput {
+                    side: JournalSide::Credit.into(),
+                    account_code: "604".to_string(),
+                    amount: "100".to_string(),
+                    description: "Revenue".to_string(),
+                },
+            ],
+        )
+        .expect("an unbalanced journal contribution must be accepted");
+
+        assert_eq!(posting.lines().len(), 2);
+        assert_eq!(posting.balance().unwrap().to_string(), "-20");
+    }
+
+    #[test]
+    fn manual_posting_requires_at_least_one_line() {
+        let error = validate_manual_posting("EUR", Vec::new())
+            .expect_err("an empty journal posting must be rejected");
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
     }
 }

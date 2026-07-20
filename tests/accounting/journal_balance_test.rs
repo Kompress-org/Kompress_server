@@ -1,9 +1,11 @@
 use crate::common::setup_isolated_db;
 use common::proto::komp_ac::accounting::{
-    GetAccountingStatusRequest, JournalSide, ListUnbalancedJournalsRequest,
+    GetAccountingStatusRequest, JournalLineInput, JournalSide, ListUnbalancedJournalsRequest,
+    PostJournalRequest,
 };
-use server::accounting::{get_accounting_status, list_unbalanced_journals};
+use server::accounting::{get_accounting_status, list_unbalanced_journals, post_journal};
 use sqlx::{PgPool, Row};
+use tonic::Code;
 
 async fn assert_journal_totals(
     pool: &PgPool,
@@ -167,6 +169,121 @@ async fn journal_totals_follow_every_line_state_transition() {
     assert_eq!(JournalSide::try_from(summary.missing_side).unwrap(), JournalSide::Credit);
     assert_eq!(summary.missing_amount, "20");
     assert_eq!(summary.active_line_count, 2);
+
+    pool.close().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn post_journal_creates_with_lines_and_appends_atomically() {
+    let pool = setup_isolated_db().await;
+    let created = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: "default".to_string(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: "Invoice FV-2026-001".to_string(),
+            lines: vec![JournalLineInput {
+                side: JournalSide::Debit.into(),
+                account_code: "311".to_string(),
+                amount: "120".to_string(),
+                description: "Receivable".to_string(),
+            }],
+        },
+    )
+    .await
+    .expect("posting without journal_id must create the journal and first line");
+    assert_eq!(created.total_debit, "120");
+    assert_eq!(created.total_credit, "0");
+    assert_eq!(created.balance, "-120");
+    assert_eq!(created.lines.len(), 1);
+
+    let appended = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: "default".to_string(),
+            journal_id: Some(created.id),
+            currency: String::new(),
+            description: String::new(),
+            lines: vec![
+                JournalLineInput {
+                    side: JournalSide::Credit.into(),
+                    account_code: "604".to_string(),
+                    amount: "100".to_string(),
+                    description: "Revenue".to_string(),
+                },
+                JournalLineInput {
+                    side: JournalSide::Credit.into(),
+                    account_code: "343".to_string(),
+                    amount: "20".to_string(),
+                    description: "VAT".to_string(),
+                },
+            ],
+        },
+    )
+    .await
+    .expect("posting with journal_id must append every line");
+    assert_eq!(appended.id, created.id);
+    assert_eq!(appended.total_debit, "120");
+    assert_eq!(appended.total_credit, "120");
+    assert_eq!(appended.balance, "0");
+    assert_eq!(appended.lines.len(), 3);
+    assert_eq!(
+        appended
+            .lines
+            .iter()
+            .map(|line| line.line_number)
+            .collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
+
+    let invalid_batch = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: "default".to_string(),
+            journal_id: Some(created.id),
+            currency: String::new(),
+            description: String::new(),
+            lines: vec![
+                JournalLineInput {
+                    side: JournalSide::Debit.into(),
+                    account_code: "311".to_string(),
+                    amount: "10".to_string(),
+                    description: String::new(),
+                },
+                JournalLineInput {
+                    side: JournalSide::Credit.into(),
+                    account_code: "604".to_string(),
+                    amount: "0".to_string(),
+                    description: String::new(),
+                },
+            ],
+        },
+    )
+    .await
+    .expect_err("one invalid line must reject the complete append");
+    assert_eq!(invalid_batch.code(), Code::InvalidArgument);
+    assert_journal_totals(&pool, created.id, "120", "120", "0", 3).await;
+
+    let missing_journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: "default".to_string(),
+            journal_id: Some(i64::MAX),
+            currency: String::new(),
+            description: String::new(),
+            lines: vec![JournalLineInput {
+                side: JournalSide::Debit.into(),
+                account_code: "311".to_string(),
+                amount: "1".to_string(),
+                description: String::new(),
+            }],
+        },
+    )
+    .await
+    .expect_err("an unknown supplied journal_id must never create a journal");
+    assert_eq!(missing_journal.code(), Code::NotFound);
 
     pool.close().await;
 }

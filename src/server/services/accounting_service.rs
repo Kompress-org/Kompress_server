@@ -1,15 +1,15 @@
 use common::proto::komp_ac::accounting::accounting_server::Accounting;
 use common::proto::komp_ac::accounting::{
-    AccountingStatus, AddJournalLineRequest, CreateJournalRequest, GetAccountingStatusRequest,
-    GetJournalRequest, Journal, ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse,
+    AccountingStatus, GetAccountingStatusRequest, GetJournalRequest, Journal,
+    ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse, PostJournalRequest,
     SoftDeleteJournalLineRequest,
 };
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use crate::accounting::{
-    add_journal_line, create_journal, get_accounting_status, get_journal,
-    list_unbalanced_journals, soft_delete_journal_line,
+    get_accounting_status, get_journal, list_unbalanced_journals, post_journal,
+    soft_delete_journal_line,
 };
 use crate::auth::logic::jwt::Claims;
 
@@ -42,12 +42,12 @@ fn authorize_deleted_journal_read<T>(_request: &Request<T>) -> Result<(), Status
 
 #[tonic::async_trait]
 impl Accounting for AccountingServiceImpl {
-    async fn create_journal(
+    async fn post_journal(
         &self,
-        request: Request<CreateJournalRequest>,
+        request: Request<PostJournalRequest>,
     ) -> Result<Response<Journal>, Status> {
         authorize_accountant(&request)?;
-        let journal = create_journal(&self.db_pool, request.into_inner()).await?;
+        let journal = post_journal(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(journal))
     }
 
@@ -76,15 +76,6 @@ impl Accounting for AccountingServiceImpl {
     ) -> Result<Response<ListUnbalancedJournalsResponse>, Status> {
         let response = list_unbalanced_journals(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
-    }
-
-    async fn add_journal_line(
-        &self,
-        request: Request<AddJournalLineRequest>,
-    ) -> Result<Response<Journal>, Status> {
-        authorize_accountant(&request)?;
-        let journal = add_journal_line(&self.db_pool, request.into_inner()).await?;
-        Ok(Response::new(journal))
     }
 
     async fn soft_delete_journal_line(
