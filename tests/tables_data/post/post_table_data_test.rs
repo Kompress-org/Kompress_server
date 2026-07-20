@@ -491,7 +491,7 @@ async fn test_create_table_data_minimal_request(
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_create_table_data_telefon_length_limit(
+async fn test_create_table_data_text_named_telefon_has_no_legacy_length_limit(
     #[future] test_context: TestContext,
     valid_request: HashMap<String, String>,
 ) {
@@ -505,8 +505,7 @@ async fn test_create_table_data_telefon_length_limit(
         &context.indexer_tx,
     )
     .await;
-    assert!(result.is_err());
-    assert_eq!(result.unwrap_err().code(), tonic::Code::Internal);
+    assert!(result.is_ok());
 }
 
 #[rstest]

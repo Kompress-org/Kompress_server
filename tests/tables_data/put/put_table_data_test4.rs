@@ -297,7 +297,7 @@ async fn create_initial_performance_record(context: &PerformanceTestContext) -> 
     initial_data.insert("bigint_val2".to_string(), Value { kind: Some(Kind::NumberValue(2000000000000.0)) });
     initial_data.insert("decimal_val".to_string(), string_to_proto_value("123.45"));
     initial_data.insert("bool_val".to_string(), Value { kind: Some(Kind::BoolValue(false)) });
-    initial_data.insert("timestamp_val".to_string(), string_to_proto_value("2024-01-01T00:00:00Z"));
+    initial_data.insert("timestamp_val".to_string(), string_to_proto_value("2024-01-01T00:00:00"));
 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -750,7 +750,7 @@ async fn test_update_rapid_integer_updates_stress(
         // Add some decimal and other type updates for comprehensive stress test
         update_data.insert("decimal_val".to_string(), string_to_proto_value(&format!("{}.{:02}", i * 10, i % 100)));
         update_data.insert("bool_val".to_string(), Value { kind: Some(Kind::BoolValue(i % 2 == 0)) });
-        update_data.insert("timestamp_val".to_string(), string_to_proto_value(&format!("2024-01-{:02}T{:02}:00:00Z", (i % 28) + 1, i % 24)));
+        update_data.insert("timestamp_val".to_string(), string_to_proto_value(&format!("2024-01-{:02}T{:02}:00:00", (i % 28) + 1, i % 24)));
 
         let request = PutTableDataRequest {
             profile_name: context.profile_name.clone(),

@@ -218,10 +218,10 @@ async fn test_update_with_various_valid_timestamp_formats(
     let mut revision = created.row_revision;
 
     let valid_timestamps = vec![
-        "2025-06-24T18:30:00Z",
-        "2023-01-01T00:00:00+00:00",
-        "2024-02-29T12:00:00.123456Z",
-        "1999-12-31T23:59:59.999Z",
+        "2025-06-24T18:30:00",
+        "2023-01-01T00:00:00",
+        "2024-02-29T12:00:00.123456",
+        "1999-12-31T23:59:59.999",
     ];
 
     for timestamp_str in valid_timestamps {
@@ -265,10 +265,12 @@ async fn test_update_with_various_valid_timestamp_formats(
             .await
             .unwrap();
 
-        let expected_timestamp =
-            chrono::DateTime::parse_from_rfc3339(timestamp_str)
-                .unwrap()
-                .with_timezone(&chrono::Utc);
+        let expected_timestamp = chrono::NaiveDateTime::parse_from_str(
+            timestamp_str,
+            "%Y-%m-%dT%H:%M:%S%.f",
+        )
+        .unwrap()
+        .and_utc();
         assert_eq!(stored_timestamp, expected_timestamp);
     }
 }

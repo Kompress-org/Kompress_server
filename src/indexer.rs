@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use crate::search_schema::{self, SchemaFields};
+use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use common::search::normalize_column_name;
 use serde_json::{Map, Value};
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
@@ -164,6 +165,8 @@ async fn drain_search_index_outbox(pool: &PgPool) -> anyhow::Result<()> {
         sqlx::query("SAVEPOINT search_index_batch")
             .execute(&mut *tx)
             .await?;
+        // Tantivy commits before this PostgreSQL transaction commits. A crash can replay
+        // successful jobs, so every index operation must remain idempotent.
         let result = process_outbox_jobs(&mut tx, jobs).await;
 
         match result {
@@ -184,8 +187,16 @@ async fn drain_search_index_outbox(pool: &PgPool) -> anyhow::Result<()> {
 
                 if jobs.len() == 1 {
                     defer_outbox_jobs(&mut tx, &job_ids, &batch_error.to_string()).await?;
+                    error!(
+                        job_id = first.id,
+                        profile_name = %first.profile_name,
+                        table_name = %first.table_name,
+                        row_id = first.row_id,
+                        error = %batch_error,
+                        "Search indexing job failed and remains queued"
+                    );
                     tx.commit().await?;
-                    return Err(batch_error);
+                    continue;
                 }
 
                 warn!(
@@ -195,7 +206,6 @@ async fn drain_search_index_outbox(pool: &PgPool) -> anyhow::Result<()> {
                     error = %batch_error,
                     "Bulk search indexing failed; isolating jobs"
                 );
-                let mut first_individual_error = None;
                 for job in jobs {
                     sqlx::query("SAVEPOINT search_index_job")
                         .execute(&mut *tx)
@@ -223,16 +233,10 @@ async fn drain_search_index_outbox(pool: &PgPool) -> anyhow::Result<()> {
                                 error = %job_error,
                                 "Search indexing job failed and remains queued"
                             );
-                            if first_individual_error.is_none() {
-                                first_individual_error = Some(job_error);
-                            }
                         }
                     }
                 }
                 tx.commit().await?;
-                if let Some(error) = first_individual_error {
-                    return Err(error);
-                }
             }
         }
     }
@@ -314,8 +318,12 @@ async fn handle_add_or_update(
     connection: &mut PgConnection,
     data: IndexCommandData,
 ) -> anyhow::Result<()> {
-    let qualified_table =
-        qualify_index_table(connection, &data.profile_name, &data.table_name).await?;
+    let qualified_table = qualify_table_name_for_data(
+        &mut *connection,
+        &data.profile_name,
+        &data.table_name,
+    )
+    .await?;
     let query_str = format!(
         "SELECT to_jsonb(t) AS data FROM {} t WHERE id = $1",
         qualified_table
@@ -364,8 +372,12 @@ async fn handle_bulk_add_or_update(
 
     let start = Instant::now();
     let requested_rows = data.row_ids.len();
-    let qualified_table =
-        qualify_index_table(connection, &data.profile_name, &data.table_name).await?;
+    let qualified_table = qualify_table_name_for_data(
+        &mut *connection,
+        &data.profile_name,
+        &data.table_name,
+    )
+    .await?;
     let query_str = format!(
         "SELECT id, to_jsonb(t) AS data FROM {} t WHERE id = ANY($1)",
         qualified_table
@@ -408,31 +420,6 @@ async fn handle_bulk_add_or_update(
     );
 
     Ok(())
-}
-
-async fn qualify_index_table(
-    connection: &mut PgConnection,
-    profile_name: &str,
-    table_name: &str,
-) -> anyhow::Result<String> {
-    let definition_exists: bool = sqlx::query_scalar(
-        r#"SELECT EXISTS (
-               SELECT 1
-               FROM table_definitions td
-               JOIN schemas s ON td.schema_id = s.id
-               WHERE s.name = $1 AND td.table_name = $2
-           )"#,
-    )
-    .bind(profile_name)
-    .bind(table_name)
-    .fetch_one(&mut *connection)
-    .await?;
-    if !definition_exists {
-        return Err(anyhow::anyhow!(
-            "Cannot index undefined table '{profile_name}.{table_name}'"
-        ));
-    }
-    Ok(format!(r#""{profile_name}"."{table_name}""#))
 }
 
 async fn handle_bulk_delete(

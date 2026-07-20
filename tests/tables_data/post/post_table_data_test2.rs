@@ -86,34 +86,25 @@ async fn test_unicode_special_characters_comprehensive(#[future] test_context: T
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_field_length_boundaries(#[future] test_context: TestContext) {
+async fn test_text_named_telefon_accepts_various_lengths(#[future] test_context: TestContext) {
     let context = test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
 
-    // Test telefon field length validation (should reject >15 chars)
     let length_test_cases = vec![
-        ("1234567890123456", true),   // 16 chars - should fail
-        ("123456789012345", false),   // 15 chars - should pass
-        ("", false),                  // Empty - should pass (becomes NULL)
-        ("1", false),                 // Single char - should pass
+        "1234567890123456",
+        "123456789012345",
+        "",
+        "1",
     ];
 
-    for (test_string, should_fail) in length_test_cases {
+    for test_string in length_test_cases {
         let mut data = HashMap::new();
         data.insert("firma".into(), "Length Test Company".to_string());
         data.insert("telefon".into(), test_string.to_string());
 
         let result = post_table_data(&context.pool, create_table_request(&context, data), &indexer_tx).await;
 
-        if should_fail {
-            assert!(result.is_err(), "Should fail for telefon length: {}", test_string.len());
-            if let Err(err) = result {
-                assert_eq!(err.code(), tonic::Code::Internal);
-                assert!(err.message().contains("Value too long for telefon"));
-            }
-        } else {
-            assert!(result.is_ok(), "Should succeed for telefon length: {}", test_string.len());
-        }
+        assert!(result.is_ok(), "Should succeed for text length: {}", test_string.len());
     }
 }
 
@@ -556,7 +547,7 @@ async fn test_failed_index_job_remains_durable(#[future] test_context: TestConte
     assert!(
         last_error
             .as_deref()
-            .is_some_and(|message| message.contains("Cannot index undefined table"))
+            .is_some_and(|message| message.contains("undefined_table"))
     );
 }
 

@@ -308,7 +308,7 @@ async fn create_initial_advanced_record(context: &AdvancedDataTypeTestContext) -
     let mut initial_data = HashMap::new();
     initial_data.insert("my_text".to_string(), string_to_proto_value("Initial Text"));
     initial_data.insert("my_bool".to_string(), bool_to_proto_value(false));
-    initial_data.insert("my_timestamp".to_string(), string_to_proto_value("2024-01-01T12:00:00Z"));
+    initial_data.insert("my_timestamp".to_string(), string_to_proto_value("2024-01-01T12:00:00"));
     initial_data.insert("my_bigint".to_string(), Value { kind: Some(Kind::NumberValue(100.0)) });
     initial_data.insert("my_money".to_string(), string_to_proto_value("100.0000"));
     initial_data.insert("my_decimal".to_string(), string_to_proto_value("50.00"));

@@ -166,7 +166,7 @@ async fn test_correct_data_types_success(#[future] data_type_test_context: DataT
     let mut data = HashMap::new();
     data.insert("my_text".into(), create_string_value("Test String"));
     data.insert("my_bool".into(), create_bool_value(true));
-    data.insert("my_timestamp".into(), create_string_value("2024-01-15T10:30:00Z"));
+    data.insert("my_timestamp".into(), create_string_value("2024-01-15T10:30:00"));
     data.insert("my_bigint".into(), create_number_value(42.0));
     data.insert("my_money".into(), create_string_value("123.45")); // Use string for decimal
     data.insert("my_decimal".into(), create_string_value("999.99")); // Use string for decimal
@@ -375,11 +375,11 @@ async fn test_valid_timestamp_formats(#[future] data_type_test_context: DataType
     let indexer_tx = create_test_indexer_channel().await;
 
     let valid_timestamps = vec![
-        "2024-01-15T10:30:00Z",
-        "2024-01-15T10:30:00+00:00",
-        "2024-01-15T10:30:00.123Z",
-        "2024-12-31T23:59:59Z",
-        "1970-01-01T00:00:00Z", // Unix epoch
+        "2024-01-15T10:30:00",
+        "2024-01-15 10:30:00",
+        "2024-01-15T10:30:00.123",
+        "2024-12-31T23:59:59",
+        "1970-01-01T00:00:00",
     ];
 
     for (i, timestamp) in valid_timestamps.into_iter().enumerate() {

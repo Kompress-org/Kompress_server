@@ -120,7 +120,7 @@ async fn insert_test_records_for_retrieval(context: &DataTypeRetrievalContext) -
     complete_data.insert("bigint_field".into(), proto_bigint(1234567890123));
     complete_data.insert("decimal_field".into(), proto_string("123.45"));
     complete_data.insert("money_field".into(), proto_string("9999.9999"));
-    complete_data.insert("timestamp_field".into(), proto_string("2024-01-15T10:30:00Z"));
+    complete_data.insert("timestamp_field".into(), proto_string("2024-01-15T10:30:00"));
 
     let complete_request = PostTableDataRequest {
         profile_name: context.schema_name.clone(),

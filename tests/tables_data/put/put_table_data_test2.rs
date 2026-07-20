@@ -131,7 +131,7 @@ async fn create_initial_data_type_row(context: &DataTypeTestContext) -> CreatedT
     let mut initial_data = HashMap::new();
     initial_data.insert("my_text".to_string(), string_to_proto_value("Initial Text"));
     initial_data.insert("my_bool".to_string(), bool_to_proto_value(false));
-    initial_data.insert("my_timestamp".to_string(), string_to_proto_value("2024-01-01T12:00:00Z"));
+    initial_data.insert("my_timestamp".to_string(), string_to_proto_value("2024-01-01T12:00:00"));
     initial_data.insert("my_bigint".to_string(), Value { kind: Some(Kind::NumberValue(100.0)) });
     initial_data.insert("my_money".to_string(), string_to_proto_value("100.0000"));
     initial_data.insert("my_decimal".to_string(), string_to_proto_value("50.00"));
@@ -243,17 +243,17 @@ async fn test_update_unicode_special_characters_comprehensive(
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_update_field_length_boundaries(#[future] test_context: TestContext) {
+async fn test_update_text_named_telefon_accepts_various_lengths(#[future] test_context: TestContext) {
     let context = test_context.await;
 
     let length_test_cases = vec![
-        ("1234567890123456", true),   // 16 chars - should fail
-        ("123456789012345", false),   // 15 chars - should pass
-        ("", false),                  // Empty - should pass (becomes NULL)
-        ("1", false),                 // Single char - should pass
+        "1234567890123456",
+        "123456789012345",
+        "",
+        "1",
     ];
 
-    for (test_string, should_fail) in length_test_cases {
+    for test_string in length_test_cases {
         let record_id = create_initial_record(
             &context,
             HashMap::from([("telefon".to_string(), string_to_proto_value("555-1234"))]),
@@ -273,15 +273,7 @@ async fn test_update_field_length_boundaries(#[future] test_context: TestContext
 
         let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
 
-        if should_fail {
-            assert!(result.is_err(), "Should fail for telefon length: {}", test_string.len());
-            if let Err(err) = result {
-                assert_eq!(err.code(), tonic::Code::Internal);
-                assert!(err.message().contains("Value too long for telefon"));
-            }
-        } else {
-            assert!(result.is_ok(), "Should succeed for telefon length: {}", test_string.len());
-        }
+        assert!(result.is_ok(), "Should succeed for text length: {}", test_string.len());
     }
 }
 
@@ -353,7 +345,7 @@ async fn test_update_correct_data_types_success(
     let mut data = HashMap::new();
     data.insert("my_text".into(), create_string_value("Updated String"));
     data.insert("my_bool".into(), create_bool_value(true));
-    data.insert("my_timestamp".into(), create_string_value("2024-06-15T15:30:00Z"));
+    data.insert("my_timestamp".into(), create_string_value("2024-06-15T15:30:00"));
     data.insert("my_bigint".into(), create_number_value(142.0));
     data.insert("my_money".into(), create_string_value("223.45"));
     data.insert("my_decimal".into(), create_string_value("899.99"));
@@ -892,11 +884,11 @@ async fn test_update_valid_timestamp_formats(
     let context = data_type_test_context.await;
 
     let valid_timestamps = vec![
-        "2024-01-15T10:30:00Z",
-        "2024-01-15T10:30:00+00:00",
-        "2024-01-15T10:30:00.123Z",
-        "2024-12-31T23:59:59Z",
-        "1970-01-01T00:00:00Z", // Unix epoch
+        "2024-01-15T10:30:00",
+        "2024-01-15 10:30:00",
+        "2024-01-15T10:30:00.123",
+        "2024-12-31T23:59:59",
+        "1970-01-01T00:00:00",
     ];
 
     for (i, timestamp) in valid_timestamps.into_iter().enumerate() {

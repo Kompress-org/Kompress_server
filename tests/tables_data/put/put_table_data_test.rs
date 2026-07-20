@@ -341,7 +341,7 @@ async fn test_update_field_to_null_with_empty_string(#[future] test_context: Tes
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_update_telefon_length_limit_error(#[future] test_context: TestContext) {
+async fn test_update_text_named_telefon_has_no_legacy_length_limit(#[future] test_context: TestContext) {
     // Arrange
     let context = test_context.await;
     let record_id = create_initial_record(
@@ -366,11 +366,10 @@ async fn test_update_telefon_length_limit_error(#[future] test_context: TestCont
     let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
 
     // Assert
-    assert!(result.is_err());
-    assert_eq!(result.unwrap_err().code(), tonic::Code::Internal);
+    assert!(result.is_ok());
     let telefon_column = db_column(&context, "telefon").await;
 
-    // Verify original data is untouched
+    // Verify the unrestricted text value was stored.
     let telefon: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
         telefon_column, context.profile_name, context.table_name
@@ -379,7 +378,7 @@ async fn test_update_telefon_length_limit_error(#[future] test_context: TestCont
     .fetch_one(&context.pool)
     .await
     .unwrap();
-    assert_eq!(telefon, "valid-number");
+    assert_eq!(telefon, "1".repeat(16));
 }
 
 #[rstest]
