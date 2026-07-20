@@ -3,9 +3,7 @@ use common::proto::komp_ac::accounting::{
     GetJournalRequest, Journal, JournalLine, JournalSide, ListUnbalancedJournalsRequest,
     ListUnbalancedJournalsResponse, SoftDeleteJournalLineRequest, UnbalancedJournalSummary,
 };
-use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
-use std::str::FromStr;
 use tonic::Status;
 
 use crate::steel::server::money::{SteelMoney, require_iso_currency_code};
@@ -64,26 +62,14 @@ pub async fn get_accounting_status(
 ) -> Result<AccountingStatus, Status> {
     let schema_id = schema_id(db_pool, &request.profile_name).await?;
     let row = sqlx::query(
-        r#"WITH journal_balances AS (
-               SELECT journal.id,
-                      COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
-                          AS total_debit,
-                      COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0)
-                          AS total_credit
-               FROM journal_entries journal
-               LEFT JOIN journal_lines line
-                 ON line.journal_entry_id = journal.id
-                AND line.deleted = FALSE
-               WHERE journal.schema_id = $1
-               GROUP BY journal.id
-           )
-           SELECT COUNT(*)::BIGINT AS journal_count,
-                  COUNT(*) FILTER (WHERE total_debit = total_credit)::BIGINT
+        r#"SELECT COUNT(*)::BIGINT AS journal_count,
+                  COUNT(*) FILTER (WHERE balance = 0)::BIGINT
                       AS balanced_journal_count,
-                  COUNT(*) FILTER (WHERE total_debit <> total_credit)::BIGINT
+                  COUNT(*) FILTER (WHERE balance <> 0)::BIGINT
                       AS unbalanced_journal_count,
                   CURRENT_TIMESTAMP::TEXT AS calculated_at
-           FROM journal_balances"#,
+           FROM journal_entries
+           WHERE schema_id = $1"#,
     )
     .bind(schema_id)
     .fetch_one(db_pool)
@@ -122,54 +108,44 @@ pub async fn list_unbalanced_journals(
     };
     let schema_id = schema_id(db_pool, &request.profile_name).await?;
     let fetch_limit = i64::from(page_size) + 1;
-    let rows = sqlx::query(
-        r#"WITH journal_balances AS (
-               SELECT journal.id AS journal_id,
-                      journal.description,
-                      journal.currency,
-                      journal.created_at,
-                      COUNT(line.id)::BIGINT AS active_line_count,
-                      COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
-                          AS total_debit,
-                      COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0)
-                          AS total_credit
-               FROM journal_entries journal
-               LEFT JOIN journal_lines line
-                 ON line.journal_entry_id = journal.id
-                AND line.deleted = FALSE
-               WHERE journal.schema_id = $1
-                 AND ($2::TEXT IS NULL OR journal.currency = $2)
-               GROUP BY journal.id
-           ),
-           unbalanced AS (
-               SELECT *, total_credit - total_debit AS balance
-               FROM journal_balances
-               WHERE total_debit <> total_credit
-           ),
-           page AS (
-               SELECT *
-               FROM unbalanced
-               WHERE journal_id > $3
-               ORDER BY journal_id
-               LIMIT $4
-           )
-           SELECT (SELECT COUNT(*)::BIGINT FROM unbalanced) AS total_unbalanced_count,
-                  page.journal_id,
-                  page.description,
-                  page.currency,
-                  page.total_debit::TEXT AS total_debit,
-                  page.total_credit::TEXT AS total_credit,
-                  page.balance::TEXT AS balance,
-                  CASE WHEN page.balance > 0 THEN 'debit' ELSE 'credit' END AS missing_side,
-                  ABS(page.balance)::TEXT AS missing_amount,
-                  page.active_line_count,
-                  page.created_at::TEXT AS created_at
-           FROM (VALUES (1)) AS result_marker(value)
-           LEFT JOIN page ON TRUE
-           ORDER BY page.journal_id"#,
+    let total_unbalanced_count = sqlx::query_scalar::<_, i64>(
+        r#"SELECT COUNT(*)::BIGINT
+           FROM journal_entries
+           WHERE schema_id = $1
+             AND balance <> 0
+             AND ($2::TEXT IS NULL OR currency = $2)"#,
     )
     .bind(schema_id)
-    .bind(currency)
+    .bind(currency.as_deref())
+    .fetch_one(db_pool)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to count unbalanced journals: {}",
+            error
+        ))
+    })?;
+    let rows = sqlx::query(
+        r#"SELECT id AS journal_id,
+                  description,
+                  currency,
+                  total_debit::TEXT AS total_debit,
+                  total_credit::TEXT AS total_credit,
+                  balance::TEXT AS balance,
+                  CASE WHEN balance > 0 THEN 'debit' ELSE 'credit' END AS missing_side,
+                  ABS(balance)::TEXT AS missing_amount,
+                  active_line_count,
+                  created_at::TEXT AS created_at
+           FROM journal_entries
+           WHERE schema_id = $1
+             AND balance <> 0
+             AND ($2::TEXT IS NULL OR currency = $2)
+             AND id > $3
+           ORDER BY id
+           LIMIT $4"#,
+    )
+    .bind(schema_id)
+    .bind(currency.as_deref())
     .bind(after_journal_id)
     .bind(fetch_limit)
     .fetch_all(db_pool)
@@ -181,18 +157,9 @@ pub async fn list_unbalanced_journals(
         ))
     })?;
 
-    let total_unbalanced_count = rows
-        .first()
-        .ok_or_else(|| Status::internal("Unbalanced journal query returned no status row"))?
-        .try_get("total_unbalanced_count")
-        .map_err(unbalanced_journal_row_error)?;
     let mut journals = rows
         .into_iter()
-        .filter_map(|row| match unbalanced_journal_from_row(row) {
-            Ok(Some(journal)) => Some(Ok(journal)),
-            Ok(None) => None,
-            Err(error) => Some(Err(error)),
-        })
+        .map(unbalanced_journal_from_row)
         .collect::<Result<Vec<_>, _>>()?;
     let has_more = journals.len() > page_size as usize;
     journals.truncate(page_size as usize);
@@ -397,7 +364,11 @@ async fn load_journal(
     include_deleted: bool,
 ) -> Result<Journal, Status> {
     let header = sqlx::query(
-        r#"SELECT journal.currency, journal.description, journal.created_at::TEXT AS created_at
+        r#"SELECT journal.currency, journal.description,
+                  journal.created_at::TEXT AS created_at,
+                  journal.total_debit::TEXT AS total_debit,
+                  journal.total_credit::TEXT AS total_credit,
+                  journal.balance::TEXT AS balance
            FROM journal_entries journal
            JOIN schemas schema_meta ON schema_meta.id = journal.schema_id
            WHERE journal.id = $1 AND schema_meta.name = $2"#,
@@ -430,8 +401,6 @@ async fn load_journal(
     .map_err(|error| Status::internal(format!("Failed to load journal lines: {}", error)))?;
 
     let mut lines = Vec::with_capacity(rows.len());
-    let mut total_debit = Decimal::ZERO;
-    let mut total_credit = Decimal::ZERO;
     for row in rows {
         let side: String = row
             .try_get("side")
@@ -444,26 +413,9 @@ async fn load_journal(
         let amount: String = row
             .try_get("amount")
             .map_err(|error| Status::internal(format!("Failed to read journal amount: {}", error)))?;
-        let amount_decimal = Decimal::from_str(&amount)
-            .map_err(|_| Status::internal("Stored journal amount is invalid"))?;
         let deleted: bool = row
             .try_get("deleted")
             .map_err(|error| Status::internal(format!("Failed to read journal deletion: {}", error)))?;
-        if !deleted {
-            match side {
-                JournalSide::Debit => {
-                    total_debit = total_debit
-                        .checked_add(amount_decimal)
-                        .ok_or_else(|| Status::out_of_range("Journal debit total overflow"))?;
-                }
-                JournalSide::Credit => {
-                    total_credit = total_credit
-                        .checked_add(amount_decimal)
-                        .ok_or_else(|| Status::out_of_range("Journal credit total overflow"))?;
-                }
-                JournalSide::Unspecified => {}
-            }
-        }
 
         lines.push(JournalLine {
             id: row.try_get("id").map_err(row_error)?,
@@ -491,9 +443,6 @@ async fn load_journal(
         });
     }
 
-    let balance = total_credit
-        .checked_sub(total_debit)
-        .ok_or_else(|| Status::out_of_range("Journal balance overflow"))?;
     Ok(Journal {
         id: journal_id,
         profile_name: profile_name.to_string(),
@@ -501,9 +450,9 @@ async fn load_journal(
         description: header.try_get("description").map_err(row_error)?,
         created_at: header.try_get("created_at").map_err(row_error)?,
         lines,
-        total_debit: total_debit.to_string(),
-        total_credit: total_credit.to_string(),
-        balance: balance.to_string(),
+        total_debit: header.try_get("total_debit").map_err(row_error)?,
+        total_credit: header.try_get("total_credit").map_err(row_error)?,
+        balance: header.try_get("balance").map_err(row_error)?,
     })
 }
 
@@ -532,13 +481,10 @@ fn decode_page_token(page_token: &str) -> Result<i64, Status> {
 
 fn unbalanced_journal_from_row(
     row: sqlx::postgres::PgRow,
-) -> Result<Option<UnbalancedJournalSummary>, Status> {
-    let Some(journal_id) = row
-        .try_get::<Option<i64>, _>("journal_id")
-        .map_err(unbalanced_journal_row_error)?
-    else {
-        return Ok(None);
-    };
+) -> Result<UnbalancedJournalSummary, Status> {
+    let journal_id = row
+        .try_get("journal_id")
+        .map_err(unbalanced_journal_row_error)?;
     let missing_side: String = row
         .try_get("missing_side")
         .map_err(unbalanced_journal_row_error)?;
@@ -548,7 +494,7 @@ fn unbalanced_journal_from_row(
         _ => return Err(Status::internal("Calculated missing journal side is invalid")),
     };
 
-    Ok(Some(UnbalancedJournalSummary {
+    Ok(UnbalancedJournalSummary {
         journal_id,
         description: row
             .try_get("description")
@@ -575,7 +521,7 @@ fn unbalanced_journal_from_row(
         created_at: row
             .try_get("created_at")
             .map_err(unbalanced_journal_row_error)?,
-    }))
+    })
 }
 
 fn row_error(error: sqlx::Error) -> Status {

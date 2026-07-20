@@ -20,11 +20,19 @@ CREATE TABLE journal_entries (
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
     currency TEXT NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
     description TEXT NOT NULL DEFAULT '',
+    total_debit NUMERIC NOT NULL DEFAULT 0 CHECK (total_debit >= 0),
+    total_credit NUMERIC NOT NULL DEFAULT 0 CHECK (total_credit >= 0),
+    active_line_count BIGINT NOT NULL DEFAULT 0 CHECK (active_line_count >= 0),
+    balance NUMERIC GENERATED ALWAYS AS (total_credit - total_debit) STORED,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX journal_entries_schema_created_at
     ON journal_entries (schema_id, created_at, id);
+
+CREATE INDEX journal_entries_schema_unbalanced_id
+    ON journal_entries (schema_id, id)
+    WHERE balance <> 0;
 
 CREATE TABLE journal_lines (
     id BIGSERIAL PRIMARY KEY,
@@ -62,3 +70,63 @@ CREATE INDEX journal_lines_account_code
 CREATE INDEX journal_lines_source_record
     ON journal_lines (source_table_definition_id, source_record_id)
     WHERE source_table_definition_id IS NOT NULL;
+
+CREATE FUNCTION maintain_journal_entry_totals()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW.deleted = FALSE THEN
+            UPDATE journal_entries
+            SET total_debit = total_debit
+                    + CASE WHEN NEW.side = 'debit' THEN NEW.amount ELSE 0 END,
+                total_credit = total_credit
+                    + CASE WHEN NEW.side = 'credit' THEN NEW.amount ELSE 0 END,
+                active_line_count = active_line_count + 1
+            WHERE id = NEW.journal_entry_id;
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    IF TG_OP = 'DELETE' THEN
+        IF OLD.deleted = FALSE THEN
+            UPDATE journal_entries
+            SET total_debit = total_debit
+                    - CASE WHEN OLD.side = 'debit' THEN OLD.amount ELSE 0 END,
+                total_credit = total_credit
+                    - CASE WHEN OLD.side = 'credit' THEN OLD.amount ELSE 0 END,
+                active_line_count = active_line_count - 1
+            WHERE id = OLD.journal_entry_id;
+        END IF;
+        RETURN OLD;
+    END IF;
+
+    IF OLD.deleted = FALSE THEN
+        UPDATE journal_entries
+        SET total_debit = total_debit
+                - CASE WHEN OLD.side = 'debit' THEN OLD.amount ELSE 0 END,
+            total_credit = total_credit
+                - CASE WHEN OLD.side = 'credit' THEN OLD.amount ELSE 0 END,
+            active_line_count = active_line_count - 1
+        WHERE id = OLD.journal_entry_id;
+    END IF;
+
+    IF NEW.deleted = FALSE THEN
+        UPDATE journal_entries
+        SET total_debit = total_debit
+                + CASE WHEN NEW.side = 'debit' THEN NEW.amount ELSE 0 END,
+            total_credit = total_credit
+                + CASE WHEN NEW.side = 'credit' THEN NEW.amount ELSE 0 END,
+            active_line_count = active_line_count + 1
+        WHERE id = NEW.journal_entry_id;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER journal_lines_maintain_journal_entry_totals
+AFTER INSERT OR UPDATE OR DELETE ON journal_lines
+FOR EACH ROW
+EXECUTE FUNCTION maintain_journal_entry_totals();
