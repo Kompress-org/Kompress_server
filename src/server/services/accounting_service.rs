@@ -1,29 +1,30 @@
 use common::proto::komp_ac::accounting::accounting_server::Accounting;
 use common::proto::komp_ac::accounting::{
     AccountingStatus, GetAccountingStatusRequest, GetJournalRequest, Journal,
-    ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse, PostJournalRequest,
-    SoftDeleteJournalLineRequest,
+    ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse, LockJournalRequest,
+    PostJournalRequest, SoftDeleteJournalLineRequest,
 };
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use crate::accounting::{
-    get_accounting_status, get_journal, list_unbalanced_journals, post_journal,
+    get_accounting_status, get_journal, list_unbalanced_journals, lock_journal, post_journal,
     soft_delete_journal_line,
 };
 use crate::auth::logic::jwt::Claims;
+use uuid::Uuid;
 
 pub struct AccountingServiceImpl {
     pub db_pool: PgPool,
 }
 
-fn authorize_accountant<T>(request: &Request<T>) -> Result<(), Status> {
+fn authorize_accountant<T>(request: &Request<T>) -> Result<Uuid, Status> {
     let claims = request
         .extensions()
         .get::<Claims>()
         .ok_or(Status::unauthenticated("Missing authentication claims"))?;
     if claims.role == "accountant" {
-        Ok(())
+        Ok(claims.sub)
     } else {
         Err(Status::permission_denied(
             "Only accountant role can modify journals",
@@ -48,6 +49,16 @@ impl Accounting for AccountingServiceImpl {
     ) -> Result<Response<Journal>, Status> {
         authorize_accountant(&request)?;
         let journal = post_journal(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(journal))
+    }
+
+    async fn lock_journal(
+        &self,
+        request: Request<LockJournalRequest>,
+    ) -> Result<Response<Journal>, Status> {
+        let locked_by_user_id = authorize_accountant(&request)?;
+        let journal =
+            lock_journal(&self.db_pool, request.into_inner(), locked_by_user_id).await?;
         Ok(Response::new(journal))
     }
 

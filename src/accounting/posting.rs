@@ -9,6 +9,7 @@ use crate::steel::server::execution::execute_posting_script;
 use crate::steel::server::functions::{ScriptValue, SteelContext};
 use crate::steel::server::money::SteelMoney;
 
+use super::journal::journal_mutation_error;
 use super::ValidatedPosting;
 
 #[derive(sqlx::FromRow)]
@@ -241,8 +242,8 @@ async fn persist_posting(
     posting_script_id: i64,
     posting: &ValidatedPosting,
 ) -> Result<i64, Status> {
-    let journal_currency = sqlx::query_scalar::<_, String>(
-        r#"SELECT currency
+    let journal = sqlx::query(
+        r#"SELECT currency, locked_at IS NOT NULL AS locked
            FROM journal_entries
            WHERE id = $1 AND schema_id = $2
            FOR UPDATE"#,
@@ -253,6 +254,18 @@ async fn persist_posting(
     .await
     .map_err(|error| Status::internal(format!("Failed to lock journal: {}", error)))?
     .ok_or_else(|| Status::not_found(format!("Journal {} was not found", journal_id)))?;
+    let locked: bool = journal.try_get("locked").map_err(|error| {
+        Status::internal(format!("Failed to read journal lock state: {}", error))
+    })?;
+    if locked {
+        return Err(Status::failed_precondition(format!(
+            "Journal {} is permanently locked",
+            journal_id
+        )));
+    }
+    let journal_currency: String = journal.try_get("currency").map_err(|error| {
+        Status::internal(format!("Failed to read journal currency: {}", error))
+    })?;
     if journal_currency != posting.currency() {
         return Err(Status::failed_precondition(format!(
             "Journal {} uses {}, but posting lines use {}",
@@ -297,7 +310,7 @@ async fn persist_posting(
         .bind(line.description())
         .execute(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to create journal line: {}", error)))?;
+        .map_err(|error| journal_mutation_error("create journal line", error))?;
     }
 
     Ok(journal_id)

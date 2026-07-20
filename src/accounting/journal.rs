@@ -1,11 +1,11 @@
 use common::proto::komp_ac::accounting::{
     AccountingStatus, GetAccountingStatusRequest, GetJournalRequest, Journal, JournalLine,
-    JournalLineInput, JournalSide, ListUnbalancedJournalsRequest,
-    ListUnbalancedJournalsResponse, PostJournalRequest, SoftDeleteJournalLineRequest,
-    UnbalancedJournalSummary,
+    JournalLineInput, JournalSide, ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse,
+    LockJournalRequest, PostJournalRequest, SoftDeleteJournalLineRequest, UnbalancedJournalSummary,
 };
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
+use uuid::Uuid;
 
 use crate::steel::server::money::{SteelMoney, require_iso_currency_code};
 
@@ -68,7 +68,8 @@ pub async fn post_journal(
             (journal_id, currency)
         }
         Some(journal_id) => {
-            let journal_currency = lock_journal(&mut tx, &profile_name, journal_id).await?;
+            let journal_currency =
+                lock_mutable_journal(&mut tx, &profile_name, journal_id).await?;
             if !currency.is_empty() && currency != journal_currency {
                 return Err(Status::failed_precondition(format!(
                     "Journal {} uses {}, but the request specifies {}",
@@ -99,13 +100,74 @@ pub async fn post_journal(
         .bind(line.description())
         .execute(&mut *tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to post journal line: {}", error)))?;
+        .map_err(|error| journal_mutation_error("post journal line", error))?;
     }
 
     tx.commit()
         .await
         .map_err(|error| Status::internal(format!("Failed to commit journal posting: {}", error)))?;
     load_journal(db_pool, &profile_name, journal_id, false).await
+}
+
+pub async fn lock_journal(
+    db_pool: &PgPool,
+    request: LockJournalRequest,
+    locked_by_user_id: Uuid,
+) -> Result<Journal, Status> {
+    validate_journal_id(request.journal_id)?;
+
+    let mut tx = db_pool.begin().await.map_err(|error| {
+        Status::internal(format!("Failed to start journal lock transaction: {}", error))
+    })?;
+    let state = sqlx::query(
+        r#"SELECT journal.balance = 0 AS balanced,
+                  journal.locked_at IS NOT NULL AS locked
+           FROM journal_entries journal
+           JOIN schemas schema_meta ON schema_meta.id = journal.schema_id
+           WHERE journal.id = $1 AND schema_meta.name = $2
+           FOR UPDATE OF journal"#,
+    )
+    .bind(request.journal_id)
+    .bind(&request.profile_name)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load journal lock state: {}", error)))?
+    .ok_or_else(|| {
+        Status::not_found(format!("Journal {} was not found", request.journal_id))
+    })?;
+    let locked: bool = state.try_get("locked").map_err(row_error)?;
+    if !locked {
+        let balanced: bool = state.try_get("balanced").map_err(row_error)?;
+        if !balanced {
+            return Err(Status::failed_precondition(format!(
+                "Journal {} must be balanced before it can be locked",
+                request.journal_id
+            )));
+        }
+
+        sqlx::query(
+            r#"UPDATE journal_entries
+               SET locked_at = CURRENT_TIMESTAMP,
+                   locked_by_user_id = $2
+               WHERE id = $1"#,
+        )
+        .bind(request.journal_id)
+        .bind(locked_by_user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| journal_mutation_error("lock journal", error))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to commit journal lock: {}", error)))?;
+    load_journal(
+        db_pool,
+        &request.profile_name,
+        request.journal_id,
+        false,
+    )
+    .await
 }
 
 pub async fn get_journal(
@@ -260,7 +322,7 @@ pub async fn soft_delete_journal_line(
         .begin()
         .await
         .map_err(|error| Status::internal(format!("Failed to start journal transaction: {}", error)))?;
-    lock_journal(&mut tx, &request.profile_name, request.journal_id).await?;
+    lock_mutable_journal(&mut tx, &request.profile_name, request.journal_id).await?;
     let deleted_line = sqlx::query_scalar::<_, i64>(
         r#"UPDATE journal_lines
            SET deleted = TRUE,
@@ -272,7 +334,7 @@ pub async fn soft_delete_journal_line(
     .bind(request.journal_id)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to soft-delete journal line: {}", error)))?;
+    .map_err(|error| journal_mutation_error("soft-delete journal line", error))?;
     if deleted_line.is_none() {
         return Err(Status::not_found(format!(
             "Journal line {} was not found in journal {}",
@@ -291,6 +353,33 @@ pub async fn soft_delete_source_lines(
     table_definition_id: i64,
     source_record_id: i64,
 ) -> Result<u64, Status> {
+    let locked_journal_id = sqlx::query_scalar::<_, i64>(
+        r#"SELECT journal.id
+           FROM journal_lines line
+           JOIN journal_entries journal ON journal.id = line.journal_entry_id
+           WHERE line.source_table_definition_id = $1
+             AND line.source_record_id = $2
+             AND line.deleted = FALSE
+             AND journal.locked_at IS NOT NULL
+           LIMIT 1"#,
+    )
+    .bind(table_definition_id)
+    .bind(source_record_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to check source journal locks: {}",
+            error
+        ))
+    })?;
+    if let Some(journal_id) = locked_journal_id {
+        return Err(Status::failed_precondition(format!(
+            "Journal {} is permanently locked",
+            journal_id
+        )));
+    }
+
     sqlx::query(
         r#"UPDATE journal_lines
            SET deleted = TRUE,
@@ -304,12 +393,7 @@ pub async fn soft_delete_source_lines(
     .execute(&mut **tx)
     .await
     .map(|result| result.rows_affected())
-    .map_err(|error| {
-        Status::internal(format!(
-            "Failed to soft-delete source journal lines: {}",
-            error
-        ))
-    })
+    .map_err(|error| journal_mutation_error("soft-delete source journal lines", error))
 }
 
 fn validate_journal_description(description: &str) -> Result<(), Status> {
@@ -388,13 +472,14 @@ fn validate_journal_id(journal_id: i64) -> Result<(), Status> {
     }
 }
 
-async fn lock_journal(
+async fn lock_mutable_journal(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     journal_id: i64,
 ) -> Result<String, Status> {
-    sqlx::query_scalar::<_, String>(
-        r#"SELECT journal.currency
+    let row = sqlx::query(
+        r#"SELECT journal.currency,
+                  journal.locked_at IS NOT NULL AS locked
            FROM journal_entries journal
            JOIN schemas schema_meta ON schema_meta.id = journal.schema_id
            WHERE journal.id = $1 AND schema_meta.name = $2
@@ -405,7 +490,15 @@ async fn lock_journal(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to lock journal: {}", error)))?
-    .ok_or_else(|| Status::not_found(format!("Journal {} was not found", journal_id)))
+    .ok_or_else(|| Status::not_found(format!("Journal {} was not found", journal_id)))?;
+    let locked: bool = row.try_get("locked").map_err(row_error)?;
+    if locked {
+        return Err(Status::failed_precondition(format!(
+            "Journal {} is permanently locked",
+            journal_id
+        )));
+    }
+    row.try_get("currency").map_err(row_error)
 }
 
 async fn next_line_number(
@@ -434,7 +527,10 @@ async fn load_journal(
                   journal.created_at::TEXT AS created_at,
                   journal.total_debit::TEXT AS total_debit,
                   journal.total_credit::TEXT AS total_credit,
-                  journal.balance::TEXT AS balance
+                  journal.balance::TEXT AS balance,
+                  journal.locked_at IS NOT NULL AS locked,
+                  COALESCE(journal.locked_at::TEXT, '') AS locked_at,
+                  COALESCE(journal.locked_by_user_id::TEXT, '') AS locked_by_user_id
            FROM journal_entries journal
            JOIN schemas schema_meta ON schema_meta.id = journal.schema_id
            WHERE journal.id = $1 AND schema_meta.name = $2"#,
@@ -519,6 +615,9 @@ async fn load_journal(
         total_debit: header.try_get("total_debit").map_err(row_error)?,
         total_credit: header.try_get("total_credit").map_err(row_error)?,
         balance: header.try_get("balance").map_err(row_error)?,
+        locked: header.try_get("locked").map_err(row_error)?,
+        locked_at: header.try_get("locked_at").map_err(row_error)?,
+        locked_by_user_id: header.try_get("locked_by_user_id").map_err(row_error)?,
     })
 }
 
@@ -592,6 +691,22 @@ fn unbalanced_journal_from_row(
 
 fn row_error(error: sqlx::Error) -> Status {
     Status::internal(format!("Failed to read journal: {}", error))
+}
+
+pub(super) fn journal_mutation_error(action: &str, error: sqlx::Error) -> Status {
+    if error
+        .as_database_error()
+        .and_then(|database_error| database_error.code())
+        .is_some_and(|code| code == "55000")
+    {
+        let message = error
+            .as_database_error()
+            .map(|database_error| database_error.message().to_string())
+            .unwrap_or_else(|| "Journal is permanently locked".to_string());
+        Status::failed_precondition(message)
+    } else {
+        Status::internal(format!("Failed to {}: {}", action, error))
+    }
 }
 
 fn accounting_status_row_error(error: sqlx::Error) -> Status {

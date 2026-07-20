@@ -1,11 +1,15 @@
 use crate::common::setup_isolated_db;
 use common::proto::komp_ac::accounting::{
     GetAccountingStatusRequest, JournalLineInput, JournalSide, ListUnbalancedJournalsRequest,
-    PostJournalRequest,
+    LockJournalRequest, PostJournalRequest, SoftDeleteJournalLineRequest,
 };
-use server::accounting::{get_accounting_status, list_unbalanced_journals, post_journal};
+use server::accounting::{
+    get_accounting_status, list_unbalanced_journals, lock_journal, post_journal,
+    soft_delete_journal_line,
+};
 use sqlx::{PgPool, Row};
 use tonic::Code;
+use uuid::Uuid;
 
 async fn assert_journal_totals(
     pool: &PgPool,
@@ -284,6 +288,163 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     .await
     .expect_err("an unknown supplied journal_id must never create a journal");
     assert_eq!(missing_journal.code(), Code::NotFound);
+
+    pool.close().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
+    let pool = setup_isolated_db().await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('journal-lock-accountant', 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("locking accountant must be created");
+    let created = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: "default".to_string(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: "Invoice FV-2026-LOCK".to_string(),
+            lines: vec![JournalLineInput {
+                side: JournalSide::Debit.into(),
+                account_code: "311".to_string(),
+                amount: "120".to_string(),
+                description: "Receivable".to_string(),
+            }],
+        },
+    )
+    .await
+    .expect("journal must be created unlocked");
+    assert!(!created.locked);
+    assert!(created.locked_at.is_empty());
+    assert!(created.locked_by_user_id.is_empty());
+
+    let unbalanced_lock = lock_journal(
+        &pool,
+        LockJournalRequest {
+            profile_name: "default".to_string(),
+            journal_id: created.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect_err("an unbalanced journal must not be lockable");
+    assert_eq!(unbalanced_lock.code(), Code::FailedPrecondition);
+
+    let balanced = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: "default".to_string(),
+            journal_id: Some(created.id),
+            currency: String::new(),
+            description: String::new(),
+            lines: vec![JournalLineInput {
+                side: JournalSide::Credit.into(),
+                account_code: "604".to_string(),
+                amount: "120".to_string(),
+                description: "Revenue".to_string(),
+            }],
+        },
+    )
+    .await
+    .expect("journal must be balanceable while unlocked");
+    assert_eq!(balanced.balance, "0");
+    assert!(!balanced.locked, "becoming balanced must never lock automatically");
+
+    let locked = lock_journal(
+        &pool,
+        LockJournalRequest {
+            profile_name: "default".to_string(),
+            journal_id: created.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("balanced journal must lock on explicit request");
+    assert!(locked.locked);
+    assert!(!locked.locked_at.is_empty());
+    assert_eq!(locked.locked_by_user_id, accountant_id.to_string());
+
+    let locked_again = lock_journal(
+        &pool,
+        LockJournalRequest {
+            profile_name: "default".to_string(),
+            journal_id: created.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("locking an already locked journal must be idempotent");
+    assert_eq!(locked_again.locked_at, locked.locked_at);
+    assert_eq!(locked_again.locked_by_user_id, locked.locked_by_user_id);
+
+    let append_error = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: "default".to_string(),
+            journal_id: Some(created.id),
+            currency: String::new(),
+            description: String::new(),
+            lines: vec![JournalLineInput {
+                side: JournalSide::Debit.into(),
+                account_code: "311".to_string(),
+                amount: "1".to_string(),
+                description: String::new(),
+            }],
+        },
+    )
+    .await
+    .expect_err("manual posting must not append to a locked journal");
+    assert_eq!(append_error.code(), Code::FailedPrecondition);
+
+    let soft_delete_error = soft_delete_journal_line(
+        &pool,
+        SoftDeleteJournalLineRequest {
+            profile_name: "default".to_string(),
+            journal_id: created.id,
+            journal_line_id: locked.lines[0].id,
+        },
+    )
+    .await
+    .expect_err("locked journal line must not be soft-deleted");
+    assert_eq!(soft_delete_error.code(), Code::FailedPrecondition);
+
+    let direct_line_error = sqlx::query(
+        r#"UPDATE journal_lines
+           SET amount = amount + 1
+           WHERE id = $1"#,
+    )
+    .bind(locked.lines[0].id)
+    .execute(&pool)
+    .await
+    .expect_err("database must reject direct locked-line mutation");
+    let direct_line_code = direct_line_error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .map(|code| code.into_owned());
+    assert_eq!(direct_line_code.as_deref(), Some("55000"));
+
+    let unlock_error = sqlx::query(
+        r#"UPDATE journal_entries
+           SET locked_at = NULL,
+               locked_by_user_id = NULL
+           WHERE id = $1"#,
+    )
+    .bind(created.id)
+    .execute(&pool)
+    .await
+    .expect_err("database must reject unlocking a journal");
+    let unlock_code = unlock_error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .map(|code| code.into_owned());
+    assert_eq!(unlock_code.as_deref(), Some("55000"));
 
     pool.close().await;
 }
