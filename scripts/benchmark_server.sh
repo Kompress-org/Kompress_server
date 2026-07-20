@@ -131,6 +131,8 @@ RUST_DB_PORT="$RUST_DB_PORT" \
 RUST_DB_NAME="$RUST_DB_NAME" \
 JWT_SECRET="benchmark-only-$RUN_ID" \
 GRPC_LISTEN_ADDRESS="$LISTEN_ADDRESS" \
+ANALYTICS_GRPC_ENDPOINT="http://$TARGET" \
+LISTEN_ADDRESS="127.0.0.1:0" \
 DISABLE_ECB_IMPORTER=1 \
 RUST_LOG=warn \
 "$BINARY" server >"$SERVER_LOG" 2>&1 &
@@ -180,8 +182,8 @@ required_request() {
     local response
 
     if ! response="$(grpc_request "$call" "$data" "$token" 2>&1)"; then
-        echo "Setup failed while $description:"
-        echo "$response"
+        echo "Setup failed while $description:" >&2
+        echo "$response" >&2
         exit 1
     fi
     printf '%s' "$response"
@@ -371,7 +373,7 @@ SCRIPT_JSON="$(
         '{
             tableDefinitionId: $table_id,
             targetColumn: "line_total",
-            script: "(* (steel_get_column \"sales_order_lines\" \"quantity\") (steel_get_column \"sales_order_lines\" \"unit_price\"))",
+            script: "(money-mul (steel_get_column \"sales_order_lines\" \"unit_price\") (steel_get_column \"sales_order_lines\" \"quantity\"))",
             description: "Quantity multiplied by unit price"
         }'
 )"
@@ -417,7 +419,7 @@ ORDER_DATA="$(
         '{
             order_number: "BENCH-ORDER-1",
             status: "open",
-            ordered_at: "2026-07-20T12:00:00Z",
+            ordered_at: "2026-07-20T12:00:00",
             total: "39.98",
             customers_id: $customer_id
         }'
