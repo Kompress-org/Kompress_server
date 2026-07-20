@@ -167,6 +167,12 @@ async fn delete_table_data_attempt(
 
     let mut derived_rows = Vec::new();
     if success {
+        crate::accounting::soft_delete_source_lines(
+            &mut tx,
+            table_definition.id,
+            request.record_id,
+        )
+        .await?;
         let previous_context = Some(
             previous_json
                 .as_object()

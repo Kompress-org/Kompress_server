@@ -1,0 +1,100 @@
+use common::proto::komp_ac::accounting::accounting_server::Accounting;
+use common::proto::komp_ac::accounting::{
+    AddJournalLineRequest, CreateJournalRequest, GetJournalRequest, Journal,
+    SoftDeleteJournalLineRequest,
+};
+use sqlx::PgPool;
+use tonic::{Request, Response, Status};
+
+use crate::accounting::{
+    add_journal_line, create_journal, get_journal, soft_delete_journal_line,
+};
+use crate::auth::logic::jwt::Claims;
+
+pub struct AccountingServiceImpl {
+    pub db_pool: PgPool,
+}
+
+fn authorize_accountant<T>(request: &Request<T>) -> Result<(), Status> {
+    let claims = request
+        .extensions()
+        .get::<Claims>()
+        .ok_or(Status::unauthenticated("Missing authentication claims"))?;
+    if claims.role == "accountant" {
+        Ok(())
+    } else {
+        Err(Status::permission_denied(
+            "Only accountant role can modify journals",
+        ))
+    }
+}
+
+#[tonic::async_trait]
+impl Accounting for AccountingServiceImpl {
+    async fn create_journal(
+        &self,
+        request: Request<CreateJournalRequest>,
+    ) -> Result<Response<Journal>, Status> {
+        authorize_accountant(&request)?;
+        let journal = create_journal(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(journal))
+    }
+
+    async fn get_journal(
+        &self,
+        request: Request<GetJournalRequest>,
+    ) -> Result<Response<Journal>, Status> {
+        let journal = get_journal(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(journal))
+    }
+
+    async fn add_journal_line(
+        &self,
+        request: Request<AddJournalLineRequest>,
+    ) -> Result<Response<Journal>, Status> {
+        authorize_accountant(&request)?;
+        let journal = add_journal_line(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(journal))
+    }
+
+    async fn soft_delete_journal_line(
+        &self,
+        request: Request<SoftDeleteJournalLineRequest>,
+    ) -> Result<Response<Journal>, Status> {
+        authorize_accountant(&request)?;
+        let journal = soft_delete_journal_line(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(journal))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::authorize_accountant;
+    use crate::auth::logic::jwt::Claims;
+    use time::OffsetDateTime;
+    use tonic::{Code, Request};
+    use uuid::Uuid;
+
+    fn request_with_role(role: &str) -> Request<()> {
+        let mut request = Request::new(());
+        request.extensions_mut().insert(Claims {
+            sub: Uuid::nil(),
+            exp: OffsetDateTime::now_utc().unix_timestamp() + 60,
+            role: role.to_string(),
+            username: "accounting-test".to_string(),
+        });
+        request
+    }
+
+    #[test]
+    fn accountant_may_modify_journals() {
+        assert!(authorize_accountant(&request_with_role("accountant")).is_ok());
+    }
+
+    #[test]
+    fn other_roles_may_not_modify_journals() {
+        let error = authorize_accountant(&request_with_role("admin"))
+            .expect_err("non-accountant must be rejected");
+        assert_eq!(error.code(), Code::PermissionDenied);
+    }
+}

@@ -1395,14 +1395,11 @@ fn validate_posting_script_functions(script: &str) -> Result<(), Status> {
             "Posting script must call 'posting'",
         ));
     }
-    if !functions.contains("debit") && !functions.contains("debit-described") {
+    let has_debit = functions.contains("debit") || functions.contains("debit-described");
+    let has_credit = functions.contains("credit") || functions.contains("credit-described");
+    if !has_debit && !has_credit {
         return Err(Status::invalid_argument(
-            "Posting script must contain a debit line",
-        ));
-    }
-    if !functions.contains("credit") && !functions.contains("credit-described") {
-        return Err(Status::invalid_argument(
-            "Posting script must contain a credit line",
+            "Posting script must contain at least one debit or credit line",
         ));
     }
 
@@ -1536,6 +1533,16 @@ mod tests {
             r#"(posting (list
                     (debit "311" (steel_get_column "invoice" "total"))
                     (credit "604" (steel_get_column "invoice" "total"))))"#,
+        );
+
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn accepts_a_single_sided_journal_contribution() {
+        let result = validate_posting_script_functions(
+            r#"(posting (list
+                    (debit "311" (steel_get_column "invoice" "total"))))"#,
         );
 
         assert!(result.is_ok());

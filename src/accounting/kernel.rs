@@ -116,15 +116,13 @@ impl PostingPlan {
     }
 
     pub fn validate(self) -> Result<ValidatedPosting, String> {
-        if self.lines.len() < 2 {
-            return Err("A journal entry must contain at least two posting lines".to_string());
+        if self.lines.is_empty() {
+            return Err("A posting must contain at least one journal line".to_string());
         }
 
         let currency = self.lines[0].currency_code().to_string();
         let mut total_debit = Decimal::ZERO;
         let mut total_credit = Decimal::ZERO;
-        let mut has_debit = false;
-        let mut has_credit = false;
 
         for line in &self.lines {
             if line.currency_code() != currency {
@@ -137,28 +135,16 @@ impl PostingPlan {
 
             match line.side() {
                 AccountSide::Debit => {
-                    has_debit = true;
                     total_debit = total_debit
                         .checked_add(line.amount())
                         .ok_or_else(|| "Debit total overflow".to_string())?;
                 }
                 AccountSide::Credit => {
-                    has_credit = true;
                     total_credit = total_credit
                         .checked_add(line.amount())
                         .ok_or_else(|| "Credit total overflow".to_string())?;
                 }
             }
-        }
-
-        if !has_debit || !has_credit {
-            return Err("A journal entry must contain both a debit and a credit".to_string());
-        }
-        if total_debit != total_credit {
-            return Err(format!(
-                "Unbalanced journal entry: debits are {}, credits are {} {}",
-                total_debit, total_credit, currency
-            ));
         }
 
         Ok(ValidatedPosting {
@@ -194,6 +180,12 @@ impl ValidatedPosting {
     pub fn total_credit(&self) -> Decimal {
         self.total_credit
     }
+
+    pub fn balance(&self) -> Result<Decimal, String> {
+        self.total_credit
+            .checked_sub(self.total_debit)
+            .ok_or_else(|| "Journal balance overflow".to_string())
+    }
 }
 
 #[cfg(test)]
@@ -221,15 +213,28 @@ mod tests {
     }
 
     #[test]
-    fn unbalanced_posting_is_rejected() {
-        let error = PostingPlan::new(vec![
+    fn unbalanced_posting_is_accepted_and_reports_the_difference() {
+        let posting = PostingPlan::new(vec![
             PostingLine::debit("311".to_string(), eur("120"), String::new()).unwrap(),
             PostingLine::credit("604".to_string(), eur("100"), String::new()).unwrap(),
         ])
         .validate()
-        .expect_err("unbalanced posting must fail");
+        .expect("an informational journal may be unbalanced");
 
-        assert!(error.contains("Unbalanced journal entry"));
+        assert_eq!(posting.balance().unwrap(), Decimal::from(-20));
+    }
+
+    #[test]
+    fn a_single_journal_line_is_accepted() {
+        let posting = PostingPlan::new(vec![
+            PostingLine::debit("311".to_string(), eur("50"), String::new()).unwrap(),
+        ])
+        .validate()
+        .expect("one line may contribute to an open journal");
+
+        assert_eq!(posting.total_debit(), Decimal::from(50));
+        assert_eq!(posting.total_credit(), Decimal::ZERO);
+        assert_eq!(posting.balance().unwrap(), Decimal::from(-50));
     }
 
     #[test]

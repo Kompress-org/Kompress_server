@@ -187,6 +187,7 @@ impl TablesData for TablesDataService {
         let response = get_table_data_by_position_for_timezone(&self.db_pool, request, &preferences.timezone).await?;
         Ok(Response::new(response))
     }
+
 }
 
 #[cfg(test)]

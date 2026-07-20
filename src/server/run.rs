@@ -20,10 +20,12 @@ use crate::server::services::{
     DocumentDataServiceImpl,
     EcbServiceImpl,
     Search2Service,
+    AccountingServiceImpl,
 };
 use crate::table_validation::get::service::TableValidationSvc;
 use common::proto::komp_ac::FILE_DESCRIPTOR_SET;
 use common::proto::komp_ac::{
+    accounting::accounting_server::AccountingServer,
     analytics::analytics_service_server::AnalyticsServiceServer,
     auth::auth_service_server::AuthServiceServer,
     backup::backup_service_server::BackupServiceServer,
@@ -71,6 +73,9 @@ pub async fn run_server(
         db_pool: db_pool.clone(),
         indexer_tx: indexer_tx.clone(),
     };
+    let accounting_service = AccountingServiceImpl {
+        db_pool: db_pool.clone(),
+    };
     let auth_service = AuthServiceImpl {
         db_pool: db_pool.clone(),
     };
@@ -105,6 +110,10 @@ pub async fn run_server(
         .add_service(InterceptedService::new(
             TablesDataServer::new(tables_data_service)
                 .max_decoding_message_size(TABLES_DATA_MAX_DECODING_MESSAGE_SIZE),
+            AuthInterceptor,
+        ))
+        .add_service(InterceptedService::new(
+            AccountingServer::new(accounting_service),
             AuthInterceptor,
         ))
         .add_service(TableScriptServer::new(table_script_service))

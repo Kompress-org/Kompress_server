@@ -32,6 +32,7 @@ pub async fn post_after_insert(
     source_record_id: i64,
     source_row_revision: i64,
     base_currency: Option<&str>,
+    journal_id: i64,
 ) -> Result<Option<i64>, Status> {
     let Some(posting_script) = sqlx::query_as::<_, ActivePostingScript>(
         r#"SELECT id, script
@@ -45,8 +46,21 @@ pub async fn post_after_insert(
     .await
     .map_err(|error| Status::internal(format!("Failed to load posting script: {}", error)))?
     else {
+        if journal_id != 0 {
+            return Err(Status::failed_precondition(format!(
+                "Table '{}' has no active posting script, so journal_id cannot be used",
+                table_name
+            )));
+        }
         return Ok(None);
     };
+
+    if journal_id <= 0 {
+        return Err(Status::invalid_argument(format!(
+            "A positive journal_id is required when inserting into posted table '{}'",
+            table_name
+        )));
+    }
 
     let base_currency = base_currency.ok_or_else(|| {
         Status::failed_precondition(format!(
@@ -68,21 +82,21 @@ pub async fn post_after_insert(
         .await
         .map_err(|error| {
             Status::invalid_argument(format!(
-                "Double-entry posting script failed for '{}': {}",
+                "Journal posting script failed for '{}': {}",
                 table_name, error
             ))
         })?
         .validate()
         .map_err(|error| {
             Status::failed_precondition(format!(
-                "Double-entry posting rejected for '{}': {}",
+                "Journal contribution rejected for '{}': {}",
                 table_name, error
             ))
         })?;
 
     if posting.currency() != base_currency {
         return Err(Status::failed_precondition(format!(
-            "Double-entry posting for '{}' must use table currency {}, got {}",
+            "Journal contribution for '{}' must use table currency {}, got {}",
             table_name,
             base_currency,
             posting.currency()
@@ -91,6 +105,7 @@ pub async fn post_after_insert(
 
     persist_posting(
         tx,
+        journal_id,
         schema_id,
         table_definition_id,
         source_record_id,
@@ -98,8 +113,8 @@ pub async fn post_after_insert(
         posting_script.id,
         &posting,
     )
-    .await
-    .map(Some)
+    .await?;
+    Ok(Some(journal_id))
 }
 
 async fn prepare_stored_row_context(
@@ -218,6 +233,7 @@ fn json_scalar_to_string(value: &Value) -> Result<String, Status> {
 
 async fn persist_posting(
     tx: &mut Transaction<'_, Postgres>,
+    journal_id: i64,
     schema_id: i64,
     table_definition_id: i64,
     source_record_id: i64,
@@ -225,45 +241,56 @@ async fn persist_posting(
     posting_script_id: i64,
     posting: &ValidatedPosting,
 ) -> Result<i64, Status> {
-    let journal_entry_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO journal_entries
-           (schema_id, source_table_definition_id, source_record_id,
-            source_row_revision, posting_script_id, event_kind, currency,
-            total_debit, total_credit)
-           VALUES ($1, $2, $3, $4, $5, 'after_insert', $6, $7, $8)
-           RETURNING id"#,
+    let journal_currency = sqlx::query_scalar::<_, String>(
+        r#"SELECT currency
+           FROM journal_entries
+           WHERE id = $1 AND schema_id = $2
+           FOR UPDATE"#,
     )
+    .bind(journal_id)
     .bind(schema_id)
-    .bind(table_definition_id)
-    .bind(source_record_id)
-    .bind(source_row_revision)
-    .bind(posting_script_id)
-    .bind(posting.currency())
-    .bind(posting.total_debit())
-    .bind(posting.total_credit())
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to lock journal: {}", error)))?
+    .ok_or_else(|| Status::not_found(format!("Journal {} was not found", journal_id)))?;
+    if journal_currency != posting.currency() {
+        return Err(Status::failed_precondition(format!(
+            "Journal {} uses {}, but posting lines use {}",
+            journal_id,
+            journal_currency,
+            posting.currency()
+        )));
+    }
+
+    let first_line_number = sqlx::query_scalar::<_, i32>(
+        r#"SELECT COALESCE(MAX(line_number), 0)::INTEGER + 1
+           FROM journal_lines
+           WHERE journal_entry_id = $1"#,
+    )
+    .bind(journal_id)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| {
-        if error
-            .as_database_error()
-            .is_some_and(|database_error| database_error.code().as_deref() == Some("23505"))
-        {
-            Status::already_exists("This source row has already been posted")
-        } else {
-            Status::internal(format!("Failed to create journal entry: {}", error))
-        }
-    })?;
+    .map_err(|error| Status::internal(format!("Failed to number journal lines: {}", error)))?;
 
     for (index, line) in posting.lines().iter().enumerate() {
-        let line_number = i32::try_from(index + 1)
+        let line_offset = i32::try_from(index)
             .map_err(|_| Status::out_of_range("Journal entry has too many lines"))?;
+        let line_number = first_line_number
+            .checked_add(line_offset)
+            .ok_or_else(|| Status::out_of_range("Journal line number overflow"))?;
         sqlx::query(
             r#"INSERT INTO journal_lines
-               (journal_entry_id, line_number, account_code, side, amount, description)
-               VALUES ($1, $2, $3, $4, $5, $6)"#,
+               (journal_entry_id, line_number, source_table_definition_id,
+                source_record_id, source_row_revision, posting_script_id,
+                account_code, side, amount, description)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
         )
-        .bind(journal_entry_id)
+        .bind(journal_id)
         .bind(line_number)
+        .bind(table_definition_id)
+        .bind(source_record_id)
+        .bind(source_row_revision)
+        .bind(posting_script_id)
         .bind(line.account_code())
         .bind(line.side().as_str())
         .bind(line.amount())
@@ -273,5 +300,5 @@ async fn persist_posting(
         .map_err(|error| Status::internal(format!("Failed to create journal line: {}", error)))?;
     }
 
-    Ok(journal_entry_id)
+    Ok(journal_id)
 }

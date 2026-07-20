@@ -585,6 +585,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn posting_engine_accepts_one_line_for_an_open_journal() {
+        let plan = execute_posting_script(
+            r#"(posting (list
+                    (debit "311" (steel_get_column "invoice" "total"))))"#
+                .to_string(),
+            posting_context("50.00"),
+        )
+        .await
+        .expect("single-line posting script should execute")
+        .validate()
+        .expect("single journal contribution should be accepted");
+
+        assert_eq!(plan.total_debit(), rust_decimal::Decimal::from(50));
+        assert_eq!(plan.total_credit(), rust_decimal::Decimal::ZERO);
+        assert_eq!(plan.balance().unwrap(), rust_decimal::Decimal::from(-50));
+    }
+
+    #[tokio::test]
     async fn posting_engine_does_not_expose_money_construction_or_rounding() {
         let constructed = execute_posting_script(
             r#"(posting (list

@@ -1,5 +1,6 @@
 // src/server/services/mod.rs
 
+pub mod accounting_service;
 pub mod auth_service;
 pub mod backup_service;
 pub mod document_data_service;
@@ -11,6 +12,7 @@ pub mod table_structure_service;
 pub mod table_validation_service;
 pub mod tables_data_service;
 
+pub use accounting_service::AccountingServiceImpl;
 pub use auth_service::AuthServiceImpl;
 pub use backup_service::BackupServiceImpl;
 pub use document_data_service::DocumentDataServiceImpl;

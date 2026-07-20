@@ -41,6 +41,34 @@ use super::{computed_value_mismatch_status, row_id_conflict_status};
 const MAX_BULK_POST_TABLE_DATA_ROWS: usize = 10_000;
 const BULK_POST_PROGRESS_LOG_ROWS: usize = 1_000;
 const BULK_POST_SLOW_ROW_LOG_MS: u128 = 250;
+const MAX_EXACT_PROTOBUF_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+fn take_journal_id(data: &mut HashMap<String, prost_types::Value>) -> Result<i64, Status> {
+    let Some(value) = data.remove("journal_id") else {
+        return Ok(0);
+    };
+    let journal_id = match value.kind {
+        Some(Kind::StringValue(value)) => value.parse::<i64>().map_err(|_| {
+            Status::invalid_argument("journal_id must be a positive integer or integer string")
+        })?,
+        Some(Kind::NumberValue(value))
+            if value.is_finite()
+                && value.fract() == 0.0
+                && value <= MAX_EXACT_PROTOBUF_INTEGER =>
+        {
+            value as i64
+        }
+        _ => {
+            return Err(Status::invalid_argument(
+                "journal_id must be a positive integer or integer string",
+            ));
+        }
+    };
+    if journal_id <= 0 {
+        return Err(Status::invalid_argument("journal_id must be positive"));
+    }
+    Ok(journal_id)
+}
 
 #[derive(sqlx::FromRow)]
 struct TableDefinitionDataRecord {
@@ -174,6 +202,7 @@ async fn post_table_data_attempt(
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
+    let requested_journal_id = take_journal_id(&mut request.data)?;
     let profile_name = request.profile_name;
     let table_name = request.table_name;
 
@@ -796,6 +825,7 @@ async fn post_table_data_attempt(
         inserted_id,
         row_revision,
         table_def.base_currency.as_deref(),
+        requested_journal_id,
     )
     .await?;
     tx.commit().await.map_err(|error| {
@@ -1066,5 +1096,49 @@ async fn queue_bulk_index_update(
             "CRITICAL: Bulk DB insert succeeded but failed to queue bulk indexing: {}. Search index is now inconsistent.",
             e
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::take_journal_id;
+    use prost_types::{Value, value::Kind};
+    use std::collections::HashMap;
+
+    #[test]
+    fn journal_id_is_removed_from_source_row_data() {
+        let mut data = HashMap::from([
+            (
+                "journal_id".to_string(),
+                Value {
+                    kind: Some(Kind::StringValue("42".to_string())),
+                },
+            ),
+            (
+                "amount".to_string(),
+                Value {
+                    kind: Some(Kind::StringValue("50.00".to_string())),
+                },
+            ),
+        ]);
+
+        assert_eq!(take_journal_id(&mut data).unwrap(), 42);
+        assert!(!data.contains_key("journal_id"));
+        assert!(data.contains_key("amount"));
+    }
+
+    #[test]
+    fn journal_id_must_be_positive_and_exact() {
+        for kind in [
+            Kind::NumberValue(0.0),
+            Kind::NumberValue(1.5),
+            Kind::StringValue("not-an-id".to_string()),
+        ] {
+            let mut data = HashMap::from([(
+                "journal_id".to_string(),
+                Value { kind: Some(kind) },
+            )]);
+            assert!(take_journal_id(&mut data).is_err());
+        }
     }
 }
