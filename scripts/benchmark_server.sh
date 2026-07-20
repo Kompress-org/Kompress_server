@@ -547,7 +547,7 @@ HYDRATE_SCRIPT_JSON="$(
 )"
 ANALYTICS_QUERY_JSON="$(
     jq -cn --arg profile "$PROFILE_NAME" \
-        '{profileName: $profile, sql: "SELECT COUNT(*) AS customer_count FROM customers", maxRows: 100}'
+        '{profileName: $profile, sql: "SELECT id, name FROM customers ORDER BY id LIMIT 100", maxRows: 100}'
 )"
 ECB_PREVIEW_JSON='{"originalAmount":"100.00","originalCurrency":"EUR","conversionContext":"ECB_CONVERSION_CONTEXT_ORDINARY_TRANSACTION","anchorDate":"2026-07-20"}'
 DOCUMENT_LIST_JSON='{"limit":20}'
@@ -614,8 +614,6 @@ run_case analytics-catalog komp_ac.analytics.AnalyticsService.GetAnalyticsCatalo
 run_case analytics-query komp_ac.analytics.AnalyticsService.ExecuteAnalyticsQuery "$ANALYTICS_QUERY_JSON" accountant
 run_case ecb-preview komp_ac.ecb.EcbService.PreviewEcbConversion "$ECB_PREVIEW_JSON" accountant
 run_case document-list komp_ac.document_data.DocumentDataService.GetDocuments "$DOCUMENT_LIST_JSON" accountant
-run_case adresar-count komp_ac.adresar.Adresar.GetAdresarCount '{}' none
-run_case uctovnictvo-count komp_ac.uctovnictvo.Uctovnictvo.GetUctovnictvoCount '{}' none
 
 printf 'case\tconcurrency\trequests\trps\taverage_ms\tp50_ms\tp95_ms\tp99_ms\tok\terrors\n' \
     >"$SUMMARY_FILE"

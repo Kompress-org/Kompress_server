@@ -140,7 +140,7 @@ pub fn enrich_phone_values(
         if !field_type.eq_ignore_ascii_case("phone") {
             continue;
         }
-        let extension_name = format!("{}_extension", phone_name);
+        let extension_name = format!("{}_ext", phone_name);
         let Some(phone_value) = data.get(phone_name).cloned() else {
             if require_phone_with_extension
                 && data.get(&extension_name).is_some_and(nonempty_string_value)
@@ -303,7 +303,7 @@ mod tests {
                 },
             ),
             (
-                "work_phone_extension".to_string(),
+                "work_phone_ext".to_string(),
                 Value {
                     kind: Some(Kind::StringValue(" 204 ".to_string())),
                 },
@@ -312,7 +312,7 @@ mod tests {
         let logical_types = HashMap::from([
             ("work_phone".to_string(), "phone".to_string()),
             (
-                "work_phone_extension".to_string(),
+                "work_phone_ext".to_string(),
                 "phone_extension".to_string(),
             ),
             ("work_phone_type".to_string(), "phone_type".to_string()),
@@ -333,7 +333,7 @@ mod tests {
             Some(Kind::StringValue("+421905123456".to_string()))
         );
         assert_eq!(
-            data["work_phone_extension"].kind,
+            data["work_phone_ext"].kind,
             Some(Kind::StringValue("204".to_string()))
         );
         assert_eq!(

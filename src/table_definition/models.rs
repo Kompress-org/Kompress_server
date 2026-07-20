@@ -67,7 +67,7 @@ pub fn column_behavior(column_name: &str, field_type: &str) -> ColumnBehavior {
             | "iban_branch_identifier"
     );
     let suffix = match normalized.as_str() {
-        "phone_extension" => "_extension",
+        "phone_extension" => "_ext",
         "phone_type" => "_type",
         "phone_country" => "_country",
         "phone_calling_code" => "_calling_code",
@@ -89,7 +89,7 @@ pub fn column_behavior(column_name: &str, field_type: &str) -> ColumnBehavior {
 
 pub fn phone_companion_fields(phone_name: &str) -> [(String, &'static str); 4] {
     [
-        (format!("{}_extension", phone_name), "phone_extension"),
+        (format!("{}_ext", phone_name), "phone_extension"),
         (format!("{}_type", phone_name), "phone_type"),
         (format!("{}_country", phone_name), "phone_country"),
         (
@@ -302,7 +302,7 @@ mod tests {
             fields,
             vec![
                 ("work_phone", "phone"),
-                ("work_phone_extension", "phone_extension"),
+                ("work_phone_ext", "phone_extension"),
                 ("work_phone_type", "phone_type"),
                 ("work_phone_country", "phone_country"),
                 ("work_phone_calling_code", "phone_calling_code"),
@@ -344,7 +344,7 @@ mod tests {
         assert!(!phone.read_only);
         assert_eq!(phone.generated_from, "");
 
-        let extension = column_behavior("work_phone_extension", "phone_extension");
+        let extension = column_behavior("work_phone_ext", "phone_extension");
         assert!(extension.generated);
         assert!(!extension.read_only);
         assert_eq!(extension.generated_from, "work_phone");

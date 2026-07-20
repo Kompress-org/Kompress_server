@@ -121,7 +121,7 @@ async fn get_table_structure_describes_generated_phone_columns() {
     assert!(!phone.read_only);
     assert!(phone.generated_from.is_empty());
 
-    let extension = find("work_phone_extension");
+    let extension = find("work_phone_ext");
     assert!(extension.generated);
     assert!(!extension.read_only);
     assert_eq!(extension.generated_from, "work_phone");

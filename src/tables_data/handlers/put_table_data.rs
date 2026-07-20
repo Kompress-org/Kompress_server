@@ -221,7 +221,7 @@ async fn put_table_data_attempt(
             .get(key)
             .is_some_and(|field_type| field_type.eq_ignore_ascii_case("phone_extension"))
         {
-            if let Some(phone_name) = key.strip_suffix("_extension") {
+            if let Some(phone_name) = key.strip_suffix("_ext") {
                 required_columns.insert(phone_name.to_string());
             }
         }
@@ -345,7 +345,7 @@ async fn put_table_data_attempt(
         if !field_type.eq_ignore_ascii_case("phone_extension") {
             continue;
         }
-        let Some(phone_name) = column_name.strip_suffix("_extension") else {
+        let Some(phone_name) = column_name.strip_suffix("_ext") else {
             continue;
         };
         if final_context_data
