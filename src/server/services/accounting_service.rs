@@ -1,13 +1,15 @@
 use common::proto::komp_ac::accounting::accounting_server::Accounting;
 use common::proto::komp_ac::accounting::{
-    AddJournalLineRequest, CreateJournalRequest, GetJournalRequest, Journal,
+    AccountingStatus, AddJournalLineRequest, CreateJournalRequest, GetAccountingStatusRequest,
+    GetJournalRequest, Journal, ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse,
     SoftDeleteJournalLineRequest,
 };
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use crate::accounting::{
-    add_journal_line, create_journal, get_journal, soft_delete_journal_line,
+    add_journal_line, create_journal, get_accounting_status, get_journal,
+    list_unbalanced_journals, soft_delete_journal_line,
 };
 use crate::auth::logic::jwt::Claims;
 
@@ -46,6 +48,22 @@ impl Accounting for AccountingServiceImpl {
     ) -> Result<Response<Journal>, Status> {
         let journal = get_journal(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(journal))
+    }
+
+    async fn get_accounting_status(
+        &self,
+        request: Request<GetAccountingStatusRequest>,
+    ) -> Result<Response<AccountingStatus>, Status> {
+        let status = get_accounting_status(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(status))
+    }
+
+    async fn list_unbalanced_journals(
+        &self,
+        request: Request<ListUnbalancedJournalsRequest>,
+    ) -> Result<Response<ListUnbalancedJournalsResponse>, Status> {
+        let response = list_unbalanced_journals(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
     }
 
     async fn add_journal_line(

@@ -1,6 +1,7 @@
 use common::proto::komp_ac::accounting::{
-    AddJournalLineRequest, CreateJournalRequest, GetJournalRequest, Journal, JournalLine,
-    JournalSide, SoftDeleteJournalLineRequest,
+    AccountingStatus, AddJournalLineRequest, CreateJournalRequest, GetAccountingStatusRequest,
+    GetJournalRequest, Journal, JournalLine, JournalSide, ListUnbalancedJournalsRequest,
+    ListUnbalancedJournalsResponse, SoftDeleteJournalLineRequest, UnbalancedJournalSummary,
 };
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -12,6 +13,8 @@ use crate::steel::server::money::{SteelMoney, require_iso_currency_code};
 use super::{AccountSide, PostingLine};
 
 const MAX_JOURNAL_DESCRIPTION_LENGTH: usize = 1_000;
+const DEFAULT_UNBALANCED_JOURNAL_PAGE_SIZE: i32 = 50;
+const MAX_UNBALANCED_JOURNAL_PAGE_SIZE: i32 = 500;
 
 pub async fn create_journal(
     db_pool: &PgPool,
@@ -53,6 +56,160 @@ pub async fn get_journal(
         request.include_deleted,
     )
     .await
+}
+
+pub async fn get_accounting_status(
+    db_pool: &PgPool,
+    request: GetAccountingStatusRequest,
+) -> Result<AccountingStatus, Status> {
+    let schema_id = schema_id(db_pool, &request.profile_name).await?;
+    let row = sqlx::query(
+        r#"WITH journal_balances AS (
+               SELECT journal.id,
+                      COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
+                          AS total_debit,
+                      COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0)
+                          AS total_credit
+               FROM journal_entries journal
+               LEFT JOIN journal_lines line
+                 ON line.journal_entry_id = journal.id
+                AND line.deleted = FALSE
+               WHERE journal.schema_id = $1
+               GROUP BY journal.id
+           )
+           SELECT COUNT(*)::BIGINT AS journal_count,
+                  COUNT(*) FILTER (WHERE total_debit = total_credit)::BIGINT
+                      AS balanced_journal_count,
+                  COUNT(*) FILTER (WHERE total_debit <> total_credit)::BIGINT
+                      AS unbalanced_journal_count,
+                  CURRENT_TIMESTAMP::TEXT AS calculated_at
+           FROM journal_balances"#,
+    )
+    .bind(schema_id)
+    .fetch_one(db_pool)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to calculate accounting status: {}", error)))?;
+
+    let unbalanced_journal_count: i64 = row
+        .try_get("unbalanced_journal_count")
+        .map_err(accounting_status_row_error)?;
+    Ok(AccountingStatus {
+        all_journals_balanced: unbalanced_journal_count == 0,
+        journal_count: row
+            .try_get("journal_count")
+            .map_err(accounting_status_row_error)?,
+        balanced_journal_count: row
+            .try_get("balanced_journal_count")
+            .map_err(accounting_status_row_error)?,
+        unbalanced_journal_count,
+        calculated_at: row
+            .try_get("calculated_at")
+            .map_err(accounting_status_row_error)?,
+    })
+}
+
+pub async fn list_unbalanced_journals(
+    db_pool: &PgPool,
+    request: ListUnbalancedJournalsRequest,
+) -> Result<ListUnbalancedJournalsResponse, Status> {
+    let page_size = validate_page_size(request.page_size)?;
+    let after_journal_id = decode_page_token(&request.page_token)?;
+    let currency = if request.currency.is_empty() {
+        None
+    } else {
+        require_iso_currency_code(&request.currency).map_err(Status::invalid_argument)?;
+        Some(request.currency)
+    };
+    let schema_id = schema_id(db_pool, &request.profile_name).await?;
+    let fetch_limit = i64::from(page_size) + 1;
+    let rows = sqlx::query(
+        r#"WITH journal_balances AS (
+               SELECT journal.id AS journal_id,
+                      journal.description,
+                      journal.currency,
+                      journal.created_at,
+                      COUNT(line.id)::BIGINT AS active_line_count,
+                      COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
+                          AS total_debit,
+                      COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0)
+                          AS total_credit
+               FROM journal_entries journal
+               LEFT JOIN journal_lines line
+                 ON line.journal_entry_id = journal.id
+                AND line.deleted = FALSE
+               WHERE journal.schema_id = $1
+                 AND ($2::TEXT IS NULL OR journal.currency = $2)
+               GROUP BY journal.id
+           ),
+           unbalanced AS (
+               SELECT *, total_credit - total_debit AS balance
+               FROM journal_balances
+               WHERE total_debit <> total_credit
+           ),
+           page AS (
+               SELECT *
+               FROM unbalanced
+               WHERE journal_id > $3
+               ORDER BY journal_id
+               LIMIT $4
+           )
+           SELECT (SELECT COUNT(*)::BIGINT FROM unbalanced) AS total_unbalanced_count,
+                  page.journal_id,
+                  page.description,
+                  page.currency,
+                  page.total_debit::TEXT AS total_debit,
+                  page.total_credit::TEXT AS total_credit,
+                  page.balance::TEXT AS balance,
+                  CASE WHEN page.balance > 0 THEN 'debit' ELSE 'credit' END AS missing_side,
+                  ABS(page.balance)::TEXT AS missing_amount,
+                  page.active_line_count,
+                  page.created_at::TEXT AS created_at
+           FROM (VALUES (1)) AS result_marker(value)
+           LEFT JOIN page ON TRUE
+           ORDER BY page.journal_id"#,
+    )
+    .bind(schema_id)
+    .bind(currency)
+    .bind(after_journal_id)
+    .bind(fetch_limit)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to list unbalanced journals: {}",
+            error
+        ))
+    })?;
+
+    let total_unbalanced_count = rows
+        .first()
+        .ok_or_else(|| Status::internal("Unbalanced journal query returned no status row"))?
+        .try_get("total_unbalanced_count")
+        .map_err(unbalanced_journal_row_error)?;
+    let mut journals = rows
+        .into_iter()
+        .filter_map(|row| match unbalanced_journal_from_row(row) {
+            Ok(Some(journal)) => Some(Ok(journal)),
+            Ok(None) => None,
+            Err(error) => Some(Err(error)),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let has_more = journals.len() > page_size as usize;
+    journals.truncate(page_size as usize);
+    let next_page_token = if has_more {
+        journals
+            .last()
+            .map(|journal| journal.journal_id.to_string())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    Ok(ListUnbalancedJournalsResponse {
+        journals,
+        total_unbalanced_count,
+        next_page_token,
+    })
 }
 
 pub async fn add_journal_line(
@@ -350,8 +507,87 @@ async fn load_journal(
     })
 }
 
+fn validate_page_size(page_size: i32) -> Result<i32, Status> {
+    match page_size {
+        0 => Ok(DEFAULT_UNBALANCED_JOURNAL_PAGE_SIZE),
+        1..=MAX_UNBALANCED_JOURNAL_PAGE_SIZE => Ok(page_size),
+        _ => Err(Status::invalid_argument(format!(
+            "page_size must be between 1 and {}, or zero for the default",
+            MAX_UNBALANCED_JOURNAL_PAGE_SIZE
+        ))),
+    }
+}
+
+fn decode_page_token(page_token: &str) -> Result<i64, Status> {
+    if page_token.is_empty() {
+        return Ok(0);
+    }
+
+    page_token
+        .parse::<i64>()
+        .ok()
+        .filter(|journal_id| *journal_id > 0)
+        .ok_or_else(|| Status::invalid_argument("page_token is invalid"))
+}
+
+fn unbalanced_journal_from_row(
+    row: sqlx::postgres::PgRow,
+) -> Result<Option<UnbalancedJournalSummary>, Status> {
+    let Some(journal_id) = row
+        .try_get::<Option<i64>, _>("journal_id")
+        .map_err(unbalanced_journal_row_error)?
+    else {
+        return Ok(None);
+    };
+    let missing_side: String = row
+        .try_get("missing_side")
+        .map_err(unbalanced_journal_row_error)?;
+    let missing_side = match missing_side.as_str() {
+        "debit" => JournalSide::Debit,
+        "credit" => JournalSide::Credit,
+        _ => return Err(Status::internal("Calculated missing journal side is invalid")),
+    };
+
+    Ok(Some(UnbalancedJournalSummary {
+        journal_id,
+        description: row
+            .try_get("description")
+            .map_err(unbalanced_journal_row_error)?,
+        currency: row
+            .try_get("currency")
+            .map_err(unbalanced_journal_row_error)?,
+        total_debit: row
+            .try_get("total_debit")
+            .map_err(unbalanced_journal_row_error)?,
+        total_credit: row
+            .try_get("total_credit")
+            .map_err(unbalanced_journal_row_error)?,
+        balance: row
+            .try_get("balance")
+            .map_err(unbalanced_journal_row_error)?,
+        missing_side: missing_side.into(),
+        missing_amount: row
+            .try_get("missing_amount")
+            .map_err(unbalanced_journal_row_error)?,
+        active_line_count: row
+            .try_get("active_line_count")
+            .map_err(unbalanced_journal_row_error)?,
+        created_at: row
+            .try_get("created_at")
+            .map_err(unbalanced_journal_row_error)?,
+    }))
+}
+
 fn row_error(error: sqlx::Error) -> Status {
     Status::internal(format!("Failed to read journal: {}", error))
+}
+
+fn accounting_status_row_error(error: sqlx::Error) -> Status {
+    Status::internal(format!("Failed to read accounting status: {}", error))
+}
+
+fn unbalanced_journal_row_error(error: sqlx::Error) -> Status {
+    Status::internal(format!("Failed to read unbalanced journal: {}", error))
 }
 
 #[cfg(test)]
@@ -363,5 +599,23 @@ mod tests {
         assert_eq!(JournalSide::try_from(1).unwrap(), JournalSide::Debit);
         assert_eq!(JournalSide::try_from(2).unwrap(), JournalSide::Credit);
         assert_eq!(JournalSide::try_from(0).unwrap(), JournalSide::Unspecified);
+    }
+
+    #[test]
+    fn unbalanced_journal_page_size_has_a_bounded_default() {
+        assert_eq!(validate_page_size(0).unwrap(), 50);
+        assert_eq!(validate_page_size(1).unwrap(), 1);
+        assert_eq!(validate_page_size(500).unwrap(), 500);
+        assert!(validate_page_size(-1).is_err());
+        assert!(validate_page_size(501).is_err());
+    }
+
+    #[test]
+    fn unbalanced_journal_page_token_is_a_positive_journal_id() {
+        assert_eq!(decode_page_token("").unwrap(), 0);
+        assert_eq!(decode_page_token("84").unwrap(), 84);
+        assert!(decode_page_token("0").is_err());
+        assert!(decode_page_token("-1").is_err());
+        assert!(decode_page_token("journal-84").is_err());
     }
 }
