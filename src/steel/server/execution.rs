@@ -6,6 +6,7 @@ use super::money::{
     money_lt, money_lte, money_mul, money_new, money_sub,
 };
 use super::script_safety::validate_script_is_read_only;
+use crate::accounting::{PostingLine, PostingPlan};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -47,6 +48,20 @@ fn build_script_engine() -> Engine {
 fn get_fresh_engine() -> Result<Engine, ExecutionError> {
     catch_unwind(AssertUnwindSafe(build_script_engine))
         .map_err(|_| ExecutionError::RuntimeError("Failed to initialize Steel engine".to_string()))
+}
+
+fn build_posting_engine() -> Engine {
+    let mut engine = Engine::new();
+    register_stored_money_functions(&mut engine);
+    register_context_functions(&mut engine);
+    register_context_predicates(&mut engine);
+    register_posting_functions(&mut engine);
+    engine
+}
+
+fn get_fresh_posting_engine() -> Result<Engine, ExecutionError> {
+    catch_unwind(AssertUnwindSafe(build_posting_engine))
+        .map_err(|_| ExecutionError::RuntimeError("Failed to initialize posting engine".to_string()))
 }
 
 /// Disposable engine cache for one trusted batch/chunk.
@@ -174,6 +189,48 @@ pub async fn execute_script(
     let vm = get_fresh_engine()?;
 
     execute_validated_script(vm, script, target_type, context).await
+}
+
+pub async fn execute_posting_script(
+    script: String,
+    context: SteelContext,
+) -> Result<PostingPlan, ExecutionError> {
+    validate_script_is_read_only(&script).map_err(|error| {
+        ExecutionError::RuntimeError(format!("Unsafe Steel script rejected: {}", error))
+    })?;
+
+    let mut vm = get_fresh_posting_engine()?;
+    let context = Arc::new(context);
+
+    tokio::task::spawn_blocking(move || {
+        let _precision_guard = PrecisionGuard::enter();
+        let _context_guard = ContextGuard::enter(context.clone());
+        let results = vm.compile_and_run_raw_program(script.clone()).map_err(|error| {
+            error!("Steel posting script execution failed: {}", error);
+            error!("Posting script was: {}", script);
+            error!(
+                "Available columns were: {:?}",
+                context.available_columns().collect::<Vec<_>>()
+            );
+            ExecutionError::RuntimeError(error.to_string())
+        })?;
+
+        let [result] = results.as_slice() else {
+            return Err(ExecutionError::TypeConversionError(
+                "A posting script must return exactly one posting plan".to_string(),
+            ));
+        };
+        PostingPlan::from_steelval(result).map_err(|_| {
+            ExecutionError::TypeConversionError(
+                "A posting script must return (posting (list (debit ...) (credit ...)))"
+                    .to_string(),
+            )
+        })
+    })
+    .await
+    .map_err(|error| {
+        ExecutionError::RuntimeError(format!("Steel posting thread failed: {}", error))
+    })?
 }
 
 pub(crate) async fn execute_script_with_engine_cache(
@@ -314,6 +371,56 @@ fn register_money_functions(vm: &mut Engine) {
     vm.register_fn("money-lte", money_lte);
 }
 
+fn register_stored_money_functions(vm: &mut Engine) {
+    vm.register_type::<SteelMoney>("money?");
+    vm.register_fn("money-add", money_add);
+    vm.register_fn("money-sub", money_sub);
+    vm.register_fn("money-abs", money_abs);
+    vm.register_fn("money-eq", money_eq);
+    vm.register_fn("money-gt", money_gt);
+    vm.register_fn("money-gte", money_gte);
+    vm.register_fn("money-lt", money_lt);
+    vm.register_fn("money-lte", money_lte);
+}
+
+fn register_posting_functions(vm: &mut Engine) {
+    vm.register_type::<PostingLine>("posting-line?");
+    vm.register_type::<PostingPlan>("posting-plan?");
+    vm.register_fn(
+        "debit",
+        |account_code: String, money: SteelMoney| -> Result<PostingLine, String> {
+            PostingLine::debit(account_code, money, String::new())
+        },
+    );
+    vm.register_fn(
+        "credit",
+        |account_code: String, money: SteelMoney| -> Result<PostingLine, String> {
+            PostingLine::credit(account_code, money, String::new())
+        },
+    );
+    vm.register_fn(
+        "debit-described",
+        |account_code: String,
+         money: SteelMoney,
+         description: String|
+         -> Result<PostingLine, String> {
+            PostingLine::debit(account_code, money, description)
+        },
+    );
+    vm.register_fn(
+        "credit-described",
+        |account_code: String,
+         money: SteelMoney,
+         description: String|
+         -> Result<PostingLine, String> {
+            PostingLine::credit(account_code, money, description)
+        },
+    );
+    vm.register_fn("posting", |lines: Vec<PostingLine>| -> PostingPlan {
+        PostingPlan::new(lines)
+    });
+}
+
 fn process_string_results(
     results: Vec<SteelVal>,
     target_money_currency: Option<&str>,
@@ -388,6 +495,21 @@ mod tests {
         ))
     }
 
+    fn posting_context(amount: &str) -> SteelContext {
+        SteelContext::new(
+            HashMap::from([(
+                ("invoice".to_string(), "total".to_string()),
+                ScriptValue::Money(
+                    SteelMoney::from_strings("EUR".to_string(), amount.to_string())
+                        .expect("test money should be valid"),
+                ),
+            )]),
+            HashMap::new(),
+            ["total".to_string()].into_iter().collect(),
+            None,
+        )
+    }
+
     fn context_string(context: &SteelContext, column: &str) -> String {
         match context
             .steel_get_column("test_table", column)
@@ -441,6 +563,45 @@ mod tests {
             .expect("money amount should feed decimal arithmetic");
 
         assert_eq!(single_string_result(results), "12.5");
+    }
+
+    #[tokio::test]
+    async fn posting_engine_returns_balanced_lines_from_stored_money() {
+        let plan = execute_posting_script(
+            r#"(posting (list
+                    (debit-described "311" (steel_get_column "invoice" "total") "Receivable")
+                    (credit-described "604" (steel_get_column "invoice" "total") "Revenue")))"#
+                .to_string(),
+            posting_context("120.00"),
+        )
+        .await
+        .expect("posting script should execute")
+        .validate()
+        .expect("posting should balance");
+
+        assert_eq!(plan.currency(), "EUR");
+        assert_eq!(plan.total_debit(), rust_decimal::Decimal::from(120));
+        assert_eq!(plan.lines().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn posting_engine_does_not_expose_money_construction_or_rounding() {
+        let constructed = execute_posting_script(
+            r#"(posting (list
+                    (debit "311" (money-new "EUR" "10"))
+                    (credit "604" (money-new "EUR" "10"))))"#
+                .to_string(),
+            posting_context("120.00"),
+        )
+        .await;
+        let rounded = execute_posting_script(
+            r#"(decimal-round "120.005" "2")"#.to_string(),
+            posting_context("120.00"),
+        )
+        .await;
+
+        assert!(constructed.is_err());
+        assert!(rounded.is_err());
     }
 
     #[tokio::test]

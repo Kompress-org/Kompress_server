@@ -788,6 +788,40 @@ async fn copy_scripts(
         copied += 1;
     }
 
+    let posting_rows = sqlx::query(
+        r#"SELECT posting.table_definition_id, posting.script, posting.description
+           FROM table_posting_scripts posting
+           JOIN table_definitions owner ON owner.id = posting.table_definition_id
+           WHERE owner.schema_id = $1
+             AND posting.trigger_kind = 'after_insert'
+             AND posting.active = TRUE
+           ORDER BY posting.id"#,
+    )
+    .bind(source_schema_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load posting scripts: {}", error)))?;
+
+    for row in posting_rows {
+        let source_table_id = row.get::<i64, _>("table_definition_id");
+        let Some(target_table_id) = table_id_map.get(&source_table_id).copied() else {
+            continue;
+        };
+        sqlx::query(
+            r#"INSERT INTO table_posting_scripts
+               (table_definition_id, trigger_kind, version, script, description, active)
+               VALUES ($1, 'after_insert', 1, $2, $3, TRUE)"#,
+        )
+        .bind(target_table_id)
+        .bind(row.get::<String, _>("script"))
+        .bind(row.get::<Option<String>, _>("description"))
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to copy posting script: {}", error)))?;
+
+        copied += 1;
+    }
+
     Ok(copied)
 }
 

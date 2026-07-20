@@ -787,6 +787,17 @@ async fn post_table_data_attempt(
         .map_err(|error| {
             Status::internal(format!("Failed to read inserted row revision: {}", error))
         })?;
+    crate::accounting::post_after_insert(
+        &mut tx,
+        schema_id,
+        table_def.id,
+        &table_name,
+        &qualified_table,
+        inserted_id,
+        row_revision,
+        table_def.base_currency.as_deref(),
+    )
+    .await?;
     tx.commit().await.map_err(|error| {
         Status::internal(format!("Failed to commit data transaction: {}", error))
     })?;
