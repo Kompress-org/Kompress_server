@@ -161,76 +161,152 @@ async fn drain_search_index_outbox(pool: &PgPool) -> anyhow::Result<()> {
             .count();
         let jobs = &jobs[..prefix_len];
         let job_ids = jobs.iter().map(|job| job.id).collect::<Vec<_>>();
-        let row_ids = jobs.iter().map(|job| job.row_id).collect::<Vec<_>>();
         sqlx::query("SAVEPOINT search_index_batch")
             .execute(&mut *tx)
             .await?;
-        let result = match first.operation.as_str() {
-            "upsert" if row_ids.len() == 1 => {
-                handle_add_or_update(
-                    &mut tx,
-                    IndexCommandData {
-                        profile_name: first.profile_name.clone(),
-                        table_name: first.table_name.clone(),
-                        row_id: row_ids[0],
-                    },
-                )
-                .await
-            }
-            "upsert" => {
-                handle_bulk_add_or_update(
-                    &mut tx,
-                    BulkIndexCommandData {
-                        profile_name: first.profile_name.clone(),
-                        table_name: first.table_name.clone(),
-                        row_ids,
-                    },
-                )
-                .await
-            }
-            "delete" => {
-                handle_bulk_delete(
-                    &first.profile_name,
-                    &first.table_name,
-                    &row_ids,
-                )
-                .await
-            }
-            operation => Err(anyhow::anyhow!("Unknown search-index operation '{operation}'")),
-        };
+        let result = process_outbox_jobs(&mut tx, jobs).await;
 
         match result {
             Ok(()) => {
                 sqlx::query("RELEASE SAVEPOINT search_index_batch")
                     .execute(&mut *tx)
                     .await?;
-                sqlx::query("DELETE FROM search_index_outbox WHERE id = ANY($1)")
-                    .bind(&job_ids)
-                    .execute(&mut *tx)
-                    .await?;
+                delete_outbox_jobs(&mut tx, &job_ids).await?;
                 tx.commit().await?;
             }
-            Err(error) => {
+            Err(batch_error) => {
                 sqlx::query("ROLLBACK TO SAVEPOINT search_index_batch")
                     .execute(&mut *tx)
                     .await?;
-                sqlx::query(
-                    r#"UPDATE search_index_outbox
-                       SET attempts = attempts + 1,
-                           last_error = $2,
-                           available_at = CURRENT_TIMESTAMP
-                               + POWER(2, LEAST(attempts + 1, 6)) * INTERVAL '1 second'
-                       WHERE id = ANY($1)"#,
-                )
-                .bind(&job_ids)
-                .bind(error.to_string())
-                .execute(&mut *tx)
-                .await?;
+                sqlx::query("RELEASE SAVEPOINT search_index_batch")
+                    .execute(&mut *tx)
+                    .await?;
+
+                if jobs.len() == 1 {
+                    defer_outbox_jobs(&mut tx, &job_ids, &batch_error.to_string()).await?;
+                    tx.commit().await?;
+                    return Err(batch_error);
+                }
+
+                warn!(
+                    profile_name = %first.profile_name,
+                    table_name = %first.table_name,
+                    job_count = jobs.len(),
+                    error = %batch_error,
+                    "Bulk search indexing failed; isolating jobs"
+                );
+                let mut first_individual_error = None;
+                for job in jobs {
+                    sqlx::query("SAVEPOINT search_index_job")
+                        .execute(&mut *tx)
+                        .await?;
+                    match process_outbox_jobs(&mut tx, std::slice::from_ref(job)).await {
+                        Ok(()) => {
+                            sqlx::query("RELEASE SAVEPOINT search_index_job")
+                                .execute(&mut *tx)
+                                .await?;
+                            delete_outbox_jobs(&mut tx, &[job.id]).await?;
+                        }
+                        Err(job_error) => {
+                            sqlx::query("ROLLBACK TO SAVEPOINT search_index_job")
+                                .execute(&mut *tx)
+                                .await?;
+                            sqlx::query("RELEASE SAVEPOINT search_index_job")
+                                .execute(&mut *tx)
+                                .await?;
+                            defer_outbox_jobs(&mut tx, &[job.id], &job_error.to_string()).await?;
+                            error!(
+                                job_id = job.id,
+                                profile_name = %job.profile_name,
+                                table_name = %job.table_name,
+                                row_id = job.row_id,
+                                error = %job_error,
+                                "Search indexing job failed and remains queued"
+                            );
+                            if first_individual_error.is_none() {
+                                first_individual_error = Some(job_error);
+                            }
+                        }
+                    }
+                }
                 tx.commit().await?;
-                return Err(error);
+                if let Some(error) = first_individual_error {
+                    return Err(error);
+                }
             }
         }
     }
+}
+
+async fn process_outbox_jobs(
+    connection: &mut PgConnection,
+    jobs: &[SearchIndexOutboxJob],
+) -> anyhow::Result<()> {
+    let first = jobs
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("Cannot process an empty search-index batch"))?;
+    let row_ids = jobs.iter().map(|job| job.row_id).collect::<Vec<_>>();
+    match first.operation.as_str() {
+        "upsert" if row_ids.len() == 1 => {
+            handle_add_or_update(
+                connection,
+                IndexCommandData {
+                    profile_name: first.profile_name.clone(),
+                    table_name: first.table_name.clone(),
+                    row_id: row_ids[0],
+                },
+            )
+            .await
+        }
+        "upsert" => {
+            handle_bulk_add_or_update(
+                connection,
+                BulkIndexCommandData {
+                    profile_name: first.profile_name.clone(),
+                    table_name: first.table_name.clone(),
+                    row_ids,
+                },
+            )
+            .await
+        }
+        "delete" => {
+            handle_bulk_delete(&first.profile_name, &first.table_name, &row_ids).await
+        }
+        operation => Err(anyhow::anyhow!(
+            "Unknown search-index operation '{operation}'"
+        )),
+    }
+}
+
+async fn delete_outbox_jobs(
+    tx: &mut Transaction<'_, Postgres>,
+    job_ids: &[i64],
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM search_index_outbox WHERE id = ANY($1)")
+        .bind(job_ids)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn defer_outbox_jobs(
+    tx: &mut Transaction<'_, Postgres>,
+    job_ids: &[i64],
+    last_error: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"UPDATE search_index_outbox
+           SET attempts = attempts + 1,
+               last_error = $2,
+               available_at = CURRENT_TIMESTAMP
+                   + POWER(2, LEAST(attempts + 1, 6)) * INTERVAL '1 second'
+           WHERE id = ANY($1)"#,
+    )
+    .bind(job_ids)
+    .bind(last_error)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Handles adding or updating a document in a Tantivy index.
@@ -246,22 +322,27 @@ async fn handle_add_or_update(
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(query_str))
         .bind(data.row_id)
-        .fetch_one(&mut *connection)
+        .fetch_optional(&mut *connection)
         .await?;
-    let raw_json: Value = row.try_get("data")?;
 
     let (mut writer, _schema, fields) = get_index_writer(&data.profile_name)?;
-    let indexed = add_row_to_writer(
-        &mut writer,
-        &fields,
-        &data.table_name,
-        data.row_id,
-        &raw_json,
-    )?;
+    let indexed = if let Some(row) = row {
+        let raw_json: Value = row.try_get("data")?;
+        add_row_to_writer(
+            &mut writer,
+            &fields,
+            &data.table_name,
+            data.row_id,
+            &raw_json,
+        )?
+    } else {
+        delete_row_from_writer(&mut writer, &fields, &data.table_name, data.row_id);
+        false
+    };
     writer.commit()?;
     if !indexed {
         info!(
-            "Removed stale search document for {}:{} because it has no indexable cells.",
+            "Removed stale search document for {}:{} because the row is missing, deleted, or has no indexable cells.",
             data.table_name, data.row_id
         );
     }
@@ -297,7 +378,11 @@ async fn handle_bulk_add_or_update(
     let fetched_rows = rows.len();
     let (mut writer, _schema, fields) = get_index_writer(&data.profile_name)?;
     let mut indexed_rows = 0;
-    let mut removed_rows = 0;
+    let mut removed_rows = requested_rows - fetched_rows;
+
+    for row_id in &data.row_ids {
+        delete_row_from_writer(&mut writer, &fields, &data.table_name, *row_id);
+    }
 
     for row in rows {
         let row_id: i64 = row.try_get("id")?;
@@ -384,10 +469,18 @@ fn add_row_to_writer(
     row_id: i64,
     raw_json: &Value,
 ) -> anyhow::Result<bool> {
-    let projected = project_for_index(raw_json);
+    delete_row_from_writer(writer, fields, table_name, row_id);
     let row_key = search_schema::search_row_key(table_name, row_id);
-    writer.delete_term(Term::from_field_text(fields.row_key, &row_key));
 
+    if raw_json
+        .get("deleted")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
+        return Ok(false);
+    }
+
+    let projected = project_for_index(raw_json);
     let is_empty = projected
         .as_object()
         .map(|object| object.is_empty())
@@ -409,6 +502,16 @@ fn add_row_to_writer(
 
     writer.add_document(document)?;
     Ok(true)
+}
+
+fn delete_row_from_writer(
+    writer: &mut IndexWriter,
+    fields: &SchemaFields,
+    table_name: &str,
+    row_id: i64,
+) {
+    let row_key = search_schema::search_row_key(table_name, row_id);
+    writer.delete_term(Term::from_field_text(fields.row_key, &row_key));
 }
 
 /// Builds the indexable JSON view of a row.
@@ -590,5 +693,63 @@ mod tests {
                 doc_freq(&bulk_index, &bulk_term)
             );
         }
+    }
+
+    #[test]
+    fn deleted_row_removes_existing_document() {
+        let (index, fields) = build_test_index();
+        let mut writer = index.writer(50_000_000).expect("test writer should open");
+        add_row_to_writer(
+            &mut writer,
+            &fields,
+            "table1",
+            1,
+            &json!({"id": 1, "deleted": false, "Name": "Indexed"}),
+        )
+        .expect("active row should index");
+        writer.commit().expect("initial commit should succeed");
+        drop(writer);
+
+        let row_key = Term::from_field_text(fields.row_key, "table1:1");
+        assert_eq!(doc_freq(&index, &row_key), 1);
+
+        let mut writer = index.writer(50_000_000).expect("test writer should reopen");
+        let indexed = add_row_to_writer(
+            &mut writer,
+            &fields,
+            "table1",
+            1,
+            &json!({"id": 1, "deleted": true, "Name": "Indexed"}),
+        )
+        .expect("deleted row should synchronize");
+        writer.commit().expect("delete commit should succeed");
+
+        assert!(!indexed);
+        assert_eq!(doc_freq(&index, &row_key), 0);
+    }
+
+    #[test]
+    fn missing_bulk_row_removes_existing_document() {
+        let (index, fields) = build_test_index();
+        let mut writer = index.writer(50_000_000).expect("test writer should open");
+        add_row_to_writer(
+            &mut writer,
+            &fields,
+            "table1",
+            1,
+            &json!({"id": 1, "deleted": false, "Name": "Stale"}),
+        )
+        .expect("initial row should index");
+        writer.commit().expect("initial commit should succeed");
+        drop(writer);
+
+        let row_key = Term::from_field_text(fields.row_key, "table1:1");
+        assert_eq!(doc_freq(&index, &row_key), 1);
+
+        let mut writer = index.writer(50_000_000).expect("test writer should reopen");
+        delete_row_from_writer(&mut writer, &fields, "table1", 1);
+        writer.commit().expect("missing-row cleanup should commit");
+
+        assert_eq!(doc_freq(&index, &row_key), 0);
     }
 }
