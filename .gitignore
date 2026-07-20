@@ -7,3 +7,4 @@ tantivy_indexes/
 .codex
 .env
 redundancy.md
+benchmark-results/
