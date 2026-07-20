@@ -16,6 +16,7 @@ RUN_ID="$(date +%Y%m%d%H%M%S)"
 PROFILE_NAME="benchmark_erp_$RUN_ID"
 RESULT_DIR="$SERVER_DIR/benchmark-results/server-$RUN_ID"
 SUMMARY_FILE="$RESULT_DIR/summary.tsv"
+VERIFICATION_FILE="$RESULT_DIR/verification.txt"
 SERVER_LOG="$RESULT_DIR/server.log"
 METADATA_DIR="$(mktemp -d /tmp/komp-ac-benchmark-metadata.XXXXXX)"
 RESET_LOG="$METADATA_DIR/database-reset.log"
@@ -438,7 +439,8 @@ LINE_DATA="$(
             products_id: $product_id
         }'
 )"
-post_fixture_row sales_order_lines "$LINE_DATA" >/dev/null
+LINE_RESPONSE="$(post_fixture_row sales_order_lines "$LINE_DATA")"
+LINE_ID="$(jq -r '.insertedId' <<<"$LINE_RESPONSE")"
 INVOICE_DATA="$(
     jq -cn \
         --argjson customer_id "$CUSTOMER_ID" \
@@ -456,6 +458,7 @@ INVOICE_DATA="$(
 post_fixture_row invoices "$INVOICE_DATA" >/dev/null
 
 declare -a RESULT_FILES=()
+BENCHMARK_CASE_COUNT=0
 
 run_case() {
     local name="$1"
@@ -465,6 +468,8 @@ run_case() {
     local concurrency
     local output
     local -a metadata_options=()
+
+    BENCHMARK_CASE_COUNT=$((BENCHMARK_CASE_COUNT + 1))
 
     case "$role" in
         admin) metadata_options=(--metadata-file "$ADMIN_METADATA_FILE") ;;
@@ -615,6 +620,235 @@ run_case analytics-query komp_ac.analytics.AnalyticsService.ExecuteAnalyticsQuer
 run_case ecb-preview komp_ac.ecb.EcbService.PreviewEcbConversion "$ECB_PREVIEW_JSON" accountant
 run_case document-list komp_ac.document_data.DocumentDataService.GetDocuments "$DOCUMENT_LIST_JSON" accountant
 
+VERIFICATION_FAILURES=0
+
+verification_pass() {
+    printf 'PASS\t%s\t%s\n' "$1" "$2" >>"$VERIFICATION_FILE"
+}
+
+verification_fail() {
+    printf 'FAIL\t%s\t%s\n' "$1" "$2" >>"$VERIFICATION_FILE"
+    VERIFICATION_FAILURES=$((VERIFICATION_FAILURES + 1))
+}
+
+verify_equal() {
+    local name="$1"
+    local expected="$2"
+    local actual="$3"
+
+    if [[ "$actual" == "$expected" ]]; then
+        verification_pass "$name" "expected=$expected actual=$actual"
+    else
+        verification_fail "$name" "expected=$expected actual=$actual"
+    fi
+}
+
+db_value() {
+    psql "$TEST_DATABASE_URL" -X -qAt -v ON_ERROR_STOP=1 -c "$1"
+}
+
+verify_sql_equal() {
+    local name="$1"
+    local expected="$2"
+    local query="$3"
+    local actual
+
+    if actual="$(db_value "$query" 2>>"$VERIFICATION_FILE")"; then
+        actual="${actual//$'\n'/ }"
+        verify_equal "$name" "$expected" "$actual"
+    else
+        verification_fail "$name" "database query failed"
+    fi
+}
+
+case_ok_sum() {
+    local case_name="$1"
+    local total=0
+    local output
+    local filename
+
+    for output in "${RESULT_FILES[@]}"; do
+        filename="$(basename -- "$output")"
+        if [[ "$filename" == "$case_name-c"*.json ]]; then
+            total=$((total + $(jq -r '.statusCodeDistribution.OK // 0' "$output")))
+        fi
+    done
+    printf '%s' "$total"
+}
+
+printf 'status\tcheck\tdetails\n' >"$VERIFICATION_FILE"
+echo
+echo "Verifying benchmark data and indexing ..."
+
+CUSTOMER_WRITE_OK="$(case_ok_sum customer-insert)"
+JOURNAL_WRITE_OK="$(case_ok_sum journal-insert)"
+DOCUMENT_WRITE_OK="$(case_ok_sum document-insert)"
+EXPECTED_CUSTOMERS=$((CUSTOMER_WRITE_OK + 1))
+CONCURRENCY_COUNT=0
+for _ in $CONCURRENCIES; do
+    CONCURRENCY_COUNT=$((CONCURRENCY_COUNT + 1))
+done
+EXPECTED_RESULT_FILES=$((BENCHMARK_CASE_COUNT * CONCURRENCY_COUNT))
+RESULT_ERROR_TOTAL=0
+for output in "${RESULT_FILES[@]}"; do
+    RESULT_ERROR_TOTAL=$((
+        RESULT_ERROR_TOTAL
+        + $(jq -r '.count - (.statusCodeDistribution.OK // 0)' "$output")
+    ))
+done
+
+verify_equal benchmark-result-file-count "$EXPECTED_RESULT_FILES" "${#RESULT_FILES[@]}"
+verify_equal benchmark-rpc-error-count 0 "$RESULT_ERROR_TOTAL"
+
+verify_sql_equal \
+    customer-row-count \
+    "$EXPECTED_CUSTOMERS" \
+    "SELECT COUNT(*) FROM \"$PROFILE_NAME\".customers WHERE deleted = FALSE"
+verify_sql_equal \
+    customer-load-row-count \
+    "$CUSTOMER_WRITE_OK" \
+    "SELECT COUNT(*)
+       FROM \"$PROFILE_NAME\".customers row_data
+      WHERE row_data.deleted = FALSE
+        AND to_jsonb(row_data) ->> (
+            SELECT columns.physical_name
+              FROM table_definition_columns columns
+              JOIN table_definitions definitions
+                ON definitions.id = columns.table_definition_id
+              JOIN schemas profiles ON profiles.id = definitions.schema_id
+             WHERE profiles.name = '$PROFILE_NAME'
+               AND definitions.table_name = 'customers'
+               AND columns.display_name = 'name'
+        ) = 'Benchmark Load Customer'"
+verify_sql_equal \
+    seed-order-line-total \
+    39.98 \
+    "SELECT to_jsonb(row_data) ->> (
+            SELECT columns.physical_name
+              FROM table_definition_columns columns
+              JOIN table_definitions definitions
+                ON definitions.id = columns.table_definition_id
+              JOIN schemas profiles ON profiles.id = definitions.schema_id
+             WHERE profiles.name = '$PROFILE_NAME'
+               AND definitions.table_name = 'sales_order_lines'
+               AND columns.display_name = 'line_total'
+        )
+       FROM \"$PROFILE_NAME\".sales_order_lines row_data
+      WHERE row_data.id = $LINE_ID"
+verify_sql_equal \
+    seed-order-line-links \
+    1 \
+    "SELECT COUNT(*)
+       FROM \"$PROFILE_NAME\".sales_order_lines
+      WHERE id = $LINE_ID
+        AND sales_orders_id = $ORDER_ID
+        AND products_id = $PRODUCT_ID
+        AND deleted = FALSE"
+verify_sql_equal \
+    journal-entry-count \
+    "$JOURNAL_WRITE_OK" \
+    "SELECT COUNT(*)
+       FROM journal_entries journals
+       JOIN schemas profiles ON profiles.id = journals.schema_id
+      WHERE profiles.name = '$PROFILE_NAME'"
+verify_sql_equal \
+    journal-line-count \
+    "$JOURNAL_WRITE_OK" \
+    "SELECT COUNT(*)
+       FROM journal_lines lines
+       JOIN journal_entries journals ON journals.id = lines.journal_entry_id
+       JOIN schemas profiles ON profiles.id = journals.schema_id
+      WHERE profiles.name = '$PROFILE_NAME'"
+verify_sql_equal \
+    invalid-journal-count \
+    0 \
+    "SELECT COUNT(*)
+       FROM journal_entries journals
+       JOIN schemas profiles ON profiles.id = journals.schema_id
+      WHERE profiles.name = '$PROFILE_NAME'
+        AND (
+            journals.currency <> 'EUR'
+            OR journals.description <> 'Benchmark journal'
+            OR journals.total_debit <> 10.00
+            OR journals.total_credit <> 0
+            OR journals.balance <> -10.00
+            OR journals.active_line_count <> 1
+        )"
+verify_sql_equal \
+    document-run-count \
+    "$DOCUMENT_WRITE_OK" \
+    "SELECT COUNT(*) FROM document_data_runs"
+verify_sql_equal \
+    document-snapshot-count \
+    "$DOCUMENT_WRITE_OK" \
+    "SELECT COUNT(*) FROM document_data_snapshots"
+verify_sql_equal \
+    invalid-document-snapshot-count \
+    0 \
+    "SELECT COUNT(*)
+       FROM document_data_snapshots snapshots
+      WHERE snapshots.template_name IS DISTINCT FROM 'benchmark-invoice'
+         OR snapshots.template_kind IS DISTINCT FROM 'invoice'
+         OR snapshots.data <> '{\"benchmark\":true}'::jsonb
+         OR snapshots.version_number <> 1"
+
+OUTBOX_PENDING=""
+OUTBOX_QUERY="SELECT COUNT(*) FROM search_index_outbox WHERE profile_name = '$PROFILE_NAME'"
+OUTBOX_DEADLINE=$((SECONDS + 10))
+while (( SECONDS < OUTBOX_DEADLINE )); do
+    if ! OUTBOX_PENDING="$(db_value "$OUTBOX_QUERY" 2>>"$VERIFICATION_FILE")"; then
+        break
+    fi
+    if [[ "$OUTBOX_PENDING" == "0" ]]; then
+        break
+    fi
+    sleep 0.1
+done
+if [[ "$OUTBOX_PENDING" == "0" ]]; then
+    verification_pass search-index-outbox "pending=0"
+else
+    verification_fail search-index-outbox "pending=${OUTBOX_PENDING:-query-failed}"
+    db_value \
+        "SELECT id, table_name, row_id, operation, attempts, COALESCE(last_error, '')
+           FROM search_index_outbox
+          WHERE profile_name = '$PROFILE_NAME'
+          ORDER BY id
+          LIMIT 20" >>"$VERIFICATION_FILE" 2>&1 || true
+fi
+
+VERIFY_SEARCH_JSON="$(
+    jq -cn --arg profile "$PROFILE_NAME" \
+        '{profileName: $profile, tableName: "customers", freeQuery: "Benchmark Load Customer", limit: 1}'
+)"
+if VERIFY_SEARCH_RESPONSE="$(
+    grpc_request \
+        komp_ac.search.Searcher/Search \
+        "$VERIFY_SEARCH_JSON" 2>>"$VERIFICATION_FILE"
+)"; then
+    VERIFY_SEARCH_HITS="$(jq -r '.hits | length' <<<"$VERIFY_SEARCH_RESPONSE")"
+    if (( VERIFY_SEARCH_HITS > 0 )); then
+        verification_pass representative-search "hits=$VERIFY_SEARCH_HITS"
+    else
+        verification_fail representative-search "hits=0"
+    fi
+else
+    verification_fail representative-search "RPC failed"
+fi
+
+if [[ -s "$SERVER_LOG" ]] && awk '
+    /ERROR|panicked|Search indexing job failed|Failed to drain durable search-index outbox/ {
+        found = 1
+    }
+    END { exit found ? 0 : 1 }
+' "$SERVER_LOG"; then
+    verification_fail server-error-log "error-level server messages found"
+    awk '
+        /ERROR|panicked|Search indexing job failed|Failed to drain durable search-index outbox/
+    ' "$SERVER_LOG" | tail -20 >>"$VERIFICATION_FILE"
+else
+    verification_pass server-error-log "no error-level server messages"
+fi
+
 printf 'case\tconcurrency\trequests\trps\taverage_ms\tp50_ms\tp95_ms\tp99_ms\tok\terrors\n' \
     >"$SUMMARY_FILE"
 
@@ -645,8 +879,17 @@ echo
 echo "Finished. Summary:"
 column -t -s $'\t' "$SUMMARY_FILE" 2>/dev/null || sed -n '1,260p' "$SUMMARY_FILE"
 echo
+echo "Data verification:"
+column -t -s $'\t' "$VERIFICATION_FILE" 2>/dev/null || sed -n '1,260p' "$VERIFICATION_FILE"
+echo
 echo "Complete JSON results, logs, and summary:"
 echo "$RESULT_DIR"
 echo
 echo "The dedicated test database and temporary search index will now be cleaned."
 echo "Bulk import, backup/restore, and destructive production operations are excluded."
+
+if (( VERIFICATION_FAILURES > 0 )); then
+    echo
+    echo "Benchmark data verification failed with $VERIFICATION_FAILURES problem(s)."
+    exit 1
+fi
