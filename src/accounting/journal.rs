@@ -41,7 +41,7 @@ pub async fn create_journal(
     .await
     .map_err(|error| Status::internal(format!("Failed to create journal: {}", error)))?;
 
-    load_journal(db_pool, &request.profile_name, journal_id, true).await
+    load_journal(db_pool, &request.profile_name, journal_id, false).await
 }
 
 pub async fn get_journal(
@@ -268,7 +268,7 @@ pub async fn add_journal_line(
     tx.commit()
         .await
         .map_err(|error| Status::internal(format!("Failed to commit journal line: {}", error)))?;
-    load_journal(db_pool, &request.profile_name, request.journal_id, true).await
+    load_journal(db_pool, &request.profile_name, request.journal_id, false).await
 }
 
 pub async fn soft_delete_journal_line(
@@ -309,7 +309,7 @@ pub async fn soft_delete_journal_line(
     tx.commit()
         .await
         .map_err(|error| Status::internal(format!("Failed to commit journal deletion: {}", error)))?;
-    load_journal(db_pool, &request.profile_name, request.journal_id, true).await
+    load_journal(db_pool, &request.profile_name, request.journal_id, false).await
 }
 
 pub async fn soft_delete_source_lines(

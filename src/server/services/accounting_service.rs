@@ -31,6 +31,15 @@ fn authorize_accountant<T>(request: &Request<T>) -> Result<(), Status> {
     }
 }
 
+fn authorize_deleted_journal_read<T>(_request: &Request<T>) -> Result<(), Status> {
+    // TODO(accounting-rbac): Add an accounting/read_deleted permission to the
+    // Casbin resource and action policy, then authorize this request through
+    // rbac::authorize. The permission must be granted only to superadmin.
+    Err(Status::permission_denied(
+        "Reading soft-deleted journal lines requires the future superadmin permission",
+    ))
+}
+
 #[tonic::async_trait]
 impl Accounting for AccountingServiceImpl {
     async fn create_journal(
@@ -46,6 +55,9 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<GetJournalRequest>,
     ) -> Result<Response<Journal>, Status> {
+        if request.get_ref().include_deleted {
+            authorize_deleted_journal_read(&request)?;
+        }
         let journal = get_journal(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(journal))
     }
@@ -87,7 +99,8 @@ impl Accounting for AccountingServiceImpl {
 
 #[cfg(test)]
 mod tests {
-    use super::authorize_accountant;
+    use super::{authorize_accountant, authorize_deleted_journal_read};
+    use common::proto::komp_ac::accounting::GetJournalRequest;
     use crate::auth::logic::jwt::Claims;
     use time::OffsetDateTime;
     use tonic::{Code, Request};
@@ -113,6 +126,18 @@ mod tests {
     fn other_roles_may_not_modify_journals() {
         let error = authorize_accountant(&request_with_role("admin"))
             .expect_err("non-accountant must be rejected");
+        assert_eq!(error.code(), Code::PermissionDenied);
+    }
+
+    #[test]
+    fn deleted_journal_lines_are_hidden_by_default() {
+        assert!(!GetJournalRequest::default().include_deleted);
+    }
+
+    #[test]
+    fn deleted_journal_read_stays_disabled_until_casbin_permission_exists() {
+        let error = authorize_deleted_journal_read(&request_with_role("superadmin"))
+            .expect_err("deleted journal reads must remain disabled for now");
         assert_eq!(error.code(), Code::PermissionDenied);
     }
 }
