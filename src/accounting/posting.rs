@@ -7,7 +7,7 @@ use tonic::Status;
 use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
 use crate::steel::server::execution::execute_posting_script;
 use crate::steel::server::functions::{ScriptValue, SteelContext};
-use crate::steel::server::money::money_from_decimal;
+use crate::shared::money::money_from_decimal;
 
 use super::journal::{journal_mutation_error, refresh_journal_totals};
 use super::relations::resolve_accounting_relations_for_schema_id;

@@ -12,7 +12,7 @@ use steel_decimal::SteelDecimal;
 use tonic::Status;
 
 use crate::shared::table_data_state::table_column_has_data_in_tx;
-use crate::steel::server::money::require_iso_currency_code;
+use crate::shared::money::require_iso_currency_code;
 use crate::steel::server::script_safety::validate_script_is_read_only;
 use crate::table_script::handlers::dependency_analyzer::DependencyAnalyzer;
 

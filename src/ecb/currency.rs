@@ -1,7 +1,9 @@
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use rusty_money::{Money, iso};
 
+use crate::shared::money::IsoMoney;
 use super::EcbError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -40,18 +42,24 @@ impl EcbCurrency {
         self.0
     }
 
-    pub fn checked_eur_amount(
+    pub(crate) fn from_iso(currency: &'static iso::Currency) -> Self {
+        Self(currency)
+    }
+
+    pub fn checked_eur_money(
         self,
-        amount: rust_decimal::Decimal,
+        money: IsoMoney,
         units_per_eur: rust_decimal::Decimal,
-    ) -> Result<rust_decimal::Decimal, EcbError> {
-        let foreign_money = Money::from_decimal(amount, self.as_iso());
-        let eur_amount = foreign_money
-            .amount()
-            .checked_div(units_per_eur)
-            .ok_or(EcbError::ArithmeticOverflow)?;
-        let eur_money = Money::from_decimal(eur_amount, iso::EUR);
-        Ok(*eur_money.amount())
+    ) -> Result<IsoMoney, EcbError> {
+        if money.currency() != self.as_iso() {
+            return Err(EcbError::InvalidCurrency(
+                money.currency().iso_alpha_code.to_string(),
+            ));
+        }
+        let converted = catch_unwind(AssertUnwindSafe(|| money.div(units_per_eur)))
+            .map_err(|_| EcbError::ArithmeticOverflow)?
+            .map_err(|_| EcbError::ArithmeticOverflow)?;
+        Ok(Money::from_decimal(*converted.amount(), iso::EUR))
     }
 }
 

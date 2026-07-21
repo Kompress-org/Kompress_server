@@ -20,7 +20,7 @@ use crate::shared::credit_card::validate_credit_card_values;
 use crate::shared::email_address::validate_email_address_values;
 use crate::shared::gtin::validate_gtin_values;
 use crate::shared::iban::enrich_iban_values;
-use crate::shared::money::{round_money, stored_rounding};
+use crate::shared::money::{money_from_decimal, round_money, stored_rounding};
 use crate::shared::phone_number::enrich_phone_values;
 use crate::shared::system_table::reject_system_table_by_name;
 use crate::shared::temporal::{
@@ -274,8 +274,15 @@ async fn put_table_data_attempt(
     let columns_clause = required_columns
         .iter()
         .map(|name| {
+            let is_money = logical_types
+                .get(name)
+                .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"));
             if let Some(physical_name) = display_to_physical.get(name) {
-                format!("COALESCE(\"{}\"::TEXT, '') AS \"{}\"", physical_name, name)
+                if is_money {
+                    format!("\"{}\" AS \"{}\"", physical_name, name)
+                } else {
+                    format!("COALESCE(\"{}\"::TEXT, '') AS \"{}\"", physical_name, name)
+                }
             } else {
                 format!("COALESCE(\"{0}\"::TEXT, '') AS \"{0}\"", name)
             }
@@ -297,12 +304,36 @@ async fn put_table_data_attempt(
 
     let mut current_row_data = HashMap::new();
     for col_name in &required_columns {
-        let value: String = current_row.try_get(col_name.as_str()).map_err(|e| {
-            Status::internal(format!(
-                "Failed to read current value for '{}': {}",
-                col_name, e
-            ))
-        })?;
+        let value = if logical_types
+            .get(col_name)
+            .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
+        {
+            let currency = table_def.base_currency.as_deref().ok_or_else(|| {
+                Status::internal("MONEY table is missing its base currency")
+            })?;
+            current_row
+                .try_get::<Option<Decimal>, _>(col_name.as_str())
+                .map_err(|e| {
+                    Status::internal(format!(
+                        "Failed to read current money value for '{}': {}",
+                        col_name, e
+                    ))
+                })?
+                .map(|amount| {
+                    money_from_decimal(amount, currency)
+                        .map(|money| money.amount().to_string())
+                        .map_err(Status::internal)
+                })
+                .transpose()?
+                .unwrap_or_default()
+        } else {
+            current_row.try_get(col_name.as_str()).map_err(|e| {
+                Status::internal(format!(
+                    "Failed to read current value for '{}': {}",
+                    col_name, e
+                ))
+            })?
+        };
         current_row_data.insert(col_name.clone(), value);
     }
 
@@ -444,8 +475,15 @@ async fn put_table_data_attempt(
                                 Status::internal("MONEY table is missing its base currency")
                             })?;
                             let rounding = stored_rounding(&mapping.rounding)?;
-                            round_money(user_decimal, currency, rounding)?
-                                == round_money(script_decimal, currency, rounding)?
+                            round_money(
+                                money_from_decimal(user_decimal, currency)
+                                    .map_err(Status::internal)?,
+                                rounding,
+                            ) == round_money(
+                                money_from_decimal(script_decimal, currency)
+                                    .map_err(Status::internal)?,
+                                rounding,
+                            )
                         } else {
                             user_decimal == script_decimal
                         }
@@ -527,8 +565,15 @@ async fn put_table_data_attempt(
                                 Status::internal("MONEY table is missing its base currency")
                             })?;
                             let rounding = stored_rounding(&mapping.rounding)?;
-                            round_money(current_decimal, currency, rounding)?
-                                == round_money(script_decimal, currency, rounding)?
+                            round_money(
+                                money_from_decimal(current_decimal, currency)
+                                    .map_err(Status::internal)?,
+                                rounding,
+                            ) == round_money(
+                                money_from_decimal(script_decimal, currency)
+                                    .map_err(Status::internal)?,
+                                rounding,
+                            )
                         } else {
                             current_decimal == script_decimal
                         }
@@ -802,7 +847,11 @@ async fn put_table_data_attempt(
                     let currency = table_def.base_currency.as_deref().ok_or_else(|| {
                         Status::internal("MONEY table is missing its base currency")
                     })?;
-                    round_money(decimal_val, currency, stored_rounding(&mapping.rounding)?)?
+                    *round_money(
+                        money_from_decimal(decimal_val, currency).map_err(Status::internal)?,
+                        stored_rounding(&mapping.rounding)?,
+                    )
+                    .amount()
                 } else {
                     decimal_val
                 };

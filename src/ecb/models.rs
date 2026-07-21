@@ -2,6 +2,7 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use thiserror::Error;
 
+use crate::shared::money::IsoMoney;
 use super::EcbCurrency;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,24 +74,23 @@ impl EcbConversionContext {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EurConversion {
-    pub(super) original_amount: Decimal,
-    pub(super) original_currency: EcbCurrency,
-    pub(super) eur_amount: Decimal,
+    pub(super) original_money: IsoMoney,
+    pub(super) eur_money: IsoMoney,
     pub(super) context: EcbConversionContext,
     pub(super) rate_observation: Option<EcbRateObservation>,
 }
 
 impl EurConversion {
-    pub fn original_amount(&self) -> Decimal {
-        self.original_amount
+    pub fn original_money(&self) -> IsoMoney {
+        self.original_money
     }
 
     pub fn original_currency(&self) -> EcbCurrency {
-        self.original_currency
+        EcbCurrency::from_iso(self.original_money.currency())
     }
 
-    pub fn eur_amount(&self) -> Decimal {
-        self.eur_amount
+    pub fn eur_money(&self) -> IsoMoney {
+        self.eur_money
     }
 
     pub fn context(&self) -> EcbConversionContext {

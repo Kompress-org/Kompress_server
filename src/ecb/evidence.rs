@@ -87,9 +87,9 @@ async fn save_conversion_evidence_on_connection(
     .bind(posted_value.record_id)
     .bind(posted_value.row_revision)
     .bind(&posted_value.column_physical_name)
-    .bind(conversion.original_amount())
+    .bind(*conversion.original_money().amount())
     .bind(conversion.original_currency().code())
-    .bind(conversion.eur_amount())
+    .bind(*conversion.eur_money().amount())
     .bind(conversion.context().database_name())
     .bind(conversion.context().anchor_date())
     .bind(conversion.determination_method())
@@ -108,7 +108,7 @@ async fn validate_conversion(
 ) -> Result<(), EcbError> {
     let Some(observation) = conversion.rate_observation() else {
         if !conversion.original_currency().is_eur()
-            || conversion.original_amount() != conversion.eur_amount()
+            || conversion.original_money() != conversion.eur_money()
         {
             return Err(EcbError::InvalidEvidence(
                 "a conversion without an ECB observation must be unchanged EUR".to_string(),
@@ -126,8 +126,8 @@ async fn validate_conversion(
     }
     let expected_eur_amount = conversion
         .original_currency()
-        .checked_eur_amount(conversion.original_amount(), observation.units_per_eur)?;
-    if conversion.eur_amount() != expected_eur_amount {
+        .checked_eur_money(conversion.original_money(), observation.units_per_eur)?;
+    if conversion.eur_money() != expected_eur_amount {
         return Err(EcbError::InvalidEvidence(
             "EUR amount does not match the ECB rate".to_string(),
         ));

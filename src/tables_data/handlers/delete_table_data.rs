@@ -4,13 +4,16 @@ use crate::indexer::{
     notify_indexer,
 };
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
+use crate::shared::column_mapping::load_table_column_mappings;
+use crate::shared::money::money_from_decimal;
 use crate::shared::system_table::reject_system_table_by_id;
 use crate::tables_data::handlers::derived_recompute::{
     FieldChange, propagate_derived_changes, recomputed_row_responses,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{DeleteTableDataRequest, DeleteTableDataResponse};
-use sqlx::PgPool;
+use rust_decimal::Decimal;
+use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc;
 use tonic::Status; // Import schema qualifier
@@ -70,7 +73,7 @@ async fn delete_table_data_attempt(
 
     // Verify table exists in profile
     let table_definition = sqlx::query!(
-        "SELECT id, columns FROM table_definitions
+        "SELECT id, columns, base_currency FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2",
         schema_id,
         request.table_name
@@ -84,6 +87,9 @@ async fn delete_table_data_attempt(
     reject_system_table_by_id(db_pool, table_definition.id).await?;
     let columns = serde_json::from_value::<Vec<ColumnDefinition>>(table_definition.columns)
         .map_err(|error| Status::internal(format!("Invalid table columns: {}", error)))?;
+    let column_mappings = load_table_column_mappings(db_pool, table_definition.id, &columns)
+        .await
+        .map_err(|error| Status::internal(format!("Column mapping lookup error: {}", error)))?;
     // Qualify table name with schema
     let qualified_table =
         qualify_table_name_for_data(db_pool, &request.profile_name, &request.table_name).await?;
@@ -98,11 +104,11 @@ async fn delete_table_data_attempt(
             Status::internal(format!("Failed to isolate delete transaction: {}", error))
         })?;
     let context_query = format!(
-        "SELECT to_jsonb(row_data), row_revision, deleted FROM {} row_data WHERE id = $1 FOR UPDATE",
+        "SELECT row_data.*, to_jsonb(row_data) AS __komp_ac_row_json FROM {} row_data WHERE id = $1 FOR UPDATE",
         qualified_table
     );
     let previous_row =
-        sqlx::query_as::<_, (serde_json::Value, i64, bool)>(sqlx::AssertSqlSafe(context_query))
+        sqlx::query(sqlx::AssertSqlSafe(context_query))
             .bind(request.record_id)
             .fetch_optional(&mut *tx)
             .await
@@ -118,12 +124,21 @@ async fn delete_table_data_attempt(
                 Status::internal(format!("Failed to load deleted row context: {}", error))
             })?;
 
-    let Some((previous_json, current_revision, deleted)) = previous_row else {
+    let Some(previous_row) = previous_row else {
         return Err(Status::not_found(format!(
             "Row {} was not found",
             request.record_id
         )));
     };
+    let previous_json: serde_json::Value = previous_row
+        .try_get("__komp_ac_row_json")
+        .map_err(|error| Status::internal(format!("Failed to decode deleted row: {}", error)))?;
+    let current_revision: i64 = previous_row
+        .try_get("row_revision")
+        .map_err(|error| Status::internal(format!("Failed to decode row revision: {}", error)))?;
+    let deleted: bool = previous_row
+        .try_get("deleted")
+        .map_err(|error| Status::internal(format!("Failed to decode deletion state: {}", error)))?;
 
     if deleted {
         return Err(row_stale_status(format!(
@@ -184,13 +199,37 @@ async fn delete_table_data_attempt(
                 .into_iter()
                 .flatten()
                 .map(|(key, value)| {
-                    let value = value
-                        .as_str()
-                        .map(ToString::to_string)
-                        .unwrap_or_else(|| value.to_string());
-                    (key.clone(), value)
+                    let value = if let Some(mapping) = column_mappings.iter().find(|mapping| {
+                        mapping.physical_name == *key
+                            && mapping.field_type.eq_ignore_ascii_case("money")
+                    }) {
+                        let currency = table_definition.base_currency.as_deref().ok_or_else(|| {
+                            Status::internal("MONEY table is missing its base currency")
+                        })?;
+                        previous_row
+                            .try_get::<Option<Decimal>, _>(mapping.physical_name.as_str())
+                            .map_err(|error| {
+                                Status::internal(format!(
+                                    "Failed to decode deleted money value: {}",
+                                    error
+                                ))
+                            })?
+                            .map(|amount| {
+                                money_from_decimal(amount, currency)
+                                    .map(|money| money.amount().to_string())
+                                    .map_err(Status::internal)
+                            })
+                            .transpose()?
+                            .unwrap_or_default()
+                    } else {
+                        value
+                            .as_str()
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| value.to_string())
+                    };
+                    Ok((key.clone(), value))
                 })
-                .collect::<HashMap<_, _>>(),
+                .collect::<Result<HashMap<_, _>, Status>>()?,
         );
         let mut changed_columns = columns
             .into_iter()

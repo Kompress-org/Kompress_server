@@ -6,9 +6,12 @@ use common::proto::komp_ac::table_script::{
     HydrateScriptDependenciesRequest, HydrateScriptDependenciesResponse, HydratedAggregateValue,
     HydratedColumnValue,
 };
+use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
+
+use crate::shared::money::money_from_decimal;
 
 struct RequestedAggregate {
     operation: String,
@@ -236,11 +239,19 @@ async fn hydrate_column_values(
             .iter()
             .enumerate()
             .map(|(index, column)| {
-                format!(
-                    "COALESCE({}::TEXT, '') AS {}",
-                    quote_identifier(&column.physical_name),
-                    quote_identifier(&format!("value_{}", index))
-                )
+                if column.field_type.eq_ignore_ascii_case("money") {
+                    format!(
+                        "{} AS {}",
+                        quote_identifier(&column.physical_name),
+                        quote_identifier(&format!("value_{}", index))
+                    )
+                } else {
+                    format!(
+                        "COALESCE({}::TEXT, '') AS {}",
+                        quote_identifier(&column.physical_name),
+                        quote_identifier(&format!("value_{}", index))
+                    )
+                }
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -268,9 +279,30 @@ async fn hydrate_column_values(
             })?;
 
         for (index, column) in columns.into_iter().enumerate() {
-            let value: String = row
-                .try_get(format!("value_{}", index).as_str())
-                .map_err(|error| Status::internal(format!("Invalid hydrated value: {}", error)))?;
+            let value_name = format!("value_{}", index);
+            let value = if column.field_type.eq_ignore_ascii_case("money") {
+                let currency = column.base_currency.as_deref().ok_or_else(|| {
+                    Status::failed_precondition(format!(
+                        "Money dependency '{}.{}' has no base currency",
+                        column.target_table, column.column
+                    ))
+                })?;
+                row.try_get::<Option<Decimal>, _>(value_name.as_str())
+                    .map_err(|error| {
+                        Status::internal(format!("Invalid hydrated money value: {}", error))
+                    })?
+                    .map(|amount| {
+                        money_from_decimal(amount, currency)
+                            .map(|money| money.amount().to_string())
+                            .map_err(Status::failed_precondition)
+                    })
+                    .transpose()?
+                    .unwrap_or_default()
+            } else {
+                row.try_get::<String, _>(value_name.as_str()).map_err(|error| {
+                    Status::internal(format!("Invalid hydrated value: {}", error))
+                })?
+            };
             hydrated.push(HydratedColumnValue {
                 target_table: column.target_table,
                 row_id,

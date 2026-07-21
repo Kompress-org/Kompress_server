@@ -1,9 +1,9 @@
 use rust_decimal::Decimal;
 use steel::rvals::Custom;
 
-use crate::steel::server::money::IsoMoney;
+use crate::shared::money::{IsoMoney, add_money, subtract_money};
 #[cfg(test)]
-use crate::steel::server::money::money_from_strings;
+use crate::shared::money::money_from_strings;
 
 const MAX_ACCOUNT_CODE_LENGTH: usize = 128;
 const MAX_LINE_DESCRIPTION_LENGTH: usize = 1_000;
@@ -96,6 +96,10 @@ impl PostingLine {
         *self.money.amount()
     }
 
+    pub fn money(&self) -> IsoMoney {
+        self.money
+    }
+
     pub fn currency_code(&self) -> &'static str {
         self.money.currency().iso_alpha_code
     }
@@ -122,36 +126,31 @@ impl PostingPlan {
             return Err("A posting must contain at least one journal line".to_string());
         }
 
-        let currency = self.lines[0].currency_code().to_string();
-        let mut total_debit = Decimal::ZERO;
-        let mut total_credit = Decimal::ZERO;
+        let currency = self.lines[0].money().currency();
+        let mut total_debit = IsoMoney::from_decimal(Decimal::ZERO, currency);
+        let mut total_credit = IsoMoney::from_decimal(Decimal::ZERO, currency);
 
         for line in &self.lines {
-            if line.currency_code() != currency {
+            if line.money().currency() != currency {
                 return Err(format!(
                     "All posting lines must use {}; found {}",
-                    currency,
+                    currency.iso_alpha_code,
                     line.currency_code()
                 ));
             }
 
             match line.side() {
                 AccountSide::Debit => {
-                    total_debit = total_debit
-                        .checked_add(line.amount())
-                        .ok_or_else(|| "Debit total overflow".to_string())?;
+                    total_debit = add_money(total_debit, line.money())?;
                 }
                 AccountSide::Credit => {
-                    total_credit = total_credit
-                        .checked_add(line.amount())
-                        .ok_or_else(|| "Credit total overflow".to_string())?;
+                    total_credit = add_money(total_credit, line.money())?;
                 }
             }
         }
 
         Ok(ValidatedPosting {
             lines: self.lines,
-            currency,
             total_debit,
             total_credit,
         })
@@ -161,9 +160,8 @@ impl PostingPlan {
 #[derive(Clone, Debug)]
 pub struct ValidatedPosting {
     lines: Vec<PostingLine>,
-    currency: String,
-    total_debit: Decimal,
-    total_credit: Decimal,
+    total_debit: IsoMoney,
+    total_credit: IsoMoney,
 }
 
 impl ValidatedPosting {
@@ -172,21 +170,19 @@ impl ValidatedPosting {
     }
 
     pub fn currency(&self) -> &str {
-        &self.currency
+        self.total_debit.currency().iso_alpha_code
     }
 
-    pub fn total_debit(&self) -> Decimal {
+    pub fn total_debit(&self) -> IsoMoney {
         self.total_debit
     }
 
-    pub fn total_credit(&self) -> Decimal {
+    pub fn total_credit(&self) -> IsoMoney {
         self.total_credit
     }
 
-    pub fn balance(&self) -> Result<Decimal, String> {
-        self.total_credit
-            .checked_sub(self.total_debit)
-            .ok_or_else(|| "Journal balance overflow".to_string())
+    pub fn balance(&self) -> Result<IsoMoney, String> {
+        subtract_money(self.total_credit, self.total_debit)
     }
 }
 
@@ -209,8 +205,8 @@ mod tests {
         .validate()
         .expect("balanced posting should validate");
 
-        assert_eq!(posting.total_debit(), Decimal::from(120));
-        assert_eq!(posting.total_credit(), Decimal::from(120));
+        assert_eq!(*posting.total_debit().amount(), Decimal::from(120));
+        assert_eq!(*posting.total_credit().amount(), Decimal::from(120));
         assert_eq!(posting.currency(), "EUR");
     }
 
@@ -223,7 +219,7 @@ mod tests {
         .validate()
         .expect("an informational journal may be unbalanced");
 
-        assert_eq!(posting.balance().unwrap(), Decimal::from(-20));
+        assert_eq!(*posting.balance().unwrap().amount(), Decimal::from(-20));
     }
 
     #[test]
@@ -234,9 +230,9 @@ mod tests {
         .validate()
         .expect("one line may contribute to an open journal");
 
-        assert_eq!(posting.total_debit(), Decimal::from(50));
-        assert_eq!(posting.total_credit(), Decimal::ZERO);
-        assert_eq!(posting.balance().unwrap(), Decimal::from(-50));
+        assert_eq!(*posting.total_debit().amount(), Decimal::from(50));
+        assert_eq!(*posting.total_credit().amount(), Decimal::ZERO);
+        assert_eq!(*posting.balance().unwrap().amount(), Decimal::from(-50));
     }
 
     #[test]

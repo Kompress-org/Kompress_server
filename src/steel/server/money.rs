@@ -1,10 +1,11 @@
 use rust_decimal::Decimal;
-use rusty_money::{Money, iso};
 use std::fmt::Debug;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use steel::rvals::Custom;
 
-pub type IsoMoney = Money<'static, iso::Currency>;
+pub use crate::shared::money::{
+    IsoMoney, money_from_decimal, money_from_strings, require_iso_currency_code,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SteelValue<T>(T);
@@ -26,36 +27,6 @@ impl<T> SteelValue<T> {
 }
 
 pub type ScriptMoney = SteelValue<IsoMoney>;
-
-pub(crate) fn require_iso_currency_code(
-    currency_code: &str,
-) -> Result<&'static iso::Currency, String> {
-    if currency_code.len() != 3
-        || !currency_code
-            .chars()
-            .all(|character| character.is_ascii_uppercase())
-    {
-        return Err("Currency must be a canonical uppercase ISO-4217 code".to_string());
-    }
-
-    iso::find(currency_code)
-        .ok_or_else(|| format!("Unknown ISO-4217 currency: {}", currency_code))
-}
-
-pub fn money_from_decimal(amount: Decimal, currency_code: &str) -> Result<IsoMoney, String> {
-    Ok(Money::from_decimal(
-        amount,
-        require_iso_currency_code(currency_code)?,
-    ))
-}
-
-pub fn money_from_strings(currency_code: String, amount: String) -> Result<IsoMoney, String> {
-    let currency = require_iso_currency_code(&currency_code)?;
-    let amount = amount
-        .parse::<Decimal>()
-        .map_err(|_| format!("Invalid money amount: {}", amount))?;
-    Ok(Money::from_decimal(amount, currency))
-}
 
 fn parse_scalar(value: String) -> Result<Decimal, String> {
     value

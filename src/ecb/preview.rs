@@ -9,6 +9,7 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use tonic::Status;
 
+use crate::shared::money::money_from_decimal;
 use super::{EcbConversionContext, EcbError, convert_to_eur};
 
 pub async fn preview_ecb_conversion(
@@ -49,7 +50,9 @@ pub async fn preview_ecb_conversion(
         }
     };
 
-    let conversion = convert_to_eur(pool, amount, &request.original_currency, context)
+    let original_money = money_from_decimal(amount, &request.original_currency)
+        .map_err(Status::invalid_argument)?;
+    let conversion = convert_to_eur(pool, original_money, context)
         .await
         .map_err(conversion_error_to_status)?;
     let (
@@ -84,9 +87,9 @@ pub async fn preview_ecb_conversion(
     };
 
     Ok(PreviewEcbConversionResponse {
-        original_amount: conversion.original_amount().to_string(),
+        original_amount: conversion.original_money().amount().to_string(),
         original_currency: conversion.original_currency().code().to_string(),
-        eur_amount: conversion.eur_amount().to_string(),
+        eur_amount: conversion.eur_money().amount().to_string(),
         conversion_context: proto_context as i32,
         anchor_date: anchor_date.to_string(),
         determination_method: conversion.determination_method().to_string(),

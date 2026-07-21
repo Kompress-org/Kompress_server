@@ -6,6 +6,8 @@ use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
 use tonic::Status;
 
+use crate::shared::money::money_from_decimal;
+
 const DEFAULT_EVIDENCE_LIMIT: i32 = 100;
 const MAX_EVIDENCE_LIMIT: i32 = 500;
 
@@ -158,18 +160,28 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
         .map_err(row_read_error)?
         .to_rfc3339();
 
+    let original_currency: String = row
+        .try_get("original_currency")
+        .map_err(row_read_error)?;
+    let original_money = money_from_decimal(
+        row.try_get::<Decimal, _>("original_amount")
+            .map_err(row_read_error)?,
+        &original_currency,
+    )
+    .map_err(Status::internal)?;
+    let eur_money = money_from_decimal(
+        row.try_get::<Decimal, _>("eur_amount")
+            .map_err(row_read_error)?,
+        "EUR",
+    )
+    .map_err(Status::internal)?;
+
     Ok(EcbConversionEvidence {
         evidence_id: row.try_get("id").map_err(row_read_error)?,
         row_revision: row.try_get("row_revision").map_err(row_read_error)?,
-        original_amount: row
-            .try_get::<Decimal, _>("original_amount")
-            .map_err(row_read_error)?
-            .to_string(),
-        original_currency: row.try_get("original_currency").map_err(row_read_error)?,
-        eur_amount: row
-            .try_get::<Decimal, _>("eur_amount")
-            .map_err(row_read_error)?
-            .to_string(),
+        original_amount: original_money.amount().to_string(),
+        original_currency,
+        eur_amount: eur_money.amount().to_string(),
         conversion_context: row.try_get("conversion_context").map_err(row_read_error)?,
         anchor_date: row
             .try_get::<NaiveDate, _>("anchor_date")

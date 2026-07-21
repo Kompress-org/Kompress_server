@@ -27,7 +27,7 @@ use crate::shared::credit_card::validate_credit_card_values;
 use crate::shared::email_address::validate_email_address_values;
 use crate::shared::gtin::validate_gtin_values;
 use crate::shared::iban::enrich_iban_values;
-use crate::shared::money::{round_money, stored_rounding};
+use crate::shared::money::{money_from_decimal, round_money, stored_rounding};
 use crate::shared::phone_number::enrich_phone_values;
 use crate::shared::system_table::reject_system_table_by_name;
 use crate::shared::temporal::{
@@ -444,8 +444,16 @@ async fn post_table_data_attempt(
                 .ok_or_else(|| Status::internal("MONEY table is missing its base currency"))?;
             let rounding = stored_rounding(&mapping.rounding)?;
             (
-                round_money(user_decimal, currency, rounding)?,
-                round_money(expected_decimal, currency, rounding)?,
+                *round_money(
+                    money_from_decimal(user_decimal, currency).map_err(Status::internal)?,
+                    rounding,
+                )
+                .amount(),
+                *round_money(
+                    money_from_decimal(expected_decimal, currency).map_err(Status::internal)?,
+                    rounding,
+                )
+                .amount(),
             )
         } else {
             (user_decimal, expected_decimal)
@@ -684,7 +692,11 @@ async fn post_table_data_attempt(
                 {
                     if let Some(currency) = table_def.base_currency.as_deref() {
                         let rounding = stored_rounding(&mapping.rounding)?;
-                        round_money(decimal_val, currency, rounding)?
+                        *round_money(
+                            money_from_decimal(decimal_val, currency).map_err(Status::internal)?,
+                            rounding,
+                        )
+                        .amount()
                     } else {
                         decimal_val
                     }

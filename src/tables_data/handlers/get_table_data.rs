@@ -11,9 +11,12 @@ use jiff_sqlx::{
     Date as SqlxDate, DateTime as SqlxDateTime, Span as SqlxSpan, Time as SqlxTime,
     Timestamp as SqlxTimestamp,
 };
+use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use tonic::Status;
+
+use crate::shared::money::money_from_decimal;
 
 pub async fn get_table_data(
     db_pool: &PgPool,
@@ -43,7 +46,7 @@ pub async fn get_table_data_for_timezone(
 
     // Lookup table_definition
     let table_def = sqlx::query(
-        r#"SELECT id, columns, row_display_column FROM table_definitions
+        r#"SELECT id, columns, row_display_column, base_currency FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2"#,
     )
     .bind(schema_id)
@@ -62,6 +65,9 @@ pub async fn get_table_data_for_timezone(
     let row_display_column: String = table_def
         .try_get("row_display_column")
         .map_err(|e| Status::internal(format!("Row display column read error: {}", e)))?;
+    let base_currency: Option<String> = table_def
+        .try_get("base_currency")
+        .map_err(|e| Status::internal(format!("Base currency read error: {}", e)))?;
 
     // Parse user-defined columns from JSON
     let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(stored_columns_json)
@@ -111,7 +117,9 @@ pub async fn get_table_data_for_timezone(
                 .iter()
                 .find(|mapping| mapping.display_name == *name)
             {
-                if temporal_types.contains_key(&mapping.display_name) {
+                if temporal_types.contains_key(&mapping.display_name)
+                    || mapping.field_type.eq_ignore_ascii_case("money")
+                {
                     format!(
                         "\"{}\" AS \"{}\"",
                         mapping.physical_name, mapping.display_name
@@ -158,7 +166,27 @@ pub async fn get_table_data_for_timezone(
 
     let mut data = HashMap::new();
     for column_name in &all_column_names {
-        let value = if let Some(temporal_type) = temporal_types.get(column_name) {
+        let mapping = column_mappings
+            .iter()
+            .find(|mapping| mapping.display_name == *column_name);
+        let value = if mapping
+            .is_some_and(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
+        {
+            let currency = base_currency.as_deref().ok_or_else(|| {
+                Status::internal("MONEY table is missing its base currency")
+            })?;
+            row.try_get::<Option<Decimal>, _>(column_name.as_str())
+                .map_err(|e| {
+                    Status::internal(format!("Failed to get money column {}: {}", column_name, e))
+                })?
+                .map(|amount| {
+                    money_from_decimal(amount, currency)
+                        .map(|money| money.amount().to_string())
+                        .map_err(Status::internal)
+                })
+                .transpose()?
+                .unwrap_or_default()
+        } else if let Some(temporal_type) = temporal_types.get(column_name) {
             let mapping = column_mappings
                 .iter()
                 .find(|mapping| mapping.display_name == *column_name)

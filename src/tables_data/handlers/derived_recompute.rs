@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::str::FromStr;
 use tonic::Status;
 
-use crate::shared::money::{round_money, stored_rounding};
+use crate::shared::money::{money_from_decimal, round_money, stored_rounding};
 use crate::steel::server::execution::{self, Value};
 use crate::table_definition::models::map_field_type;
 use crate::table_script::handlers::dependency_analyzer::{
@@ -584,10 +584,17 @@ async fn load_row_context(
         .columns
         .iter()
         .map(|column| {
-            format!(
-                "COALESCE(\"{}\"::TEXT, '') AS \"{}\"",
-                column.physical_name, column.display_name
-            )
+            if column.field_type.eq_ignore_ascii_case("money") {
+                format!(
+                    "\"{}\" AS \"{}\"",
+                    column.physical_name, column.display_name
+                )
+            } else {
+                format!(
+                    "COALESCE(\"{}\"::TEXT, '') AS \"{}\"",
+                    column.physical_name, column.display_name
+                )
+            }
         })
         .collect::<Vec<_>>();
     selections.extend(
@@ -632,10 +639,26 @@ async fn load_row_context(
 
     let mut context = HashMap::new();
     for column in &table.columns {
+        let value = if column.field_type.eq_ignore_ascii_case("money") {
+            let currency = table.base_currency.as_deref().ok_or_else(|| {
+                Status::internal("MONEY table is missing its base currency")
+            })?;
+            row.try_get::<Option<Decimal>, _>(column.display_name.as_str())
+                .map_err(internal_row_error)?
+                .map(|amount| {
+                    money_from_decimal(amount, currency)
+                        .map(|money| money.amount().to_string())
+                        .map_err(Status::internal)
+                })
+                .transpose()?
+                .unwrap_or_default()
+        } else {
+            row.try_get(column.display_name.as_str())
+                .map_err(internal_row_error)?
+        };
         context.insert(
             column.display_name.clone(),
-            row.try_get(column.display_name.as_str())
-                .map_err(internal_row_error)?,
+            value,
         );
     }
     for linked_table in &table.linked_tables {
@@ -683,7 +706,11 @@ fn normalize_value(
             if column.field_type.eq_ignore_ascii_case("money") {
                 let currency = base_currency
                     .ok_or_else(|| Status::internal("MONEY table is missing its base currency"))?;
-                decimal = round_money(decimal, currency, stored_rounding(&column.rounding)?)?;
+                decimal = *round_money(
+                    money_from_decimal(decimal, currency).map_err(Status::internal)?,
+                    stored_rounding(&column.rounding)?,
+                )
+                .amount();
             }
             Ok(StoredValue::Decimal(decimal))
         }

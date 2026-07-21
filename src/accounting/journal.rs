@@ -5,12 +5,13 @@ use common::proto::komp_ac::accounting::{
     SearchJournalsResponse, SoftDeleteJournalLineRequest, UnbalancedJournalSummary,
 };
 use common::search::JOURNAL_TABLE_NAME;
+use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
 use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
-use crate::steel::server::money::{money_from_strings, require_iso_currency_code};
+use crate::shared::money::{add_money, money_from_decimal, money_from_strings, require_iso_currency_code};
 
 use super::{PostingLine, PostingPlan, ValidatedPosting};
 use super::relations::{
@@ -256,9 +257,9 @@ pub async fn search_journals(
                   journal_name,
                   currency,
                   description,
-                  total_debit::TEXT AS total_debit,
-                  total_credit::TEXT AS total_credit,
-                  balance::TEXT AS balance,
+                  total_debit,
+                  total_credit,
+                  balance,
                   active_line_count,
                   locked_at IS NOT NULL AS locked,
                   created_at::TEXT AS created_at
@@ -370,11 +371,11 @@ pub async fn list_unbalanced_journals(
                   journal_name,
                   description,
                   currency,
-                  total_debit::TEXT AS total_debit,
-                  total_credit::TEXT AS total_credit,
-                  balance::TEXT AS balance,
+                  total_debit,
+                  total_credit,
+                  balance,
                   CASE WHEN balance > 0 THEN 'debit' ELSE 'credit' END AS missing_side,
-                  ABS(balance)::TEXT AS missing_amount,
+                  ABS(balance) AS missing_amount,
                   active_line_count,
                   created_at::TEXT AS created_at
            FROM {}
@@ -567,23 +568,56 @@ pub(super) async fn refresh_journal_totals(
     relations: &AccountingRelations,
     journal_id: i64,
 ) -> Result<(), Status> {
-    let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"UPDATE {} journal
-           SET total_debit = totals.total_debit,
-               total_credit = totals.total_credit,
-               active_line_count = totals.active_line_count
-           FROM (
-               SELECT COALESCE(SUM(amount) FILTER (WHERE side = 'debit'), 0) AS total_debit,
-                      COALESCE(SUM(amount) FILTER (WHERE side = 'credit'), 0) AS total_credit,
-                      COUNT(*)::BIGINT AS active_line_count
-               FROM {}
-               WHERE journal_entry_id = $1 AND deleted = FALSE
-           ) totals
-           WHERE journal.id = $1"#,
-        relations.general_ledger(),
+    let currency = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+        "SELECT currency FROM {} WHERE id = $1",
+        relations.general_ledger()
+    )))
+    .bind(journal_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| journal_mutation_error("load journal currency", error))?
+    .ok_or_else(|| Status::not_found(format!("Journal {} was not found", journal_id)))?;
+    let currency_definition = require_iso_currency_code(&currency).map_err(Status::internal)?;
+    let mut total_debit = rusty_money::Money::from_decimal(Decimal::ZERO, currency_definition);
+    let mut total_credit = rusty_money::Money::from_decimal(Decimal::ZERO, currency_definition);
+    let lines = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT side, amount FROM {} WHERE journal_entry_id = $1 AND deleted = FALSE",
         relations.journal_lines()
     )))
     .bind(journal_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| journal_mutation_error("load journal totals", error))?;
+    let active_line_count = i64::try_from(lines.len())
+        .map_err(|_| Status::out_of_range("Journal line count overflow"))?;
+    for line in lines {
+        let side: String = line.try_get("side").map_err(row_error)?;
+        let money = money_from_decimal(
+            line.try_get::<Decimal, _>("amount").map_err(row_error)?,
+            &currency,
+        )
+        .map_err(Status::internal)?;
+        match side.as_str() {
+            "debit" => total_debit = add_money(total_debit, money).map_err(Status::out_of_range)?,
+            "credit" => {
+                total_credit = add_money(total_credit, money).map_err(Status::out_of_range)?
+            }
+            _ => return Err(Status::internal("Stored journal side is invalid")),
+        }
+    }
+
+    let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE {} journal
+           SET total_debit = $2,
+               total_credit = $3,
+               active_line_count = $4
+           WHERE journal.id = $1"#,
+        relations.general_ledger()
+    )))
+    .bind(journal_id)
+    .bind(*total_debit.amount())
+    .bind(*total_credit.amount())
+    .bind(active_line_count)
     .execute(&mut **tx)
     .await
     .map_err(|error| journal_mutation_error("refresh journal totals", error))?;
@@ -729,9 +763,9 @@ async fn load_journal(
     let header = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.journal_name, journal.currency, journal.description,
                   journal.created_at::TEXT AS created_at,
-                  journal.total_debit::TEXT AS total_debit,
-                  journal.total_credit::TEXT AS total_credit,
-                  journal.balance::TEXT AS balance,
+                  journal.total_debit,
+                  journal.total_credit,
+                  journal.balance,
                   journal.locked_at IS NOT NULL AS locked,
                   COALESCE(journal.locked_at::TEXT, '') AS locked_at,
                   COALESCE(journal.locked_by_user_id::TEXT, '') AS locked_by_user_id
@@ -744,10 +778,11 @@ async fn load_journal(
     .await
     .map_err(|error| Status::internal(format!("Failed to load journal: {}", error)))?
     .ok_or_else(|| Status::not_found(format!("Journal {} was not found", journal_id)))?;
+    let currency: String = header.try_get("currency").map_err(row_error)?;
 
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.id, line.line_number, line.side, line.account_code,
-                  line.amount::TEXT AS amount, line.description, line.deleted,
+                  line.amount, line.description, line.deleted,
                   line.created_at::TEXT AS created_at,
                   COALESCE(line.deleted_at::TEXT, '') AS deleted_at,
                   COALESCE(source_table.table_name, '') AS source_table_name,
@@ -776,9 +811,13 @@ async fn load_journal(
             "credit" => JournalSide::Credit,
             _ => return Err(Status::internal("Stored journal side is invalid")),
         };
-        let amount: String = row
-            .try_get("amount")
-            .map_err(|error| Status::internal(format!("Failed to read journal amount: {}", error)))?;
+        let amount = money_from_decimal(
+            row.try_get::<Decimal, _>("amount").map_err(|error| {
+                Status::internal(format!("Failed to read journal amount: {}", error))
+            })?,
+            &currency,
+        )
+        .map_err(Status::internal)?;
         let deleted: bool = row
             .try_get("deleted")
             .map_err(|error| Status::internal(format!("Failed to read journal deletion: {}", error)))?;
@@ -788,7 +827,7 @@ async fn load_journal(
             line_number: row.try_get("line_number").map_err(row_error)?,
             side: side.into(),
             account_code: row.try_get("account_code").map_err(row_error)?,
-            amount,
+            amount: amount.amount().to_string(),
             description: row.try_get("description").map_err(row_error)?,
             deleted,
             created_at: row.try_get("created_at").map_err(row_error)?,
@@ -813,13 +852,13 @@ async fn load_journal(
         id: journal_id,
         profile_name: profile_name.to_string(),
         journal_name: header.try_get("journal_name").map_err(row_error)?,
-        currency: header.try_get("currency").map_err(row_error)?,
+        currency: currency.clone(),
         description: header.try_get("description").map_err(row_error)?,
         created_at: header.try_get("created_at").map_err(row_error)?,
         lines,
-        total_debit: header.try_get("total_debit").map_err(row_error)?,
-        total_credit: header.try_get("total_credit").map_err(row_error)?,
-        balance: header.try_get("balance").map_err(row_error)?,
+        total_debit: journal_money_text(&header, "total_debit", &currency, row_error)?,
+        total_credit: journal_money_text(&header, "total_credit", &currency, row_error)?,
+        balance: journal_money_text(&header, "balance", &currency, row_error)?,
         locked: header.try_get("locked").map_err(row_error)?,
         locked_at: header.try_get("locked_at").map_err(row_error)?,
         locked_by_user_id: header.try_get("locked_by_user_id").map_err(row_error)?,
@@ -863,6 +902,9 @@ fn unbalanced_journal_from_row(
         "credit" => JournalSide::Credit,
         _ => return Err(Status::internal("Calculated missing journal side is invalid")),
     };
+    let currency: String = row
+        .try_get("currency")
+        .map_err(unbalanced_journal_row_error)?;
 
     Ok(UnbalancedJournalSummary {
         journal_id,
@@ -872,22 +914,32 @@ fn unbalanced_journal_from_row(
         description: row
             .try_get("description")
             .map_err(unbalanced_journal_row_error)?,
-        currency: row
-            .try_get("currency")
-            .map_err(unbalanced_journal_row_error)?,
-        total_debit: row
-            .try_get("total_debit")
-            .map_err(unbalanced_journal_row_error)?,
-        total_credit: row
-            .try_get("total_credit")
-            .map_err(unbalanced_journal_row_error)?,
-        balance: row
-            .try_get("balance")
-            .map_err(unbalanced_journal_row_error)?,
+        currency: currency.clone(),
+        total_debit: journal_money_text(
+            &row,
+            "total_debit",
+            &currency,
+            unbalanced_journal_row_error,
+        )?,
+        total_credit: journal_money_text(
+            &row,
+            "total_credit",
+            &currency,
+            unbalanced_journal_row_error,
+        )?,
+        balance: journal_money_text(
+            &row,
+            "balance",
+            &currency,
+            unbalanced_journal_row_error,
+        )?,
         missing_side: missing_side.into(),
-        missing_amount: row
-            .try_get("missing_amount")
-            .map_err(unbalanced_journal_row_error)?,
+        missing_amount: journal_money_text(
+            &row,
+            "missing_amount",
+            &currency,
+            unbalanced_journal_row_error,
+        )?,
         active_line_count: row
             .try_get("active_line_count")
             .map_err(unbalanced_journal_row_error)?,
@@ -898,22 +950,34 @@ fn unbalanced_journal_from_row(
 }
 
 fn journal_summary_from_row(row: sqlx::postgres::PgRow) -> Result<JournalSummary, Status> {
+    let currency: String = row.try_get("currency").map_err(journal_search_row_error)?;
     Ok(JournalSummary {
         journal_id: row.try_get("journal_id").map_err(journal_search_row_error)?,
         journal_name: row
             .try_get("journal_name")
             .map_err(journal_search_row_error)?,
-        currency: row.try_get("currency").map_err(journal_search_row_error)?,
+        currency: currency.clone(),
         description: row
             .try_get("description")
             .map_err(journal_search_row_error)?,
-        total_debit: row
-            .try_get("total_debit")
-            .map_err(journal_search_row_error)?,
-        total_credit: row
-            .try_get("total_credit")
-            .map_err(journal_search_row_error)?,
-        balance: row.try_get("balance").map_err(journal_search_row_error)?,
+        total_debit: journal_money_text(
+            &row,
+            "total_debit",
+            &currency,
+            journal_search_row_error,
+        )?,
+        total_credit: journal_money_text(
+            &row,
+            "total_credit",
+            &currency,
+            journal_search_row_error,
+        )?,
+        balance: journal_money_text(
+            &row,
+            "balance",
+            &currency,
+            journal_search_row_error,
+        )?,
         active_line_count: row
             .try_get("active_line_count")
             .map_err(journal_search_row_error)?,
@@ -926,6 +990,18 @@ fn journal_summary_from_row(row: sqlx::postgres::PgRow) -> Result<JournalSummary
 
 fn row_error(error: sqlx::Error) -> Status {
     Status::internal(format!("Failed to read journal: {}", error))
+}
+
+fn journal_money_text(
+    row: &sqlx::postgres::PgRow,
+    column: &str,
+    currency: &str,
+    row_error: fn(sqlx::Error) -> Status,
+) -> Result<String, Status> {
+    let amount = row.try_get::<Decimal, _>(column).map_err(row_error)?;
+    money_from_decimal(amount, currency)
+        .map(|money| money.amount().to_string())
+        .map_err(Status::internal)
 }
 
 pub(super) fn journal_mutation_error(action: &str, error: sqlx::Error) -> Status {
@@ -1029,7 +1105,7 @@ mod tests {
         .expect("an unbalanced journal contribution must be accepted");
 
         assert_eq!(posting.lines().len(), 2);
-        assert_eq!(posting.balance().unwrap().to_string(), "-20");
+        assert_eq!(posting.balance().unwrap().amount().to_string(), "-20");
     }
 
     #[test]

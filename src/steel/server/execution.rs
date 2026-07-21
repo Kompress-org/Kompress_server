@@ -582,7 +582,10 @@ mod tests {
         .expect("posting should balance");
 
         assert_eq!(plan.currency(), "EUR");
-        assert_eq!(plan.total_debit(), rust_decimal::Decimal::from(120));
+        assert_eq!(
+            *plan.total_debit().amount(),
+            rust_decimal::Decimal::from(120)
+        );
         assert_eq!(plan.lines().len(), 2);
     }
 
@@ -599,9 +602,15 @@ mod tests {
         .validate()
         .expect("single journal contribution should be accepted");
 
-        assert_eq!(plan.total_debit(), rust_decimal::Decimal::from(50));
-        assert_eq!(plan.total_credit(), rust_decimal::Decimal::ZERO);
-        assert_eq!(plan.balance().unwrap(), rust_decimal::Decimal::from(-50));
+        assert_eq!(
+            *plan.total_debit().amount(),
+            rust_decimal::Decimal::from(50)
+        );
+        assert_eq!(*plan.total_credit().amount(), rust_decimal::Decimal::ZERO);
+        assert_eq!(
+            *plan.balance().unwrap().amount(),
+            rust_decimal::Decimal::from(-50)
+        );
     }
 
     #[tokio::test]
