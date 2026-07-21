@@ -1248,7 +1248,7 @@ pub async fn post_table_script(
         .map_err(|e| Status::internal(format!("Failed to commit transaction: {}", e)))?;
 
     // Generate warnings for potential issues
-    let warnings = generate_warnings(&dependencies, &table_def.table_name);
+    let warnings = generate_warnings(&dependencies);
 
     Ok(TableScriptResponse {
         id: script_record
@@ -1427,56 +1427,14 @@ fn collect_called_functions(expression: &SExpr, functions: &mut HashSet<String>)
 /// Generate helpful warnings for script dependencies
 fn generate_warnings(
     dependencies: &[crate::table_script::handlers::dependency_analyzer::Dependency],
-    table_name: &str,
 ) -> String {
     let mut warnings = Vec::new();
-
-    // Check for self-references
-    if dependencies.iter().any(|d| d.target_table == table_name) {
-        warnings.push("Warning: Script references its own table, which may cause issues during initial population.".to_string());
-    }
 
     // Check for many dependencies
     if dependencies.len() > 5 {
         warnings.push(format!(
-            "Warning: Script depends on {} tables, which may affect processing performance.",
+            "Warning: Script has {} dependencies, which may affect processing performance.",
             dependencies.len()
-        ));
-    }
-
-    // Count structured access dependencies
-    let structured_deps_count = dependencies.iter()
-        .filter(|d| {
-            d.target_table != table_name
-                && matches!(
-                    d.dependency_type,
-                    crate::table_script::handlers::dependency_analyzer::DependencyType::ColumnAccess { .. }
-                )
-        })
-        .count();
-
-    if structured_deps_count > 0 {
-        warnings.push(format!(
-            "Script uses {} linked table{} via steel_get_column functions.",
-            structured_deps_count,
-            if structured_deps_count == 1 { "" } else { "s" }
-        ));
-    }
-
-    let aggregate_count = dependencies
-        .iter()
-        .filter(|dependency| {
-            matches!(
-                dependency.dependency_type,
-                crate::table_script::handlers::dependency_analyzer::DependencyType::RelatedAggregate { .. }
-            )
-        })
-        .count();
-    if aggregate_count > 0 {
-        warnings.push(format!(
-            "Script uses {} related collection aggregate{}.",
-            aggregate_count,
-            if aggregate_count == 1 { "" } else { "s" }
         ));
     }
 
@@ -1486,12 +1444,56 @@ fn generate_warnings(
 #[cfg(test)]
 mod tests {
     use super::{
-        Parser, ScriptValueType, infer_money_expression_type,
+        Parser, ScriptValueType, generate_warnings, infer_money_expression_type,
         is_prohibited_reference_type, is_prohibited_target_type,
         validate_no_target_column_self_reference, validate_script_is_read_only,
         validate_posting_script_functions, validate_target_column,
     };
+    use crate::table_script::handlers::dependency_analyzer::{Dependency, DependencyType};
     use std::collections::HashMap;
+
+    #[test]
+    fn supported_dependencies_do_not_generate_warnings() {
+        let dependencies = vec![
+            Dependency {
+                target_table: "polozka".to_string(),
+                dependency_type: DependencyType::ColumnAccess {
+                    column: "cena".to_string(),
+                },
+                context: None,
+            },
+            Dependency {
+                target_table: "polozka".to_string(),
+                dependency_type: DependencyType::RelatedAggregate {
+                    operation: "sum".to_string(),
+                    column: Some("bez".to_string()),
+                    via_table: "faktura".to_string(),
+                    path: Vec::new(),
+                },
+                context: None,
+            },
+        ];
+
+        assert!(generate_warnings(&dependencies).is_empty());
+    }
+
+    #[test]
+    fn many_dependencies_generate_an_actionable_warning() {
+        let dependencies = (0..6)
+            .map(|index| Dependency {
+                target_table: "polozka".to_string(),
+                dependency_type: DependencyType::ColumnAccess {
+                    column: format!("column_{index}"),
+                },
+                context: None,
+            })
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            generate_warnings(&dependencies),
+            "Warning: Script has 6 dependencies, which may affect processing performance."
+        );
+    }
 
     #[test]
     fn rejects_explicit_self_reference_via_steel_get_column() {
