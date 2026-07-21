@@ -73,13 +73,45 @@ impl EcbConversionContext {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EurConversion {
-    pub original_amount: Decimal,
-    pub original_currency: EcbCurrency,
-    pub eur_amount: Decimal,
-    pub context: EcbConversionContext,
-    pub rate_observation: Option<EcbRateObservation>,
-    pub determination_method: &'static str,
-    pub rounding_method: &'static str,
+    pub(super) original_amount: Decimal,
+    pub(super) original_currency: EcbCurrency,
+    pub(super) eur_amount: Decimal,
+    pub(super) context: EcbConversionContext,
+    pub(super) rate_observation: Option<EcbRateObservation>,
+}
+
+impl EurConversion {
+    pub fn original_amount(&self) -> Decimal {
+        self.original_amount
+    }
+
+    pub fn original_currency(&self) -> EcbCurrency {
+        self.original_currency
+    }
+
+    pub fn eur_amount(&self) -> Decimal {
+        self.eur_amount
+    }
+
+    pub fn context(&self) -> EcbConversionContext {
+        self.context
+    }
+
+    pub fn rate_observation(&self) -> Option<&EcbRateObservation> {
+        self.rate_observation.as_ref()
+    }
+
+    pub fn determination_method(&self) -> &'static str {
+        if self.rate_observation.is_some() {
+            super::ECB_DETERMINATION_METHOD
+        } else {
+            super::EUR_DETERMINATION_METHOD
+        }
+    }
+
+    pub fn rounding_method(&self) -> &'static str {
+        super::NO_ROUNDING_METHOD
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -135,6 +167,8 @@ pub enum EcbError {
     ArithmeticOverflow,
     #[error("Observation count does not fit the database representation")]
     ObservationCountOverflow,
+    #[error("ECB import is invalid: {0}")]
+    InvalidImport(String),
     #[error("ECB conversion evidence is invalid: {0}")]
     InvalidEvidence(String),
 }

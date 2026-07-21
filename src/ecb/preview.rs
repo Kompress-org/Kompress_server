@@ -61,7 +61,7 @@ pub async fn preview_ecb_conversion(
         rate_fetched_at,
         import_batch_id,
         source_endpoint,
-    ) = if let Some(observation) = &conversion.rate_observation {
+    ) = if let Some(observation) = conversion.rate_observation() {
         let source_endpoint = sqlx::query_scalar::<_, String>(
             "SELECT endpoint FROM ecb_import_batches WHERE id = $1",
         )
@@ -84,13 +84,13 @@ pub async fn preview_ecb_conversion(
     };
 
     Ok(PreviewEcbConversionResponse {
-        original_amount: conversion.original_amount.to_string(),
-        original_currency: conversion.original_currency.code().to_string(),
-        eur_amount: conversion.eur_amount.to_string(),
+        original_amount: conversion.original_amount().to_string(),
+        original_currency: conversion.original_currency().code().to_string(),
+        eur_amount: conversion.eur_amount().to_string(),
         conversion_context: proto_context as i32,
         anchor_date: anchor_date.to_string(),
-        determination_method: conversion.determination_method.to_string(),
-        rounding_method: conversion.rounding_method.to_string(),
+        determination_method: conversion.determination_method().to_string(),
+        rounding_method: conversion.rounding_method().to_string(),
         rate_date,
         units_per_eur,
         rate_observation_id,

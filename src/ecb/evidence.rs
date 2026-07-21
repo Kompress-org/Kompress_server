@@ -24,9 +24,19 @@ async fn save_conversion_evidence_on_connection(
     posted_value: &PostedValueReference,
     conversion: &EurConversion,
 ) -> Result<i64, EcbError> {
+    if posted_value.record_id <= 0 {
+        return Err(EcbError::InvalidEvidence(
+            "record ID must be greater than zero".to_string(),
+        ));
+    }
     if posted_value.row_revision <= 0 {
         return Err(EcbError::InvalidEvidence(
             "row revision must be greater than zero".to_string(),
+        ));
+    }
+    if posted_value.column_physical_name.trim().is_empty() {
+        return Err(EcbError::InvalidEvidence(
+            "column physical name cannot be empty".to_string(),
         ));
     }
     let column_is_money = sqlx::query_scalar::<_, bool>(
@@ -51,9 +61,10 @@ async fn save_conversion_evidence_on_connection(
         ));
     }
 
+    validate_conversion(connection, conversion).await?;
+
     let (rate_date, units_per_eur, rate_observation_id) = conversion
-        .rate_observation
-        .as_ref()
+        .rate_observation()
         .map(|observation| {
             (
                 Some(observation.rate_date),
@@ -76,17 +87,121 @@ async fn save_conversion_evidence_on_connection(
     .bind(posted_value.record_id)
     .bind(posted_value.row_revision)
     .bind(&posted_value.column_physical_name)
-    .bind(conversion.original_amount)
-    .bind(conversion.original_currency.code())
-    .bind(conversion.eur_amount)
-    .bind(conversion.context.database_name())
-    .bind(conversion.context.anchor_date())
-    .bind(conversion.determination_method)
-    .bind(conversion.rounding_method)
+    .bind(conversion.original_amount())
+    .bind(conversion.original_currency().code())
+    .bind(conversion.eur_amount())
+    .bind(conversion.context().database_name())
+    .bind(conversion.context().anchor_date())
+    .bind(conversion.determination_method())
+    .bind(conversion.rounding_method())
     .bind(rate_date)
     .bind(units_per_eur)
     .bind(rate_observation_id)
     .fetch_one(&mut *connection)
     .await?;
     row.try_get("id").map_err(EcbError::from)
+}
+
+async fn validate_conversion(
+    connection: &mut PgConnection,
+    conversion: &EurConversion,
+) -> Result<(), EcbError> {
+    let Some(observation) = conversion.rate_observation() else {
+        if !conversion.original_currency().is_eur()
+            || conversion.original_amount() != conversion.eur_amount()
+        {
+            return Err(EcbError::InvalidEvidence(
+                "a conversion without an ECB observation must be unchanged EUR".to_string(),
+            ));
+        }
+        return Ok(());
+    };
+
+    if conversion.original_currency().is_eur()
+        || conversion.original_currency() != observation.currency
+    {
+        return Err(EcbError::InvalidEvidence(
+            "conversion currency must match its ECB observation".to_string(),
+        ));
+    }
+    let expected_eur_amount = conversion
+        .original_currency()
+        .checked_eur_amount(conversion.original_amount(), observation.units_per_eur)?;
+    if conversion.eur_amount() != expected_eur_amount {
+        return Err(EcbError::InvalidEvidence(
+            "EUR amount does not match the ECB rate".to_string(),
+        ));
+    }
+    let anchor_date = conversion.context().anchor_date();
+    let rate_date_is_valid = match conversion.context() {
+        super::EcbConversionContext::OrdinaryTransaction { .. } => {
+            observation.rate_date < anchor_date
+        }
+        super::EcbConversionContext::FinancialStatement { .. }
+        | super::EcbConversionContext::DecisiveDate { .. } => observation.rate_date <= anchor_date,
+    };
+    if !rate_date_is_valid {
+        return Err(EcbError::InvalidEvidence(
+            "ECB observation date is not valid for the conversion context".to_string(),
+        ));
+    }
+
+    let stored = sqlx::query(
+        r#"SELECT observation.rate_date, observation.currency,
+                  observation.units_per_eur, observation.fetched_at,
+                  observation.source_payload_hash, observation.observation_hash,
+                  observation.import_batch_id, batch.status AS batch_status,
+                  batch.source_payload_hash AS batch_payload_hash,
+                  batch.requested_from, batch.requested_through,
+                  batch.started_at, batch.completed_at
+           FROM ecb_reference_rate_observations observation
+           JOIN ecb_import_batches batch ON batch.id = observation.import_batch_id
+           WHERE observation.id = $1"#,
+    )
+    .bind(observation.id)
+    .fetch_optional(&mut *connection)
+    .await?
+    .ok_or_else(|| {
+        EcbError::InvalidEvidence(format!(
+            "ECB observation {} does not exist",
+            observation.id
+        ))
+    })?;
+    let stored_currency = stored.try_get::<String, _>("currency")?;
+    if stored.try_get::<chrono::NaiveDate, _>("rate_date")? != observation.rate_date
+        || stored_currency != observation.currency.code()
+        || stored.try_get::<rust_decimal::Decimal, _>("units_per_eur")?
+            != observation.units_per_eur
+        || stored.try_get::<chrono::DateTime<chrono::Utc>, _>("fetched_at")?
+            != observation.fetched_at
+        || stored.try_get::<String, _>("source_payload_hash")?
+            != observation.source_payload_hash
+        || stored.try_get::<String, _>("observation_hash")? != observation.observation_hash
+        || stored.try_get::<i64, _>("import_batch_id")? != observation.import_batch_id
+    {
+        return Err(EcbError::InvalidEvidence(
+            "ECB observation does not match the stored immutable observation".to_string(),
+        ));
+    }
+    let batch_completed_at = stored
+        .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("completed_at")?
+        .ok_or_else(|| {
+            EcbError::InvalidEvidence(
+                "ECB observation import batch is not completed".to_string(),
+            )
+        })?;
+    if stored.try_get::<String, _>("batch_status")? != "succeeded"
+        || stored.try_get::<Option<String>, _>("batch_payload_hash")?
+            != Some(observation.source_payload_hash.clone())
+        || observation.rate_date < stored.try_get::<chrono::NaiveDate, _>("requested_from")?
+        || observation.rate_date > stored.try_get::<chrono::NaiveDate, _>("requested_through")?
+        || observation.fetched_at
+            < stored.try_get::<chrono::DateTime<chrono::Utc>, _>("started_at")?
+        || observation.fetched_at > batch_completed_at
+    {
+        return Err(EcbError::InvalidEvidence(
+            "ECB observation does not belong to a consistent successful import batch".to_string(),
+        ));
+    }
+    Ok(())
 }

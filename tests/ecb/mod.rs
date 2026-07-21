@@ -219,9 +219,9 @@ async fn eur_amounts_pass_through_untouched_without_coverage() {
     )
     .await
     .unwrap();
-    assert_eq!(conversion.eur_amount, dec!(123.456));
-    assert_eq!(conversion.original_currency.code(), "EUR");
-    assert!(conversion.rate_observation.is_none());
+    assert_eq!(conversion.eur_amount(), dec!(123.456));
+    assert_eq!(conversion.original_currency().code(), "EUR");
+    assert!(conversion.rate_observation().is_none());
 }
 
 #[tokio::test]

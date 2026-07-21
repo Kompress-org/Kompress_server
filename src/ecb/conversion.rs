@@ -23,8 +23,6 @@ pub async fn convert_to_eur(
             eur_amount: amount,
             context,
             rate_observation: None,
-            determination_method: EUR_DETERMINATION_METHOD,
-            rounding_method: NO_ROUNDING_METHOD,
         });
     }
 
@@ -48,8 +46,6 @@ pub async fn convert_to_eur(
         eur_amount,
         context,
         rate_observation: Some(observation),
-        determination_method: ECB_DETERMINATION_METHOD,
-        rounding_method: NO_ROUNDING_METHOD,
     })
 }
 

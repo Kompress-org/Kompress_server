@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::Duration;
 
 use chrono::{Days, NaiveDate};
@@ -181,6 +182,7 @@ async fn persist_successful_batch(
     through: NaiveDate,
     payload: &ParsedEcbPayload,
 ) -> Result<EcbImportOutcome, EcbError> {
+    validate_import_payload(from, through, payload)?;
     let mut transaction = connection.begin().await?;
     let result =
         persist_successful_batch_in_transaction(&mut transaction, from, through, payload).await;
@@ -250,7 +252,18 @@ async fn persist_successful_batch_in_transaction(
         .map_err(|_| EcbError::ObservationCountOverflow)?;
     let inserted_count = i32::try_from(inserted_observation_count)
         .map_err(|_| EcbError::ObservationCountOverflow)?;
-    sqlx::query(
+    let stored_inserted_count = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*)::BIGINT FROM ecb_reference_rate_observations WHERE import_batch_id = $1",
+    )
+    .bind(batch_id)
+    .fetch_one(&mut **transaction)
+    .await?;
+    if stored_inserted_count != i64::from(inserted_count) {
+        return Err(EcbError::InvalidImport(
+            "inserted observation count does not match the persisted observations".to_string(),
+        ));
+    }
+    let completion = sqlx::query(
         r#"UPDATE ecb_import_batches
            SET status = 'succeeded',
                completed_at = CURRENT_TIMESTAMP,
@@ -258,7 +271,7 @@ async fn persist_successful_batch_in_transaction(
                source_payload_hash = $2,
                observation_count = $3,
                inserted_observation_count = $4
-           WHERE id = $1"#,
+           WHERE id = $1 AND status = 'running'"#,
     )
     .bind(batch_id)
     .bind(&payload.source_payload_hash)
@@ -266,6 +279,11 @@ async fn persist_successful_batch_in_transaction(
     .bind(inserted_count)
     .execute(&mut **transaction)
     .await?;
+    if completion.rows_affected() != 1 {
+        return Err(EcbError::InvalidImport(
+            "import batch was not in the running state".to_string(),
+        ));
+    }
 
     Ok(EcbImportOutcome::Imported {
         batch_id,
@@ -275,6 +293,59 @@ async fn persist_successful_batch_in_transaction(
         inserted_observation_count,
         correction_count,
     })
+}
+
+fn validate_import_payload(
+    from: NaiveDate,
+    through: NaiveDate,
+    payload: &ParsedEcbPayload,
+) -> Result<(), EcbError> {
+    if from > through || from < ecb_history_start() {
+        return Err(EcbError::InvalidDateRange { from, through });
+    }
+    if !is_sha256_hex(&payload.source_payload_hash) {
+        return Err(EcbError::InvalidImport(
+            "source payload hash must be a lowercase SHA-256 hash".to_string(),
+        ));
+    }
+    let mut observations = HashSet::new();
+    for observation in &payload.observations {
+        if observation.rate_date < from || observation.rate_date > through {
+            return Err(EcbError::InvalidImport(format!(
+                "observation {} {} is outside the requested range",
+                observation.rate_date,
+                observation.currency.code()
+            )));
+        }
+        if observation.units_per_eur <= rust_decimal::Decimal::ZERO {
+            return Err(EcbError::InvalidImport(format!(
+                "observation {} {} must have a positive rate",
+                observation.rate_date,
+                observation.currency.code()
+            )));
+        }
+        if !is_sha256_hex(&observation.observation_hash) {
+            return Err(EcbError::InvalidImport(format!(
+                "observation {} {} has an invalid hash",
+                observation.rate_date,
+                observation.currency.code()
+            )));
+        }
+        if !observations.insert((observation.rate_date, observation.currency)) {
+            return Err(EcbError::DuplicateObservation {
+                date: observation.rate_date,
+                currency: observation.currency.code().to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 async fn log_corrections(
@@ -331,7 +402,15 @@ async fn record_failed_batch(
     error: &EcbError,
 ) -> Result<(), EcbError> {
     let mut message = error.to_string();
-    message.truncate(4_096);
+    if message.len() > 4_096 {
+        let boundary = message
+            .char_indices()
+            .map(|(index, _)| index)
+            .take_while(|index| *index <= 4_096)
+            .last()
+            .unwrap_or_default();
+        message.truncate(boundary);
+    }
     sqlx::query(
         r#"INSERT INTO ecb_import_batches (
                requested_from, requested_through, endpoint, status,
@@ -347,4 +426,74 @@ async fn record_failed_batch(
     .execute(connection)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use rust_decimal_macros::dec;
+
+    use super::*;
+    use crate::ecb::{EcbCurrency, ParsedEcbObservation};
+
+    fn date(day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 7, day).unwrap()
+    }
+
+    fn payload() -> ParsedEcbPayload {
+        ParsedEcbPayload {
+            source_payload_hash: "a".repeat(64),
+            observations: vec![ParsedEcbObservation {
+                rate_date: date(3),
+                currency: EcbCurrency::from_user_input("USD").unwrap(),
+                units_per_eur: dec!(1.17),
+                observation_hash: "b".repeat(64),
+            }],
+        }
+    }
+
+    #[test]
+    fn accepts_consistent_import_payload() {
+        validate_import_payload(date(1), date(5), &payload()).unwrap();
+    }
+
+    #[test]
+    fn rejects_invalid_hashes_and_observation_values() {
+        let mut invalid_payload_hash = payload();
+        invalid_payload_hash.source_payload_hash = "A".repeat(64);
+        assert!(matches!(
+            validate_import_payload(date(1), date(5), &invalid_payload_hash),
+            Err(EcbError::InvalidImport(_))
+        ));
+
+        let mut invalid_observation_hash = payload();
+        invalid_observation_hash.observations[0].observation_hash = "invalid".to_string();
+        assert!(matches!(
+            validate_import_payload(date(1), date(5), &invalid_observation_hash),
+            Err(EcbError::InvalidImport(_))
+        ));
+
+        let mut invalid_rate = payload();
+        invalid_rate.observations[0].units_per_eur = dec!(0);
+        assert!(matches!(
+            validate_import_payload(date(1), date(5), &invalid_rate),
+            Err(EcbError::InvalidImport(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_out_of_range_and_duplicate_observations() {
+        let mut outside_range = payload();
+        outside_range.observations[0].rate_date = date(6);
+        assert!(matches!(
+            validate_import_payload(date(1), date(5), &outside_range),
+            Err(EcbError::InvalidImport(_))
+        ));
+
+        let mut duplicate = payload();
+        duplicate.observations.push(duplicate.observations[0].clone());
+        assert!(matches!(
+            validate_import_payload(date(1), date(5), &duplicate),
+            Err(EcbError::DuplicateObservation { .. })
+        ));
+    }
 }
