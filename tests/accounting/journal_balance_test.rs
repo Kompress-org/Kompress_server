@@ -5,6 +5,8 @@ use common::proto::komp_ac::accounting::{
 };
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
 use common::search::JOURNAL_TABLE_NAME;
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
 use server::accounting::{
     get_accounting_status, list_unbalanced_journals, lock_journal, post_journal,
     provision_journal_system_table, search_journals, soft_delete_journal_line,
@@ -43,6 +45,98 @@ async fn provision_test_accounting(pool: &PgPool, profile_name: &str) {
     tx.commit()
         .await
         .expect("accounting provisioning must commit");
+}
+
+#[tokio::test]
+#[serial]
+async fn accounting_money_columns_are_unconstrained_numeric() {
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    let physical = sqlx::query_as::<_, (String, String, String, Option<i32>, Option<i32>)>(
+        r#"SELECT table_name, column_name, data_type, numeric_precision, numeric_scale
+           FROM information_schema.columns
+           WHERE table_schema = $1
+             AND (table_name, column_name) IN (
+                 ('general_ledger', 'total_debit'),
+                 ('general_ledger', 'total_credit'),
+                 ('general_ledger', 'balance'),
+                 ('journal_lines', 'amount')
+             )
+           ORDER BY table_name, column_name"#,
+    )
+    .bind(&profile_name)
+    .fetch_all(&pool)
+    .await
+    .expect("accounting money column types must be inspectable");
+
+    assert_eq!(physical.len(), 4);
+    assert!(physical.iter().all(|(_, _, data_type, precision, scale)| {
+        data_type == "numeric" && precision.is_none() && scale.is_none()
+    }));
+
+    let metadata = sqlx::query_scalar::<_, String>(
+        r#"SELECT column_meta.field_type
+           FROM table_definition_columns column_meta
+           JOIN table_definitions table_meta
+             ON table_meta.id = column_meta.table_definition_id
+           JOIN schemas schema_meta ON schema_meta.id = table_meta.schema_id
+           WHERE schema_meta.name = $1
+             AND (
+                 (table_meta.table_name = 'general_ledger'
+                     AND column_meta.display_name IN ('total_debit', 'total_credit', 'balance'))
+                 OR
+                 (table_meta.table_name = 'journal_lines'
+                     AND column_meta.display_name = 'amount')
+             )
+           ORDER BY table_meta.table_name, column_meta.display_name"#,
+    )
+    .bind(&profile_name)
+    .fetch_all(&pool)
+    .await
+    .expect("accounting money metadata must be readable");
+
+    assert_eq!(metadata, vec!["NUMERIC"; 4]);
+}
+
+#[tokio::test]
+#[serial]
+async fn postgres_numeric_round_trips_the_supported_decimal_domain() {
+    let pool = setup_isolated_db().await;
+    for amount in [
+        Decimal::ZERO,
+        Decimal::ONE,
+        Decimal::NEGATIVE_ONE,
+        dec!(0.0000000000000000000000000001),
+        dec!(1234567890.123456789012345678),
+        Decimal::MAX,
+        Decimal::MIN,
+    ] {
+        let decoded = sqlx::query_scalar::<_, Decimal>("SELECT $1::NUMERIC")
+            .bind(amount)
+            .fetch_one(&pool)
+            .await
+            .expect("a Rust Decimal must round-trip through PostgreSQL NUMERIC");
+        assert_eq!(decoded, amount);
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn postgres_numeric_outside_decimal_domain_fails_decoding() {
+    let pool = setup_isolated_db().await;
+    for value in [
+        "100000000000000000000000000000000000000000000000000",
+        "0.00000000000000000000000000001",
+        "NaN",
+        "Infinity",
+        "-Infinity",
+    ] {
+        let result = sqlx::query_scalar::<_, Decimal>("SELECT $1::NUMERIC")
+            .bind(value)
+            .fetch_one(&pool)
+            .await;
+        assert!(result.is_err(), "unexpectedly decoded {value}");
+    }
 }
 
 fn profile_table(profile_name: &str, table_name: &str) -> String {

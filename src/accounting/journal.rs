@@ -1114,4 +1114,29 @@ mod tests {
             .expect_err("an empty journal posting must be rejected");
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
     }
+
+    #[test]
+    fn manual_posting_rejects_non_decimal_and_unrepresentable_amounts() {
+        for amount in [
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "1e2",
+            "79228162514264337593543950336",
+            "8000000000000000000000000000.1",
+            "0.00000000000000000000000000001",
+        ] {
+            let error = validate_manual_posting(
+                "EUR",
+                vec![JournalLineInput {
+                    side: JournalSide::Debit.into(),
+                    account_code: "311".to_string(),
+                    amount: amount.to_string(),
+                    description: String::new(),
+                }],
+            )
+            .expect_err("invalid monetary input must be rejected");
+            assert_eq!(error.code(), tonic::Code::InvalidArgument, "{amount}");
+        }
+    }
 }
