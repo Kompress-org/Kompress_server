@@ -18,6 +18,9 @@ CREATE UNIQUE INDEX table_posting_scripts_one_active_trigger
 CREATE TABLE journal_entries (
     id BIGSERIAL PRIMARY KEY,
     schema_id BIGINT NOT NULL REFERENCES schemas(id),
+    journal_name TEXT NOT NULL CHECK (
+        journal_name <> '' AND journal_name = btrim(journal_name)
+    ),
     currency TEXT NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
     description TEXT NOT NULL DEFAULT '',
     total_debit NUMERIC NOT NULL DEFAULT 0 CHECK (total_debit >= 0),
@@ -33,6 +36,7 @@ CREATE TABLE journal_entries (
     CONSTRAINT journal_entries_locked_balance_zero CHECK (
         locked_at IS NULL OR total_debit = total_credit
     ),
+    CONSTRAINT journal_entries_profile_name_unique UNIQUE (schema_id, journal_name),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -118,6 +122,7 @@ BEGIN
         IF ROW(
             NEW.id,
             NEW.schema_id,
+            NEW.journal_name,
             NEW.currency,
             NEW.description,
             NEW.total_debit,
@@ -127,6 +132,7 @@ BEGIN
         ) IS DISTINCT FROM ROW(
             OLD.id,
             OLD.schema_id,
+            OLD.journal_name,
             OLD.currency,
             OLD.description,
             OLD.total_debit,

@@ -2,14 +2,14 @@ use common::proto::komp_ac::accounting::accounting_server::Accounting;
 use common::proto::komp_ac::accounting::{
     AccountingStatus, GetAccountingStatusRequest, GetJournalRequest, Journal,
     ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse, LockJournalRequest,
-    PostJournalRequest, SoftDeleteJournalLineRequest,
+    PostJournalRequest, SearchJournalsRequest, SearchJournalsResponse, SoftDeleteJournalLineRequest,
 };
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use crate::accounting::{
     get_accounting_status, get_journal, list_unbalanced_journals, lock_journal, post_journal,
-    soft_delete_journal_line,
+    search_journals, soft_delete_journal_line,
 };
 use crate::auth::logic::jwt::Claims;
 use uuid::Uuid;
@@ -79,6 +79,14 @@ impl Accounting for AccountingServiceImpl {
     ) -> Result<Response<AccountingStatus>, Status> {
         let status = get_accounting_status(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(status))
+    }
+
+    async fn search_journals(
+        &self,
+        request: Request<SearchJournalsRequest>,
+    ) -> Result<Response<SearchJournalsResponse>, Status> {
+        let response = search_journals(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
     }
 
     async fn list_unbalanced_journals(

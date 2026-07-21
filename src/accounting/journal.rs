@@ -1,7 +1,8 @@
 use common::proto::komp_ac::accounting::{
     AccountingStatus, GetAccountingStatusRequest, GetJournalRequest, Journal, JournalLine,
-    JournalLineInput, JournalSide, ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse,
-    LockJournalRequest, PostJournalRequest, SoftDeleteJournalLineRequest, UnbalancedJournalSummary,
+    JournalLineInput, JournalSide, JournalSummary, ListUnbalancedJournalsRequest,
+    ListUnbalancedJournalsResponse, LockJournalRequest, PostJournalRequest, SearchJournalsRequest,
+    SearchJournalsResponse, SoftDeleteJournalLineRequest, UnbalancedJournalSummary,
 };
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
@@ -12,8 +13,8 @@ use crate::steel::server::money::{SteelMoney, require_iso_currency_code};
 use super::{PostingLine, PostingPlan, ValidatedPosting};
 
 const MAX_JOURNAL_DESCRIPTION_LENGTH: usize = 1_000;
-const DEFAULT_UNBALANCED_JOURNAL_PAGE_SIZE: i32 = 50;
-const MAX_UNBALANCED_JOURNAL_PAGE_SIZE: i32 = 500;
+const DEFAULT_JOURNAL_PAGE_SIZE: i32 = 50;
+const MAX_JOURNAL_PAGE_SIZE: i32 = 500;
 
 pub async fn post_journal(
     db_pool: &PgPool,
@@ -25,12 +26,16 @@ pub async fn post_journal(
         currency,
         description,
         lines,
+        journal_name,
     } = request;
-    let new_schema_id = match journal_id {
+    let (new_schema_id, journal_name) = match journal_id {
         None => {
             require_iso_currency_code(&currency).map_err(Status::invalid_argument)?;
             validate_journal_description(&description)?;
-            Some(schema_id(db_pool, &profile_name).await?)
+            (
+                Some(schema_id(db_pool, &profile_name).await?),
+                validate_journal_name(&journal_name)?,
+            )
         }
         Some(journal_id) => {
             validate_journal_id(journal_id)?;
@@ -42,7 +47,12 @@ pub async fn post_journal(
                     "Journal description may only be supplied when creating a journal",
                 ));
             }
-            None
+            if !journal_name.is_empty() {
+                return Err(Status::invalid_argument(
+                    "Journal name may only be supplied when creating a journal",
+                ));
+            }
+            (None, String::new())
         }
     };
 
@@ -53,18 +63,19 @@ pub async fn post_journal(
     let (journal_id, journal_currency) = match journal_id {
         None => {
             let journal_id = sqlx::query_scalar::<_, i64>(
-                r#"INSERT INTO journal_entries (schema_id, currency, description)
-                   VALUES ($1, $2, $3)
+                r#"INSERT INTO journal_entries (schema_id, journal_name, currency, description)
+                   VALUES ($1, $2, $3, $4)
                    RETURNING id"#,
             )
             .bind(new_schema_id.ok_or_else(|| {
                 Status::internal("New journal profile was not resolved")
             })?)
+            .bind(&journal_name)
             .bind(&currency)
             .bind(&description)
             .fetch_one(&mut *tx)
             .await
-            .map_err(|error| Status::internal(format!("Failed to create journal: {}", error)))?;
+            .map_err(|error| create_journal_error(&journal_name, error))?;
             (journal_id, currency)
         }
         Some(journal_id) => {
@@ -184,6 +195,74 @@ pub async fn get_journal(
     .await
 }
 
+pub async fn search_journals(
+    db_pool: &PgPool,
+    request: SearchJournalsRequest,
+) -> Result<SearchJournalsResponse, Status> {
+    let page_size = validate_page_size(request.page_size)?;
+    let after_journal_id = decode_page_token(&request.page_token)?;
+    let name_query = request.name_query.trim();
+    let schema_id = schema_id(db_pool, &request.profile_name).await?;
+    let fetch_limit = i64::from(page_size) + 1;
+    let total_count = sqlx::query_scalar::<_, i64>(
+        r#"SELECT COUNT(*)::BIGINT
+           FROM journal_entries
+           WHERE schema_id = $1
+             AND STRPOS(LOWER(journal_name), LOWER($2)) > 0"#,
+    )
+    .bind(schema_id)
+    .bind(name_query)
+    .fetch_one(db_pool)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to count journals: {}", error)))?;
+    let rows = sqlx::query(
+        r#"SELECT id AS journal_id,
+                  journal_name,
+                  currency,
+                  description,
+                  total_debit::TEXT AS total_debit,
+                  total_credit::TEXT AS total_credit,
+                  balance::TEXT AS balance,
+                  active_line_count,
+                  locked_at IS NOT NULL AS locked,
+                  created_at::TEXT AS created_at
+           FROM journal_entries
+           WHERE schema_id = $1
+             AND STRPOS(LOWER(journal_name), LOWER($2)) > 0
+             AND id > $3
+           ORDER BY id
+           LIMIT $4"#,
+    )
+    .bind(schema_id)
+    .bind(name_query)
+    .bind(after_journal_id)
+    .bind(fetch_limit)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to search journals: {}", error)))?;
+
+    let mut journals = rows
+        .into_iter()
+        .map(journal_summary_from_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    let has_more = journals.len() > page_size as usize;
+    journals.truncate(page_size as usize);
+    let next_page_token = if has_more {
+        journals
+            .last()
+            .map(|journal| journal.journal_id.to_string())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    Ok(SearchJournalsResponse {
+        journals,
+        total_count,
+        next_page_token,
+    })
+}
+
 pub async fn get_accounting_status(
     db_pool: &PgPool,
     request: GetAccountingStatusRequest,
@@ -255,6 +334,7 @@ pub async fn list_unbalanced_journals(
     })?;
     let rows = sqlx::query(
         r#"SELECT id AS journal_id,
+                  journal_name,
                   description,
                   currency,
                   total_debit::TEXT AS total_debit,
@@ -407,6 +487,17 @@ fn validate_journal_description(description: &str) -> Result<(), Status> {
     }
 }
 
+fn validate_journal_name(journal_name: &str) -> Result<String, Status> {
+    let journal_name = journal_name.trim();
+    if journal_name.is_empty() {
+        Err(Status::invalid_argument(
+            "Journal name is required when creating a journal",
+        ))
+    } else {
+        Ok(journal_name.to_string())
+    }
+}
+
 fn validate_manual_posting(
     currency: &str,
     inputs: Vec<JournalLineInput>,
@@ -523,7 +614,7 @@ async fn load_journal(
     include_deleted: bool,
 ) -> Result<Journal, Status> {
     let header = sqlx::query(
-        r#"SELECT journal.currency, journal.description,
+        r#"SELECT journal.journal_name, journal.currency, journal.description,
                   journal.created_at::TEXT AS created_at,
                   journal.total_debit::TEXT AS total_debit,
                   journal.total_credit::TEXT AS total_credit,
@@ -608,6 +699,7 @@ async fn load_journal(
     Ok(Journal {
         id: journal_id,
         profile_name: profile_name.to_string(),
+        journal_name: header.try_get("journal_name").map_err(row_error)?,
         currency: header.try_get("currency").map_err(row_error)?,
         description: header.try_get("description").map_err(row_error)?,
         created_at: header.try_get("created_at").map_err(row_error)?,
@@ -623,11 +715,11 @@ async fn load_journal(
 
 fn validate_page_size(page_size: i32) -> Result<i32, Status> {
     match page_size {
-        0 => Ok(DEFAULT_UNBALANCED_JOURNAL_PAGE_SIZE),
-        1..=MAX_UNBALANCED_JOURNAL_PAGE_SIZE => Ok(page_size),
+        0 => Ok(DEFAULT_JOURNAL_PAGE_SIZE),
+        1..=MAX_JOURNAL_PAGE_SIZE => Ok(page_size),
         _ => Err(Status::invalid_argument(format!(
             "page_size must be between 1 and {}, or zero for the default",
-            MAX_UNBALANCED_JOURNAL_PAGE_SIZE
+            MAX_JOURNAL_PAGE_SIZE
         ))),
     }
 }
@@ -661,6 +753,9 @@ fn unbalanced_journal_from_row(
 
     Ok(UnbalancedJournalSummary {
         journal_id,
+        journal_name: row
+            .try_get("journal_name")
+            .map_err(unbalanced_journal_row_error)?,
         description: row
             .try_get("description")
             .map_err(unbalanced_journal_row_error)?,
@@ -689,6 +784,33 @@ fn unbalanced_journal_from_row(
     })
 }
 
+fn journal_summary_from_row(row: sqlx::postgres::PgRow) -> Result<JournalSummary, Status> {
+    Ok(JournalSummary {
+        journal_id: row.try_get("journal_id").map_err(journal_search_row_error)?,
+        journal_name: row
+            .try_get("journal_name")
+            .map_err(journal_search_row_error)?,
+        currency: row.try_get("currency").map_err(journal_search_row_error)?,
+        description: row
+            .try_get("description")
+            .map_err(journal_search_row_error)?,
+        total_debit: row
+            .try_get("total_debit")
+            .map_err(journal_search_row_error)?,
+        total_credit: row
+            .try_get("total_credit")
+            .map_err(journal_search_row_error)?,
+        balance: row.try_get("balance").map_err(journal_search_row_error)?,
+        active_line_count: row
+            .try_get("active_line_count")
+            .map_err(journal_search_row_error)?,
+        locked: row.try_get("locked").map_err(journal_search_row_error)?,
+        created_at: row
+            .try_get("created_at")
+            .map_err(journal_search_row_error)?,
+    })
+}
+
 fn row_error(error: sqlx::Error) -> Status {
     Status::internal(format!("Failed to read journal: {}", error))
 }
@@ -709,12 +831,31 @@ pub(super) fn journal_mutation_error(action: &str, error: sqlx::Error) -> Status
     }
 }
 
+fn create_journal_error(journal_name: &str, error: sqlx::Error) -> Status {
+    if error
+        .as_database_error()
+        .and_then(|database_error| database_error.constraint())
+        == Some("journal_entries_profile_name_unique")
+    {
+        Status::already_exists(format!(
+            "Journal '{}' already exists in this profile",
+            journal_name
+        ))
+    } else {
+        Status::internal(format!("Failed to create journal: {}", error))
+    }
+}
+
 fn accounting_status_row_error(error: sqlx::Error) -> Status {
     Status::internal(format!("Failed to read accounting status: {}", error))
 }
 
 fn unbalanced_journal_row_error(error: sqlx::Error) -> Status {
     Status::internal(format!("Failed to read unbalanced journal: {}", error))
+}
+
+fn journal_search_row_error(error: sqlx::Error) -> Status {
+    Status::internal(format!("Failed to read journal search result: {}", error))
 }
 
 #[cfg(test)]
@@ -744,6 +885,13 @@ mod tests {
         assert!(decode_page_token("0").is_err());
         assert!(decode_page_token("-1").is_err());
         assert!(decode_page_token("journal-84").is_err());
+    }
+
+    #[test]
+    fn journal_name_is_required_and_trimmed() {
+        assert_eq!(validate_journal_name("  Sales 2026  ").unwrap(), "Sales 2026");
+        assert!(validate_journal_name("").is_err());
+        assert!(validate_journal_name("   ").is_err());
     }
 
     #[test]

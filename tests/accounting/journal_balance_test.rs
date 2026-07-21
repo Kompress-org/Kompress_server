@@ -1,11 +1,11 @@
 use crate::common::setup_isolated_db;
 use common::proto::komp_ac::accounting::{
     GetAccountingStatusRequest, JournalLineInput, JournalSide, ListUnbalancedJournalsRequest,
-    LockJournalRequest, PostJournalRequest, SoftDeleteJournalLineRequest,
+    LockJournalRequest, PostJournalRequest, SearchJournalsRequest, SoftDeleteJournalLineRequest,
 };
 use server::accounting::{
     get_accounting_status, list_unbalanced_journals, lock_journal, post_journal,
-    soft_delete_journal_line,
+    search_journals, soft_delete_journal_line,
 };
 use sqlx::{PgPool, Row};
 use tonic::Code;
@@ -47,8 +47,8 @@ async fn journal_totals_follow_every_line_state_transition() {
         .await
         .expect("default profile must exist");
     let first_journal_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO journal_entries (schema_id, currency, description)
-           VALUES ($1, 'EUR', 'Invoice FV-2026-001')
+        r#"INSERT INTO journal_entries (schema_id, journal_name, currency, description)
+           VALUES ($1, 'Sales 2026', 'EUR', 'Invoice FV-2026-001')
            RETURNING id"#,
     )
     .bind(schema_id)
@@ -56,8 +56,8 @@ async fn journal_totals_follow_every_line_state_transition() {
     .await
     .expect("first journal must be created");
     let second_journal_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO journal_entries (schema_id, currency, description)
-           VALUES ($1, 'EUR', 'Second journal')
+        r#"INSERT INTO journal_entries (schema_id, journal_name, currency, description)
+           VALUES ($1, 'Purchases 2026', 'EUR', 'Second journal')
            RETURNING id"#,
     )
     .bind(schema_id)
@@ -167,6 +167,7 @@ async fn journal_totals_follow_every_line_state_transition() {
 
     let summary = &response.journals[0];
     assert_eq!(summary.journal_id, first_journal_id);
+    assert_eq!(summary.journal_name, "Sales 2026");
     assert_eq!(summary.total_debit, "120");
     assert_eq!(summary.total_credit, "100");
     assert_eq!(summary.balance, "-20");
@@ -188,6 +189,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
             journal_id: None,
             currency: "EUR".to_string(),
             description: "Invoice FV-2026-001".to_string(),
+            journal_name: "Sales 2026".to_string(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account_code: "311".to_string(),
@@ -199,9 +201,46 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     .await
     .expect("posting without journal_id must create the journal and first line");
     assert_eq!(created.total_debit, "120");
+    assert_eq!(created.journal_name, "Sales 2026");
     assert_eq!(created.total_credit, "0");
     assert_eq!(created.balance, "-120");
     assert_eq!(created.lines.len(), 1);
+
+    let search = search_journals(
+        &pool,
+        SearchJournalsRequest {
+            profile_name: "default".to_string(),
+            name_query: "sales".to_string(),
+            page_size: 50,
+            page_token: String::new(),
+        },
+    )
+    .await
+    .expect("journal names must be searchable case-insensitively");
+    assert_eq!(search.total_count, 1);
+    assert_eq!(search.journals.len(), 1);
+    assert_eq!(search.journals[0].journal_id, created.id);
+    assert_eq!(search.journals[0].journal_name, "Sales 2026");
+
+    let duplicate_name = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: "default".to_string(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: String::new(),
+            journal_name: "Sales 2026".to_string(),
+            lines: vec![JournalLineInput {
+                side: JournalSide::Debit.into(),
+                account_code: "311".to_string(),
+                amount: "1".to_string(),
+                description: String::new(),
+            }],
+        },
+    )
+    .await
+    .expect_err("journal names must be unique within a profile");
+    assert_eq!(duplicate_name.code(), Code::AlreadyExists);
 
     let appended = post_journal(
         &pool,
@@ -210,6 +249,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
             journal_id: Some(created.id),
             currency: String::new(),
             description: String::new(),
+            journal_name: String::new(),
             lines: vec![
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
@@ -249,6 +289,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
             journal_id: Some(created.id),
             currency: String::new(),
             description: String::new(),
+            journal_name: String::new(),
             lines: vec![
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
@@ -277,6 +318,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
             journal_id: Some(i64::MAX),
             currency: String::new(),
             description: String::new(),
+            journal_name: String::new(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account_code: "311".to_string(),
@@ -311,6 +353,7 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
             journal_id: None,
             currency: "EUR".to_string(),
             description: "Invoice FV-2026-LOCK".to_string(),
+            journal_name: "Lock test".to_string(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account_code: "311".to_string(),
@@ -344,6 +387,7 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
             journal_id: Some(created.id),
             currency: String::new(),
             description: String::new(),
+            journal_name: String::new(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Credit.into(),
                 account_code: "604".to_string(),
@@ -391,6 +435,7 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
             journal_id: Some(created.id),
             currency: String::new(),
             description: String::new(),
+            journal_name: String::new(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account_code: "311".to_string(),
