@@ -505,7 +505,7 @@ async fn test_database_error_on_closed_pool(#[future] closed_pool: PgPool) {
     let pool = closed_pool.await;
     let request = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: test_profile_name(&pool).await,
+        profile_name: unique_profile_name(),
         table_name: "wont_be_created".into(),
         row_display_column: "id".to_string(),
         ..Default::default()

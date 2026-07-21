@@ -102,9 +102,13 @@ async fn get_profile_details_returns_tables_and_scripts() {
     .into_inner();
 
     assert_eq!(response.profile_name, profile_name);
-    assert_eq!(response.tables.len(), 1);
+    assert_eq!(response.tables.len(), 2);
 
-    let table = &response.tables[0];
+    let table = response
+        .tables
+        .iter()
+        .find(|table| table.name == "customers")
+        .expect("customers table must be present");
     assert_eq!(table.name, "customers");
     assert_eq!(table.id, table_id);
     assert_eq!(table.columns.len(), 2);
@@ -115,6 +119,13 @@ async fn get_profile_details_returns_tables_and_scripts() {
     assert_eq!(table.scripts[0].target_column, "computed");
     assert_eq!(table.scripts[0].description, "Computed value");
     assert!(!table.scripts[0].script.is_empty());
+
+    let journal_table = response
+        .tables
+        .iter()
+        .find(|table| table.name == "journal_entries")
+        .expect("journal system table must be present");
+    assert_eq!(journal_table.table_kind, "system");
 }
 
 #[tokio::test]
@@ -245,7 +256,9 @@ async fn get_profile_details_returns_empty_tables_for_existing_profile() {
     .into_inner();
 
     assert_eq!(response.profile_name, profile_name);
-    assert!(response.tables.is_empty());
+    assert_eq!(response.tables.len(), 1);
+    assert_eq!(response.tables[0].name, "journal_entries");
+    assert_eq!(response.tables[0].table_kind, "system");
 }
 
 #[tokio::test]

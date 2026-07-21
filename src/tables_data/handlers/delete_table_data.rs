@@ -4,7 +4,7 @@ use crate::indexer::{
     notify_indexer,
 };
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
-use crate::shared::system_table::reject_system_table_by_name;
+use crate::shared::system_table::reject_system_table_by_id;
 use crate::tables_data::handlers::derived_recompute::{
     FieldChange, propagate_derived_changes, recomputed_row_responses,
 };
@@ -68,8 +68,6 @@ async fn delete_table_data_attempt(
         None => return Err(Status::not_found("Profile not found")),
     };
 
-    reject_system_table_by_name(db_pool, schema_id, &request.table_name).await?;
-
     // Verify table exists in profile
     let table_definition = sqlx::query!(
         "SELECT id, columns FROM table_definitions
@@ -83,6 +81,7 @@ async fn delete_table_data_attempt(
 
     let table_definition =
         table_definition.ok_or_else(|| Status::not_found("Table not found in profile"))?;
+    reject_system_table_by_id(db_pool, table_definition.id).await?;
     let columns = serde_json::from_value::<Vec<ColumnDefinition>>(table_definition.columns)
         .map_err(|error| Status::internal(format!("Invalid table columns: {}", error)))?;
     // Qualify table name with schema

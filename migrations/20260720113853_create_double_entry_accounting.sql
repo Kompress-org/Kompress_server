@@ -98,8 +98,7 @@ BEGIN
             jsonb_build_object('name', 'active_line_count', 'field_type', 'BIGINT', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
             jsonb_build_object('name', 'balance', 'field_type', 'DECIMAL(38,9)', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
             jsonb_build_object('name', 'locked', 'field_type', 'BOOLEAN', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
-            jsonb_build_object('name', 'locked_at', 'field_type', 'INSTANT', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
-            jsonb_build_object('name', 'created_at', 'field_type', 'INSTANT', 'rounding', 0, 'recompute_on_dependency_change', FALSE)
+            jsonb_build_object('name', 'locked_at', 'field_type', 'INSTANT', 'rounding', 0, 'recompute_on_dependency_change', FALSE)
         ),
         '[]'::jsonb,
         'system',
@@ -123,8 +122,7 @@ BEGIN
         (journal_table_definition_id, 6, 'active_line_count', 'active_line_count', 'BIGINT', 'none'),
         (journal_table_definition_id, 7, 'balance', 'balance', 'DECIMAL(38,9)', 'none'),
         (journal_table_definition_id, 8, 'locked', 'locked', 'BOOLEAN', 'none'),
-        (journal_table_definition_id, 9, 'locked_at', 'locked_at', 'INSTANT', 'none'),
-        (journal_table_definition_id, 10, 'created_at', 'created_at', 'INSTANT', 'none');
+        (journal_table_definition_id, 9, 'locked_at', 'locked_at', 'INSTANT', 'none');
 
 END;
 $$;
