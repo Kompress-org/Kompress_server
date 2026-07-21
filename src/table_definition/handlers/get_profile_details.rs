@@ -1,6 +1,7 @@
 // src/table_definition/handlers/get_profile_details.rs
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, GetProfileDetailsRequest, GetProfileDetailsResponse, ScriptInfo, TableDetail,
+    ColumnBehavior, ColumnDefinition, GetProfileDetailsRequest, GetProfileDetailsResponse,
+    ScriptInfo, TableDetail,
 };
 use sqlx::PgPool;
 use std::collections::HashMap;
@@ -16,6 +17,7 @@ struct TableRecord {
     columns: serde_json::Value,
     base_currency: Option<String>,
     row_display_column: String,
+    table_kind: String,
 }
 
 pub async fn get_profile_details(
@@ -36,7 +38,7 @@ pub async fn get_profile_details(
 
     let table_records = sqlx::query_as::<_, TableRecord>(
         r#"
-        SELECT id, table_name, columns, base_currency, row_display_column
+        SELECT id, table_name, columns, base_currency, row_display_column, table_kind
         FROM table_definitions
         WHERE schema_id = $1
         ORDER BY table_name
@@ -87,7 +89,7 @@ pub async fn get_profile_details(
                         table_name, e
                     ))
                 })?;
-            let column_behaviors = columns
+            let mut column_behaviors: HashMap<String, ColumnBehavior> = columns
                 .iter()
                 .map(|column| {
                     (
@@ -96,6 +98,11 @@ pub async fn get_profile_details(
                     )
                 })
                 .collect();
+            if rec.table_kind == "system" {
+                for behavior in column_behaviors.values_mut() {
+                    behavior.read_only = true;
+                }
+            }
 
             let scripts = scripts_by_table.remove(&rec.id).unwrap_or_default();
 
@@ -107,6 +114,7 @@ pub async fn get_profile_details(
                 base_currency: rec.base_currency.unwrap_or_default(),
                 row_display_column: rec.row_display_column,
                 column_behaviors,
+                table_kind: rec.table_kind,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;

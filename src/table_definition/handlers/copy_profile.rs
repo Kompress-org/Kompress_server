@@ -439,7 +439,7 @@ async fn load_source_tables(
         r#"
         SELECT id, table_name, columns, indexes, deleted, base_currency, row_display_column
         FROM table_definitions
-        WHERE schema_id = $1
+        WHERE schema_id = $1 AND table_kind = 'dynamic'
         ORDER BY id
         "#,
     )

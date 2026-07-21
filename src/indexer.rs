@@ -3,7 +3,9 @@ use std::time::Instant;
 
 use crate::search_schema::{self, SchemaFields};
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
-use common::search::{JOURNAL_SEARCH_TABLE_NAME, normalize_column_name};
+use common::search::normalize_column_name;
+#[cfg(test)]
+use common::search::JOURNAL_TABLE_NAME;
 use serde_json::{Map, Value};
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use tantivy::schema::{OwnedValue, Schema, Term};
@@ -318,37 +320,20 @@ async fn handle_add_or_update(
     connection: &mut PgConnection,
     data: IndexCommandData,
 ) -> anyhow::Result<()> {
-    let row = if data.table_name == JOURNAL_SEARCH_TABLE_NAME {
-        sqlx::query(
-            r#"SELECT jsonb_build_object(
-                       'journal_name', journal.journal_name,
-                       'currency', journal.currency,
-                       'description', journal.description
-                   ) AS data
-               FROM journal_entries journal
-               JOIN schemas schema_meta ON schema_meta.id = journal.schema_id
-               WHERE journal.id = $1 AND schema_meta.name = $2"#,
-        )
+    let qualified_table = qualify_table_name_for_data(
+        &mut *connection,
+        &data.profile_name,
+        &data.table_name,
+    )
+    .await?;
+    let query_str = format!(
+        "SELECT to_jsonb(t) AS data FROM {} t WHERE id = $1",
+        qualified_table
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(query_str))
         .bind(data.row_id)
-        .bind(&data.profile_name)
         .fetch_optional(&mut *connection)
-        .await?
-    } else {
-        let qualified_table = qualify_table_name_for_data(
-            &mut *connection,
-            &data.profile_name,
-            &data.table_name,
-        )
         .await?;
-        let query_str = format!(
-            "SELECT to_jsonb(t) AS data FROM {} t WHERE id = $1",
-            qualified_table
-        );
-        sqlx::query(sqlx::AssertSqlSafe(query_str))
-            .bind(data.row_id)
-            .fetch_optional(&mut *connection)
-            .await?
-    };
 
     let (mut writer, _schema, fields) = get_index_writer(&data.profile_name)?;
     let indexed = if let Some(row) = row {
@@ -389,38 +374,20 @@ async fn handle_bulk_add_or_update(
 
     let start = Instant::now();
     let requested_rows = data.row_ids.len();
-    let rows = if data.table_name == JOURNAL_SEARCH_TABLE_NAME {
-        sqlx::query(
-            r#"SELECT journal.id,
-                      jsonb_build_object(
-                          'journal_name', journal.journal_name,
-                          'currency', journal.currency,
-                          'description', journal.description
-                      ) AS data
-               FROM journal_entries journal
-               JOIN schemas schema_meta ON schema_meta.id = journal.schema_id
-               WHERE journal.id = ANY($1) AND schema_meta.name = $2"#,
-        )
+    let qualified_table = qualify_table_name_for_data(
+        &mut *connection,
+        &data.profile_name,
+        &data.table_name,
+    )
+    .await?;
+    let query_str = format!(
+        "SELECT id, to_jsonb(t) AS data FROM {} t WHERE id = ANY($1)",
+        qualified_table
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(query_str))
         .bind(&data.row_ids)
-        .bind(&data.profile_name)
         .fetch_all(&mut *connection)
-        .await?
-    } else {
-        let qualified_table = qualify_table_name_for_data(
-            &mut *connection,
-            &data.profile_name,
-            &data.table_name,
-        )
         .await?;
-        let query_str = format!(
-            "SELECT id, to_jsonb(t) AS data FROM {} t WHERE id = ANY($1)",
-            qualified_table
-        );
-        sqlx::query(sqlx::AssertSqlSafe(query_str))
-            .bind(&data.row_ids)
-            .fetch_all(&mut *connection)
-            .await?
-    };
 
     let fetched_rows = rows.len();
     let (mut writer, _schema, fields) = get_index_writer(&data.profile_name)?;
@@ -773,5 +740,35 @@ mod tests {
         writer.commit().expect("missing-row cleanup should commit");
 
         assert_eq!(doc_freq(&index, &row_key), 0);
+    }
+
+    #[test]
+    fn journal_name_is_indexed_under_the_virtual_journal_table() {
+        let (index, fields) = build_test_index();
+        let mut writer = index.writer(50_000_000).expect("test writer should open");
+        add_row_to_writer(
+            &mut writer,
+            &fields,
+            JOURNAL_TABLE_NAME,
+            42,
+            &json!({"journal_name": "Sales 2026", "currency": "EUR"}),
+        )
+        .expect("journal should index");
+        writer.commit().expect("journal index commit should succeed");
+
+        assert_eq!(
+            doc_freq(
+                &index,
+                &Term::from_field_text(fields.row_key, "journal_entries:42")
+            ),
+            1
+        );
+        assert_eq!(
+            doc_freq(
+                &index,
+                &json_path_term(fields.data_word, "journal_name", "sales")
+            ),
+            1
+        );
     }
 }

@@ -27,6 +27,7 @@ pub async fn get_profile_tree(
                 td.id as table_id,
                 td.table_name,
                 td.row_display_column,
+                td.table_kind,
                 COALESCE(
                     json_agg(
                         json_build_object(
@@ -40,7 +41,7 @@ pub async fn get_profile_tree(
             LEFT JOIN table_definition_links tdl ON td.id = tdl.source_table_id
             LEFT JOIN table_definitions ltd ON tdl.linked_table_id = ltd.id
             WHERE td.schema_id = $1
-            GROUP BY td.id, td.table_name, td.row_display_column
+            GROUP BY td.id, td.table_name, td.row_display_column, td.table_kind
             ORDER BY td.table_name
             "#,
         )
@@ -79,6 +80,9 @@ pub async fn get_profile_tree(
                         .collect(),
                     row_display_column: record.try_get("row_display_column").map_err(|e| {
                         Status::internal(format!("Failed to read row display column: {}", e))
+                    })?,
+                    table_kind: record.try_get("table_kind").map_err(|e| {
+                        Status::internal(format!("Failed to read table kind: {}", e))
                     })?,
                 })
             })

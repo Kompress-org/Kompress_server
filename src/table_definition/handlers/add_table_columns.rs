@@ -17,6 +17,7 @@ struct ExistingTableDefinition {
     columns: serde_json::Value,
     indexes: serde_json::Value,
     base_currency: Option<String>,
+    table_kind: String,
 }
 
 struct PreparedColumn {
@@ -185,7 +186,7 @@ async fn execute_add_columns(
 
     let table_def = sqlx::query_as::<_, ExistingTableDefinition>(
         r#"
-        SELECT id, columns, indexes, base_currency
+        SELECT id, columns, indexes, base_currency, table_kind
         FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2
         "#,
@@ -196,6 +197,12 @@ async fn execute_add_columns(
     .await
     .map_err(|e| Status::internal(format!("Table lookup failed: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
+
+    if table_def.table_kind == "system" {
+        return Err(Status::failed_precondition(
+            "System tables can only be modified through their dedicated backend APIs",
+        ));
+    }
 
     let adds_money = prepared
         .columns

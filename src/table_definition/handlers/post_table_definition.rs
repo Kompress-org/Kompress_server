@@ -7,6 +7,7 @@ use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::proto::komp_ac::table_definition::{
     PostTableDefinitionRequest, TableDefinitionResponse,
 };
+use common::search::JOURNAL_TABLE_NAME;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashSet;
 use tonic::Status;
@@ -117,6 +118,13 @@ pub(crate) fn validate_table_identifier(
     identifier_type: &str,
 ) -> Result<String, Status> {
     let table_name = validate_exact_identifier(table_name, identifier_type)?;
+
+    if identifier_type == "Table name" && table_name == JOURNAL_TABLE_NAME {
+        return Err(Status::invalid_argument(format!(
+            "Table name '{}' is reserved",
+            JOURNAL_TABLE_NAME
+        )));
+    }
 
     if is_invalid_table_name(&table_name) {
         return Err(Status::invalid_argument(format!(
@@ -688,6 +696,19 @@ mod tests {
             error.message(),
             "Column name cannot be 'id', 'deleted', 'created_at', 'row_revision' or end with '_id'"
         );
+    }
+
+    #[test]
+    fn reserves_the_journal_search_table_name() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: JOURNAL_TABLE_NAME.into(),
+            row_display_column: "id".into(),
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(error.message(), "Table name 'journal_entries' is reserved");
     }
 
     #[test]

@@ -4,7 +4,7 @@ use crate::table_definition::handlers::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
 use common::proto::komp_ac::table_definition::{DeleteTableRequest, DeleteTableResponse};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use tonic::Status;
 
 pub async fn delete_table(
@@ -36,18 +36,29 @@ pub async fn delete_table(
     };
 
     // Get table definition and validate existence
-    let table_def = sqlx::query!(
-        "SELECT id FROM table_definitions
+    let table_def = sqlx::query(
+        "SELECT id, table_kind FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2",
-        schema_id,
-        table_name
     )
+    .bind(schema_id)
+    .bind(&table_name)
     .fetch_optional(&mut *transaction)
     .await
     .map_err(|e| Status::internal(format!("Table lookup failed: {}", e)))?;
 
-    let table_def_id = match table_def {
-        Some(t) => t.id,
+    let table_def_id: i64 = match table_def {
+        Some(t) => {
+            let table_kind: String = t.try_get("table_kind").map_err(|e| {
+                Status::internal(format!("Failed to read table kind: {}", e))
+            })?;
+            if table_kind == "system" {
+                return Err(Status::failed_precondition(
+                    "System tables can only be modified through their dedicated backend APIs",
+                ));
+            }
+            t.try_get("id")
+                .map_err(|e| Status::internal(format!("Failed to read table id: {}", e)))?
+        }
         None => return Err(Status::not_found("Table not found in profile")),
     };
 

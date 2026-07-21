@@ -75,6 +75,7 @@ impl TableValidationService for TableValidationSvc {
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
             .await
             .map_err(|_| Status::not_found("Table definition not found"))?;
+        crate::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
 
         if let Some(validation) = req.validation {
             if repo::is_field_validation_locked(&self.db, table_def_id, &req.data_key)
@@ -139,6 +140,7 @@ impl TableValidationService for TableValidationSvc {
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
             .await
             .map_err(|_| Status::not_found("Table definition not found"))?;
+        crate::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
 
         if repo::has_locked_field_validations(&self.db, table_def_id)
             .await
@@ -369,6 +371,7 @@ impl TableValidationService for TableValidationSvc {
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
             .await
             .map_err(|_| Status::not_found("Table definition not found"))?;
+        crate::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
         let set_name = normalize_name(&req.set_name, "Validation set name")?;
 
         if repo::is_field_validation_locked(&self.db, table_def_id, &req.data_key)
@@ -437,6 +440,7 @@ impl TableValidationService for TableValidationSvc {
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
             .await
             .map_err(|_| Status::not_found("Table definition not found"))?;
+        crate::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
 
         validate_field_keys_exist(&self.db, table_def_id, [req.data_key.clone()]).await?;
 

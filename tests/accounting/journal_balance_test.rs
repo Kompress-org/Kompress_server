@@ -3,13 +3,78 @@ use common::proto::komp_ac::accounting::{
     GetAccountingStatusRequest, JournalLineInput, JournalSide, ListUnbalancedJournalsRequest,
     LockJournalRequest, PostJournalRequest, SearchJournalsRequest, SoftDeleteJournalLineRequest,
 };
+use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
+use common::search::JOURNAL_TABLE_NAME;
 use server::accounting::{
     get_accounting_status, list_unbalanced_journals, lock_journal, post_journal,
     search_journals, soft_delete_journal_line,
 };
+use server::indexer::IndexCommand;
+use server::tables_data::handlers::{get_table_data, post_table_data};
 use sqlx::{PgPool, Row};
 use tonic::Code;
 use uuid::Uuid;
+
+#[tokio::test]
+#[serial]
+async fn journals_are_registered_read_only_system_tables() {
+    let pool = setup_isolated_db().await;
+    let table_kind = sqlx::query_scalar::<_, String>(
+        r#"SELECT td.table_kind
+           FROM table_definitions td
+           JOIN schemas schema_meta ON schema_meta.id = td.schema_id
+           WHERE schema_meta.name = 'default' AND td.table_name = 'journal_entries'"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("journal system-table metadata must exist");
+    assert_eq!(table_kind, "system");
+
+    let journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: "default".to_string(),
+            journal_name: "System table journal".to_string(),
+            currency: "EUR".to_string(),
+            lines: vec![JournalLineInput {
+                side: JournalSide::Debit.into(),
+                account_code: "311".to_string(),
+                amount: "1".to_string(),
+                description: String::new(),
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("journal must be created through the accounting API");
+
+    let row = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: "default".to_string(),
+            table_name: "journal_entries".to_string(),
+            id: journal.id,
+        },
+    )
+    .await
+    .expect("journal must be readable through the generic table API");
+    assert_eq!(row.row_display_column, "journal_name");
+    assert_eq!(row.row_display_value, "System table journal");
+
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(1);
+    let error = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: "default".to_string(),
+            table_name: "journal_entries".to_string(),
+            ..Default::default()
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect_err("generic writes to system tables must be rejected");
+    assert_eq!(error.code(), Code::FailedPrecondition);
+}
 
 async fn assert_journal_totals(
     pool: &PgPool,
@@ -205,6 +270,23 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     assert_eq!(created.total_credit, "0");
     assert_eq!(created.balance, "-120");
     assert_eq!(created.lines.len(), 1);
+
+    let indexing_job = sqlx::query(
+        r#"SELECT table_name, row_id, operation
+           FROM search_index_outbox
+           WHERE table_name = $1 AND row_id = $2"#,
+    )
+    .bind(JOURNAL_TABLE_NAME)
+    .bind(created.id)
+    .fetch_one(&pool)
+    .await
+    .expect("journal creation must enqueue durable Tantivy indexing");
+    assert_eq!(
+        indexing_job.get::<String, _>("table_name"),
+        JOURNAL_TABLE_NAME
+    );
+    assert_eq!(indexing_job.get::<i64, _>("row_id"), created.id);
+    assert_eq!(indexing_job.get::<String, _>("operation"), "upsert");
 
     let search = search_journals(
         &pool,

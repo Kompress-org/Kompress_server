@@ -16,6 +16,7 @@ CREATE TABLE table_definitions (
     table_name TEXT NOT NULL,
     columns JSONB NOT NULL,
     indexes JSONB NOT NULL,
+    table_kind TEXT NOT NULL DEFAULT 'dynamic' CHECK (table_kind IN ('dynamic', 'system')),
     base_currency TEXT,
     row_display_column TEXT NOT NULL DEFAULT 'id',
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,

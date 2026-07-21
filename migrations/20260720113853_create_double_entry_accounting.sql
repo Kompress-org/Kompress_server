@@ -47,6 +47,111 @@ CREATE INDEX journal_entries_schema_unbalanced_id
     ON journal_entries (schema_id, id)
     WHERE balance <> 0;
 
+CREATE FUNCTION provision_journal_entries_system_table(p_schema_id BIGINT, p_schema_name TEXT)
+RETURNS VOID
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    journal_table_definition_id BIGINT;
+BEGIN
+    EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I', p_schema_name);
+
+    EXECUTE format(
+        'CREATE VIEW %I.journal_entries AS
+         SELECT id,
+                FALSE AS deleted,
+                1::BIGINT AS row_revision,
+                journal_name,
+                currency,
+                description,
+                total_debit,
+                total_credit,
+                active_line_count,
+                balance,
+                locked_at IS NOT NULL AS locked,
+                locked_at,
+                created_at
+         FROM public.journal_entries
+         WHERE schema_id = %L',
+        p_schema_name,
+        p_schema_id
+    );
+
+    INSERT INTO table_definitions (
+        schema_id,
+        table_name,
+        columns,
+        indexes,
+        table_kind,
+        row_display_column
+    ) VALUES (
+        p_schema_id,
+        'journal_entries',
+        jsonb_build_array(
+            jsonb_build_object('name', 'journal_name', 'field_type', 'TEXT', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
+            jsonb_build_object('name', 'currency', 'field_type', 'TEXT', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
+            jsonb_build_object('name', 'description', 'field_type', 'TEXT', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
+            jsonb_build_object('name', 'total_debit', 'field_type', 'DECIMAL(38,9)', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
+            jsonb_build_object('name', 'total_credit', 'field_type', 'DECIMAL(38,9)', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
+            jsonb_build_object('name', 'active_line_count', 'field_type', 'BIGINT', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
+            jsonb_build_object('name', 'balance', 'field_type', 'DECIMAL(38,9)', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
+            jsonb_build_object('name', 'locked', 'field_type', 'BOOLEAN', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
+            jsonb_build_object('name', 'locked_at', 'field_type', 'INSTANT', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
+            jsonb_build_object('name', 'created_at', 'field_type', 'INSTANT', 'rounding', 0, 'recompute_on_dependency_change', FALSE)
+        ),
+        '[]'::jsonb,
+        'system',
+        'journal_name'
+    )
+    RETURNING id INTO journal_table_definition_id;
+
+    INSERT INTO table_definition_columns (
+        table_definition_id,
+        ordinal,
+        physical_name,
+        display_name,
+        field_type,
+        rounding
+    ) VALUES
+        (journal_table_definition_id, 1, 'journal_name', 'journal_name', 'TEXT', 'none'),
+        (journal_table_definition_id, 2, 'currency', 'currency', 'TEXT', 'none'),
+        (journal_table_definition_id, 3, 'description', 'description', 'TEXT', 'none'),
+        (journal_table_definition_id, 4, 'total_debit', 'total_debit', 'DECIMAL(38,9)', 'none'),
+        (journal_table_definition_id, 5, 'total_credit', 'total_credit', 'DECIMAL(38,9)', 'none'),
+        (journal_table_definition_id, 6, 'active_line_count', 'active_line_count', 'BIGINT', 'none'),
+        (journal_table_definition_id, 7, 'balance', 'balance', 'DECIMAL(38,9)', 'none'),
+        (journal_table_definition_id, 8, 'locked', 'locked', 'BOOLEAN', 'none'),
+        (journal_table_definition_id, 9, 'locked_at', 'locked_at', 'INSTANT', 'none'),
+        (journal_table_definition_id, 10, 'created_at', 'created_at', 'INSTANT', 'none');
+
+END;
+$$;
+
+CREATE FUNCTION provision_journal_entries_system_table_on_schema_insert()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    PERFORM provision_journal_entries_system_table(NEW.id, NEW.name);
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER provision_journal_entries_system_table
+AFTER INSERT ON schemas
+FOR EACH ROW
+EXECUTE FUNCTION provision_journal_entries_system_table_on_schema_insert();
+
+DO $$
+DECLARE
+    existing_schema schemas%ROWTYPE;
+BEGIN
+    FOR existing_schema IN SELECT * FROM schemas LOOP
+        PERFORM provision_journal_entries_system_table(existing_schema.id, existing_schema.name);
+    END LOOP;
+END;
+$$;
+
 CREATE TABLE journal_lines (
     id BIGSERIAL PRIMARY KEY,
     journal_entry_id BIGINT NOT NULL REFERENCES journal_entries(id),

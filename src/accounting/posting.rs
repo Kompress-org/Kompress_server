@@ -5,12 +5,14 @@ use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use tonic::Status;
 
+use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
 use crate::steel::server::execution::execute_posting_script;
 use crate::steel::server::functions::{ScriptValue, SteelContext};
 use crate::steel::server::money::SteelMoney;
 
 use super::journal::journal_mutation_error;
 use super::ValidatedPosting;
+use common::search::JOURNAL_TABLE_NAME;
 
 #[derive(sqlx::FromRow)]
 struct ActivePostingScript {
@@ -312,6 +314,23 @@ async fn persist_posting(
         .await
         .map_err(|error| journal_mutation_error("create journal line", error))?;
     }
+
+    let profile_name = sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
+        .bind(schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to load journal profile: {}", error)))?;
+    enqueue_search_index_job(
+        tx,
+        &profile_name,
+        JOURNAL_TABLE_NAME,
+        journal_id,
+        SearchIndexOperation::Upsert,
+    )
+    .await
+    .map_err(|error| {
+        Status::internal(format!("Failed to persist journal indexing job: {}", error))
+    })?;
 
     Ok(journal_id)
 }

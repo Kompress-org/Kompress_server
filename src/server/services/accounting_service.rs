@@ -5,6 +5,7 @@ use common::proto::komp_ac::accounting::{
     PostJournalRequest, SearchJournalsRequest, SearchJournalsResponse, SoftDeleteJournalLineRequest,
 };
 use sqlx::PgPool;
+use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
 use crate::accounting::{
@@ -12,10 +13,12 @@ use crate::accounting::{
     search_journals, soft_delete_journal_line,
 };
 use crate::auth::logic::jwt::Claims;
+use crate::indexer::{IndexCommand, IndexCommandData, notify_indexer};
 use uuid::Uuid;
 
 pub struct AccountingServiceImpl {
     pub db_pool: PgPool,
+    pub indexer_tx: mpsc::Sender<IndexCommand>,
 }
 
 fn authorize_accountant<T>(request: &Request<T>) -> Result<Uuid, Status> {
@@ -41,6 +44,17 @@ fn authorize_deleted_journal_read<T>(_request: &Request<T>) -> Result<(), Status
     ))
 }
 
+fn notify_journal_indexer(indexer_tx: &mpsc::Sender<IndexCommand>, journal: &Journal) {
+    notify_indexer(
+        indexer_tx,
+        IndexCommand::AddOrUpdate(IndexCommandData {
+            profile_name: journal.profile_name.clone(),
+            table_name: common::search::JOURNAL_TABLE_NAME.to_string(),
+            row_id: journal.id,
+        }),
+    );
+}
+
 #[tonic::async_trait]
 impl Accounting for AccountingServiceImpl {
     async fn post_journal(
@@ -49,6 +63,7 @@ impl Accounting for AccountingServiceImpl {
     ) -> Result<Response<Journal>, Status> {
         authorize_accountant(&request)?;
         let journal = post_journal(&self.db_pool, request.into_inner()).await?;
+        notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
     }
 
@@ -59,6 +74,7 @@ impl Accounting for AccountingServiceImpl {
         let locked_by_user_id = authorize_accountant(&request)?;
         let journal =
             lock_journal(&self.db_pool, request.into_inner(), locked_by_user_id).await?;
+        notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
     }
 
@@ -103,6 +119,7 @@ impl Accounting for AccountingServiceImpl {
     ) -> Result<Response<Journal>, Status> {
         authorize_accountant(&request)?;
         let journal = soft_delete_journal_line(&self.db_pool, request.into_inner()).await?;
+        notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
     }
 }

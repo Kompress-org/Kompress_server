@@ -107,7 +107,7 @@ pub async fn get_table_structure(
 
     let mapping_rows = sqlx::query(
         r#"
-        SELECT id, table_name, columns
+        SELECT id, table_name, columns, table_kind
         FROM table_definitions
         WHERE schema_id = $1 AND table_name = ANY($2)
         "#,
@@ -121,6 +121,7 @@ pub async fn get_table_structure(
     let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
     let mut recompute_by_table = HashMap::<String, HashMap<String, bool>>::new();
     let mut behavior_by_table = HashMap::new();
+    let mut system_tables = HashSet::new();
     for row in mapping_rows {
         let table_definition_id: i64 = row
             .try_get("id")
@@ -128,6 +129,12 @@ pub async fn get_table_structure(
         let table_name: String = row
             .try_get("table_name")
             .map_err(|e| Status::internal(format!("Failed to read table name: {}", e)))?;
+        let table_kind: String = row
+            .try_get("table_kind")
+            .map_err(|e| Status::internal(format!("Failed to read table kind: {}", e)))?;
+        if table_kind == "system" {
+            system_tables.insert(table_name.clone());
+        }
         let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(
             row.try_get("columns")
                 .map_err(|e| Status::internal(format!("Failed to read column metadata: {}", e)))?,
@@ -230,7 +237,7 @@ pub async fn get_table_structure(
             .get(&table_name)
             .and_then(|columns| columns.get(&display_name));
         columns_by_table
-            .entry(table_name)
+            .entry(table_name.clone())
             .or_default()
             .push(TableColumn {
                 name: display_name,
@@ -239,7 +246,8 @@ pub async fn get_table_structure(
                 is_primary_key: db_col.is_primary_key,
                 recompute_on_dependency_change,
                 generated: behavior.is_some_and(|behavior| behavior.generated),
-                read_only: behavior.is_some_and(|behavior| behavior.read_only),
+                read_only: system_tables.contains(&table_name)
+                    || behavior.is_some_and(|behavior| behavior.read_only),
                 generated_from: behavior
                     .map(|behavior| behavior.generated_from.clone())
                     .unwrap_or_default(),

@@ -77,6 +77,7 @@ pub async fn run_server(
     };
     let accounting_service = AccountingServiceImpl {
         db_pool: db_pool.clone(),
+        indexer_tx: indexer_tx.clone(),
     };
     let auth_service = AuthServiceImpl {
         db_pool: db_pool.clone(),

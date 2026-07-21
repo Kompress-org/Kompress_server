@@ -17,6 +17,13 @@ struct ScriptRewriteCandidate {
     table_definitions_id: i64,
 }
 
+#[derive(FromRow)]
+struct RenameTableDefinition {
+    id: i64,
+    columns: serde_json::Value,
+    table_kind: String,
+}
+
 pub async fn rename_column_alias(
     db_pool: &PgPool,
     request: RenameColumnAliasRequest,
@@ -71,19 +78,25 @@ async fn execute_rename_column_alias(
         .map_err(|e| Status::internal(format!("Profile lookup failed: {}", e)))?
         .ok_or_else(|| Status::not_found("Profile not found"))?;
 
-    let table_def = sqlx::query!(
+    let table_def = sqlx::query_as::<_, RenameTableDefinition>(
         r#"
-        SELECT id, columns
+        SELECT id, columns, table_kind
         FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2
         "#,
-        schema.id,
-        &table_name
     )
+    .bind(schema.id)
+    .bind(&table_name)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|e| Status::internal(format!("Table lookup failed: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
+
+    if table_def.table_kind == "system" {
+        return Err(Status::failed_precondition(
+            "System tables can only be modified through their dedicated backend APIs",
+        ));
+    }
 
     reject_if_table_has_rows(
         table_has_rows_in_tx(tx, &profile_name, &table_name).await?,

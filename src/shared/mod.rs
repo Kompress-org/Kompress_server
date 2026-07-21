@@ -10,3 +10,4 @@ pub mod phone_number;
 pub mod schema_qualifier;
 pub mod temporal;
 pub mod table_data_state;
+pub mod system_table;

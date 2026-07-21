@@ -4,6 +4,7 @@ use crate::indexer::{
     notify_indexer,
 };
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
+use crate::shared::system_table::reject_system_table_by_name;
 use crate::tables_data::handlers::derived_recompute::{
     FieldChange, propagate_derived_changes, recomputed_row_responses,
 };
@@ -66,6 +67,8 @@ async fn delete_table_data_attempt(
         Some(s) => s.id,
         None => return Err(Status::not_found("Profile not found")),
     };
+
+    reject_system_table_by_name(db_pool, schema_id, &request.table_name).await?;
 
     // Verify table exists in profile
     let table_definition = sqlx::query!(

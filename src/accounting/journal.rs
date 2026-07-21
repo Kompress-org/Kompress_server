@@ -4,7 +4,7 @@ use common::proto::komp_ac::accounting::{
     ListUnbalancedJournalsResponse, LockJournalRequest, PostJournalRequest, SearchJournalsRequest,
     SearchJournalsResponse, SoftDeleteJournalLineRequest, UnbalancedJournalSummary,
 };
-use common::search::JOURNAL_SEARCH_TABLE_NAME;
+use common::search::JOURNAL_TABLE_NAME;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
@@ -30,7 +30,6 @@ pub async fn post_journal(
         lines,
         journal_name,
     } = request;
-    let creates_journal = journal_id.is_none();
     let (new_schema_id, journal_name) = match journal_id {
         None => {
             require_iso_currency_code(&currency).map_err(Status::invalid_argument)?;
@@ -117,19 +116,17 @@ pub async fn post_journal(
         .map_err(|error| journal_mutation_error("post journal line", error))?;
     }
 
-    if creates_journal {
-        enqueue_search_index_job(
-            &mut tx,
-            &profile_name,
-            JOURNAL_SEARCH_TABLE_NAME,
-            journal_id,
-            SearchIndexOperation::Upsert,
-        )
-        .await
-        .map_err(|error| {
-            Status::internal(format!("Failed to persist journal indexing job: {}", error))
-        })?;
-    }
+    enqueue_search_index_job(
+        &mut tx,
+        &profile_name,
+        JOURNAL_TABLE_NAME,
+        journal_id,
+        SearchIndexOperation::Upsert,
+    )
+    .await
+    .map_err(|error| {
+        Status::internal(format!("Failed to persist journal indexing job: {}", error))
+    })?;
 
     tx.commit()
         .await
@@ -185,6 +182,18 @@ pub async fn lock_journal(
         .await
         .map_err(|error| journal_mutation_error("lock journal", error))?;
     }
+
+    enqueue_search_index_job(
+        &mut tx,
+        &request.profile_name,
+        JOURNAL_TABLE_NAME,
+        request.journal_id,
+        SearchIndexOperation::Upsert,
+    )
+    .await
+    .map_err(|error| {
+        Status::internal(format!("Failed to persist journal indexing job: {}", error))
+    })?;
 
     tx.commit()
         .await
@@ -439,6 +448,18 @@ pub async fn soft_delete_journal_line(
         )));
     }
 
+    enqueue_search_index_job(
+        &mut tx,
+        &request.profile_name,
+        JOURNAL_TABLE_NAME,
+        request.journal_id,
+        SearchIndexOperation::Upsert,
+    )
+    .await
+    .map_err(|error| {
+        Status::internal(format!("Failed to persist journal indexing job: {}", error))
+    })?;
+
     tx.commit()
         .await
         .map_err(|error| Status::internal(format!("Failed to commit journal deletion: {}", error)))?;
@@ -477,7 +498,24 @@ pub async fn soft_delete_source_lines(
         )));
     }
 
-    sqlx::query(
+    let affected_journals = sqlx::query(
+        r#"SELECT DISTINCT journal.id, schema_meta.name AS profile_name
+           FROM journal_lines line
+           JOIN journal_entries journal ON journal.id = line.journal_entry_id
+           JOIN schemas schema_meta ON schema_meta.id = journal.schema_id
+           WHERE line.source_table_definition_id = $1
+             AND line.source_record_id = $2
+             AND line.deleted = FALSE"#,
+    )
+    .bind(table_definition_id)
+    .bind(source_record_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!("Failed to load affected journals: {}", error))
+    })?;
+
+    let rows_affected = sqlx::query(
         r#"UPDATE journal_lines
            SET deleted = TRUE,
                deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP)
@@ -489,8 +527,26 @@ pub async fn soft_delete_source_lines(
     .bind(source_record_id)
     .execute(&mut **tx)
     .await
-    .map(|result| result.rows_affected())
-    .map_err(|error| journal_mutation_error("soft-delete source journal lines", error))
+    .map_err(|error| journal_mutation_error("soft-delete source journal lines", error))?
+    .rows_affected();
+
+    for journal in affected_journals {
+        let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
+        let profile_name: String = journal.try_get("profile_name").map_err(row_error)?;
+        enqueue_search_index_job(
+            tx,
+            &profile_name,
+            JOURNAL_TABLE_NAME,
+            journal_id,
+            SearchIndexOperation::Upsert,
+        )
+        .await
+        .map_err(|error| {
+            Status::internal(format!("Failed to persist journal indexing job: {}", error))
+        })?;
+    }
+
+    Ok(rows_affected)
 }
 
 fn validate_journal_description(description: &str) -> Result<(), Status> {

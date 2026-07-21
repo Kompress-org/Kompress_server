@@ -1041,6 +1041,12 @@ pub async fn post_table_script(
     db_pool: &PgPool,
     request: PostTableScriptRequest,
 ) -> Result<TableScriptResponse, Status> {
+    crate::shared::system_table::reject_system_table_by_id(
+        db_pool,
+        request.table_definition_id,
+    )
+    .await?;
+
     // Basic script validation first
     validate_script_basic_syntax(&request.script)?;
     validate_script_is_read_only(&request.script).map_err(Status::invalid_argument)?;
