@@ -46,20 +46,20 @@ const BULK_POST_PROGRESS_LOG_ROWS: usize = 1_000;
 const BULK_POST_SLOW_ROW_LOG_MS: u128 = 250;
 const MAX_EXACT_PROTOBUF_INTEGER: f64 = 9_007_199_254_740_991.0;
 
-fn take_journal_id(data: &mut HashMap<String, prost_types::Value>) -> Result<i64, Status> {
-    let Some(value) = data.remove("journal_id") else {
+fn read_journal_id(data: &HashMap<String, prost_types::Value>) -> Result<i64, Status> {
+    let Some(value) = data.get("journal_id") else {
         return Ok(0);
     };
-    let journal_id = match value.kind {
+    let journal_id = match &value.kind {
         Some(Kind::StringValue(value)) => value.parse::<i64>().map_err(|_| {
             Status::invalid_argument("journal_id must be a positive integer or integer string")
         })?,
         Some(Kind::NumberValue(value))
             if value.is_finite()
                 && value.fract() == 0.0
-                && value <= MAX_EXACT_PROTOBUF_INTEGER =>
+                && *value <= MAX_EXACT_PROTOBUF_INTEGER =>
         {
-            value as i64
+            *value as i64
         }
         _ => {
             return Err(Status::invalid_argument(
@@ -205,7 +205,7 @@ async fn post_table_data_attempt(
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
-    let requested_journal_id = take_journal_id(&mut request.data)?;
+    let requested_journal_id = read_journal_id(&request.data)?;
     let profile_name = request.profile_name;
     let table_name = request.table_name;
 
@@ -1105,13 +1105,13 @@ async fn queue_bulk_index_update(
 
 #[cfg(test)]
 mod tests {
-    use super::take_journal_id;
+    use super::read_journal_id;
     use prost_types::{Value, value::Kind};
     use std::collections::HashMap;
 
     #[test]
-    fn journal_id_is_removed_from_source_row_data() {
-        let mut data = HashMap::from([
+    fn journal_id_is_retained_in_source_row_data() {
+        let data = HashMap::from([
             (
                 "journal_id".to_string(),
                 Value {
@@ -1126,8 +1126,8 @@ mod tests {
             ),
         ]);
 
-        assert_eq!(take_journal_id(&mut data).unwrap(), 42);
-        assert!(!data.contains_key("journal_id"));
+        assert_eq!(read_journal_id(&data).unwrap(), 42);
+        assert!(data.contains_key("journal_id"));
         assert!(data.contains_key("amount"));
     }
 
@@ -1138,11 +1138,11 @@ mod tests {
             Kind::NumberValue(1.5),
             Kind::StringValue("not-an-id".to_string()),
         ] {
-            let mut data = HashMap::from([(
+            let data = HashMap::from([(
                 "journal_id".to_string(),
                 Value { kind: Some(kind) },
             )]);
-            assert!(take_journal_id(&mut data).is_err());
+            assert!(read_journal_id(&data).is_err());
         }
     }
 }

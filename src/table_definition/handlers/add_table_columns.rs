@@ -1,6 +1,7 @@
 use crate::shared::money::normalize_currency_code;
 use crate::table_definition::handlers::post_table_definition::{
-    is_reserved_schema, validate_exact_identifier, validate_table_identifier,
+    is_reserved_schema, validate_column_identifier, validate_exact_identifier,
+    validate_table_identifier,
 };
 use crate::table_definition::models::{expand_generated_columns, map_field_type};
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
@@ -103,7 +104,12 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
     let mut columns = Vec::with_capacity(requested_columns.len());
     let mut has_money = false;
     for column in requested_columns {
-        let display_name = validate_table_identifier(&column.name, "Column name")?;
+        let display_name = validate_column_identifier(&column.name, "Column name")?;
+        if display_name == "journal_id" && !column.field_type.eq_ignore_ascii_case("bigint") {
+            return Err(Status::invalid_argument(
+                "Column 'journal_id' must use the BIGINT field type",
+            ));
+        }
         if !seen_columns.insert(display_name.clone()) {
             return Err(Status::invalid_argument(format!(
                 "Duplicate column name '{}'",
