@@ -8,3 +8,4 @@ tantivy_indexes/
 .env
 redundancy.md
 benchmark-results/
+scripts/__pycache__/
