@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::str::FromStr;
 
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
@@ -158,7 +157,7 @@ fn parse_row(
         });
     }
     let units_per_eur =
-        Decimal::from_str(&row.observation_value).map_err(|_| EcbError::InvalidPayloadRow {
+        parse_exact_observation_decimal(&row.observation_value).map_err(|_| EcbError::InvalidPayloadRow {
             row: row_number,
             reason: "OBS_VALUE must be an exact decimal".to_string(),
         })?;
@@ -187,6 +186,61 @@ fn parse_row(
             observation_hash,
         }),
     })
+}
+
+fn parse_exact_observation_decimal(value: &str) -> Result<Decimal, ()> {
+    if value.len() > 128 {
+        return Err(());
+    }
+    let Some((base, exponent)) = value.split_once(['e', 'E']) else {
+        return Decimal::from_str_exact(value).map_err(|_| ());
+    };
+    if exponent.contains(['e', 'E']) {
+        return Err(());
+    }
+    let exponent = exponent.parse::<i32>().map_err(|_| ())?;
+    if !(-64..=64).contains(&exponent) {
+        return Err(());
+    }
+    let (negative, unsigned) = match base.strip_prefix('-') {
+        Some(unsigned) => (true, unsigned),
+        None => (false, base),
+    };
+    let mut parts = unsigned.split('.');
+    let integer = parts.next().unwrap_or_default();
+    let fraction = parts.next().unwrap_or_default();
+    if parts.next().is_some()
+        || integer.is_empty()
+        || (unsigned.contains('.') && fraction.is_empty())
+        || !integer.bytes().all(|byte| byte.is_ascii_digit())
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(());
+    }
+    let digits = format!("{}{}", integer, fraction);
+    let decimal_position = i32::try_from(integer.len()).map_err(|_| ())? + exponent;
+    let mut expanded = String::with_capacity(digits.len() + 66);
+    if negative {
+        expanded.push('-');
+    }
+    if decimal_position <= 0 {
+        expanded.push_str("0.");
+        for _ in 0..decimal_position.unsigned_abs() {
+            expanded.push('0');
+        }
+        expanded.push_str(&digits);
+    } else if usize::try_from(decimal_position).map_err(|_| ())? >= digits.len() {
+        expanded.push_str(&digits);
+        for _ in digits.len()..usize::try_from(decimal_position).map_err(|_| ())? {
+            expanded.push('0');
+        }
+    } else {
+        let decimal_position = usize::try_from(decimal_position).map_err(|_| ())?;
+        expanded.push_str(&digits[..decimal_position]);
+        expanded.push('.');
+        expanded.push_str(&digits[decimal_position..]);
+    }
+    Decimal::from_str_exact(&expanded).map_err(|_| ())
 }
 
 fn invalid_row<T>(row: usize, reason: &str) -> Result<T, EcbError> {
@@ -248,19 +302,36 @@ mod tests {
         csv
     }
 
-    // rust_decimal's FromStr accepts scientific notation, so an exotic but
-    // exact OBS_VALUE like "1.08e0" is accepted. ECB never sends this form;
-    // the value stays exact, so this leniency is harmless.
     #[test]
     fn scientific_notation_rates_parse_to_the_exact_value() {
         let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
-        let parsed = parse_ecb_csv(&single_row_payload("1.08e0"), date, date).unwrap();
-        let usd = parsed
-            .observations
-            .iter()
-            .find(|observation| observation.currency.code() == "USD")
-            .unwrap();
-        assert_eq!(usd.units_per_eur, rust_decimal_macros::dec!(1.08));
+        for (source, expected) in [
+            ("1.08e0", rust_decimal_macros::dec!(1.08)),
+            ("1.08e2", rust_decimal_macros::dec!(108)),
+            ("1.08e-2", rust_decimal_macros::dec!(0.0108)),
+        ] {
+            let parsed = parse_ecb_csv(&single_row_payload(source), date, date).unwrap();
+            let usd = parsed
+                .observations
+                .iter()
+                .find(|observation| observation.currency.code() == "USD")
+                .unwrap();
+            assert_eq!(usd.units_per_eur, expected);
+        }
+    }
+
+    #[test]
+    fn observation_precision_is_never_silently_rounded() {
+        let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
+        for value in [
+            "0.00000000000000000000000000001",
+            "1.00000000000000000000000000001",
+            "1e-29",
+            "1.e2",
+            &format!("1{}e0", "0".repeat(128)),
+        ] {
+            assert!(parse_ecb_csv(&single_row_payload(value), date, date).is_err());
+        }
     }
 
     #[test]

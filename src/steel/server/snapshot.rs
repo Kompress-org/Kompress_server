@@ -2,7 +2,6 @@ use std::collections::{HashMap, HashSet};
 
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
-use std::str::FromStr;
 use tonic::Status;
 
 use crate::table_script::handlers::dependency_analyzer::{
@@ -10,7 +9,7 @@ use crate::table_script::handlers::dependency_analyzer::{
 };
 
 use super::functions::{ScriptValue, SteelContext};
-use super::money::money_from_decimal;
+use super::money::{money_from_decimal, parse_decimal_exact};
 
 const PROHIBITED_REFERENCE_TYPES: &[&str] = &["BIGINT"];
 
@@ -523,7 +522,7 @@ fn empty_aggregate_value(
 }
 
 fn money_aggregate_value(value: &str, currency_code: &str) -> Result<ScriptValue, Status> {
-    let amount = Decimal::from_str(value).map_err(|_| {
+    let amount = parse_decimal_exact(value).map_err(|_| {
         Status::failed_precondition(format!("Invalid stored money amount: {}", value))
     })?;
     money_from_decimal(amount, currency_code)
@@ -596,7 +595,7 @@ fn script_value(
         let currency = base_currency.ok_or_else(|| {
             Status::failed_precondition("Money script input has no base currency")
         })?;
-        let amount = Decimal::from_str(value).map_err(|_| {
+        let amount = parse_decimal_exact(value).map_err(|_| {
             Status::failed_precondition(format!("Invalid stored money amount: {}", value))
         })?;
         return money_from_decimal(amount, currency)

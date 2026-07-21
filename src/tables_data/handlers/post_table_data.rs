@@ -11,7 +11,6 @@ use rust_decimal::Decimal;
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool};
 use std::collections::HashMap;
-use std::str::FromStr;
 use std::time::Instant;
 use tonic::Status;
 
@@ -27,7 +26,9 @@ use crate::shared::credit_card::validate_credit_card_values;
 use crate::shared::email_address::validate_email_address_values;
 use crate::shared::gtin::validate_gtin_values;
 use crate::shared::iban::enrich_iban_values;
-use crate::shared::money::{money_from_decimal, round_money, stored_rounding};
+use crate::shared::money::{
+    money_from_decimal, parse_decimal_exact, round_money, stored_rounding,
+};
 use crate::shared::phone_number::enrich_phone_values;
 use crate::shared::system_table::reject_system_table_by_name;
 use crate::shared::temporal::{
@@ -420,14 +421,14 @@ async fn post_table_data_attempt(
 
         // Perform numeric comparison for decimal values to handle equivalent representations
         // (e.g., "76.5" should equal "76.50")
-        let user_decimal = Decimal::from_str(user_value).map_err(|_| {
+        let user_decimal = parse_decimal_exact(user_value).map_err(|_| {
             Status::invalid_argument(format!(
                 "Invalid decimal format provided for column '{}': {}",
                 target_column, user_value
             ))
         })?;
 
-        let expected_decimal = Decimal::from_str(&expected_value).map_err(|_| {
+        let expected_decimal = parse_decimal_exact(&expected_value).map_err(|_| {
             Status::internal(format!(
                 "Script for column '{}' produced an invalid decimal format: {}",
                 target_column, expected_value
@@ -672,7 +673,7 @@ async fn post_table_data_attempt(
             s if s.starts_with("NUMERIC") => {
                 // Decimal values must be provided as strings for precise parsing
                 let decimal_val = match kind {
-                    Kind::StringValue(s) => Decimal::from_str(s).map_err(|_| {
+                    Kind::StringValue(s) => parse_decimal_exact(s).map_err(|_| {
                         Status::invalid_argument(format!(
                             "Invalid decimal string format for column '{}': {}",
                             col, s

@@ -1,15 +1,12 @@
-use std::str::FromStr;
-
 use chrono::NaiveDate;
 use common::proto::komp_ac::ecb::{
     EcbConversionContext as ProtoConversionContext, PreviewEcbConversionRequest,
     PreviewEcbConversionResponse,
 };
-use rust_decimal::Decimal;
 use sqlx::PgPool;
 use tonic::Status;
 
-use crate::shared::money::money_from_decimal;
+use crate::shared::money::{money_from_decimal, parse_decimal_exact};
 use super::{EcbConversionContext, EcbError, convert_to_eur};
 
 pub async fn preview_ecb_conversion(
@@ -21,7 +18,7 @@ pub async fn preview_ecb_conversion(
             "original_amount cannot have leading or trailing whitespace",
         ));
     }
-    let amount = Decimal::from_str(&request.original_amount)
+    let amount = parse_decimal_exact(&request.original_amount)
         .map_err(|_| Status::invalid_argument("original_amount must be an exact decimal string"))?;
     if request.anchor_date != request.anchor_date.trim() {
         return Err(Status::invalid_argument(

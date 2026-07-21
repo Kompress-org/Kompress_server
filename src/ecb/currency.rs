@@ -1,9 +1,8 @@
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use rusty_money::{Money, iso};
 
-use crate::shared::money::IsoMoney;
+use crate::shared::money::{IsoMoney, divide_money};
 use super::EcbError;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -56,9 +55,8 @@ impl EcbCurrency {
                 money.currency().iso_alpha_code.to_string(),
             ));
         }
-        let converted = catch_unwind(AssertUnwindSafe(|| money.div(units_per_eur)))
-            .map_err(|_| EcbError::ArithmeticOverflow)?
-            .map_err(|_| EcbError::ArithmeticOverflow)?;
+        let converted =
+            divide_money(money, units_per_eur).map_err(|_| EcbError::ArithmeticOverflow)?;
         Ok(Money::from_decimal(*converted.amount(), iso::EUR))
     }
 }

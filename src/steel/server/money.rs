@@ -1,10 +1,14 @@
 use rust_decimal::Decimal;
 use std::fmt::Debug;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use steel::rvals::Custom;
 
 pub use crate::shared::money::{
-    IsoMoney, money_from_decimal, money_from_strings, require_iso_currency_code,
+    IsoMoney, money_from_decimal, money_from_strings, parse_decimal_exact,
+    require_iso_currency_code,
+};
+use crate::shared::money::{
+    add_money as checked_add_money, divide_money as checked_divide_money,
+    subtract_money as checked_subtract_money,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,18 +33,7 @@ impl<T> SteelValue<T> {
 pub type ScriptMoney = SteelValue<IsoMoney>;
 
 fn parse_scalar(value: String) -> Result<Decimal, String> {
-    value
-        .parse()
-        .map_err(|_| format!("Invalid decimal scalar: {}", value))
-}
-
-fn run_money_operation(
-    operation: impl FnOnce() -> Result<IsoMoney, rusty_money::MoneyError>,
-    overflow_error: &str,
-) -> Result<IsoMoney, String> {
-    catch_unwind(AssertUnwindSafe(operation))
-        .map_err(|_| overflow_error.to_string())?
-        .map_err(|error| error.to_string())
+    parse_decimal_exact(&value).map_err(|_| format!("Invalid decimal scalar: {}", value))
 }
 
 pub fn money_new(currency: String, amount: String) -> Result<ScriptMoney, String> {
@@ -48,31 +41,25 @@ pub fn money_new(currency: String, amount: String) -> Result<ScriptMoney, String
 }
 
 pub fn money_add(left: ScriptMoney, right: ScriptMoney) -> Result<ScriptMoney, String> {
-    run_money_operation(
-        || left.inner().add(right.into_inner()),
-        "Money addition overflow",
-    )
-    .map(SteelValue::new)
+    checked_add_money(left.into_inner(), right.into_inner()).map(SteelValue::new)
 }
 
 pub fn money_sub(left: ScriptMoney, right: ScriptMoney) -> Result<ScriptMoney, String> {
-    run_money_operation(
-        || left.inner().sub(right.into_inner()),
-        "Money subtraction overflow",
-    )
-    .map(SteelValue::new)
+    checked_subtract_money(left.into_inner(), right.into_inner()).map(SteelValue::new)
 }
 
 pub fn money_mul(money: ScriptMoney, scalar: String) -> Result<ScriptMoney, String> {
     let scalar = parse_scalar(scalar)?;
-    run_money_operation(|| money.inner().mul(scalar), "Money multiplication overflow")
+    money
+        .inner()
+        .mul(scalar)
+        .map_err(|error| error.to_string())
         .map(SteelValue::new)
 }
 
 pub fn money_div(money: ScriptMoney, scalar: String) -> Result<ScriptMoney, String> {
     let scalar = parse_scalar(scalar)?;
-    run_money_operation(|| money.inner().div(scalar), "Money division overflow")
-        .map(SteelValue::new)
+    checked_divide_money(money.into_inner(), scalar).map(SteelValue::new)
 }
 
 pub fn money_abs(money: ScriptMoney) -> ScriptMoney {
@@ -173,5 +160,15 @@ mod tests {
             money_div(script_money(Decimal::MAX, "EUR"), "0.1".to_string()).is_err()
         );
         assert!(money_div(script_money(dec!(10), "EUR"), "0".to_string()).is_err());
+    }
+
+    #[test]
+    fn money_absolute_value_handles_decimal_extremes() {
+        for amount in [Decimal::MIN, Decimal::MAX, Decimal::ZERO] {
+            let result = std::panic::catch_unwind(|| money_abs(script_money(amount, "EUR")))
+                .expect("money absolute value must not panic");
+            assert_eq!(result.inner().currency(), rusty_money::iso::EUR);
+            assert!(!result.inner().amount().is_sign_negative() || result.inner().is_zero());
+        }
     }
 }

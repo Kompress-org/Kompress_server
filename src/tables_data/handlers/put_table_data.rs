@@ -9,7 +9,6 @@ use tonic::Status;
 use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
-use std::str::FromStr;
 
 use crate::indexer::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job,
@@ -20,7 +19,9 @@ use crate::shared::credit_card::validate_credit_card_values;
 use crate::shared::email_address::validate_email_address_values;
 use crate::shared::gtin::validate_gtin_values;
 use crate::shared::iban::enrich_iban_values;
-use crate::shared::money::{money_from_decimal, round_money, stored_rounding};
+use crate::shared::money::{
+    money_from_decimal, parse_decimal_exact, round_money, stored_rounding,
+};
 use crate::shared::phone_number::enrich_phone_values;
 use crate::shared::system_table::reject_system_table_by_name;
 use crate::shared::temporal::{
@@ -454,13 +455,13 @@ async fn put_table_data_attempt(
             } else {
                 match target_sql_type {
                     s if s.starts_with("NUMERIC") => {
-                        let user_decimal = Decimal::from_str(user_value).map_err(|_| {
+                        let user_decimal = parse_decimal_exact(user_value).map_err(|_| {
                             Status::invalid_argument(format!(
                                 "Invalid decimal format for column '{}'",
                                 target_column
                             ))
                         })?;
-                        let script_decimal = Decimal::from_str(&script_output).map_err(|_| {
+                        let script_decimal = parse_decimal_exact(&script_output).map_err(|_| {
                             Status::internal(format!(
                                 "Script for '{}' produced invalid decimal",
                                 target_column
@@ -544,13 +545,13 @@ async fn put_table_data_attempt(
             } else {
                 match target_sql_type {
                     s if s.starts_with("NUMERIC") => {
-                        let current_decimal = Decimal::from_str(&current_value).map_err(|_| {
+                        let current_decimal = parse_decimal_exact(&current_value).map_err(|_| {
                             Status::internal(format!(
                                 "Current value for '{}' is not a valid decimal",
                                 target_column
                             ))
                         })?;
-                        let script_decimal = Decimal::from_str(&script_output).map_err(|_| {
+                        let script_decimal = parse_decimal_exact(&script_output).map_err(|_| {
                             Status::internal(format!(
                                 "Script for '{}' produced invalid decimal",
                                 target_column
@@ -826,7 +827,7 @@ async fn put_table_data_attempt(
             }
             s if s.starts_with("NUMERIC") => {
                 let decimal_val = match kind {
-                    Kind::StringValue(s) => Decimal::from_str(s).map_err(|_| {
+                    Kind::StringValue(s) => parse_decimal_exact(s).map_err(|_| {
                         Status::invalid_argument(format!(
                             "Invalid decimal string format for column '{}': {}",
                             col, s

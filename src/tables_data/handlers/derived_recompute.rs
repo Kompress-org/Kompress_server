@@ -3,10 +3,9 @@ use common::proto::komp_ac::tables_data::RecomputedRow;
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::str::FromStr;
 use tonic::Status;
 
-use crate::shared::money::{money_from_decimal, round_money, stored_rounding};
+use crate::shared::money::{money_from_decimal, parse_decimal_exact, round_money, stored_rounding};
 use crate::steel::server::execution::{self, Value};
 use crate::table_definition::models::map_field_type;
 use crate::table_script::handlers::dependency_analyzer::{
@@ -697,7 +696,7 @@ fn normalize_value(
             ))
         }),
         sql_type if sql_type.starts_with("NUMERIC") => {
-            let mut decimal = Decimal::from_str(value).map_err(|_| {
+            let mut decimal = parse_decimal_exact(value).map_err(|_| {
                 Status::invalid_argument(format!(
                     "Derived value for '{}' is not a decimal: {}",
                     column.display_name, value
