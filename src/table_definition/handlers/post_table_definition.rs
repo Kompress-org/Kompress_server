@@ -1,5 +1,6 @@
 // src/table_definition/handlers/post_table_definition.rs
 
+use crate::accounting::provision_journal_system_table;
 use crate::shared::money::normalize_currency_code;
 use crate::table_definition::models::{expand_generated_columns, map_field_type};
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
@@ -368,6 +369,8 @@ async fn execute_table_definition(
             .id
         }
     };
+
+    provision_journal_system_table(tx, schema_id, &profile_name).await?;
 
     let (create_sql, index_sql) = generate_table_sql(
         tx,

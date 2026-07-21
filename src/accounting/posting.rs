@@ -10,7 +10,7 @@ use crate::steel::server::execution::execute_posting_script;
 use crate::steel::server::functions::{ScriptValue, SteelContext};
 use crate::steel::server::money::SteelMoney;
 
-use super::journal::journal_mutation_error;
+use super::journal::{journal_mutation_error, refresh_journal_totals};
 use super::ValidatedPosting;
 use common::search::JOURNAL_TABLE_NAME;
 
@@ -314,6 +314,7 @@ async fn persist_posting(
         .await
         .map_err(|error| journal_mutation_error("create journal line", error))?;
     }
+    refresh_journal_totals(tx, journal_id).await?;
 
     let profile_name = sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
         .bind(schema_id)

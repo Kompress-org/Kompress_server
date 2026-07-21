@@ -22,10 +22,18 @@ fn unique_profile_name(prefix: &str) -> String {
 }
 
 async fn create_empty_profile(pool: &PgPool, profile_name: &str) {
-    sqlx::query!("INSERT INTO schemas (name) VALUES ($1)", profile_name)
-        .execute(pool)
+    let mut tx = pool.begin().await.expect("failed to start profile transaction");
+    let schema_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO schemas (name) VALUES ($1) RETURNING id",
+    )
+        .bind(profile_name)
+        .fetch_one(&mut *tx)
         .await
         .expect("failed to create empty test profile");
+    server::accounting::provision_journal_system_table(&mut tx, schema_id, profile_name)
+        .await
+        .expect("failed to provision journal system table");
+    tx.commit().await.expect("failed to commit test profile");
 }
 
 async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i64 {

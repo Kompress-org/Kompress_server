@@ -115,6 +115,7 @@ pub async fn post_journal(
         .await
         .map_err(|error| journal_mutation_error("post journal line", error))?;
     }
+    refresh_journal_totals(&mut tx, journal_id).await?;
 
     enqueue_search_index_job(
         &mut tx,
@@ -145,8 +146,7 @@ pub async fn lock_journal(
         Status::internal(format!("Failed to start journal lock transaction: {}", error))
     })?;
     let state = sqlx::query(
-        r#"SELECT journal.balance = 0 AS balanced,
-                  journal.locked_at IS NOT NULL AS locked
+        r#"SELECT journal.locked_at IS NOT NULL AS locked
            FROM journal_entries journal
            JOIN schemas schema_meta ON schema_meta.id = journal.schema_id
            WHERE journal.id = $1 AND schema_meta.name = $2
@@ -162,7 +162,16 @@ pub async fn lock_journal(
     })?;
     let locked: bool = state.try_get("locked").map_err(row_error)?;
     if !locked {
-        let balanced: bool = state.try_get("balanced").map_err(row_error)?;
+        refresh_journal_totals(&mut tx, request.journal_id).await?;
+        let balanced = sqlx::query_scalar::<_, bool>(
+            "SELECT balance = 0 FROM journal_entries WHERE id = $1",
+        )
+        .bind(request.journal_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| {
+            Status::internal(format!("Failed to verify journal balance: {error}"))
+        })?;
         if !balanced {
             return Err(Status::failed_precondition(format!(
                 "Journal {} must be balanced before it can be locked",
@@ -447,6 +456,7 @@ pub async fn soft_delete_journal_line(
             request.journal_line_id, request.journal_id
         )));
     }
+    refresh_journal_totals(&mut tx, request.journal_id).await?;
 
     enqueue_search_index_job(
         &mut tx,
@@ -471,41 +481,21 @@ pub async fn soft_delete_source_lines(
     table_definition_id: i64,
     source_record_id: i64,
 ) -> Result<u64, Status> {
-    let locked_journal_id = sqlx::query_scalar::<_, i64>(
-        r#"SELECT journal.id
-           FROM journal_lines line
-           JOIN journal_entries journal ON journal.id = line.journal_entry_id
-           WHERE line.source_table_definition_id = $1
-             AND line.source_record_id = $2
-             AND line.deleted = FALSE
-             AND journal.locked_at IS NOT NULL
-           LIMIT 1"#,
-    )
-    .bind(table_definition_id)
-    .bind(source_record_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| {
-        Status::internal(format!(
-            "Failed to check source journal locks: {}",
-            error
-        ))
-    })?;
-    if let Some(journal_id) = locked_journal_id {
-        return Err(Status::failed_precondition(format!(
-            "Journal {} is permanently locked",
-            journal_id
-        )));
-    }
-
     let affected_journals = sqlx::query(
-        r#"SELECT DISTINCT journal.id, schema_meta.name AS profile_name
-           FROM journal_lines line
-           JOIN journal_entries journal ON journal.id = line.journal_entry_id
+        r#"SELECT journal.id, schema_meta.name AS profile_name,
+                  journal.locked_at IS NOT NULL AS locked
+           FROM journal_entries journal
            JOIN schemas schema_meta ON schema_meta.id = journal.schema_id
-           WHERE line.source_table_definition_id = $1
-             AND line.source_record_id = $2
-             AND line.deleted = FALSE"#,
+           WHERE EXISTS (
+               SELECT 1
+               FROM journal_lines line
+               WHERE line.journal_entry_id = journal.id
+                 AND line.source_table_definition_id = $1
+                 AND line.source_record_id = $2
+                 AND line.deleted = FALSE
+           )
+           ORDER BY journal.id
+           FOR UPDATE OF journal"#,
     )
     .bind(table_definition_id)
     .bind(source_record_id)
@@ -514,6 +504,16 @@ pub async fn soft_delete_source_lines(
     .map_err(|error| {
         Status::internal(format!("Failed to load affected journals: {}", error))
     })?;
+
+    for journal in &affected_journals {
+        if journal.try_get::<bool, _>("locked").map_err(row_error)? {
+            let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
+            return Err(Status::failed_precondition(format!(
+                "Journal {} is permanently locked",
+                journal_id
+            )));
+        }
+    }
 
     let rows_affected = sqlx::query(
         r#"UPDATE journal_lines
@@ -533,6 +533,7 @@ pub async fn soft_delete_source_lines(
     for journal in affected_journals {
         let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
         let profile_name: String = journal.try_get("profile_name").map_err(row_error)?;
+        refresh_journal_totals(tx, journal_id).await?;
         enqueue_search_index_job(
             tx,
             &profile_name,
@@ -547,6 +548,37 @@ pub async fn soft_delete_source_lines(
     }
 
     Ok(rows_affected)
+}
+
+pub(super) async fn refresh_journal_totals(
+    tx: &mut Transaction<'_, Postgres>,
+    journal_id: i64,
+) -> Result<(), Status> {
+    let updated = sqlx::query(
+        r#"UPDATE journal_entries journal
+           SET total_debit = totals.total_debit,
+               total_credit = totals.total_credit,
+               active_line_count = totals.active_line_count
+           FROM (
+               SELECT COALESCE(SUM(amount) FILTER (WHERE side = 'debit'), 0) AS total_debit,
+                      COALESCE(SUM(amount) FILTER (WHERE side = 'credit'), 0) AS total_credit,
+                      COUNT(*)::BIGINT AS active_line_count
+               FROM journal_lines
+               WHERE journal_entry_id = $1 AND deleted = FALSE
+           ) totals
+           WHERE journal.id = $1"#,
+    )
+    .bind(journal_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| journal_mutation_error("refresh journal totals", error))?;
+    if updated.rows_affected() != 1 {
+        return Err(Status::not_found(format!(
+            "Journal {} was not found",
+            journal_id
+        )));
+    }
+    Ok(())
 }
 
 fn validate_journal_description(description: &str) -> Result<(), Status> {

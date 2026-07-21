@@ -7,7 +7,7 @@ use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequ
 use common::search::JOURNAL_TABLE_NAME;
 use server::accounting::{
     get_accounting_status, list_unbalanced_journals, lock_journal, post_journal,
-    search_journals, soft_delete_journal_line,
+    provision_journal_system_table, search_journals, soft_delete_journal_line,
 };
 use server::indexer::IndexCommand;
 use server::tables_data::handlers::{get_table_data, post_table_data};
@@ -106,121 +106,72 @@ async fn assert_journal_totals(
 
 #[tokio::test]
 #[serial]
-async fn journal_totals_follow_every_line_state_transition() {
+async fn robust_rust_totals_follow_supported_journal_line_transitions() {
     let pool = setup_isolated_db().await;
-    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-        .bind(test_profile_name(&pool).await)
-        .fetch_one(&pool)
-        .await
-        .expect("isolated test profile must exist");
-    let first_journal_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO journal_entries (schema_id, journal_name, currency, description)
-           VALUES ($1, 'Sales 2026', 'EUR', 'Invoice FV-2026-001')
-           RETURNING id"#,
+    let profile_name = test_profile_name(&pool).await;
+    let created = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: "Invoice FV-2026-001".to_string(),
+            journal_name: "Sales 2026".to_string(),
+            lines: vec![
+                JournalLineInput {
+                    side: JournalSide::Debit.into(),
+                    account_code: "311".to_string(),
+                    amount: "120".to_string(),
+                    description: "Receivable".to_string(),
+                },
+                JournalLineInput {
+                    side: JournalSide::Credit.into(),
+                    account_code: "604".to_string(),
+                    amount: "100".to_string(),
+                    description: "Revenue".to_string(),
+                },
+                JournalLineInput {
+                    side: JournalSide::Credit.into(),
+                    account_code: "343".to_string(),
+                    amount: "20".to_string(),
+                    description: "VAT".to_string(),
+                },
+            ],
+        },
     )
-    .bind(schema_id)
-    .fetch_one(&pool)
     .await
-    .expect("first journal must be created");
-    let second_journal_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO journal_entries (schema_id, journal_name, currency, description)
-           VALUES ($1, 'Purchases 2026', 'EUR', 'Second journal')
-           RETURNING id"#,
-    )
-    .bind(schema_id)
-    .fetch_one(&pool)
-    .await
-    .expect("second journal must be created");
+    .expect("Rust posting must create the journal and calculate its totals");
+    assert_journal_totals(&pool, created.id, "120", "120", "0", 3).await;
 
-    assert_journal_totals(&pool, first_journal_id, "0", "0", "0", 0).await;
-
-    sqlx::query(
-        r#"INSERT INTO journal_lines
-           (journal_entry_id, line_number, account_code, side, amount, description)
-           VALUES
-             ($1, 1, '311', 'debit', 120, 'Receivable'),
-             ($1, 2, '604', 'credit', 100, 'Revenue'),
-             ($1, 3, '343', 'credit', 20, 'VAT')"#,
+    soft_delete_journal_line(
+        &pool,
+        SoftDeleteJournalLineRequest {
+            profile_name: profile_name.clone(),
+            journal_id: created.id,
+            journal_line_id: created.lines[2].id,
+        },
     )
-    .bind(first_journal_id)
-    .execute(&pool)
     .await
-    .expect("journal lines must be inserted");
-    assert_journal_totals(&pool, first_journal_id, "120", "120", "0", 3).await;
-
-    sqlx::query(
-        r#"UPDATE journal_lines
-           SET deleted = TRUE
-           WHERE journal_entry_id = $1 AND line_number = 3"#,
-    )
-    .bind(first_journal_id)
-    .execute(&pool)
-    .await
-    .expect("journal line must be soft-deleted");
-    assert_journal_totals(&pool, first_journal_id, "120", "100", "-20", 2).await;
-
-    sqlx::query(
-        r#"UPDATE journal_lines
-           SET deleted = FALSE, amount = 25
-           WHERE journal_entry_id = $1 AND line_number = 3"#,
-    )
-    .bind(first_journal_id)
-    .execute(&pool)
-    .await
-    .expect("journal line must be restored and changed");
-    assert_journal_totals(&pool, first_journal_id, "120", "125", "5", 3).await;
-
-    sqlx::query(
-        r#"UPDATE journal_lines
-           SET side = 'debit'
-           WHERE journal_entry_id = $1 AND line_number = 3"#,
-    )
-    .bind(first_journal_id)
-    .execute(&pool)
-    .await
-    .expect("journal line side must be changed");
-    assert_journal_totals(&pool, first_journal_id, "145", "100", "-45", 3).await;
-
-    sqlx::query(
-        r#"UPDATE journal_lines
-           SET journal_entry_id = $2
-           WHERE journal_entry_id = $1 AND line_number = 3"#,
-    )
-    .bind(first_journal_id)
-    .bind(second_journal_id)
-    .execute(&pool)
-    .await
-    .expect("journal line must move between journals");
-    assert_journal_totals(&pool, first_journal_id, "120", "100", "-20", 2).await;
-    assert_journal_totals(&pool, second_journal_id, "25", "0", "-25", 1).await;
-
-    sqlx::query(
-        r#"DELETE FROM journal_lines
-           WHERE journal_entry_id = $1 AND line_number = 3"#,
-    )
-    .bind(second_journal_id)
-    .execute(&pool)
-    .await
-    .expect("journal line must be deleted");
-    assert_journal_totals(&pool, second_journal_id, "0", "0", "0", 0).await;
+    .expect("Rust soft deletion must recalculate journal totals");
+    assert_journal_totals(&pool, created.id, "120", "100", "-20", 2).await;
 
     let status = get_accounting_status(
         &pool,
         GetAccountingStatusRequest {
-            profile_name: test_profile_name(&pool).await,
+            profile_name: profile_name.clone(),
         },
     )
     .await
     .expect("accounting status must load from materialized totals");
     assert!(!status.all_journals_balanced);
-    assert_eq!(status.journal_count, 2);
-    assert_eq!(status.balanced_journal_count, 1);
+    assert_eq!(status.journal_count, 1);
+    assert_eq!(status.balanced_journal_count, 0);
     assert_eq!(status.unbalanced_journal_count, 1);
 
     let response = list_unbalanced_journals(
         &pool,
         ListUnbalancedJournalsRequest {
-            profile_name: test_profile_name(&pool).await,
+            profile_name: profile_name.clone(),
             page_size: 50,
             page_token: String::new(),
             currency: String::new(),
@@ -233,7 +184,7 @@ async fn journal_totals_follow_every_line_state_transition() {
     assert!(response.next_page_token.is_empty());
 
     let summary = &response.journals[0];
-    assert_eq!(summary.journal_id, first_journal_id);
+    assert_eq!(summary.journal_id, created.id);
     assert_eq!(summary.journal_name, "Sales 2026");
     assert_eq!(summary.total_debit, "120");
     assert_eq!(summary.total_credit, "100");
@@ -241,6 +192,26 @@ async fn journal_totals_follow_every_line_state_transition() {
     assert_eq!(JournalSide::try_from(summary.missing_side).unwrap(), JournalSide::Credit);
     assert_eq!(summary.missing_amount, "20");
     assert_eq!(summary.active_line_count, 2);
+
+    post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name,
+            journal_id: Some(created.id),
+            currency: String::new(),
+            description: String::new(),
+            journal_name: String::new(),
+            lines: vec![JournalLineInput {
+                side: JournalSide::Credit.into(),
+                account_code: "343".to_string(),
+                amount: "20".to_string(),
+                description: "Replacement VAT line".to_string(),
+            }],
+        },
+    )
+    .await
+    .expect("Rust append must recalculate totals after a soft deletion");
+    assert_journal_totals(&pool, created.id, "120", "120", "0", 3).await;
 
     pool.close().await;
 }
@@ -576,4 +547,132 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
     assert_eq!(unlock_code.as_deref(), Some("55000"));
 
     pool.close().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn robust_lock_recalculates_totals_from_actual_active_lines() {
+    let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('journal-recalculation-accountant', 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("locking accountant must be created");
+    let journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: String::new(),
+            journal_name: "Authoritative totals".to_string(),
+            lines: vec![JournalLineInput {
+                side: JournalSide::Debit.into(),
+                account_code: "311".to_string(),
+                amount: "10".to_string(),
+                description: String::new(),
+            }],
+        },
+    )
+    .await
+    .expect("journal must be created");
+
+    sqlx::query(
+        r#"UPDATE journal_entries
+           SET total_debit = 0, total_credit = 0, active_line_count = 0
+           WHERE id = $1"#,
+    )
+    .bind(journal.id)
+    .execute(&pool)
+    .await
+    .expect("test must be able to simulate stale unlocked totals");
+
+    let error = lock_journal(
+        &pool,
+        LockJournalRequest {
+            profile_name,
+            journal_id: journal.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect_err("locking must use recalculated line totals, not stale cached totals");
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    let remains_unlocked = sqlx::query_scalar::<_, bool>(
+        "SELECT locked_at IS NULL FROM journal_entries WHERE id = $1",
+    )
+    .bind(journal.id)
+    .fetch_one(&pool)
+    .await
+    .expect("journal lock state must be readable");
+    assert!(remains_unlocked);
+}
+
+#[tokio::test]
+#[serial]
+async fn robust_accounting_audit_tables_reject_truncate() {
+    let pool = setup_isolated_db().await;
+
+    for statement in [
+        "TRUNCATE TABLE journal_lines CASCADE",
+        "TRUNCATE TABLE journal_entries CASCADE",
+    ] {
+        let error = sqlx::query(statement)
+            .execute(&pool)
+            .await
+            .expect_err("accounting audit tables must reject truncation");
+        let code = error
+            .as_database_error()
+            .and_then(|database_error| database_error.code())
+            .map(|code| code.into_owned());
+        assert_eq!(code.as_deref(), Some("55000"));
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn robust_rust_journal_system_provisioning_is_idempotent() {
+    let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+        .bind(&profile_name)
+        .fetch_one(&pool)
+        .await
+        .expect("isolated profile must exist");
+    let mut tx = pool.begin().await.expect("provisioning transaction must start");
+    provision_journal_system_table(&mut tx, schema_id, &profile_name)
+        .await
+        .expect("first repeated provisioning must succeed");
+    provision_journal_system_table(&mut tx, schema_id, &profile_name)
+        .await
+        .expect("second repeated provisioning must succeed");
+    tx.commit().await.expect("provisioning must commit");
+
+    let definition_count = sqlx::query_scalar::<_, i64>(
+        r#"SELECT COUNT(*)::BIGINT
+           FROM table_definitions
+           WHERE schema_id = $1 AND table_name = 'journal_entries'"#,
+    )
+    .bind(schema_id)
+    .fetch_one(&pool)
+    .await
+    .expect("journal metadata count must be readable");
+    let column_count = sqlx::query_scalar::<_, i64>(
+        r#"SELECT COUNT(*)::BIGINT
+           FROM table_definition_columns column_definition
+           JOIN table_definitions definition
+             ON definition.id = column_definition.table_definition_id
+           WHERE definition.schema_id = $1
+             AND definition.table_name = 'journal_entries'"#,
+    )
+    .bind(schema_id)
+    .fetch_one(&pool)
+    .await
+    .expect("journal column count must be readable");
+    assert_eq!(definition_count, 1);
+    assert_eq!(column_count, 9);
 }

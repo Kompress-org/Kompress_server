@@ -47,111 +47,6 @@ CREATE INDEX journal_entries_schema_unbalanced_id
     ON journal_entries (schema_id, id)
     WHERE balance <> 0;
 
-CREATE FUNCTION provision_journal_entries_system_table(p_schema_id BIGINT, p_schema_name TEXT)
-RETURNS VOID
-LANGUAGE plpgsql
-AS $$
-DECLARE
-    journal_table_definition_id BIGINT;
-    journal_source_schema TEXT := current_schema();
-BEGIN
-    EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I', p_schema_name);
-
-    EXECUTE format(
-        'CREATE VIEW %I.journal_entries AS
-         SELECT id,
-                FALSE AS deleted,
-                1::BIGINT AS row_revision,
-                journal_name,
-                currency,
-                description,
-                total_debit,
-                total_credit,
-                active_line_count,
-                balance,
-                locked_at IS NOT NULL AS locked,
-                locked_at,
-                created_at
-         FROM %I.journal_entries
-         WHERE schema_id = %L',
-        p_schema_name,
-        journal_source_schema,
-        p_schema_id
-    );
-
-    INSERT INTO table_definitions (
-        schema_id,
-        table_name,
-        columns,
-        indexes,
-        table_kind,
-        row_display_column
-    ) VALUES (
-        p_schema_id,
-        'journal_entries',
-        jsonb_build_array(
-            jsonb_build_object('name', 'journal_name', 'field_type', 'TEXT', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
-            jsonb_build_object('name', 'currency', 'field_type', 'TEXT', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
-            jsonb_build_object('name', 'description', 'field_type', 'TEXT', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
-            jsonb_build_object('name', 'total_debit', 'field_type', 'DECIMAL(38,9)', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
-            jsonb_build_object('name', 'total_credit', 'field_type', 'DECIMAL(38,9)', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
-            jsonb_build_object('name', 'active_line_count', 'field_type', 'BIGINT', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
-            jsonb_build_object('name', 'balance', 'field_type', 'DECIMAL(38,9)', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
-            jsonb_build_object('name', 'locked', 'field_type', 'BOOLEAN', 'rounding', 0, 'recompute_on_dependency_change', FALSE),
-            jsonb_build_object('name', 'locked_at', 'field_type', 'INSTANT', 'rounding', 0, 'recompute_on_dependency_change', FALSE)
-        ),
-        '[]'::jsonb,
-        'system',
-        'journal_name'
-    )
-    RETURNING id INTO journal_table_definition_id;
-
-    INSERT INTO table_definition_columns (
-        table_definition_id,
-        ordinal,
-        physical_name,
-        display_name,
-        field_type,
-        rounding
-    ) VALUES
-        (journal_table_definition_id, 1, 'journal_name', 'journal_name', 'TEXT', 'none'),
-        (journal_table_definition_id, 2, 'currency', 'currency', 'TEXT', 'none'),
-        (journal_table_definition_id, 3, 'description', 'description', 'TEXT', 'none'),
-        (journal_table_definition_id, 4, 'total_debit', 'total_debit', 'DECIMAL(38,9)', 'none'),
-        (journal_table_definition_id, 5, 'total_credit', 'total_credit', 'DECIMAL(38,9)', 'none'),
-        (journal_table_definition_id, 6, 'active_line_count', 'active_line_count', 'BIGINT', 'none'),
-        (journal_table_definition_id, 7, 'balance', 'balance', 'DECIMAL(38,9)', 'none'),
-        (journal_table_definition_id, 8, 'locked', 'locked', 'BOOLEAN', 'none'),
-        (journal_table_definition_id, 9, 'locked_at', 'locked_at', 'INSTANT', 'none');
-
-END;
-$$;
-
-CREATE FUNCTION provision_journal_entries_system_table_on_schema_insert()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-AS $$
-BEGIN
-    PERFORM provision_journal_entries_system_table(NEW.id, NEW.name);
-    RETURN NEW;
-END;
-$$;
-
-CREATE TRIGGER provision_journal_entries_system_table
-AFTER INSERT ON schemas
-FOR EACH ROW
-EXECUTE FUNCTION provision_journal_entries_system_table_on_schema_insert();
-
-DO $$
-DECLARE
-    existing_schema schemas%ROWTYPE;
-BEGIN
-    FOR existing_schema IN SELECT * FROM schemas LOOP
-        PERFORM provision_journal_entries_system_table(existing_schema.id, existing_schema.name);
-    END LOOP;
-END;
-$$;
-
 CREATE TABLE journal_lines (
     id BIGSERIAL PRIMARY KEY,
     journal_entry_id BIGINT NOT NULL REFERENCES journal_entries(id),
@@ -265,26 +160,38 @@ LANGUAGE plpgsql
 AS $$
 DECLARE
     locked_journal_id BIGINT;
+    journal_locked_at TIMESTAMPTZ;
+    journal_state RECORD;
 BEGIN
     IF TG_OP = 'INSERT' THEN
-        SELECT id INTO locked_journal_id
+        SELECT locked_at INTO journal_locked_at
         FROM journal_entries
-        WHERE id = NEW.journal_entry_id AND locked_at IS NOT NULL;
-    ELSIF TG_OP = 'DELETE' THEN
-        SELECT id INTO locked_journal_id
-        FROM journal_entries
-        WHERE id = OLD.journal_entry_id AND locked_at IS NOT NULL;
-    ELSE
-        SELECT id INTO locked_journal_id
-        FROM journal_entries
-        WHERE id = OLD.journal_entry_id AND locked_at IS NOT NULL;
-
-        IF locked_journal_id IS NULL
-            AND NEW.journal_entry_id <> OLD.journal_entry_id THEN
-            SELECT id INTO locked_journal_id
-            FROM journal_entries
-            WHERE id = NEW.journal_entry_id AND locked_at IS NOT NULL;
+        WHERE id = NEW.journal_entry_id
+        FOR UPDATE;
+        IF journal_locked_at IS NOT NULL THEN
+            locked_journal_id := NEW.journal_entry_id;
         END IF;
+    ELSIF TG_OP = 'DELETE' THEN
+        SELECT locked_at INTO journal_locked_at
+        FROM journal_entries
+        WHERE id = OLD.journal_entry_id
+        FOR UPDATE;
+        IF journal_locked_at IS NOT NULL THEN
+            locked_journal_id := OLD.journal_entry_id;
+        END IF;
+    ELSE
+        FOR journal_state IN
+            SELECT id, locked_at
+            FROM journal_entries
+            WHERE id IN (OLD.journal_entry_id, NEW.journal_entry_id)
+            ORDER BY id
+            FOR UPDATE
+        LOOP
+            IF journal_state.locked_at IS NOT NULL
+                AND locked_journal_id IS NULL THEN
+                locked_journal_id := journal_state.id;
+            END IF;
+        END LOOP;
     END IF;
 
     IF locked_journal_id IS NOT NULL THEN
@@ -304,62 +211,22 @@ BEFORE INSERT OR UPDATE OR DELETE ON journal_lines
 FOR EACH ROW
 EXECUTE FUNCTION enforce_journal_line_mutable();
 
-CREATE FUNCTION maintain_journal_entry_totals()
+CREATE FUNCTION prevent_accounting_audit_truncation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 BEGIN
-    IF TG_OP = 'INSERT' THEN
-        IF NEW.deleted = FALSE THEN
-            UPDATE journal_entries
-            SET total_debit = total_debit
-                    + CASE WHEN NEW.side = 'debit' THEN NEW.amount ELSE 0 END,
-                total_credit = total_credit
-                    + CASE WHEN NEW.side = 'credit' THEN NEW.amount ELSE 0 END,
-                active_line_count = active_line_count + 1
-            WHERE id = NEW.journal_entry_id;
-        END IF;
-        RETURN NEW;
-    END IF;
-
-    IF TG_OP = 'DELETE' THEN
-        IF OLD.deleted = FALSE THEN
-            UPDATE journal_entries
-            SET total_debit = total_debit
-                    - CASE WHEN OLD.side = 'debit' THEN OLD.amount ELSE 0 END,
-                total_credit = total_credit
-                    - CASE WHEN OLD.side = 'credit' THEN OLD.amount ELSE 0 END,
-                active_line_count = active_line_count - 1
-            WHERE id = OLD.journal_entry_id;
-        END IF;
-        RETURN OLD;
-    END IF;
-
-    IF OLD.deleted = FALSE THEN
-        UPDATE journal_entries
-        SET total_debit = total_debit
-                - CASE WHEN OLD.side = 'debit' THEN OLD.amount ELSE 0 END,
-            total_credit = total_credit
-                - CASE WHEN OLD.side = 'credit' THEN OLD.amount ELSE 0 END,
-            active_line_count = active_line_count - 1
-        WHERE id = OLD.journal_entry_id;
-    END IF;
-
-    IF NEW.deleted = FALSE THEN
-        UPDATE journal_entries
-        SET total_debit = total_debit
-                + CASE WHEN NEW.side = 'debit' THEN NEW.amount ELSE 0 END,
-            total_credit = total_credit
-                + CASE WHEN NEW.side = 'credit' THEN NEW.amount ELSE 0 END,
-            active_line_count = active_line_count + 1
-        WHERE id = NEW.journal_entry_id;
-    END IF;
-
-    RETURN NEW;
+    RAISE EXCEPTION 'Accounting audit tables cannot be truncated'
+        USING ERRCODE = '55000';
 END;
 $$;
 
-CREATE TRIGGER journal_lines_maintain_journal_entry_totals
-AFTER INSERT OR UPDATE OR DELETE ON journal_lines
-FOR EACH ROW
-EXECUTE FUNCTION maintain_journal_entry_totals();
+CREATE TRIGGER journal_entries_no_truncate
+BEFORE TRUNCATE ON journal_entries
+FOR EACH STATEMENT
+EXECUTE FUNCTION prevent_accounting_audit_truncation();
+
+CREATE TRIGGER journal_lines_no_truncate
+BEFORE TRUNCATE ON journal_lines
+FOR EACH STATEMENT
+EXECUTE FUNCTION prevent_accounting_audit_truncation();
