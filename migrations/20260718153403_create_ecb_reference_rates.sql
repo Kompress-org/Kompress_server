@@ -179,3 +179,28 @@ CREATE TRIGGER ecb_conversion_evidence_append_only
 BEFORE UPDATE OR DELETE ON ecb_conversion_evidence
 FOR EACH ROW
 EXECUTE FUNCTION prevent_ecb_conversion_evidence_mutation();
+
+CREATE FUNCTION prevent_ecb_audit_truncation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION 'ECB audit tables cannot be truncated'
+        USING ERRCODE = '55000';
+END;
+$$;
+
+CREATE TRIGGER ecb_import_batches_no_truncate
+BEFORE TRUNCATE ON ecb_import_batches
+FOR EACH STATEMENT
+EXECUTE FUNCTION prevent_ecb_audit_truncation();
+
+CREATE TRIGGER ecb_reference_rate_observations_no_truncate
+BEFORE TRUNCATE ON ecb_reference_rate_observations
+FOR EACH STATEMENT
+EXECUTE FUNCTION prevent_ecb_audit_truncation();
+
+CREATE TRIGGER ecb_conversion_evidence_no_truncate
+BEFORE TRUNCATE ON ecb_conversion_evidence
+FOR EACH STATEMENT
+EXECUTE FUNCTION prevent_ecb_audit_truncation();

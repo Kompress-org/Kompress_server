@@ -270,6 +270,46 @@ async fn robust_database_allows_only_running_batch_completion() {
 }
 
 #[tokio::test]
+async fn robust_database_rejects_truncating_every_ecb_audit_table() {
+    let pool = setup_isolated_db().await;
+
+    for (table_name, trigger_name) in [
+        (
+            "ecb_conversion_evidence",
+            "ecb_conversion_evidence_no_truncate",
+        ),
+        (
+            "ecb_reference_rate_observations",
+            "ecb_reference_rate_observations_no_truncate",
+        ),
+        ("ecb_import_batches", "ecb_import_batches_no_truncate"),
+    ] {
+        let trigger_table = sqlx::query_scalar::<_, String>(
+            r#"SELECT table_class.relname
+               FROM pg_trigger trigger_definition
+               JOIN pg_class table_class
+                 ON table_class.oid = trigger_definition.tgrelid
+               JOIN pg_namespace table_namespace
+                 ON table_namespace.oid = table_class.relnamespace
+               WHERE trigger_definition.tgname = $1
+                 AND table_namespace.nspname = current_schema()
+                 AND NOT trigger_definition.tgisinternal"#,
+        )
+        .bind(trigger_name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(trigger_table, table_name);
+
+        let truncate = sqlx::query(&format!("TRUNCATE TABLE {table_name} CASCADE"))
+            .execute(&pool)
+            .await
+            .unwrap_err();
+        assert_ecb_immutability_error(truncate);
+    }
+}
+
+#[tokio::test]
 async fn ordinary_and_statement_lookups_use_different_date_boundaries() {
     let pool = setup_isolated_db().await;
     let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
