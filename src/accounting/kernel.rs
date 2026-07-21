@@ -1,4 +1,7 @@
 use rust_decimal::Decimal;
+use rusty_money::Round;
+#[cfg(test)]
+use rusty_money::iso;
 use steel::rvals::Custom;
 
 use crate::shared::money::{IsoMoney, add_money, subtract_money};
@@ -74,6 +77,13 @@ impl PostingLine {
         }
         if *money.amount() <= Decimal::ZERO {
             return Err("Posting amount must be greater than zero".to_string());
+        }
+        if money.round(money.currency().exponent, Round::HalfUp) != money {
+            return Err(format!(
+                "Posting amount cannot contain more than {} decimal places for {}",
+                money.currency().exponent,
+                money.currency().iso_alpha_code
+            ));
         }
 
         Ok(Self {
@@ -241,5 +251,21 @@ mod tests {
             .expect_err("zero posting line must fail");
 
         assert_eq!(error, "Posting amount must be greater than zero");
+    }
+
+    #[test]
+    fn posting_amount_must_already_match_currency_precision() {
+        assert!(
+            PostingLine::debit("311".to_string(), eur("10.001"), String::new()).is_err()
+        );
+        assert!(
+            PostingLine::debit("311".to_string(), eur("10.000"), String::new()).is_ok()
+        );
+
+        let jpy = IsoMoney::from_decimal(Decimal::new(101, 1), iso::JPY);
+        assert!(PostingLine::debit("311".to_string(), jpy, String::new()).is_err());
+
+        let kwd = IsoMoney::from_decimal(Decimal::new(10_001, 3), iso::KWD);
+        assert!(PostingLine::debit("311".to_string(), kwd, String::new()).is_ok());
     }
 }
