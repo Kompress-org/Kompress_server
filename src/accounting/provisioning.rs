@@ -8,10 +8,10 @@ const LEDGER_COLUMNS: [(&str, &str); 9] = [
     ("journal_name", "TEXT"),
     ("currency", "TEXT"),
     ("description", "TEXT"),
-    ("total_debit", "DECIMAL(38,9)"),
-    ("total_credit", "DECIMAL(38,9)"),
+    ("total_debit", "NUMERIC"),
+    ("total_credit", "NUMERIC"),
     ("active_line_count", "BIGINT"),
-    ("balance", "DECIMAL(38,9)"),
+    ("balance", "NUMERIC"),
     ("locked", "BOOLEAN"),
     ("locked_at", "INSTANT"),
 ];
@@ -25,7 +25,7 @@ const LINE_COLUMNS: [(&str, &str); 11] = [
     ("posting_script_id", "BIGINT"),
     ("account_code", "TEXT"),
     ("side", "TEXT"),
-    ("amount", "DECIMAL(38,9)"),
+    ("amount", "NUMERIC"),
     ("description", "TEXT"),
     ("deleted_at", "INSTANT"),
 ];
