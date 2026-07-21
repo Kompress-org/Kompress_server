@@ -7,7 +7,8 @@ use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequ
 use common::search::JOURNAL_TABLE_NAME;
 use server::accounting::{
     get_accounting_status, list_unbalanced_journals, lock_journal, post_journal,
-    provision_journal_system_table, search_journals, soft_delete_journal_line,
+    provision_accounting_bundle, provision_journal_system_table, search_journals,
+    soft_delete_journal_line,
 };
 use server::indexer::IndexCommand;
 use server::tables_data::handlers::{get_table_data, post_table_data};
@@ -15,15 +16,28 @@ use sqlx::{PgPool, Row};
 use tonic::Code;
 use uuid::Uuid;
 
+async fn setup_accounting_db() -> PgPool {
+    let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    provision_accounting_bundle(&pool, &profile_name)
+        .await
+        .expect("accounting bundle must be provisioned");
+    pool
+}
+
+fn profile_table(profile_name: &str, table_name: &str) -> String {
+    format!(r#""{profile_name}"."{table_name}""#)
+}
+
 #[tokio::test]
 #[serial]
 async fn journals_are_registered_read_only_system_tables() {
-    let pool = setup_isolated_db().await;
+    let pool = setup_accounting_db().await;
     let table_kind = sqlx::query_scalar::<_, String>(
         r#"SELECT td.table_kind
            FROM table_definitions td
            JOIN schemas schema_meta ON schema_meta.id = td.schema_id
-           WHERE schema_meta.name = $1 AND td.table_name = 'journal_entries'"#,
+           WHERE schema_meta.name = $1 AND td.table_name = 'general_ledger'"#,
     )
     .bind(test_profile_name(&pool).await)
     .fetch_one(&pool)
@@ -53,7 +67,7 @@ async fn journals_are_registered_read_only_system_tables() {
         &pool,
         GetTableDataRequest {
             profile_name: test_profile_name(&pool).await,
-            table_name: "journal_entries".to_string(),
+            table_name: "general_ledger".to_string(),
             id: journal.id,
         },
     )
@@ -62,19 +76,108 @@ async fn journals_are_registered_read_only_system_tables() {
     assert_eq!(row.row_display_column, "journal_name");
     assert_eq!(row.row_display_value, "System table journal");
 
-    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(1);
-    let error = post_table_data(
+    let line = get_table_data(
         &pool,
-        PostTableDataRequest {
+        GetTableDataRequest {
             profile_name: test_profile_name(&pool).await,
-            table_name: "journal_entries".to_string(),
-            ..Default::default()
+            table_name: "journal_lines".to_string(),
+            id: journal.lines[0].id,
         },
-        &indexer_tx,
     )
     .await
-    .expect_err("generic writes to system tables must be rejected");
-    assert_eq!(error.code(), Code::FailedPrecondition);
+    .expect("journal line must be readable through the generic table API");
+    assert_eq!(line.row_display_column, "account_code");
+    assert_eq!(line.row_display_value, "311");
+
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(1);
+    for table_name in ["general_ledger", "journal_lines"] {
+        let error = post_table_data(
+            &pool,
+            PostTableDataRequest {
+                profile_name: test_profile_name(&pool).await,
+                table_name: table_name.to_string(),
+                ..Default::default()
+            },
+            &indexer_tx,
+        )
+        .await
+        .expect_err("generic writes to managed accounting tables must be rejected");
+        assert_eq!(error.code(), Code::FailedPrecondition);
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn robust_accounting_storage_is_isolated_per_profile() {
+    let pool = setup_accounting_db().await;
+    let first_profile = test_profile_name(&pool).await;
+    let second_profile = format!("{first_profile}_second");
+    provision_accounting_bundle(&pool, &second_profile)
+        .await
+        .expect("second profile accounting bundle must be provisioned");
+
+    let first = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: first_profile.clone(),
+            journal_name: "First profile journal".to_string(),
+            currency: "EUR".to_string(),
+            lines: vec![JournalLineInput {
+                side: JournalSide::Debit.into(),
+                account_code: "311".to_string(),
+                amount: "1".to_string(),
+                description: String::new(),
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("first profile journal must be created");
+    let second = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: second_profile.clone(),
+            journal_name: "Second profile journal".to_string(),
+            currency: "EUR".to_string(),
+            lines: vec![JournalLineInput {
+                side: JournalSide::Debit.into(),
+                account_code: "311".to_string(),
+                amount: "1".to_string(),
+                description: String::new(),
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("second profile journal must be created");
+
+    assert_eq!(first.id, second.id);
+    let first_results = search_journals(
+        &pool,
+        SearchJournalsRequest {
+            profile_name: first_profile,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("first profile journal search must succeed");
+    let second_results = search_journals(
+        &pool,
+        SearchJournalsRequest {
+            profile_name: second_profile,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("second profile journal search must succeed");
+
+    assert_eq!(first_results.journals.len(), 1);
+    assert_eq!(first_results.journals[0].journal_name, "First profile journal");
+    assert_eq!(second_results.journals.len(), 1);
+    assert_eq!(
+        second_results.journals[0].journal_name,
+        "Second profile journal"
+    );
 }
 
 async fn assert_journal_totals(
@@ -85,14 +188,16 @@ async fn assert_journal_totals(
     balance: &str,
     active_line_count: i64,
 ) {
-    let row = sqlx::query(
+    let profile_name = test_profile_name(pool).await;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT total_debit::TEXT AS total_debit,
                   total_credit::TEXT AS total_credit,
                   balance::TEXT AS balance,
                   active_line_count
-           FROM journal_entries
+           FROM {}
            WHERE id = $1"#,
-    )
+        profile_table(&profile_name, "general_ledger")
+    )))
     .bind(journal_id)
     .fetch_one(pool)
     .await
@@ -107,7 +212,7 @@ async fn assert_journal_totals(
 #[tokio::test]
 #[serial]
 async fn robust_rust_totals_follow_supported_journal_line_transitions() {
-    let pool = setup_isolated_db().await;
+    let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
     let created = post_journal(
         &pool,
@@ -219,7 +324,7 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
 #[tokio::test]
 #[serial]
 async fn post_journal_creates_with_lines_and_appends_atomically() {
-    let pool = setup_isolated_db().await;
+    let pool = setup_accounting_db().await;
     let created = post_journal(
         &pool,
         PostJournalRequest {
@@ -392,7 +497,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
 #[tokio::test]
 #[serial]
 async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
-    let pool = setup_isolated_db().await;
+    let pool = setup_accounting_db().await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
            VALUES ('journal-lock-accountant', 'accountant', 'Europe/Bratislava', 'SK')
@@ -515,11 +620,12 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
     .expect_err("locked journal line must not be soft-deleted");
     assert_eq!(soft_delete_error.code(), Code::FailedPrecondition);
 
-    let direct_line_error = sqlx::query(
-        r#"UPDATE journal_lines
+    let journal_lines = profile_table(&test_profile_name(&pool).await, "journal_lines");
+    let direct_line_error = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE {journal_lines}
            SET amount = amount + 1
-           WHERE id = $1"#,
-    )
+           WHERE id = $1"#
+    )))
     .bind(locked.lines[0].id)
     .execute(&pool)
     .await
@@ -530,12 +636,13 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
         .map(|code| code.into_owned());
     assert_eq!(direct_line_code.as_deref(), Some("55000"));
 
-    let unlock_error = sqlx::query(
-        r#"UPDATE journal_entries
+    let general_ledger = profile_table(&test_profile_name(&pool).await, "general_ledger");
+    let unlock_error = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE {general_ledger}
            SET locked_at = NULL,
                locked_by_user_id = NULL
-           WHERE id = $1"#,
-    )
+           WHERE id = $1"#
+    )))
     .bind(created.id)
     .execute(&pool)
     .await
@@ -552,7 +659,7 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
 #[tokio::test]
 #[serial]
 async fn robust_lock_recalculates_totals_from_actual_active_lines() {
-    let pool = setup_isolated_db().await;
+    let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
@@ -581,11 +688,12 @@ async fn robust_lock_recalculates_totals_from_actual_active_lines() {
     .await
     .expect("journal must be created");
 
-    sqlx::query(
-        r#"UPDATE journal_entries
+    let general_ledger = profile_table(&profile_name, "general_ledger");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE {general_ledger}
            SET total_debit = 0, total_credit = 0, active_line_count = 0
-           WHERE id = $1"#,
-    )
+           WHERE id = $1"#
+    )))
     .bind(journal.id)
     .execute(&pool)
     .await
@@ -602,9 +710,10 @@ async fn robust_lock_recalculates_totals_from_actual_active_lines() {
     .await
     .expect_err("locking must use recalculated line totals, not stale cached totals");
     assert_eq!(error.code(), Code::FailedPrecondition);
-    let remains_unlocked = sqlx::query_scalar::<_, bool>(
-        "SELECT locked_at IS NULL FROM journal_entries WHERE id = $1",
-    )
+    let remains_unlocked = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        "SELECT locked_at IS NULL FROM {} WHERE id = $1",
+        profile_table(&test_profile_name(&pool).await, "general_ledger")
+    )))
     .bind(journal.id)
     .fetch_one(&pool)
     .await
@@ -615,13 +724,20 @@ async fn robust_lock_recalculates_totals_from_actual_active_lines() {
 #[tokio::test]
 #[serial]
 async fn robust_accounting_audit_tables_reject_truncate() {
-    let pool = setup_isolated_db().await;
+    let pool = setup_accounting_db().await;
 
+    let profile_name = test_profile_name(&pool).await;
     for statement in [
-        "TRUNCATE TABLE journal_lines CASCADE",
-        "TRUNCATE TABLE journal_entries CASCADE",
+        format!(
+            "TRUNCATE TABLE {} CASCADE",
+            profile_table(&profile_name, "journal_lines")
+        ),
+        format!(
+            "TRUNCATE TABLE {} CASCADE",
+            profile_table(&profile_name, "general_ledger")
+        ),
     ] {
-        let error = sqlx::query(statement)
+        let error = sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&pool)
             .await
             .expect_err("accounting audit tables must reject truncation");
@@ -636,7 +752,7 @@ async fn robust_accounting_audit_tables_reject_truncate() {
 #[tokio::test]
 #[serial]
 async fn robust_rust_journal_system_provisioning_is_idempotent() {
-    let pool = setup_isolated_db().await;
+    let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
     let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
         .bind(&profile_name)
@@ -655,7 +771,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
     let definition_count = sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)::BIGINT
            FROM table_definitions
-           WHERE schema_id = $1 AND table_name = 'journal_entries'"#,
+           WHERE schema_id = $1 AND table_name IN ('general_ledger', 'journal_lines')"#,
     )
     .bind(schema_id)
     .fetch_one(&pool)
@@ -667,12 +783,12 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
            JOIN table_definitions definition
              ON definition.id = column_definition.table_definition_id
            WHERE definition.schema_id = $1
-             AND definition.table_name = 'journal_entries'"#,
+             AND definition.table_name IN ('general_ledger', 'journal_lines')"#,
     )
     .bind(schema_id)
     .fetch_one(&pool)
     .await
     .expect("journal column count must be readable");
-    assert_eq!(definition_count, 1);
-    assert_eq!(column_count, 9);
+    assert_eq!(definition_count, 2);
+    assert_eq!(column_count, 20);
 }

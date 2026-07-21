@@ -11,6 +11,7 @@ use crate::steel::server::functions::{ScriptValue, SteelContext};
 use crate::steel::server::money::SteelMoney;
 
 use super::journal::{journal_mutation_error, refresh_journal_totals};
+use super::relations::resolve_accounting_relations_for_schema_id;
 use super::ValidatedPosting;
 use common::search::JOURNAL_TABLE_NAME;
 
@@ -244,14 +245,15 @@ async fn persist_posting(
     posting_script_id: i64,
     posting: &ValidatedPosting,
 ) -> Result<i64, Status> {
-    let journal = sqlx::query(
+    let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
+    let journal = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT currency, locked_at IS NOT NULL AS locked
-           FROM journal_entries
-           WHERE id = $1 AND schema_id = $2
+           FROM {}
+           WHERE id = $1
            FOR UPDATE"#,
-    )
+        relations.general_ledger()
+    )))
     .bind(journal_id)
-    .bind(schema_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to lock journal: {}", error)))?
@@ -277,11 +279,12 @@ async fn persist_posting(
         )));
     }
 
-    let first_line_number = sqlx::query_scalar::<_, i32>(
+    let first_line_number = sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COALESCE(MAX(line_number), 0)::INTEGER + 1
-           FROM journal_lines
+           FROM {}
            WHERE journal_entry_id = $1"#,
-    )
+        relations.journal_lines()
+    )))
     .bind(journal_id)
     .fetch_one(&mut **tx)
     .await
@@ -293,13 +296,14 @@ async fn persist_posting(
         let line_number = first_line_number
             .checked_add(line_offset)
             .ok_or_else(|| Status::out_of_range("Journal line number overflow"))?;
-        sqlx::query(
-            r#"INSERT INTO journal_lines
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO {}
                (journal_entry_id, line_number, source_table_definition_id,
                 source_record_id, source_row_revision, posting_script_id,
                 account_code, side, amount, description)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
-        )
+            relations.journal_lines()
+        )))
         .bind(journal_id)
         .bind(line_number)
         .bind(table_definition_id)
@@ -314,16 +318,11 @@ async fn persist_posting(
         .await
         .map_err(|error| journal_mutation_error("create journal line", error))?;
     }
-    refresh_journal_totals(tx, journal_id).await?;
+    refresh_journal_totals(tx, &relations, journal_id).await?;
 
-    let profile_name = sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
-        .bind(schema_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| Status::internal(format!("Failed to load journal profile: {}", error)))?;
     enqueue_search_index_job(
         tx,
-        &profile_name,
+        relations.profile_name(),
         JOURNAL_TABLE_NAME,
         journal_id,
         SearchIndexOperation::Upsert,

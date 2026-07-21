@@ -1,4 +1,4 @@
-use crate::accounting::provision_journal_system_table;
+use crate::accounting::{GENERAL_LEDGER_TABLE_NAME, provision_journal_system_table};
 use crate::table_definition::handlers::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
@@ -117,6 +117,20 @@ async fn execute_copy_profile(
 
     let target_schema_id =
         get_or_create_target_schema(tx, source_schema_id, target_profile_name).await?;
+    let source_has_accounting = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM table_definitions
+               WHERE schema_id = $1 AND table_name = $2 AND table_kind = 'system'
+           )"#,
+    )
+    .bind(source_schema_id)
+    .bind(GENERAL_LEDGER_TABLE_NAME)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to inspect source accounting: {error}")))?;
+    if source_has_accounting {
+        provision_journal_system_table(tx, target_schema_id, target_profile_name).await?;
+    }
 
     let source_tables = select_source_tables(
         load_source_tables(tx, source_schema_id).await?,
@@ -326,7 +340,6 @@ async fn get_or_create_target_schema(
 ) -> Result<i64, Status> {
     if let Some(target_schema_id) = get_schema_id(tx, target_profile_name).await? {
         ensure_physical_schema(tx, target_profile_name).await?;
-        provision_journal_system_table(tx, target_schema_id, target_profile_name).await?;
         return Ok(target_schema_id);
     }
 
@@ -347,7 +360,6 @@ async fn get_or_create_target_schema(
     .get::<i64, _>("id");
 
     ensure_physical_schema(tx, target_profile_name).await?;
-    provision_journal_system_table(tx, target_schema_id, target_profile_name).await?;
 
     Ok(target_schema_id)
 }

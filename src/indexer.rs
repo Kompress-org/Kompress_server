@@ -759,7 +759,7 @@ mod tests {
         assert_eq!(
             doc_freq(
                 &index,
-                &Term::from_field_text(fields.row_key, "journal_entries:42")
+                &Term::from_field_text(fields.row_key, "general_ledger:42")
             ),
             1
         );

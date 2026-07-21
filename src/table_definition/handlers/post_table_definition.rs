@@ -1,6 +1,8 @@
 // src/table_definition/handlers/post_table_definition.rs
 
-use crate::accounting::provision_journal_system_table;
+use crate::accounting::{
+    GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME, provision_accounting_bundle,
+};
 use crate::shared::money::normalize_currency_code;
 use crate::table_definition::models::{expand_generated_columns, map_field_type};
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
@@ -120,10 +122,15 @@ pub(crate) fn validate_table_identifier(
 ) -> Result<String, Status> {
     let table_name = validate_exact_identifier(table_name, identifier_type)?;
 
-    if identifier_type == "Table name" && table_name == JOURNAL_TABLE_NAME {
+    if identifier_type == "Table name"
+        && matches!(
+            table_name.as_str(),
+            JOURNAL_TABLE_NAME | JOURNAL_LINES_TABLE_NAME
+        )
+    {
         return Err(Status::invalid_argument(format!(
             "Table name '{}' is reserved",
-            JOURNAL_TABLE_NAME
+            table_name
         )));
     }
 
@@ -277,6 +284,32 @@ pub async fn post_table_definition(
     db_pool: &PgPool,
     request: PostTableDefinitionRequest,
 ) -> Result<TableDefinitionResponse, Status> {
+    if request.table_name == GENERAL_LEDGER_TABLE_NAME {
+        let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
+        if is_reserved_schema(&profile_name) {
+            return Err(Status::invalid_argument(
+                "Profile name is reserved and cannot be used",
+            ));
+        }
+        if !request.columns.is_empty()
+            || !request.links.is_empty()
+            || !request.indexes.is_empty()
+            || !request.base_currency.is_empty()
+            || !request.row_display_column.is_empty()
+        {
+            return Err(Status::invalid_argument(
+                "The accounting bundle defines its tables, columns, links, indexes and currency",
+            ));
+        }
+        provision_accounting_bundle(db_pool, &profile_name).await?;
+        return Ok(TableDefinitionResponse {
+            success: true,
+            sql: format!(
+                "managed accounting bundle: {} and {}",
+                GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME
+            ),
+        });
+    }
     let prepared = prepare_table_definition(request)?;
 
     save_table_definition(db_pool, prepared).await
@@ -369,8 +402,6 @@ async fn execute_table_definition(
             .id
         }
     };
-
-    provision_journal_system_table(tx, schema_id, &profile_name).await?;
 
     let (create_sql, index_sql) = generate_table_sql(
         tx,
@@ -711,7 +742,7 @@ mod tests {
         })
         .unwrap_err();
 
-        assert_eq!(error.message(), "Table name 'journal_entries' is reserved");
+        assert_eq!(error.message(), "Table name 'general_ledger' is reserved");
     }
 
     #[test]

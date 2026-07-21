@@ -1,6 +1,5 @@
 // tests/common/mod.rs
 
-use rand::Rng;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use sqlx::{Connection, Executor, PgConnection, PgPool, Row, postgres::PgPoolOptions};
@@ -108,24 +107,12 @@ pub async fn test_profile_name(pool: &PgPool) -> String {
 
 pub async fn create_test_profile(pool: &PgPool) -> String {
     let profile_name = unique_profile_name();
-    let mut tx = pool
-        .begin()
-        .await
-        .expect("Failed to start isolated profile transaction");
-    let schema_id = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO schemas (name, description) VALUES ($1, $2) RETURNING id",
-    )
+    sqlx::query("INSERT INTO schemas (name, description) VALUES ($1, $2)")
         .bind(&profile_name)
         .bind(ISOLATED_TEST_PROFILE_DESCRIPTION)
-        .fetch_one(&mut *tx)
+        .execute(pool)
         .await
         .expect("Failed to create isolated test profile");
-    server::accounting::provision_journal_system_table(&mut tx, schema_id, &profile_name)
-        .await
-        .expect("Failed to provision isolated journal system table");
-    tx.commit()
-        .await
-        .expect("Failed to commit isolated test profile");
     profile_name
 }
 

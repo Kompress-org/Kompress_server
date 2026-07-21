@@ -13,6 +13,10 @@ use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
 use crate::steel::server::money::{SteelMoney, require_iso_currency_code};
 
 use super::{PostingLine, PostingPlan, ValidatedPosting};
+use super::relations::{
+    AccountingRelations, resolve_accounting_relations,
+    resolve_accounting_relations_in_transaction,
+};
 
 const MAX_JOURNAL_DESCRIPTION_LENGTH: usize = 1_000;
 const DEFAULT_JOURNAL_PAGE_SIZE: i32 = 50;
@@ -30,14 +34,12 @@ pub async fn post_journal(
         lines,
         journal_name,
     } = request;
-    let (new_schema_id, journal_name) = match journal_id {
+    let relations = resolve_accounting_relations(db_pool, &profile_name).await?;
+    let journal_name = match journal_id {
         None => {
             require_iso_currency_code(&currency).map_err(Status::invalid_argument)?;
             validate_journal_description(&description)?;
-            (
-                Some(schema_id(db_pool, &profile_name).await?),
-                validate_journal_name(&journal_name)?,
-            )
+            validate_journal_name(&journal_name)?
         }
         Some(journal_id) => {
             validate_journal_id(journal_id)?;
@@ -54,7 +56,7 @@ pub async fn post_journal(
                     "Journal name may only be supplied when creating a journal",
                 ));
             }
-            (None, String::new())
+            String::new()
         }
     };
 
@@ -64,14 +66,12 @@ pub async fn post_journal(
         .map_err(|error| Status::internal(format!("Failed to start journal transaction: {}", error)))?;
     let (journal_id, journal_currency) = match journal_id {
         None => {
-            let journal_id = sqlx::query_scalar::<_, i64>(
-                r#"INSERT INTO journal_entries (schema_id, journal_name, currency, description)
-                   VALUES ($1, $2, $3, $4)
+            let journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+                r#"INSERT INTO {} (journal_name, currency, description)
+                   VALUES ($1, $2, $3)
                    RETURNING id"#,
-            )
-            .bind(new_schema_id.ok_or_else(|| {
-                Status::internal("New journal profile was not resolved")
-            })?)
+                relations.general_ledger()
+            )))
             .bind(&journal_name)
             .bind(&currency)
             .bind(&description)
@@ -81,8 +81,7 @@ pub async fn post_journal(
             (journal_id, currency)
         }
         Some(journal_id) => {
-            let journal_currency =
-                lock_mutable_journal(&mut tx, &profile_name, journal_id).await?;
+            let journal_currency = lock_mutable_journal(&mut tx, &relations, journal_id).await?;
             if !currency.is_empty() && currency != journal_currency {
                 return Err(Status::failed_precondition(format!(
                     "Journal {} uses {}, but the request specifies {}",
@@ -93,18 +92,19 @@ pub async fn post_journal(
         }
     };
     let posting = validate_manual_posting(&journal_currency, lines)?;
-    let first_line_number = next_line_number(&mut tx, journal_id).await?;
+    let first_line_number = next_line_number(&mut tx, &relations, journal_id).await?;
     for (index, line) in posting.lines().iter().enumerate() {
         let line_offset = i32::try_from(index)
             .map_err(|_| Status::out_of_range("Journal has too many lines"))?;
         let line_number = first_line_number
             .checked_add(line_offset)
             .ok_or_else(|| Status::out_of_range("Journal line number overflow"))?;
-        sqlx::query(
-            r#"INSERT INTO journal_lines
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO {}
                (journal_entry_id, line_number, account_code, side, amount, description)
                VALUES ($1, $2, $3, $4, $5, $6)"#,
-        )
+            relations.journal_lines()
+        )))
         .bind(journal_id)
         .bind(line_number)
         .bind(line.account_code())
@@ -115,7 +115,7 @@ pub async fn post_journal(
         .await
         .map_err(|error| journal_mutation_error("post journal line", error))?;
     }
-    refresh_journal_totals(&mut tx, journal_id).await?;
+    refresh_journal_totals(&mut tx, &relations, journal_id).await?;
 
     enqueue_search_index_job(
         &mut tx,
@@ -141,19 +141,19 @@ pub async fn lock_journal(
     locked_by_user_id: Uuid,
 ) -> Result<Journal, Status> {
     validate_journal_id(request.journal_id)?;
+    let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
 
     let mut tx = db_pool.begin().await.map_err(|error| {
         Status::internal(format!("Failed to start journal lock transaction: {}", error))
     })?;
-    let state = sqlx::query(
-        r#"SELECT journal.locked_at IS NOT NULL AS locked
-           FROM journal_entries journal
-           JOIN schemas schema_meta ON schema_meta.id = journal.schema_id
-           WHERE journal.id = $1 AND schema_meta.name = $2
-           FOR UPDATE OF journal"#,
-    )
+    let state = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT locked_at IS NOT NULL AS locked
+           FROM {}
+           WHERE id = $1
+           FOR UPDATE"#,
+        relations.general_ledger()
+    )))
     .bind(request.journal_id)
-    .bind(&request.profile_name)
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to load journal lock state: {}", error)))?
@@ -162,10 +162,11 @@ pub async fn lock_journal(
     })?;
     let locked: bool = state.try_get("locked").map_err(row_error)?;
     if !locked {
-        refresh_journal_totals(&mut tx, request.journal_id).await?;
-        let balanced = sqlx::query_scalar::<_, bool>(
-            "SELECT balance = 0 FROM journal_entries WHERE id = $1",
-        )
+        refresh_journal_totals(&mut tx, &relations, request.journal_id).await?;
+        let balanced = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+            "SELECT balance = 0 FROM {} WHERE id = $1",
+            relations.general_ledger()
+        )))
         .bind(request.journal_id)
         .fetch_one(&mut *tx)
         .await
@@ -179,12 +180,13 @@ pub async fn lock_journal(
             )));
         }
 
-        sqlx::query(
-            r#"UPDATE journal_entries
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE {}
                SET locked_at = CURRENT_TIMESTAMP,
                    locked_by_user_id = $2
                WHERE id = $1"#,
-        )
+            relations.general_ledger()
+        )))
         .bind(request.journal_id)
         .bind(locked_by_user_id)
         .execute(&mut *tx)
@@ -237,20 +239,19 @@ pub async fn search_journals(
     let page_size = validate_page_size(request.page_size)?;
     let after_journal_id = decode_page_token(&request.page_token)?;
     let name_query = request.name_query.trim();
-    let schema_id = schema_id(db_pool, &request.profile_name).await?;
+    let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
     let fetch_limit = i64::from(page_size) + 1;
-    let total_count = sqlx::query_scalar::<_, i64>(
+    let total_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)::BIGINT
-           FROM journal_entries
-           WHERE schema_id = $1
-             AND STRPOS(LOWER(journal_name), LOWER($2)) > 0"#,
-    )
-    .bind(schema_id)
+           FROM {}
+           WHERE STRPOS(LOWER(journal_name), LOWER($1)) > 0"#,
+        relations.general_ledger()
+    )))
     .bind(name_query)
     .fetch_one(db_pool)
     .await
     .map_err(|error| Status::internal(format!("Failed to count journals: {}", error)))?;
-    let rows = sqlx::query(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT id AS journal_id,
                   journal_name,
                   currency,
@@ -261,14 +262,13 @@ pub async fn search_journals(
                   active_line_count,
                   locked_at IS NOT NULL AS locked,
                   created_at::TEXT AS created_at
-           FROM journal_entries
-           WHERE schema_id = $1
-             AND STRPOS(LOWER(journal_name), LOWER($2)) > 0
-             AND id > $3
+           FROM {}
+           WHERE STRPOS(LOWER(journal_name), LOWER($1)) > 0
+             AND id > $2
            ORDER BY id
-           LIMIT $4"#,
-    )
-    .bind(schema_id)
+           LIMIT $3"#,
+        relations.general_ledger()
+    )))
     .bind(name_query)
     .bind(after_journal_id)
     .bind(fetch_limit)
@@ -302,18 +302,17 @@ pub async fn get_accounting_status(
     db_pool: &PgPool,
     request: GetAccountingStatusRequest,
 ) -> Result<AccountingStatus, Status> {
-    let schema_id = schema_id(db_pool, &request.profile_name).await?;
-    let row = sqlx::query(
+    let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)::BIGINT AS journal_count,
                   COUNT(*) FILTER (WHERE balance = 0)::BIGINT
                       AS balanced_journal_count,
                   COUNT(*) FILTER (WHERE balance <> 0)::BIGINT
                       AS unbalanced_journal_count,
                   CURRENT_TIMESTAMP::TEXT AS calculated_at
-           FROM journal_entries
-           WHERE schema_id = $1"#,
-    )
-    .bind(schema_id)
+           FROM {}"#,
+        relations.general_ledger()
+    )))
     .fetch_one(db_pool)
     .await
     .map_err(|error| Status::internal(format!("Failed to calculate accounting status: {}", error)))?;
@@ -348,16 +347,15 @@ pub async fn list_unbalanced_journals(
         require_iso_currency_code(&request.currency).map_err(Status::invalid_argument)?;
         Some(request.currency)
     };
-    let schema_id = schema_id(db_pool, &request.profile_name).await?;
+    let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
     let fetch_limit = i64::from(page_size) + 1;
-    let total_unbalanced_count = sqlx::query_scalar::<_, i64>(
+    let total_unbalanced_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)::BIGINT
-           FROM journal_entries
-           WHERE schema_id = $1
-             AND balance <> 0
-             AND ($2::TEXT IS NULL OR currency = $2)"#,
-    )
-    .bind(schema_id)
+           FROM {}
+           WHERE balance <> 0
+             AND ($1::TEXT IS NULL OR currency = $1)"#,
+        relations.general_ledger()
+    )))
     .bind(currency.as_deref())
     .fetch_one(db_pool)
     .await
@@ -367,7 +365,7 @@ pub async fn list_unbalanced_journals(
             error
         ))
     })?;
-    let rows = sqlx::query(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT id AS journal_id,
                   journal_name,
                   description,
@@ -379,15 +377,14 @@ pub async fn list_unbalanced_journals(
                   ABS(balance)::TEXT AS missing_amount,
                   active_line_count,
                   created_at::TEXT AS created_at
-           FROM journal_entries
-           WHERE schema_id = $1
-             AND balance <> 0
-             AND ($2::TEXT IS NULL OR currency = $2)
-             AND id > $3
+           FROM {}
+           WHERE balance <> 0
+             AND ($1::TEXT IS NULL OR currency = $1)
+             AND id > $2
            ORDER BY id
-           LIMIT $4"#,
-    )
-    .bind(schema_id)
+           LIMIT $3"#,
+        relations.general_ledger()
+    )))
     .bind(currency.as_deref())
     .bind(after_journal_id)
     .bind(fetch_limit)
@@ -437,14 +434,16 @@ pub async fn soft_delete_journal_line(
         .begin()
         .await
         .map_err(|error| Status::internal(format!("Failed to start journal transaction: {}", error)))?;
-    lock_mutable_journal(&mut tx, &request.profile_name, request.journal_id).await?;
-    let deleted_line = sqlx::query_scalar::<_, i64>(
-        r#"UPDATE journal_lines
+    let relations = resolve_accounting_relations_in_transaction(&mut tx, &request.profile_name).await?;
+    lock_mutable_journal(&mut tx, &relations, request.journal_id).await?;
+    let deleted_line = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE {}
            SET deleted = TRUE,
                deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP)
            WHERE id = $1 AND journal_entry_id = $2
            RETURNING id"#,
-    )
+        relations.journal_lines()
+    )))
     .bind(request.journal_line_id)
     .bind(request.journal_id)
     .fetch_optional(&mut *tx)
@@ -456,7 +455,7 @@ pub async fn soft_delete_journal_line(
             request.journal_line_id, request.journal_id
         )));
     }
-    refresh_journal_totals(&mut tx, request.journal_id).await?;
+    refresh_journal_totals(&mut tx, &relations, request.journal_id).await?;
 
     enqueue_search_index_job(
         &mut tx,
@@ -481,14 +480,25 @@ pub async fn soft_delete_source_lines(
     table_definition_id: i64,
     source_record_id: i64,
 ) -> Result<u64, Status> {
-    let affected_journals = sqlx::query(
-        r#"SELECT journal.id, schema_meta.name AS profile_name,
+    let profile_name = sqlx::query_scalar::<_, String>(
+        r#"SELECT schema_meta.name
+           FROM table_definitions definition
+           JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
+           WHERE definition.id = $1"#,
+    )
+    .bind(table_definition_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to resolve source profile: {error}")))?
+    .ok_or_else(|| Status::not_found("Source table definition was not found"))?;
+    let relations = resolve_accounting_relations_in_transaction(tx, &profile_name).await?;
+    let affected_journals = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT journal.id,
                   journal.locked_at IS NOT NULL AS locked
-           FROM journal_entries journal
-           JOIN schemas schema_meta ON schema_meta.id = journal.schema_id
+           FROM {} journal
            WHERE EXISTS (
                SELECT 1
-               FROM journal_lines line
+               FROM {} line
                WHERE line.journal_entry_id = journal.id
                  AND line.source_table_definition_id = $1
                  AND line.source_record_id = $2
@@ -496,7 +506,9 @@ pub async fn soft_delete_source_lines(
            )
            ORDER BY journal.id
            FOR UPDATE OF journal"#,
-    )
+        relations.general_ledger(),
+        relations.journal_lines()
+    )))
     .bind(table_definition_id)
     .bind(source_record_id)
     .fetch_all(&mut **tx)
@@ -515,14 +527,15 @@ pub async fn soft_delete_source_lines(
         }
     }
 
-    let rows_affected = sqlx::query(
-        r#"UPDATE journal_lines
+    let rows_affected = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE {}
            SET deleted = TRUE,
                deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP)
            WHERE source_table_definition_id = $1
              AND source_record_id = $2
              AND deleted = FALSE"#,
-    )
+        relations.journal_lines()
+    )))
     .bind(table_definition_id)
     .bind(source_record_id)
     .execute(&mut **tx)
@@ -532,11 +545,10 @@ pub async fn soft_delete_source_lines(
 
     for journal in affected_journals {
         let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
-        let profile_name: String = journal.try_get("profile_name").map_err(row_error)?;
-        refresh_journal_totals(tx, journal_id).await?;
+        refresh_journal_totals(tx, &relations, journal_id).await?;
         enqueue_search_index_job(
             tx,
-            &profile_name,
+            relations.profile_name(),
             JOURNAL_TABLE_NAME,
             journal_id,
             SearchIndexOperation::Upsert,
@@ -552,10 +564,11 @@ pub async fn soft_delete_source_lines(
 
 pub(super) async fn refresh_journal_totals(
     tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
     journal_id: i64,
 ) -> Result<(), Status> {
-    let updated = sqlx::query(
-        r#"UPDATE journal_entries journal
+    let updated = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE {} journal
            SET total_debit = totals.total_debit,
                total_credit = totals.total_credit,
                active_line_count = totals.active_line_count
@@ -563,11 +576,13 @@ pub(super) async fn refresh_journal_totals(
                SELECT COALESCE(SUM(amount) FILTER (WHERE side = 'debit'), 0) AS total_debit,
                       COALESCE(SUM(amount) FILTER (WHERE side = 'credit'), 0) AS total_credit,
                       COUNT(*)::BIGINT AS active_line_count
-               FROM journal_lines
+               FROM {}
                WHERE journal_entry_id = $1 AND deleted = FALSE
            ) totals
            WHERE journal.id = $1"#,
-    )
+        relations.general_ledger(),
+        relations.journal_lines()
+    )))
     .bind(journal_id)
     .execute(&mut **tx)
     .await
@@ -651,15 +666,6 @@ fn validate_manual_posting(
         .map_err(Status::invalid_argument)
 }
 
-async fn schema_id(db_pool: &PgPool, profile_name: &str) -> Result<i64, Status> {
-    sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-        .bind(profile_name)
-        .fetch_optional(db_pool)
-        .await
-        .map_err(|error| Status::internal(format!("Profile lookup failed: {}", error)))?
-        .ok_or_else(|| Status::not_found("Profile not found"))
-}
-
 fn validate_journal_id(journal_id: i64) -> Result<(), Status> {
     if journal_id > 0 {
         Ok(())
@@ -670,19 +676,18 @@ fn validate_journal_id(journal_id: i64) -> Result<(), Status> {
 
 async fn lock_mutable_journal(
     tx: &mut Transaction<'_, Postgres>,
-    profile_name: &str,
+    relations: &AccountingRelations,
     journal_id: i64,
 ) -> Result<String, Status> {
-    let row = sqlx::query(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.currency,
                   journal.locked_at IS NOT NULL AS locked
-           FROM journal_entries journal
-           JOIN schemas schema_meta ON schema_meta.id = journal.schema_id
-           WHERE journal.id = $1 AND schema_meta.name = $2
+           FROM {} journal
+           WHERE journal.id = $1
            FOR UPDATE OF journal"#,
-    )
+        relations.general_ledger()
+    )))
     .bind(journal_id)
-    .bind(profile_name)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to lock journal: {}", error)))?
@@ -699,13 +704,15 @@ async fn lock_mutable_journal(
 
 async fn next_line_number(
     tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
     journal_id: i64,
 ) -> Result<i32, Status> {
-    sqlx::query_scalar::<_, i32>(
+    sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COALESCE(MAX(line_number), 0)::INTEGER + 1
-           FROM journal_lines
+           FROM {}
            WHERE journal_entry_id = $1"#,
-    )
+        relations.journal_lines()
+    )))
     .bind(journal_id)
     .fetch_one(&mut **tx)
     .await
@@ -718,7 +725,8 @@ async fn load_journal(
     journal_id: i64,
     include_deleted: bool,
 ) -> Result<Journal, Status> {
-    let header = sqlx::query(
+    let relations = resolve_accounting_relations(db_pool, profile_name).await?;
+    let header = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.journal_name, journal.currency, journal.description,
                   journal.created_at::TEXT AS created_at,
                   journal.total_debit::TEXT AS total_debit,
@@ -727,31 +735,31 @@ async fn load_journal(
                   journal.locked_at IS NOT NULL AS locked,
                   COALESCE(journal.locked_at::TEXT, '') AS locked_at,
                   COALESCE(journal.locked_by_user_id::TEXT, '') AS locked_by_user_id
-           FROM journal_entries journal
-           JOIN schemas schema_meta ON schema_meta.id = journal.schema_id
-           WHERE journal.id = $1 AND schema_meta.name = $2"#,
-    )
+           FROM {} journal
+           WHERE journal.id = $1"#,
+        relations.general_ledger()
+    )))
     .bind(journal_id)
-    .bind(profile_name)
     .fetch_optional(db_pool)
     .await
     .map_err(|error| Status::internal(format!("Failed to load journal: {}", error)))?
     .ok_or_else(|| Status::not_found(format!("Journal {} was not found", journal_id)))?;
 
-    let rows = sqlx::query(
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.id, line.line_number, line.side, line.account_code,
                   line.amount::TEXT AS amount, line.description, line.deleted,
                   line.created_at::TEXT AS created_at,
                   COALESCE(line.deleted_at::TEXT, '') AS deleted_at,
                   COALESCE(source_table.table_name, '') AS source_table_name,
                   line.source_record_id, line.source_row_revision, line.posting_script_id
-           FROM journal_lines line
+           FROM {} line
            LEFT JOIN table_definitions source_table
              ON source_table.id = line.source_table_definition_id
            WHERE line.journal_entry_id = $1
              AND ($2 OR line.deleted = FALSE)
            ORDER BY line.line_number"#,
-    )
+        relations.journal_lines()
+    )))
     .bind(journal_id)
     .bind(include_deleted)
     .fetch_all(db_pool)
@@ -940,7 +948,7 @@ fn create_journal_error(journal_name: &str, error: sqlx::Error) -> Status {
     if error
         .as_database_error()
         .and_then(|database_error| database_error.constraint())
-        == Some("journal_entries_profile_name_unique")
+        == Some("general_ledger_name_unique")
     {
         Status::already_exists(format!(
             "Journal '{}' already exists in this profile",

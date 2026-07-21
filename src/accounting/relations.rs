@@ -1,0 +1,122 @@
+use sqlx::{PgPool, Postgres, Transaction};
+use tonic::Status;
+
+pub const GENERAL_LEDGER_TABLE_NAME: &str = "general_ledger";
+pub const JOURNAL_LINES_TABLE_NAME: &str = "journal_lines";
+
+#[derive(Clone, Debug)]
+pub(super) struct AccountingRelations {
+    profile_name: String,
+    general_ledger: String,
+    journal_lines: String,
+}
+
+impl AccountingRelations {
+    fn new(profile_name: String) -> Self {
+        let schema = quote_identifier(&profile_name);
+        Self {
+            profile_name,
+            general_ledger: format!("{schema}.{}", quote_identifier(GENERAL_LEDGER_TABLE_NAME)),
+            journal_lines: format!("{schema}.{}", quote_identifier(JOURNAL_LINES_TABLE_NAME)),
+        }
+    }
+
+    pub(super) fn profile_name(&self) -> &str {
+        &self.profile_name
+    }
+
+    pub(super) fn general_ledger(&self) -> &str {
+        &self.general_ledger
+    }
+
+    pub(super) fn journal_lines(&self) -> &str {
+        &self.journal_lines
+    }
+}
+
+pub(super) async fn resolve_accounting_relations(
+    pool: &PgPool,
+    profile_name: &str,
+) -> Result<AccountingRelations, Status> {
+    let profile_name = sqlx::query_scalar::<_, String>(
+        r#"SELECT schema_meta.name
+           FROM schemas schema_meta
+           JOIN table_definitions definition
+             ON definition.schema_id = schema_meta.id
+           WHERE schema_meta.name = $1
+             AND definition.table_name IN ($2, $3)
+             AND definition.table_kind = 'system'
+           GROUP BY schema_meta.id, schema_meta.name
+           HAVING COUNT(DISTINCT definition.table_name) = 2"#,
+    )
+    .bind(profile_name)
+    .bind(GENERAL_LEDGER_TABLE_NAME)
+    .bind(JOURNAL_LINES_TABLE_NAME)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| Status::internal(format!("Accounting lookup failed: {error}")))?
+    .ok_or_else(|| {
+        Status::failed_precondition(format!(
+            "Accounting is not enabled for profile '{profile_name}'"
+        ))
+    })?;
+    Ok(AccountingRelations::new(profile_name))
+}
+
+pub(super) async fn resolve_accounting_relations_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+) -> Result<AccountingRelations, Status> {
+    let profile_name = sqlx::query_scalar::<_, String>(
+        r#"SELECT schema_meta.name
+           FROM schemas schema_meta
+           JOIN table_definitions definition
+             ON definition.schema_id = schema_meta.id
+           WHERE schema_meta.name = $1
+             AND definition.table_name IN ($2, $3)
+             AND definition.table_kind = 'system'
+           GROUP BY schema_meta.id, schema_meta.name
+           HAVING COUNT(DISTINCT definition.table_name) = 2"#,
+    )
+    .bind(profile_name)
+    .bind(GENERAL_LEDGER_TABLE_NAME)
+    .bind(JOURNAL_LINES_TABLE_NAME)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Accounting lookup failed: {error}")))?
+    .ok_or_else(|| {
+        Status::failed_precondition(format!(
+            "Accounting is not enabled for profile '{profile_name}'"
+        ))
+    })?;
+    Ok(AccountingRelations::new(profile_name))
+}
+
+pub(super) async fn resolve_accounting_relations_for_schema_id(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<AccountingRelations, Status> {
+    let profile_name = sqlx::query_scalar::<_, String>(
+        r#"SELECT schema_meta.name
+           FROM schemas schema_meta
+           JOIN table_definitions definition
+             ON definition.schema_id = schema_meta.id
+           WHERE schema_meta.id = $1
+             AND definition.table_name IN ($2, $3)
+             AND definition.table_kind = 'system'
+           GROUP BY schema_meta.id, schema_meta.name
+           HAVING COUNT(DISTINCT definition.table_name) = 2"#,
+    )
+    .bind(schema_id)
+    .bind(GENERAL_LEDGER_TABLE_NAME)
+    .bind(JOURNAL_LINES_TABLE_NAME)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Accounting lookup failed: {error}")))?
+    .ok_or_else(|| Status::failed_precondition("Accounting is not enabled for this profile"))?;
+    Ok(AccountingRelations::new(profile_name))
+}
+
+fn quote_identifier(identifier: &str) -> String {
+    format!(r#""{}""#, identifier.replace('"', "\"\""))
+}

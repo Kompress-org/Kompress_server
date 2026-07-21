@@ -22,18 +22,11 @@ fn unique_profile_name(prefix: &str) -> String {
 }
 
 async fn create_empty_profile(pool: &PgPool, profile_name: &str) {
-    let mut tx = pool.begin().await.expect("failed to start profile transaction");
-    let schema_id = sqlx::query_scalar::<_, i64>(
-        "INSERT INTO schemas (name) VALUES ($1) RETURNING id",
-    )
+    sqlx::query("INSERT INTO schemas (name) VALUES ($1)")
         .bind(profile_name)
-        .fetch_one(&mut *tx)
+        .execute(pool)
         .await
         .expect("failed to create empty test profile");
-    server::accounting::provision_journal_system_table(&mut tx, schema_id, profile_name)
-        .await
-        .expect("failed to provision journal system table");
-    tx.commit().await.expect("failed to commit test profile");
 }
 
 async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i64 {
@@ -82,6 +75,94 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
 
 #[tokio::test]
 #[parallel(db)]
+async fn selecting_general_ledger_creates_the_managed_accounting_bundle() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("managed_accounting");
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "general_ledger".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("selecting the accounting table must create its managed bundle");
+
+    let response = get_profile_details(
+        &pool,
+        Request::new(GetProfileDetailsRequest {
+            profile_name: profile_name.clone(),
+        }),
+    )
+    .await
+    .expect("managed accounting tables must be visible in profile details")
+    .into_inner();
+
+    let table_names = response
+        .tables
+        .iter()
+        .map(|table| table.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(table_names, vec!["general_ledger", "journal_lines"]);
+    assert!(response
+        .tables
+        .iter()
+        .all(|table| table.table_kind == "system"));
+    assert!(response.tables.iter().all(|table| table
+        .column_behaviors
+        .values()
+        .all(|behavior| behavior.read_only)));
+
+    let physical_tables = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT relation.relname, relation.relkind::TEXT
+           FROM pg_class relation
+           JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+           WHERE namespace.nspname = $1
+             AND relation.relname IN ('general_ledger', 'journal_lines')
+           ORDER BY relation.relname"#,
+    )
+    .bind(&profile_name)
+    .fetch_all(&pool)
+    .await
+    .expect("managed accounting relations must be inspectable");
+    assert_eq!(
+        physical_tables,
+        vec![
+            ("general_ledger".to_string(), "r".to_string()),
+            ("journal_lines".to_string(), "r".to_string()),
+        ]
+    );
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn managed_accounting_bundle_rejects_user_defined_shape() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("managed_accounting_shape");
+
+    let error = post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name,
+            table_name: "general_ledger".to_string(),
+            columns: vec![ColumnDefinition {
+                name: "custom".to_string(),
+                field_type: "text".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect_err("the accounting bundle shape must be server-managed");
+
+    assert_eq!(error.code(), Code::InvalidArgument);
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn get_profile_details_returns_tables_and_scripts() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("profile_details");
@@ -110,7 +191,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
     .into_inner();
 
     assert_eq!(response.profile_name, profile_name);
-    assert_eq!(response.tables.len(), 2);
+    assert_eq!(response.tables.len(), 1);
 
     let table = response
         .tables
@@ -128,12 +209,6 @@ async fn get_profile_details_returns_tables_and_scripts() {
     assert_eq!(table.scripts[0].description, "Computed value");
     assert!(!table.scripts[0].script.is_empty());
 
-    let journal_table = response
-        .tables
-        .iter()
-        .find(|table| table.name == "journal_entries")
-        .expect("journal system table must be present");
-    assert_eq!(journal_table.table_kind, "system");
 }
 
 #[tokio::test]
@@ -264,9 +339,7 @@ async fn get_profile_details_returns_empty_tables_for_existing_profile() {
     .into_inner();
 
     assert_eq!(response.profile_name, profile_name);
-    assert_eq!(response.tables.len(), 1);
-    assert_eq!(response.tables[0].name, "journal_entries");
-    assert_eq!(response.tables[0].table_kind, "system");
+    assert!(response.tables.is_empty());
 }
 
 #[tokio::test]

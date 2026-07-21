@@ -308,6 +308,13 @@ create_table() {
 
 echo "Provisioning temporary ERP/CRM profile '$PROFILE_NAME' ..."
 create_table \
+    general_ledger \
+    '[]' \
+    '[]' \
+    '[]' \
+    '' \
+    ''
+create_table \
     customers \
     '[{"name":"name","fieldType":"TEXT"},{"name":"email","fieldType":"TEXT"},{"name":"phone","fieldType":"PHONE"},{"name":"country","fieldType":"TEXT"},{"name":"credit_limit","fieldType":"MONEY"},{"name":"active","fieldType":"BOOLEAN"}]' \
     '[]' \
@@ -747,26 +754,17 @@ verify_sql_equal \
 verify_sql_equal \
     journal-entry-count \
     "$JOURNAL_WRITE_OK" \
-    "SELECT COUNT(*)
-       FROM journal_entries journals
-       JOIN schemas profiles ON profiles.id = journals.schema_id
-      WHERE profiles.name = '$PROFILE_NAME'"
+    "SELECT COUNT(*) FROM \"$PROFILE_NAME\".general_ledger"
 verify_sql_equal \
     journal-line-count \
     "$JOURNAL_WRITE_OK" \
-    "SELECT COUNT(*)
-       FROM journal_lines lines
-       JOIN journal_entries journals ON journals.id = lines.journal_entry_id
-       JOIN schemas profiles ON profiles.id = journals.schema_id
-      WHERE profiles.name = '$PROFILE_NAME'"
+    "SELECT COUNT(*) FROM \"$PROFILE_NAME\".journal_lines"
 verify_sql_equal \
     invalid-journal-count \
     0 \
     "SELECT COUNT(*)
-       FROM journal_entries journals
-       JOIN schemas profiles ON profiles.id = journals.schema_id
-      WHERE profiles.name = '$PROFILE_NAME'
-        AND (
+       FROM \"$PROFILE_NAME\".general_ledger journals
+      WHERE (
             journals.currency <> 'EUR'
             OR journals.description <> 'Benchmark journal'
             OR journals.total_debit <> 10.00

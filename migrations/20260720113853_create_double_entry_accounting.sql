@@ -15,75 +15,6 @@ CREATE UNIQUE INDEX table_posting_scripts_one_active_trigger
     ON table_posting_scripts (table_definition_id, trigger_kind)
     WHERE active = TRUE;
 
-CREATE TABLE journal_entries (
-    id BIGSERIAL PRIMARY KEY,
-    schema_id BIGINT NOT NULL REFERENCES schemas(id),
-    journal_name TEXT NOT NULL CHECK (
-        journal_name <> '' AND journal_name = btrim(journal_name)
-    ),
-    currency TEXT NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
-    description TEXT NOT NULL DEFAULT '',
-    total_debit NUMERIC NOT NULL DEFAULT 0 CHECK (total_debit >= 0),
-    total_credit NUMERIC NOT NULL DEFAULT 0 CHECK (total_credit >= 0),
-    active_line_count BIGINT NOT NULL DEFAULT 0 CHECK (active_line_count >= 0),
-    balance NUMERIC GENERATED ALWAYS AS (total_credit - total_debit) STORED,
-    locked_at TIMESTAMPTZ,
-    locked_by_user_id UUID REFERENCES users(id),
-    CONSTRAINT journal_entries_lock_metadata_consistent CHECK (
-        (locked_at IS NULL AND locked_by_user_id IS NULL)
-        OR (locked_at IS NOT NULL AND locked_by_user_id IS NOT NULL)
-    ),
-    CONSTRAINT journal_entries_locked_balance_zero CHECK (
-        locked_at IS NULL OR total_debit = total_credit
-    ),
-    CONSTRAINT journal_entries_profile_name_unique UNIQUE (schema_id, journal_name),
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
-CREATE INDEX journal_entries_schema_created_at
-    ON journal_entries (schema_id, created_at, id);
-
-CREATE INDEX journal_entries_schema_unbalanced_id
-    ON journal_entries (schema_id, id)
-    WHERE balance <> 0;
-
-CREATE TABLE journal_lines (
-    id BIGSERIAL PRIMARY KEY,
-    journal_entry_id BIGINT NOT NULL REFERENCES journal_entries(id),
-    line_number INTEGER NOT NULL CHECK (line_number > 0),
-    source_table_definition_id BIGINT REFERENCES table_definitions(id),
-    source_record_id BIGINT CHECK (source_record_id > 0),
-    source_row_revision BIGINT CHECK (source_row_revision > 0),
-    posting_script_id BIGINT REFERENCES table_posting_scripts(id),
-    account_code TEXT NOT NULL CHECK (length(btrim(account_code)) > 0),
-    side TEXT NOT NULL CHECK (side IN ('debit', 'credit')),
-    amount NUMERIC NOT NULL CHECK (amount > 0),
-    description TEXT NOT NULL DEFAULT '',
-    deleted BOOLEAN NOT NULL DEFAULT FALSE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    deleted_at TIMESTAMPTZ,
-    CHECK (
-        (source_table_definition_id IS NULL
-            AND source_record_id IS NULL
-            AND source_row_revision IS NULL
-            AND posting_script_id IS NULL)
-        OR
-        (source_table_definition_id IS NOT NULL
-            AND source_record_id IS NOT NULL
-            AND source_row_revision IS NOT NULL
-            AND posting_script_id IS NOT NULL)
-    ),
-    UNIQUE (journal_entry_id, line_number),
-    UNIQUE (source_table_definition_id, source_record_id, posting_script_id, line_number)
-);
-
-CREATE INDEX journal_lines_account_code
-    ON journal_lines (account_code, journal_entry_id);
-
-CREATE INDEX journal_lines_source_record
-    ON journal_lines (source_table_definition_id, source_record_id)
-    WHERE source_table_definition_id IS NOT NULL;
-
 CREATE FUNCTION enforce_journal_entry_permanent_lock()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -121,7 +52,6 @@ BEGIN
         END IF;
         IF ROW(
             NEW.id,
-            NEW.schema_id,
             NEW.journal_name,
             NEW.currency,
             NEW.description,
@@ -131,7 +61,6 @@ BEGIN
             NEW.created_at
         ) IS DISTINCT FROM ROW(
             OLD.id,
-            OLD.schema_id,
             OLD.journal_name,
             OLD.currency,
             OLD.description,
@@ -149,11 +78,6 @@ BEGIN
 END;
 $$;
 
-CREATE TRIGGER journal_entries_enforce_permanent_lock
-BEFORE INSERT OR UPDATE OR DELETE ON journal_entries
-FOR EACH ROW
-EXECUTE FUNCTION enforce_journal_entry_permanent_lock();
-
 CREATE FUNCTION enforce_journal_line_mutable()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -164,28 +88,27 @@ DECLARE
     journal_state RECORD;
 BEGIN
     IF TG_OP = 'INSERT' THEN
-        SELECT locked_at INTO journal_locked_at
-        FROM journal_entries
-        WHERE id = NEW.journal_entry_id
-        FOR UPDATE;
+        EXECUTE format(
+            'SELECT locked_at FROM %I.general_ledger WHERE id = $1 FOR UPDATE',
+            TG_TABLE_SCHEMA
+        ) INTO journal_locked_at USING NEW.journal_entry_id;
         IF journal_locked_at IS NOT NULL THEN
             locked_journal_id := NEW.journal_entry_id;
         END IF;
     ELSIF TG_OP = 'DELETE' THEN
-        SELECT locked_at INTO journal_locked_at
-        FROM journal_entries
-        WHERE id = OLD.journal_entry_id
-        FOR UPDATE;
+        EXECUTE format(
+            'SELECT locked_at FROM %I.general_ledger WHERE id = $1 FOR UPDATE',
+            TG_TABLE_SCHEMA
+        ) INTO journal_locked_at USING OLD.journal_entry_id;
         IF journal_locked_at IS NOT NULL THEN
             locked_journal_id := OLD.journal_entry_id;
         END IF;
     ELSE
-        FOR journal_state IN
-            SELECT id, locked_at
-            FROM journal_entries
-            WHERE id IN (OLD.journal_entry_id, NEW.journal_entry_id)
-            ORDER BY id
-            FOR UPDATE
+        FOR journal_state IN EXECUTE format(
+            'SELECT id, locked_at FROM %I.general_ledger
+             WHERE id = ANY($1) ORDER BY id FOR UPDATE',
+            TG_TABLE_SCHEMA
+        ) USING ARRAY[OLD.journal_entry_id, NEW.journal_entry_id]
         LOOP
             IF journal_state.locked_at IS NOT NULL
                 AND locked_journal_id IS NULL THEN
@@ -206,11 +129,6 @@ BEGIN
 END;
 $$;
 
-CREATE TRIGGER journal_lines_enforce_mutable_journal
-BEFORE INSERT OR UPDATE OR DELETE ON journal_lines
-FOR EACH ROW
-EXECUTE FUNCTION enforce_journal_line_mutable();
-
 CREATE FUNCTION prevent_accounting_audit_truncation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -220,13 +138,3 @@ BEGIN
         USING ERRCODE = '55000';
 END;
 $$;
-
-CREATE TRIGGER journal_entries_no_truncate
-BEFORE TRUNCATE ON journal_entries
-FOR EACH STATEMENT
-EXECUTE FUNCTION prevent_accounting_audit_truncation();
-
-CREATE TRIGGER journal_lines_no_truncate
-BEFORE TRUNCATE ON journal_lines
-FOR EACH STATEMENT
-EXECUTE FUNCTION prevent_accounting_audit_truncation();

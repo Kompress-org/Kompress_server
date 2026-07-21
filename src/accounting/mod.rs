@@ -2,6 +2,7 @@ mod journal;
 mod kernel;
 mod posting;
 mod provisioning;
+mod relations;
 
 pub use journal::{
     get_accounting_status, get_journal, list_unbalanced_journals, lock_journal, post_journal,
@@ -9,4 +10,5 @@ pub use journal::{
 };
 pub use kernel::{AccountSide, PostingLine, PostingPlan, ValidatedPosting};
 pub use posting::post_after_insert;
-pub use provisioning::provision_journal_system_table;
+pub use provisioning::{provision_accounting_bundle, provision_journal_system_table};
+pub use relations::{GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME};
