@@ -181,6 +181,7 @@ async fn test_basic_arithmetic_validation_success(pool: PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_arithmetic".to_string(),
         table_name: "invoice".to_string(),
+        journal_id: None,
         data,
     };
 
@@ -232,6 +233,7 @@ async fn test_basic_arithmetic_validation_failure(pool: PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_arithmetic_fail".to_string(),
         table_name: "invoice".to_string(),
+        journal_id: None,
         data,
     };
 
@@ -300,6 +302,7 @@ async fn test_division_with_precision(pool: PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_division".to_string(),
         table_name: "calculation".to_string(),
+        journal_id: None,
         data,
     };
 
@@ -348,6 +351,7 @@ async fn test_complex_formula_validation(pool: PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_complex".to_string(),
         table_name: "order".to_string(),
+        journal_id: None,
         data,
     };
 
@@ -396,6 +400,7 @@ async fn test_steel_decimal_function_calls_directly(pool: PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_direct".to_string(),
         table_name: "test".to_string(),
+        journal_id: None,
         data,
     };
 
@@ -438,6 +443,7 @@ async fn test_scientific_notation_support(pool: PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_scientific".to_string(),
         table_name: "scientific".to_string(),
+        journal_id: None,
         data,
     };
 
@@ -545,6 +551,7 @@ async fn test_advanced_math_functions(pool: PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_advanced_math".to_string(),
         table_name: "calculations".to_string(),
+        journal_id: None,
         data,
     };
 
@@ -676,6 +683,7 @@ async fn test_financial_calculations(pool: PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_financial".to_string(),
         table_name: "finance".to_string(),
+        journal_id: None,
         data,
     };
 
@@ -713,6 +721,7 @@ async fn test_precision_handling(pool: PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_precision".to_string(),
         table_name: "precision_test".to_string(),
+        journal_id: None,
         data,
     };
 
@@ -775,6 +784,7 @@ async fn test_multiple_script_validations(pool: PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_multiple".to_string(),
         table_name: "multi_validation".to_string(),
+        journal_id: None,
         data,
     };
 
@@ -816,6 +826,7 @@ async fn test_steel_script_error_handling(pool: PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_errors".to_string(),
         table_name: "error_test".to_string(),
+        journal_id: None,
         data,
     };
 
@@ -859,6 +870,7 @@ async fn test_decimal_overflow_protection(pool: PgPool) {
     let data_request = PostTableDataRequest {
         profile_name: "test_overflow".to_string(),
         table_name: "overflow_test".to_string(),
+        journal_id: None,
         data,
     };
 

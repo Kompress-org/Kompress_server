@@ -215,6 +215,7 @@ async fn create_initial_record(
     let data_request = PostTableDataRequest {
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
+        journal_id: None,
         data,
     };
 
@@ -534,6 +535,7 @@ async fn test_put_advanced_math_functions(pool: PgPool) {
     let initial_request = PostTableDataRequest {
         profile_name: "test_put_advanced_math".to_string(),
         table_name: "calculations".to_string(),
+        journal_id: None,
         data: initial_data,
     };
     let record_id = post_table_data(&pool, initial_request, &indexer_tx)
@@ -688,6 +690,7 @@ async fn test_put_financial_calculations(pool: PgPool) {
     let initial_request = PostTableDataRequest {
         profile_name: "test_put_financial".to_string(),
         table_name: "finance".to_string(),
+        journal_id: None,
         data: initial_data,
     };
     let record_id = post_table_data(&pool, initial_request, &indexer_tx)
@@ -1008,6 +1011,7 @@ async fn test_decimal_precision_behavior(pool: PgPool) {
     let initial_request = PostTableDataRequest {
         profile_name: "test_precision".to_string(),
         table_name: "precision_test".to_string(),
+        journal_id: None,
         data: initial_data,
     };
     let record_id = post_table_data(&pool, initial_request, &indexer_tx)
@@ -1187,6 +1191,7 @@ async fn create_initial_record_via_handler(
     let request = PostTableDataRequest {
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
+        journal_id: None,
         data,
     };
 

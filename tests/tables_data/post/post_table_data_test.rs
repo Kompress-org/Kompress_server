@@ -231,6 +231,7 @@ fn create_table_request(
     PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data: convert_to_proto_values(data),
     }
 }
@@ -656,6 +657,7 @@ async fn test_create_table_data_with_null_values(#[future] test_context: TestCon
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data,
     };
 

@@ -161,6 +161,7 @@ async fn existing_record(
     let post_req = PostTableDataRequest {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
+        journal_id: None,
         data,
     };
 
@@ -186,6 +187,7 @@ async fn existing_deleted_record(
     let post_req = PostTableDataRequest {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
+        journal_id: None,
         data,
     };
 

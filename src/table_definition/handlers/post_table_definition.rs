@@ -128,27 +128,6 @@ pub(crate) fn validate_table_identifier(
     Ok(table_name)
 }
 
-pub(crate) fn validate_column_identifier(
-    column_name: &str,
-    identifier_type: &str,
-) -> Result<String, Status> {
-    if column_name == "journal_id" {
-        return validate_exact_identifier(column_name, identifier_type);
-    }
-
-    validate_table_identifier(column_name, identifier_type)
-}
-
-fn validate_journal_id_field_type(column_name: &str, field_type: &str) -> Result<(), Status> {
-    if column_name == "journal_id" && !field_type.eq_ignore_ascii_case("bigint") {
-        return Err(Status::invalid_argument(
-            "Column 'journal_id' must use the BIGINT field type",
-        ));
-    }
-
-    Ok(())
-}
-
 fn prepare_table_definition(
     request: PostTableDefinitionRequest,
 ) -> Result<PreparedTableDefinition, Status> {
@@ -175,8 +154,7 @@ fn prepare_table_definition(
     let mut sql_columns = Vec::new();
     let mut has_money = false;
     for (idx, col_def) in columns.into_iter().enumerate() {
-        let col_name = validate_column_identifier(&col_def.name, "Column name")?;
-        validate_journal_id_field_type(&col_name, &col_def.field_type)?;
+        let col_name = validate_table_identifier(&col_def.name, "Column name")?;
 
         if !seen_columns.insert(col_name.clone()) {
             return Err(Status::invalid_argument(format!(
@@ -691,8 +669,8 @@ mod tests {
     }
 
     #[test]
-    fn accepts_a_permanent_bigint_journal_id_column() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+    fn rejects_journal_id_as_a_stored_user_column() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "invoice".into(),
             row_display_column: "id".into(),
@@ -704,31 +682,11 @@ mod tests {
             }],
             ..Default::default()
         })
-        .unwrap();
-
-        assert_eq!(prepared.stored_columns[0].name, "journal_id");
-        assert_eq!(prepared.sql_columns[0].sql_type, "BIGINT");
-    }
-
-    #[test]
-    fn journal_id_column_requires_bigint() {
-        let error = prepare_table_definition(PostTableDefinitionRequest {
-            profile_name: "default".into(),
-            table_name: "invoice".into(),
-            row_display_column: "id".into(),
-            columns: vec![ColumnDefinition {
-                name: "journal_id".into(),
-                field_type: "int".into(),
-                rounding: MoneyRounding::None.into(),
-                recompute_on_dependency_change: false,
-            }],
-            ..Default::default()
-        })
         .unwrap_err();
 
         assert_eq!(
             error.message(),
-            "Column 'journal_id' must use the BIGINT field type"
+            "Column name cannot be 'id', 'deleted', 'created_at', 'row_revision' or end with '_id'"
         );
     }
 

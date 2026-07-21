@@ -44,28 +44,10 @@ use super::{computed_value_mismatch_status, row_id_conflict_status};
 const MAX_BULK_POST_TABLE_DATA_ROWS: usize = 10_000;
 const BULK_POST_PROGRESS_LOG_ROWS: usize = 1_000;
 const BULK_POST_SLOW_ROW_LOG_MS: u128 = 250;
-const MAX_EXACT_PROTOBUF_INTEGER: f64 = 9_007_199_254_740_991.0;
 
-fn read_journal_id(data: &HashMap<String, prost_types::Value>) -> Result<i64, Status> {
-    let Some(value) = data.get("journal_id") else {
+fn validate_journal_id(journal_id: Option<i64>) -> Result<i64, Status> {
+    let Some(journal_id) = journal_id else {
         return Ok(0);
-    };
-    let journal_id = match &value.kind {
-        Some(Kind::StringValue(value)) => value.parse::<i64>().map_err(|_| {
-            Status::invalid_argument("journal_id must be a positive integer or integer string")
-        })?,
-        Some(Kind::NumberValue(value))
-            if value.is_finite()
-                && value.fract() == 0.0
-                && *value <= MAX_EXACT_PROTOBUF_INTEGER =>
-        {
-            *value as i64
-        }
-        _ => {
-            return Err(Status::invalid_argument(
-                "journal_id must be a positive integer or integer string",
-            ));
-        }
     };
     if journal_id <= 0 {
         return Err(Status::invalid_argument("journal_id must be positive"));
@@ -205,7 +187,7 @@ async fn post_table_data_attempt(
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
-    let requested_journal_id = read_journal_id(&request.data)?;
+    let requested_journal_id = validate_journal_id(request.journal_id)?;
     let profile_name = request.profile_name;
     let table_name = request.table_name;
 
@@ -936,6 +918,7 @@ pub async fn post_table_data_bulk_for_timezone(
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),
             data: row.data,
+            journal_id: row.journal_id,
         };
 
         match post_table_data_with_script_engine(
@@ -1105,44 +1088,17 @@ async fn queue_bulk_index_update(
 
 #[cfg(test)]
 mod tests {
-    use super::read_journal_id;
-    use prost_types::{Value, value::Kind};
-    use std::collections::HashMap;
+    use super::validate_journal_id;
 
     #[test]
-    fn journal_id_is_retained_in_source_row_data() {
-        let data = HashMap::from([
-            (
-                "journal_id".to_string(),
-                Value {
-                    kind: Some(Kind::StringValue("42".to_string())),
-                },
-            ),
-            (
-                "amount".to_string(),
-                Value {
-                    kind: Some(Kind::StringValue("50.00".to_string())),
-                },
-            ),
-        ]);
-
-        assert_eq!(read_journal_id(&data).unwrap(), 42);
-        assert!(data.contains_key("journal_id"));
-        assert!(data.contains_key("amount"));
+    fn journal_id_is_read_from_the_dedicated_request_field() {
+        assert_eq!(validate_journal_id(Some(42)).unwrap(), 42);
+        assert_eq!(validate_journal_id(None).unwrap(), 0);
     }
 
     #[test]
-    fn journal_id_must_be_positive_and_exact() {
-        for kind in [
-            Kind::NumberValue(0.0),
-            Kind::NumberValue(1.5),
-            Kind::StringValue("not-an-id".to_string()),
-        ] {
-            let data = HashMap::from([(
-                "journal_id".to_string(),
-                Value { kind: Some(kind) },
-            )]);
-            assert!(read_journal_id(&data).is_err());
-        }
+    fn journal_id_must_be_positive_when_supplied() {
+        assert!(validate_journal_id(Some(0)).is_err());
+        assert!(validate_journal_id(Some(-1)).is_err());
     }
 }

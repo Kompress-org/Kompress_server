@@ -96,6 +96,7 @@ async fn test_insert_valid_decimal_string(#[future] decimal_test_context: TestCo
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data,
     };
 
@@ -135,6 +136,7 @@ async fn test_insert_decimal_from_number_fails(#[future] decimal_test_context: T
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data,
     };
 
@@ -163,6 +165,7 @@ async fn test_decimal_rounding_behavior(#[future] decimal_test_context: TestCont
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data,
     };
 
@@ -201,6 +204,7 @@ async fn test_insert_null_and_empty_string_for_decimal(
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data,
     };
 
@@ -238,6 +242,7 @@ async fn test_invalid_decimal_string_fails(#[future] decimal_test_context: TestC
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data,
     };
 
@@ -264,6 +269,7 @@ async fn test_decimal_precision_overflow_fails(#[future] decimal_test_context: T
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data,
     };
 

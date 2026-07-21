@@ -566,6 +566,7 @@ async fn test_nonexistent_profile_error(#[future] test_context: TestContext) {
     let invalid_request = PostTableDataRequest {
         profile_name: "nonexistent_profile".into(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data: convert_to_proto_values(data),
     };
 
@@ -591,6 +592,7 @@ async fn test_nonexistent_table_error(#[future] test_context: TestContext) {
     let invalid_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: "nonexistent_table".into(),
+        journal_id: None,
         data: convert_to_proto_values(data),
     };
 

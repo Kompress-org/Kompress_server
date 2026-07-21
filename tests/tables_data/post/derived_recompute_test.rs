@@ -139,6 +139,7 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
         PostTableDataRequest {
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
+            journal_id: None,
             data: HashMap::from([("price".to_string(), number_value(10.0))]),
         },
         &indexer_tx,
@@ -151,6 +152,7 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
         PostTableDataRequest {
             profile_name: profile.to_string(),
             table_name: "invoice_line".to_string(),
+            journal_id: None,
             data: HashMap::from([
                 ("quantity".to_string(), number_value(2.0)),
                 ("total".to_string(), number_value(20.0)),
@@ -267,6 +269,7 @@ async fn post_rejects_deleted_row_when_derived_recomputation_is_required(pool: P
         PostTableDataRequest {
             profile_name: profile.to_string(),
             table_name: "line".to_string(),
+            journal_id: None,
             data: HashMap::from([
                 ("quantity".to_string(), number_value(2.0)),
                 ("total".to_string(), number_value(4.0)),

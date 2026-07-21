@@ -173,6 +173,7 @@ async fn test_correct_data_types_success(#[future] data_type_test_context: DataT
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data,
     };
     let response = post_table_data(&context.pool, request, &indexer_tx).await.unwrap();
@@ -225,6 +226,7 @@ async fn test_type_mismatch_string_for_boolean(#[future] data_type_test_context:
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data,
     };
 
@@ -251,6 +253,7 @@ async fn test_type_mismatch_string_for_integer(#[future] data_type_test_context:
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data,
     };
 
@@ -277,6 +280,7 @@ async fn test_type_mismatch_number_for_boolean(#[future] data_type_test_context:
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data,
     };
 
@@ -303,6 +307,7 @@ async fn test_decimal_requires_string_not_number(#[future] data_type_test_contex
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data,
     };
 
@@ -329,6 +334,7 @@ async fn test_invalid_timestamp_format(#[future] data_type_test_context: DataTyp
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data,
     };
 
@@ -355,6 +361,7 @@ async fn test_float_for_integer_field(#[future] data_type_test_context: DataType
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data,
     };
 
@@ -390,6 +397,7 @@ async fn test_valid_timestamp_formats(#[future] data_type_test_context: DataType
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
+            journal_id: None,
             data,
         };
 
@@ -421,6 +429,7 @@ async fn test_boundary_integer_values(#[future] data_type_test_context: DataType
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
+            journal_id: None,
             data,
         };
         let result = post_table_data(&context.pool, request, &indexer_tx).await;
@@ -445,6 +454,7 @@ async fn test_null_values_for_all_types(#[future] data_type_test_context: DataTy
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data,
     };
 
@@ -502,6 +512,7 @@ async fn test_insert_with_valid_foreign_key(#[future] foreign_key_test_context: 
     let category_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
+        journal_id: None,
         data: category_data,
     };
 
@@ -517,6 +528,7 @@ async fn test_insert_with_valid_foreign_key(#[future] foreign_key_test_context: 
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
+        journal_id: None,
         data: product_data,
     };
 
@@ -540,6 +552,7 @@ async fn test_insert_with_nonexistent_foreign_key(#[future] foreign_key_test_con
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
+        journal_id: None,
         data: product_data,
     };
 
@@ -568,6 +581,7 @@ async fn test_insert_with_null_required_foreign_key(#[future] foreign_key_test_c
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
+        journal_id: None,
         data: product_data,
     };
 
@@ -594,6 +608,7 @@ async fn test_insert_with_null_optional_foreign_key(#[future] foreign_key_test_c
     let category_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
+        journal_id: None,
         data: category_data,
     };
 
@@ -607,6 +622,7 @@ async fn test_insert_with_null_optional_foreign_key(#[future] foreign_key_test_c
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
+        journal_id: None,
         data: product_data,
     };
 
@@ -622,6 +638,7 @@ async fn test_insert_with_null_optional_foreign_key(#[future] foreign_key_test_c
     let order_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.order_table.clone(),
+        journal_id: None,
         data: order_data,
     };
 
@@ -643,6 +660,7 @@ async fn test_multiple_foreign_keys_scenario(#[future] foreign_key_test_context:
     let category_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
+        journal_id: None,
         data: category_data,
     };
 
@@ -657,6 +675,7 @@ async fn test_multiple_foreign_keys_scenario(#[future] foreign_key_test_context:
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
+        journal_id: None,
         data: product_data,
     };
 
@@ -672,6 +691,7 @@ async fn test_multiple_foreign_keys_scenario(#[future] foreign_key_test_context:
     let order_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.order_table.clone(),
+        journal_id: None,
         data: order_data,
     };
 
@@ -731,6 +751,7 @@ async fn test_extremely_large_decimal_numbers(#[future] data_type_test_context: 
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
+            journal_id: None,
             data,
         };
 
@@ -756,6 +777,7 @@ async fn test_boolean_edge_cases(#[future] data_type_test_context: DataTypeTestC
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
+            journal_id: None,
             data,
         };
 
@@ -802,6 +824,7 @@ async fn test_decimal_precision_handling(#[future] data_type_test_context: DataT
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
+            journal_id: None,
             data,
         };
 
@@ -833,6 +856,7 @@ async fn test_invalid_decimal_string_formats(#[future] data_type_test_context: D
         let request = PostTableDataRequest {
             profile_name: context.profile_name.clone(),
             table_name: context.table_name.clone(),
+            journal_id: None,
             data,
         };
 
@@ -865,6 +889,7 @@ async fn test_mixed_null_and_valid_data(#[future] data_type_test_context: DataTy
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
+        journal_id: None,
         data,
     };
     let response = post_table_data(&context.pool, request, &indexer_tx).await.unwrap();
