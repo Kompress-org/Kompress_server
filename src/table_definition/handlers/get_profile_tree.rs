@@ -68,7 +68,6 @@ pub async fn get_profile_tree(
                         ))
                     })?
                     .unwrap_or_default();
-
                 Ok(Table {
                     id: record
                         .try_get("table_id")

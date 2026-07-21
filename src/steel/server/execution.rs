@@ -2,9 +2,11 @@
 
 use super::functions::SteelContext;
 use super::money::{
-    SteelMoney, money_abs, money_add, money_amount, money_div, money_eq, money_gt, money_gte,
+    ScriptMoney, money_abs, money_add, money_amount, money_div, money_eq, money_gt, money_gte,
     money_lt, money_lte, money_mul, money_new, money_sub,
 };
+#[cfg(test)]
+use super::money::money_from_strings;
 use super::script_safety::validate_script_is_read_only;
 use crate::accounting::{PostingLine, PostingPlan};
 use std::cell::RefCell;
@@ -356,7 +358,7 @@ fn register_decimal_math_functions(vm: &mut Engine) {
 }
 
 fn register_money_functions(vm: &mut Engine) {
-    vm.register_type::<SteelMoney>("money?");
+    vm.register_type::<ScriptMoney>("money?");
     vm.register_fn("money-new", money_new);
     vm.register_fn("money-add", money_add);
     vm.register_fn("money-sub", money_sub);
@@ -372,7 +374,7 @@ fn register_money_functions(vm: &mut Engine) {
 }
 
 fn register_stored_money_functions(vm: &mut Engine) {
-    vm.register_type::<SteelMoney>("money?");
+    vm.register_type::<ScriptMoney>("money?");
     vm.register_fn("money-add", money_add);
     vm.register_fn("money-sub", money_sub);
     vm.register_fn("money-abs", money_abs);
@@ -388,32 +390,32 @@ fn register_posting_functions(vm: &mut Engine) {
     vm.register_type::<PostingPlan>("posting-plan?");
     vm.register_fn(
         "debit",
-        |account_code: String, money: SteelMoney| -> Result<PostingLine, String> {
-            PostingLine::debit(account_code, money, String::new())
+        |account_code: String, money: ScriptMoney| -> Result<PostingLine, String> {
+            PostingLine::debit(account_code, money.into_inner(), String::new())
         },
     );
     vm.register_fn(
         "credit",
-        |account_code: String, money: SteelMoney| -> Result<PostingLine, String> {
-            PostingLine::credit(account_code, money, String::new())
+        |account_code: String, money: ScriptMoney| -> Result<PostingLine, String> {
+            PostingLine::credit(account_code, money.into_inner(), String::new())
         },
     );
     vm.register_fn(
         "debit-described",
         |account_code: String,
-         money: SteelMoney,
+         money: ScriptMoney,
          description: String|
          -> Result<PostingLine, String> {
-            PostingLine::debit(account_code, money, description)
+            PostingLine::debit(account_code, money.into_inner(), description)
         },
     );
     vm.register_fn(
         "credit-described",
         |account_code: String,
-         money: SteelMoney,
+         money: ScriptMoney,
          description: String|
          -> Result<PostingLine, String> {
-            PostingLine::credit(account_code, money, description)
+            PostingLine::credit(account_code, money.into_inner(), description)
         },
     );
     vm.register_fn("posting", |lines: Vec<PostingLine>| -> PostingPlan {
@@ -429,20 +431,20 @@ fn process_string_results(
 
     for result in results {
         let result_str = if let Some(expected_currency) = target_money_currency {
-            let money = SteelMoney::from_steelval(&result).map_err(|_| {
+            let money = ScriptMoney::from_steelval(&result).map_err(|_| {
                 ExecutionError::TypeConversionError(format!(
                     "Money target requires a money result, got {:?}",
                     result
                 ))
             })?;
-            if money.currency_code() != expected_currency {
+            if money.inner().currency().iso_alpha_code != expected_currency {
                 return Err(ExecutionError::TypeConversionError(format!(
                     "Money target uses {}, but script returned {}",
                     expected_currency,
-                    money.currency_code()
+                    money.inner().currency().iso_alpha_code
                 )));
             }
-            money.amount().to_string()
+            money.inner().amount().to_string()
         } else {
             match result {
                 SteelVal::StringV(s) => s.to_string(),
@@ -500,7 +502,7 @@ mod tests {
             HashMap::from([(
                 ("invoice".to_string(), "total".to_string()),
                 ScriptValue::Money(
-                    SteelMoney::from_strings("EUR".to_string(), amount.to_string())
+                    money_from_strings("EUR".to_string(), amount.to_string())
                         .expect("test money should be valid"),
                 ),
             )]),

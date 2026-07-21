@@ -1,15 +1,31 @@
 use rust_decimal::Decimal;
 use rusty_money::{Money, iso};
-use std::str::FromStr;
+use std::fmt::Debug;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use steel::rvals::Custom;
 
+pub type IsoMoney = Money<'static, iso::Currency>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SteelMoney {
-    amount: Decimal,
-    currency: &'static iso::Currency,
+pub struct SteelValue<T>(T);
+
+impl<T: Clone + Debug + Send + Sync + 'static> Custom for SteelValue<T> {}
+
+impl<T> SteelValue<T> {
+    pub fn new(value: T) -> Self {
+        Self(value)
+    }
+
+    pub fn into_inner(self) -> T {
+        self.0
+    }
+
+    pub fn inner(&self) -> &T {
+        &self.0
+    }
 }
 
-impl Custom for SteelMoney {}
+pub type ScriptMoney = SteelValue<IsoMoney>;
 
 pub(crate) fn require_iso_currency_code(
     currency_code: &str,
@@ -26,149 +42,111 @@ pub(crate) fn require_iso_currency_code(
         .ok_or_else(|| format!("Unknown ISO-4217 currency: {}", currency_code))
 }
 
-impl SteelMoney {
-    pub fn new(amount: Decimal, currency_code: &str) -> Result<Self, String> {
-        let currency = require_iso_currency_code(currency_code)?;
-        Ok(Self { amount, currency })
-    }
+pub fn money_from_decimal(amount: Decimal, currency_code: &str) -> Result<IsoMoney, String> {
+    Ok(Money::from_decimal(
+        amount,
+        require_iso_currency_code(currency_code)?,
+    ))
+}
 
-    pub fn from_strings(currency_code: String, amount: String) -> Result<Self, String> {
-        let amount =
-            Decimal::from_str(&amount).map_err(|_| format!("Invalid money amount: {}", amount))?;
-        Self::new(amount, &currency_code)
-    }
-
-    pub fn amount(&self) -> Decimal {
-        self.amount
-    }
-
-    pub fn currency_code(&self) -> &'static str {
-        self.currency.iso_alpha_code
-    }
-
-    fn as_money(&self) -> Money<'static, iso::Currency> {
-        Money::from_decimal(self.amount, self.currency)
-    }
+pub fn money_from_strings(currency_code: String, amount: String) -> Result<IsoMoney, String> {
+    let currency = require_iso_currency_code(&currency_code)?;
+    let amount = amount
+        .parse::<Decimal>()
+        .map_err(|_| format!("Invalid money amount: {}", amount))?;
+    Ok(Money::from_decimal(amount, currency))
 }
 
 fn parse_scalar(value: String) -> Result<Decimal, String> {
-    Decimal::from_str(&value).map_err(|_| format!("Invalid decimal scalar: {}", value))
+    value
+        .parse()
+        .map_err(|_| format!("Invalid decimal scalar: {}", value))
 }
 
-fn require_same_currency(left: &SteelMoney, right: &SteelMoney) -> Result<(), String> {
-    if left.currency == right.currency {
-        Ok(())
-    } else {
-        Err(format!(
-            "Currency mismatch: expected {}, got {}",
-            left.currency_code(),
-            right.currency_code()
-        ))
-    }
+fn run_money_operation(
+    operation: impl FnOnce() -> Result<IsoMoney, rusty_money::MoneyError>,
+    overflow_error: &str,
+) -> Result<IsoMoney, String> {
+    catch_unwind(AssertUnwindSafe(operation))
+        .map_err(|_| overflow_error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
-pub fn money_new(currency: String, amount: String) -> Result<SteelMoney, String> {
-    SteelMoney::from_strings(currency, amount)
+pub fn money_new(currency: String, amount: String) -> Result<ScriptMoney, String> {
+    money_from_strings(currency, amount).map(SteelValue::new)
 }
 
-pub fn money_add(left: SteelMoney, right: SteelMoney) -> Result<SteelMoney, String> {
-    require_same_currency(&left, &right)?;
-    let amount = left
-        .amount
-        .checked_add(right.amount)
-        .ok_or_else(|| "Money addition overflow".to_string())?;
-    Ok(SteelMoney {
-        amount,
-        currency: left.currency,
-    })
+pub fn money_add(left: ScriptMoney, right: ScriptMoney) -> Result<ScriptMoney, String> {
+    run_money_operation(
+        || left.inner().add(right.into_inner()),
+        "Money addition overflow",
+    )
+    .map(SteelValue::new)
 }
 
-pub fn money_sub(left: SteelMoney, right: SteelMoney) -> Result<SteelMoney, String> {
-    require_same_currency(&left, &right)?;
-    let amount = left
-        .amount
-        .checked_sub(right.amount)
-        .ok_or_else(|| "Money subtraction overflow".to_string())?;
-    Ok(SteelMoney {
-        amount,
-        currency: left.currency,
-    })
+pub fn money_sub(left: ScriptMoney, right: ScriptMoney) -> Result<ScriptMoney, String> {
+    run_money_operation(
+        || left.inner().sub(right.into_inner()),
+        "Money subtraction overflow",
+    )
+    .map(SteelValue::new)
 }
 
-pub fn money_mul(money: SteelMoney, scalar: String) -> Result<SteelMoney, String> {
-    let amount = money
-        .amount
-        .checked_mul(parse_scalar(scalar)?)
-        .ok_or_else(|| "Money multiplication overflow".to_string())?;
-    Ok(SteelMoney {
-        amount,
-        currency: money.currency,
-    })
-}
-
-pub fn money_div(money: SteelMoney, scalar: String) -> Result<SteelMoney, String> {
+pub fn money_mul(money: ScriptMoney, scalar: String) -> Result<ScriptMoney, String> {
     let scalar = parse_scalar(scalar)?;
-    if scalar.is_zero() {
-        return Err("Money division by zero".to_string());
-    }
-    let amount = money
-        .amount
-        .checked_div(scalar)
-        .ok_or_else(|| "Money division overflow".to_string())?;
-    Ok(SteelMoney {
-        amount,
-        currency: money.currency,
-    })
+    run_money_operation(|| money.inner().mul(scalar), "Money multiplication overflow")
+        .map(SteelValue::new)
 }
 
-pub fn money_abs(money: SteelMoney) -> SteelMoney {
-    let result = money.as_money().abs();
-    SteelMoney {
-        amount: *result.amount(),
-        currency: result.currency(),
-    }
+pub fn money_div(money: ScriptMoney, scalar: String) -> Result<ScriptMoney, String> {
+    let scalar = parse_scalar(scalar)?;
+    run_money_operation(|| money.inner().div(scalar), "Money division overflow")
+        .map(SteelValue::new)
 }
 
-pub fn money_amount(money: SteelMoney, expected_currency: String) -> Result<String, String> {
+pub fn money_abs(money: ScriptMoney) -> ScriptMoney {
+    SteelValue::new(money.inner().abs())
+}
+
+pub fn money_amount(money: ScriptMoney, expected_currency: String) -> Result<String, String> {
     let expected = require_iso_currency_code(&expected_currency)?;
-    let value = money.as_money();
-    if value.currency() != expected {
+    if money.inner().currency() != expected {
         return Err(format!(
             "Currency mismatch: expected {}, got {}",
             expected.iso_alpha_code,
-            value.currency().iso_alpha_code
+            money.inner().currency().iso_alpha_code
         ));
     }
-    Ok(value.amount().to_string())
+    Ok(money.inner().amount().to_string())
 }
 
-pub fn money_eq(left: SteelMoney, right: SteelMoney) -> Result<bool, String> {
-    left.as_money()
-        .eq(&right.as_money())
+pub fn money_eq(left: ScriptMoney, right: ScriptMoney) -> Result<bool, String> {
+    left.inner()
+        .eq(right.inner())
         .map_err(|error| error.to_string())
 }
 
-pub fn money_gt(left: SteelMoney, right: SteelMoney) -> Result<bool, String> {
-    left.as_money()
-        .gt(&right.as_money())
+pub fn money_gt(left: ScriptMoney, right: ScriptMoney) -> Result<bool, String> {
+    left.inner()
+        .gt(right.inner())
         .map_err(|error| error.to_string())
 }
 
-pub fn money_gte(left: SteelMoney, right: SteelMoney) -> Result<bool, String> {
-    left.as_money()
-        .gte(&right.as_money())
+pub fn money_gte(left: ScriptMoney, right: ScriptMoney) -> Result<bool, String> {
+    left.inner()
+        .gte(right.inner())
         .map_err(|error| error.to_string())
 }
 
-pub fn money_lt(left: SteelMoney, right: SteelMoney) -> Result<bool, String> {
-    left.as_money()
-        .lt(&right.as_money())
+pub fn money_lt(left: ScriptMoney, right: ScriptMoney) -> Result<bool, String> {
+    left.inner()
+        .lt(right.inner())
         .map_err(|error| error.to_string())
 }
 
-pub fn money_lte(left: SteelMoney, right: SteelMoney) -> Result<bool, String> {
-    left.as_money()
-        .lte(&right.as_money())
+pub fn money_lte(left: ScriptMoney, right: ScriptMoney) -> Result<bool, String> {
+    left.inner()
+        .lte(right.inner())
         .map_err(|error| error.to_string())
 }
 
@@ -177,29 +155,26 @@ mod tests {
     use super::*;
     use rust_decimal_macros::dec;
 
+    fn script_money(amount: Decimal, currency: &str) -> ScriptMoney {
+        SteelValue::new(money_from_decimal(amount, currency).unwrap())
+    }
+
     #[test]
     fn money_operations_preserve_currency() {
         let result = money_mul(
-            money_add(
-                SteelMoney::new(dec!(10), "EUR").unwrap(),
-                SteelMoney::new(dec!(2.5), "EUR").unwrap(),
-            )
-            .unwrap(),
+            money_add(script_money(dec!(10), "EUR"), script_money(dec!(2.5), "EUR")).unwrap(),
             "2".to_string(),
         )
         .unwrap();
 
-        assert_eq!(result.amount(), dec!(25));
-        assert_eq!(result.currency_code(), "EUR");
+        assert_eq!(*result.inner().amount(), dec!(25));
+        assert_eq!(result.inner().currency().iso_alpha_code, "EUR");
     }
 
     #[test]
     fn money_operations_reject_currency_mismatch() {
-        let error = money_add(
-            SteelMoney::new(dec!(10), "EUR").unwrap(),
-            SteelMoney::new(dec!(10), "USD").unwrap(),
-        )
-        .unwrap_err();
+        let error = money_add(script_money(dec!(10), "EUR"), script_money(dec!(10), "USD"))
+            .unwrap_err();
 
         assert!(error.contains("Currency mismatch"));
     }
@@ -207,7 +182,7 @@ mod tests {
     #[test]
     fn money_rejects_non_canonical_currency_input() {
         for currency in ["eur", " EUR", "EUR ", "AAA"] {
-            assert!(SteelMoney::new(dec!(10), currency).is_err());
+            assert!(money_from_decimal(dec!(10), currency).is_err());
         }
     }
 
@@ -215,31 +190,17 @@ mod tests {
     fn money_arithmetic_reports_invalid_results_without_panicking() {
         assert!(
             money_add(
-                SteelMoney::new(Decimal::MAX, "EUR").unwrap(),
-                SteelMoney::new(Decimal::ONE, "EUR").unwrap(),
+                script_money(Decimal::MAX, "EUR"),
+                script_money(Decimal::ONE, "EUR"),
             )
             .is_err()
         );
         assert!(
-            money_mul(
-                SteelMoney::new(Decimal::MAX, "EUR").unwrap(),
-                "2".to_string(),
-            )
-            .is_err()
+            money_mul(script_money(Decimal::MAX, "EUR"), "2".to_string()).is_err()
         );
         assert!(
-            money_div(
-                SteelMoney::new(Decimal::MAX, "EUR").unwrap(),
-                "0.1".to_string(),
-            )
-            .is_err()
+            money_div(script_money(Decimal::MAX, "EUR"), "0.1".to_string()).is_err()
         );
-        assert!(
-            money_div(
-                SteelMoney::new(dec!(10), "EUR").unwrap(),
-                "0".to_string(),
-            )
-            .is_err()
-        );
+        assert!(money_div(script_money(dec!(10), "EUR"), "0".to_string()).is_err());
     }
 }

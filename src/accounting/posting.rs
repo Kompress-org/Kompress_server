@@ -2,13 +2,12 @@ use rust_decimal::Decimal;
 use serde_json::Value;
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
-use std::str::FromStr;
 use tonic::Status;
 
 use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
 use crate::steel::server::execution::execute_posting_script;
 use crate::steel::server::functions::{ScriptValue, SteelContext};
-use crate::steel::server::money::SteelMoney;
+use crate::steel::server::money::money_from_decimal;
 
 use super::journal::{journal_mutation_error, refresh_journal_totals};
 use super::relations::resolve_accounting_relations_for_schema_id;
@@ -151,16 +150,19 @@ async fn prepare_stored_row_context(
     .map_err(|error| Status::internal(format!("Failed to read posting columns: {}", error)))?;
 
     let sql = format!(
-        "SELECT to_jsonb(row_data) FROM {} row_data WHERE id = $1 AND deleted = FALSE",
+        "SELECT row_data.*, to_jsonb(row_data) AS __komp_ac_row_json FROM {} row_data WHERE id = $1 AND deleted = FALSE",
         qualified_table
     );
-    let stored_row = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql))
+    let stored_row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(source_record_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| Status::internal(format!("Failed to load stored posting row: {}", error)))?
         .ok_or_else(|| Status::failed_precondition("Inserted posting source row is unavailable"))?;
-    let stored_row = stored_row
+    let stored_row_json: Value = stored_row
+        .try_get("__komp_ac_row_json")
+        .map_err(|error| Status::internal(format!("Failed to decode stored posting row: {}", error)))?;
+    let stored_row_json = stored_row_json
         .as_object()
         .ok_or_else(|| Status::internal("Stored posting row was not a JSON object"))?;
 
@@ -172,23 +174,27 @@ async fn prepare_stored_row_context(
         .collect::<HashSet<_>>();
 
     for mapping in mappings {
-        let value = stored_row
+        let value = stored_row_json
             .get(&mapping.physical_name)
             .map(json_scalar_to_string)
             .transpose()?
             .unwrap_or_default();
-        let script_value = if mapping.field_type.eq_ignore_ascii_case("money")
-            && !value.is_empty()
-        {
-            let amount = Decimal::from_str(&value).map_err(|_| {
-                Status::failed_precondition(format!(
-                    "Stored MONEY column '{}.{}' is invalid",
-                    table_name, mapping.display_name
-                ))
-            })?;
-            ScriptValue::Money(
-                SteelMoney::new(amount, base_currency).map_err(Status::failed_precondition)?,
-            )
+        let script_value = if mapping.field_type.eq_ignore_ascii_case("money") {
+            let amount = stored_row
+                .try_get::<Option<Decimal>, _>(mapping.physical_name.as_str())
+                .map_err(|error| {
+                    Status::failed_precondition(format!(
+                        "Stored MONEY column '{}.{}' is invalid: {}",
+                        table_name, mapping.display_name, error
+                    ))
+                })?;
+            match amount {
+                Some(amount) => ScriptValue::Money(
+                    money_from_decimal(amount, base_currency)
+                        .map_err(Status::failed_precondition)?,
+                ),
+                None => ScriptValue::Plain(String::new()),
+            }
         } else {
             ScriptValue::Plain(value)
         };
@@ -200,7 +206,7 @@ async fn prepare_stored_row_context(
         );
     }
 
-    for (column, value) in stored_row {
+    for (column, value) in stored_row_json {
         if physical_names.contains(column.as_str()) {
             continue;
         }

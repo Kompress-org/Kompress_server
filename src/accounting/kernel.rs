@@ -1,7 +1,9 @@
 use rust_decimal::Decimal;
 use steel::rvals::Custom;
 
-use crate::steel::server::money::SteelMoney;
+use crate::steel::server::money::IsoMoney;
+#[cfg(test)]
+use crate::steel::server::money::money_from_strings;
 
 const MAX_ACCOUNT_CODE_LENGTH: usize = 128;
 const MAX_LINE_DESCRIPTION_LENGTH: usize = 1_000;
@@ -25,7 +27,7 @@ impl AccountSide {
 pub struct PostingLine {
     account_code: String,
     side: AccountSide,
-    money: SteelMoney,
+    money: IsoMoney,
     description: String,
 }
 
@@ -34,7 +36,7 @@ impl Custom for PostingLine {}
 impl PostingLine {
     pub fn debit(
         account_code: String,
-        money: SteelMoney,
+        money: IsoMoney,
         description: String,
     ) -> Result<Self, String> {
         Self::new(account_code, AccountSide::Debit, money, description)
@@ -42,7 +44,7 @@ impl PostingLine {
 
     pub fn credit(
         account_code: String,
-        money: SteelMoney,
+        money: IsoMoney,
         description: String,
     ) -> Result<Self, String> {
         Self::new(account_code, AccountSide::Credit, money, description)
@@ -51,7 +53,7 @@ impl PostingLine {
     fn new(
         account_code: String,
         side: AccountSide,
-        money: SteelMoney,
+        money: IsoMoney,
         description: String,
     ) -> Result<Self, String> {
         let account_code = account_code.trim().to_string();
@@ -70,7 +72,7 @@ impl PostingLine {
                 MAX_LINE_DESCRIPTION_LENGTH
             ));
         }
-        if money.amount() <= Decimal::ZERO {
+        if *money.amount() <= Decimal::ZERO {
             return Err("Posting amount must be greater than zero".to_string());
         }
 
@@ -91,11 +93,11 @@ impl PostingLine {
     }
 
     pub fn amount(&self) -> Decimal {
-        self.money.amount()
+        *self.money.amount()
     }
 
     pub fn currency_code(&self) -> &'static str {
-        self.money.currency_code()
+        self.money.currency().iso_alpha_code
     }
 
     pub fn description(&self) -> &str {
@@ -192,8 +194,8 @@ impl ValidatedPosting {
 mod tests {
     use super::*;
 
-    fn eur(amount: &str) -> SteelMoney {
-        SteelMoney::from_strings("EUR".to_string(), amount.to_string())
+    fn eur(amount: &str) -> IsoMoney {
+        money_from_strings("EUR".to_string(), amount.to_string())
             .expect("test money must be valid")
     }
 

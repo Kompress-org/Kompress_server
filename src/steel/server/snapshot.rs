@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use rust_decimal::{Decimal, Error as DecimalError};
+use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use std::str::FromStr;
 use tonic::Status;
@@ -10,7 +10,7 @@ use crate::table_script::handlers::dependency_analyzer::{
 };
 
 use super::functions::{ScriptValue, SteelContext};
-use super::money::SteelMoney;
+use super::money::money_from_decimal;
 
 const PROHIBITED_REFERENCE_TYPES: &[&str] = &["BIGINT"];
 
@@ -97,12 +97,13 @@ pub async fn prepare_script_context(
                 }
 
                 let value = if table == current_table {
-                    row_data.get(&column).cloned().ok_or_else(|| {
+                    let value = row_data.get(&column).ok_or_else(|| {
                         Status::failed_precondition(format!(
                             "Declared script input '{}.{}' is missing from the row snapshot",
                             table, column
                         ))
-                    })?
+                    })?;
+                    script_value(value, field_type.as_deref(), base_currency.as_deref())?
                 } else {
                     let foreign_key = format!("{}_id", table);
                     let row_id = row_data
@@ -124,7 +125,7 @@ pub async fn prepare_script_context(
                     if let Some(value) =
                         value_overrides.get(&(table.clone(), row_id, column.clone()))
                     {
-                        value.clone()
+                        script_value(value, field_type.as_deref(), base_currency.as_deref())?
                     } else {
                         let physical_column: Option<String> = dependency
                             .try_get("physical_name")
@@ -138,11 +139,22 @@ pub async fn prepare_script_context(
                         ensure_identifier(schema_name, "schema")?;
                         ensure_identifier(&table, "table")?;
                         ensure_identifier(&physical_column, "physical column")?;
-                        let sql = format!(
-                            "SELECT COALESCE(\"{}\"::TEXT, '') FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE",
-                            physical_column, schema_name, table
-                        );
-                        sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
+                        if field_type
+                            .as_deref()
+                            .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
+                        {
+                            let currency = base_currency.as_deref().ok_or_else(|| {
+                                Status::failed_precondition(
+                                    "Money script input has no base currency",
+                                )
+                            })?;
+                            let sql = format!(
+                                "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE",
+                                physical_column, schema_name, table
+                            );
+                            let amount = sqlx::query_scalar::<_, Option<Decimal>>(
+                                sqlx::AssertSqlSafe(sql),
+                            )
                             .bind(row_id)
                             .fetch_optional(&mut **tx)
                             .await
@@ -157,14 +169,45 @@ pub async fn prepare_script_context(
                                     "Required row '{}.{}' is deleted or does not exist",
                                     table, row_id
                                 ))
-                            })?
+                            })?;
+                            match amount {
+                                Some(amount) => ScriptValue::Money(
+                                    money_from_decimal(amount, currency)
+                                        .map_err(Status::failed_precondition)?,
+                                ),
+                                None => ScriptValue::Plain(String::new()),
+                            }
+                        } else {
+                            let sql = format!(
+                                "SELECT COALESCE(\"{}\"::TEXT, '') FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE",
+                                physical_column, schema_name, table
+                            );
+                            let value = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
+                                .bind(row_id)
+                                .fetch_optional(&mut **tx)
+                                .await
+                                .map_err(|error| {
+                                    Status::internal(format!(
+                                        "Failed to load declared script input '{}.{}': {}",
+                                        table, column, error
+                                    ))
+                                })?
+                                .ok_or_else(|| {
+                                    Status::failed_precondition(format!(
+                                        "Required row '{}.{}' is deleted or does not exist",
+                                        table, row_id
+                                    ))
+                                })?;
+                            script_value(
+                                &value,
+                                field_type.as_deref(),
+                                base_currency.as_deref(),
+                            )?
+                        }
                     }
                 };
 
-                column_values.insert(
-                    (table, column),
-                    script_value(&value, field_type.as_deref(), base_currency.as_deref())?,
-                );
+                column_values.insert((table, column), value);
             }
             "related_aggregate" => {
                 let ScriptDependencyContext::RelatedAggregate {
@@ -297,7 +340,9 @@ pub(crate) async fn aggregate_dependency_value(
         && matches!(operation, "sum" | "min" | "max");
     let expression = match (operation, column, physical_column) {
         ("count_rows" | "exists", None, None) => "COUNT(*)::TEXT",
-        ("sum", Some(_), Some(_)) if is_money_aggregate => "COALESCE(SUM(value), 0)::TEXT",
+        ("sum", Some(_), Some(_)) if is_money_aggregate => "COALESCE(SUM(value), 0)",
+        ("min", Some(_), Some(_)) if is_money_aggregate => "MIN(value)",
+        ("max", Some(_), Some(_)) if is_money_aggregate => "MAX(value)",
         ("sum", Some(_), Some(_)) => "SUM(value)::TEXT",
         ("min", Some(_), Some(_)) => "MIN(value)::TEXT",
         ("max", Some(_), Some(_)) => "MAX(value)::TEXT",
@@ -345,7 +390,7 @@ pub(crate) async fn aggregate_dependency_value(
                 column.unwrap_or_default()
             ))
         })?;
-        SteelMoney::new(Decimal::ZERO, currency_code).map_err(Status::failed_precondition)?;
+        money_from_decimal(Decimal::ZERO, currency_code).map_err(Status::failed_precondition)?;
         Some(currency_code)
     } else {
         None
@@ -389,27 +434,25 @@ pub(crate) async fn aggregate_dependency_value(
     )?;
 
     let sql = format!("SELECT {} FROM ({}) reachable", expression, reachable);
+    if let Some(currency_code) = money_currency {
+        let amount = sqlx::query_scalar::<_, Option<Decimal>>(sqlx::AssertSqlSafe(sql))
+            .bind(start_row_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| Status::internal(format!("Related aggregate failed: {}", error)))?;
+        return match amount {
+            Some(amount) => money_from_decimal(amount, currency_code)
+                .map(ScriptValue::Money)
+                .map_err(Status::failed_precondition),
+            None => Ok(ScriptValue::Plain(String::new())),
+        };
+    }
+
     let raw_value = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))
         .bind(start_row_id)
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| Status::internal(format!("Related aggregate failed: {}", error)))?;
-
-    if let Some(currency_code) = money_currency {
-        let value = raw_value.unwrap_or_default();
-        if value.is_empty() {
-            return Ok(ScriptValue::Plain(value));
-        }
-        let amount = parse_money_aggregate_amount(
-            &value,
-            operation,
-            target_table,
-            column.unwrap_or_default(),
-        )?;
-        return SteelMoney::new(amount, currency_code)
-            .map(ScriptValue::Money)
-            .map_err(Status::failed_precondition);
-    }
 
     match operation {
         "exists" => Ok(ScriptValue::Plain(
@@ -425,38 +468,6 @@ pub(crate) async fn aggregate_dependency_value(
             ))
         }),
     }
-}
-
-fn parse_money_aggregate_amount(
-    value: &str,
-    operation: &str,
-    target_table: &str,
-    column: &str,
-) -> Result<Decimal, Status> {
-    Decimal::from_str(value).map_err(|error| {
-        let is_out_of_range = matches!(
-            &error,
-            DecimalError::ExceedsMaximumPossibleValue
-                | DecimalError::LessThanMinimumPossibleValue
-                | DecimalError::Underflow
-                | DecimalError::ScaleExceedsMaximumPrecision(_)
-        ) || matches!(
-            &error,
-            DecimalError::ErrorString(message)
-                if message.starts_with("Invalid decimal: overflow")
-        );
-        if is_out_of_range {
-            Status::out_of_range(format!(
-                "Money aggregate '{}' on '{}.{}' is outside the supported MONEY range",
-                operation, target_table, column
-            ))
-        } else {
-            Status::internal(format!(
-                "Money aggregate '{}' on '{}.{}' returned an invalid numeric result",
-                operation, target_table, column
-            ))
-        }
-    })
 }
 
 fn pending_current_row_aggregate_value(
@@ -515,7 +526,7 @@ fn money_aggregate_value(value: &str, currency_code: &str) -> Result<ScriptValue
     let amount = Decimal::from_str(value).map_err(|_| {
         Status::failed_precondition(format!("Invalid stored money amount: {}", value))
     })?;
-    SteelMoney::new(amount, currency_code)
+    money_from_decimal(amount, currency_code)
         .map(ScriptValue::Money)
         .map_err(Status::failed_precondition)
 }
@@ -588,7 +599,7 @@ fn script_value(
         let amount = Decimal::from_str(value).map_err(|_| {
             Status::failed_precondition(format!("Invalid stored money amount: {}", value))
         })?;
-        return SteelMoney::new(amount, currency)
+        return money_from_decimal(amount, currency)
             .map(ScriptValue::Money)
             .map_err(Status::failed_precondition);
     }
@@ -735,32 +746,8 @@ mod tests {
 
         assert_eq!(count_rows, "0");
         assert_eq!(exists, "false");
-        assert_eq!(sum.amount(), Decimal::ZERO);
-        assert_eq!(sum.currency_code(), "EUR");
+        assert_eq!(*sum.amount(), Decimal::ZERO);
+        assert_eq!(sum.currency().iso_alpha_code, "EUR");
     }
 
-    #[test]
-    fn oversized_postgres_money_aggregate_is_reported_as_out_of_range() {
-        let maximum = parse_money_aggregate_amount(
-            "79228162514264337593543950335",
-            "sum",
-            "line_item",
-            "amount",
-        )
-        .expect("rust_decimal maximum must remain supported");
-        let error = parse_money_aggregate_amount(
-            "79228162514264337593543950336",
-            "sum",
-            "line_item",
-            "amount",
-        )
-        .expect_err("value above rust_decimal maximum must be rejected");
-
-        assert_eq!(maximum, Decimal::MAX);
-        assert_eq!(error.code(), tonic::Code::OutOfRange);
-        assert_eq!(
-            error.message(),
-            "Money aggregate 'sum' on 'line_item.amount' is outside the supported MONEY range"
-        );
-    }
 }

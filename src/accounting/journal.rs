@@ -10,7 +10,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
-use crate::steel::server::money::{SteelMoney, require_iso_currency_code};
+use crate::steel::server::money::{money_from_strings, require_iso_currency_code};
 
 use super::{PostingLine, PostingPlan, ValidatedPosting};
 use super::relations::{
@@ -633,7 +633,7 @@ fn validate_manual_posting(
                     line_number
                 ))
             })?;
-            let money = SteelMoney::from_strings(currency.to_string(), input.amount).map_err(
+            let money = money_from_strings(currency.to_string(), input.amount).map_err(
                 |error| {
                     Status::invalid_argument(format!(
                         "Journal line {}: {}",

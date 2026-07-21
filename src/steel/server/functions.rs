@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use steel::rvals::{IntoSteelVal, SteelVal};
 use thiserror::Error;
 
-use super::money::SteelMoney;
+use super::money::{IsoMoney, SteelValue};
 
 #[derive(Debug, Error)]
 pub enum FunctionError {
@@ -27,14 +27,14 @@ pub struct SteelContext {
 #[derive(Clone, Debug)]
 pub enum ScriptValue {
     Plain(String),
-    Money(SteelMoney),
+    Money(IsoMoney),
 }
 
 impl ScriptValue {
     fn into_steel_value(self) -> Result<SteelVal, SteelVal> {
         match self {
             Self::Plain(value) => Ok(SteelVal::StringV(value.into())),
-            Self::Money(value) => value
+            Self::Money(value) => SteelValue::new(value)
                 .into_steelval()
                 .map_err(|error| SteelVal::StringV(error.to_string().into())),
         }
