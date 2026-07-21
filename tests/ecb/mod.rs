@@ -12,10 +12,18 @@ use server::ecb::{
 use server::tables_data::handlers::list_ecb_conversion_evidence;
 use sqlx::{PgPool, Row};
 
-use crate::common::setup_isolated_db;
+use crate::common::{setup_isolated_db, test_profile_name};
 
 fn currency(code: &str) -> EcbCurrency {
     EcbCurrency::from_user_input(code).unwrap()
+}
+
+fn assert_ecb_immutability_error(error: sqlx::Error) {
+    let code = error
+        .as_database_error()
+        .and_then(|database_error| database_error.code())
+        .map(|code| code.into_owned());
+    assert_eq!(code.as_deref(), Some("55000"));
 }
 
 #[tokio::test]
@@ -111,6 +119,154 @@ async fn import_observations(
     .await
     .unwrap();
     transaction.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn robust_database_enforces_ecb_append_only_records() {
+    let pool = setup_isolated_db().await;
+    let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
+    import_observations(&pool, friday, friday, 'a', &[(friday, "USD", dec!(2))]).await;
+
+    let batch_id = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM ecb_import_batches WHERE status = 'succeeded'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let observation_id = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM ecb_reference_rate_observations WHERE import_batch_id = $1",
+    )
+    .bind(batch_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let batch_update = sqlx::query(
+        "UPDATE ecb_import_batches SET endpoint = 'tampered' WHERE id = $1",
+    )
+    .bind(batch_id)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_ecb_immutability_error(batch_update);
+    let batch_delete = sqlx::query("DELETE FROM ecb_import_batches WHERE id = $1")
+        .bind(batch_id)
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert_ecb_immutability_error(batch_delete);
+
+    let observation_update = sqlx::query(
+        "UPDATE ecb_reference_rate_observations SET units_per_eur = 3 WHERE id = $1",
+    )
+    .bind(observation_id)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_ecb_immutability_error(observation_update);
+    let observation_delete =
+        sqlx::query("DELETE FROM ecb_reference_rate_observations WHERE id = $1")
+            .bind(observation_id)
+            .execute(&pool)
+            .await
+            .unwrap_err();
+    assert_ecb_immutability_error(observation_delete);
+
+    let table_definition_id =
+        sqlx::query_scalar::<_, i64>("SELECT id FROM table_definitions ORDER BY id LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let evidence_id = sqlx::query_scalar::<_, i64>(
+        r#"INSERT INTO ecb_conversion_evidence (
+               table_definition_id, record_id, row_revision, column_physical_name,
+               original_amount, original_currency, eur_amount,
+               conversion_context, anchor_date, determination_method, rounding_method
+           )
+           VALUES ($1, 1, 1, 'column_0', 10, 'EUR', 10,
+                   'decisive_date', $2, 'already_eur', 'none')
+           RETURNING id"#,
+    )
+    .bind(table_definition_id)
+    .bind(friday)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let evidence_update =
+        sqlx::query("UPDATE ecb_conversion_evidence SET eur_amount = 11 WHERE id = $1")
+            .bind(evidence_id)
+            .execute(&pool)
+            .await
+            .unwrap_err();
+    assert_ecb_immutability_error(evidence_update);
+    let evidence_delete = sqlx::query("DELETE FROM ecb_conversion_evidence WHERE id = $1")
+        .bind(evidence_id)
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert_ecb_immutability_error(evidence_delete);
+}
+
+#[tokio::test]
+async fn robust_database_allows_only_running_batch_completion() {
+    let pool = setup_isolated_db().await;
+    let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
+    let batch_id = sqlx::query_scalar::<_, i64>(
+        r#"INSERT INTO ecb_import_batches (requested_from, requested_through, endpoint)
+           VALUES ($1, $1, 'test')
+           RETURNING id"#,
+    )
+    .bind(friday)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    let running_update = sqlx::query(
+        "UPDATE ecb_import_batches SET endpoint = endpoint WHERE id = $1",
+    )
+    .bind(batch_id)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_ecb_immutability_error(running_update);
+
+    let running_delete = sqlx::query("DELETE FROM ecb_import_batches WHERE id = $1")
+        .bind(batch_id)
+        .execute(&pool)
+        .await
+        .unwrap_err();
+    assert_ecb_immutability_error(running_delete);
+
+    let completion_with_identity_change = sqlx::query(
+        r#"UPDATE ecb_import_batches
+           SET status = 'failed', endpoint = 'tampered'
+           WHERE id = $1"#,
+    )
+    .bind(batch_id)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_ecb_immutability_error(completion_with_identity_change);
+
+    sqlx::query(
+        r#"UPDATE ecb_import_batches
+           SET status = 'failed', completed_at = CURRENT_TIMESTAMP,
+               error_message = 'test failure'
+           WHERE id = $1"#,
+    )
+    .bind(batch_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let terminal_update = sqlx::query(
+        "UPDATE ecb_import_batches SET error_message = 'tampered' WHERE id = $1",
+    )
+    .bind(batch_id)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_ecb_immutability_error(terminal_update);
 }
 
 #[tokio::test]
@@ -387,6 +543,7 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
 #[tokio::test]
 async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
     let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
     let monday = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
     import_observations(&pool, friday, friday, 'c', &[(friday, "USD", dec!(2))]).await;
@@ -397,9 +554,10 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
            )
            SELECT 'invoice', '[]'::JSONB, '[]'::JSONB, 'EUR', id
            FROM schemas
-           WHERE name = 'default'
+           WHERE name = $1
            RETURNING id"#,
     )
+    .bind(&profile_name)
     .fetch_one(&pool)
     .await
     .unwrap()
@@ -457,7 +615,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     let response = list_ecb_conversion_evidence(
         &pool,
         ListEcbConversionEvidenceRequest {
-            profile_name: "default".to_string(),
+            profile_name,
             table_name: "invoice".to_string(),
             record_id: 42,
             column_name: "total_eur".to_string(),

@@ -39,6 +39,52 @@ COMMENT ON COLUMN ecb_import_batches.verified_through_date IS
 COMMENT ON COLUMN ecb_import_batches.inserted_observation_count IS
     'Number of new immutable observations owned by this batch. It may be lower than observation_count when ON CONFLICT DO NOTHING skips observations retained from an earlier batch.';
 
+CREATE FUNCTION enforce_ecb_import_batch_immutability()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'ECB import batches are audit records and cannot be deleted'
+            USING ERRCODE = '55000';
+    END IF;
+
+    IF OLD.status <> 'running' THEN
+        RAISE EXCEPTION 'Completed ECB import batches are immutable'
+            USING ERRCODE = '55000';
+    END IF;
+
+    IF ROW(
+        NEW.id,
+        NEW.requested_from,
+        NEW.requested_through,
+        NEW.endpoint,
+        NEW.started_at
+    ) IS DISTINCT FROM ROW(
+        OLD.id,
+        OLD.requested_from,
+        OLD.requested_through,
+        OLD.endpoint,
+        OLD.started_at
+    ) THEN
+        RAISE EXCEPTION 'An ECB import batch may only transition from running to a terminal status'
+            USING ERRCODE = '55000';
+    END IF;
+
+    IF NEW.status = 'running' THEN
+        RAISE EXCEPTION 'An ECB import batch update must complete the batch'
+            USING ERRCODE = '55000';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER ecb_import_batches_immutable_after_completion
+BEFORE UPDATE OR DELETE ON ecb_import_batches
+FOR EACH ROW
+EXECUTE FUNCTION enforce_ecb_import_batch_immutability();
+
 CREATE TABLE ecb_reference_rate_observations (
     id BIGSERIAL PRIMARY KEY,
     rate_date DATE NOT NULL,
@@ -65,6 +111,21 @@ CREATE INDEX idx_ecb_reference_rate_observations_lookup
 
 CREATE INDEX idx_ecb_reference_rate_observations_batch
     ON ecb_reference_rate_observations (import_batch_id);
+
+CREATE FUNCTION prevent_ecb_reference_rate_observation_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION 'ECB reference-rate observations are immutable; insert a corrected observation instead'
+        USING ERRCODE = '55000';
+END;
+$$;
+
+CREATE TRIGGER ecb_reference_rate_observations_append_only
+BEFORE UPDATE OR DELETE ON ecb_reference_rate_observations
+FOR EACH ROW
+EXECUTE FUNCTION prevent_ecb_reference_rate_observation_mutation();
 
 CREATE TABLE ecb_conversion_evidence (
     id BIGSERIAL PRIMARY KEY,
@@ -103,3 +164,18 @@ CREATE INDEX idx_ecb_conversion_evidence_posted_value
 CREATE INDEX idx_ecb_conversion_evidence_observation
     ON ecb_conversion_evidence (rate_observation_id)
     WHERE rate_observation_id IS NOT NULL;
+
+CREATE FUNCTION prevent_ecb_conversion_evidence_mutation()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    RAISE EXCEPTION 'ECB conversion evidence is immutable; insert explicit correction evidence instead'
+        USING ERRCODE = '55000';
+END;
+$$;
+
+CREATE TRIGGER ecb_conversion_evidence_append_only
+BEFORE UPDATE OR DELETE ON ecb_conversion_evidence
+FOR EACH ROW
+EXECUTE FUNCTION prevent_ecb_conversion_evidence_mutation();
