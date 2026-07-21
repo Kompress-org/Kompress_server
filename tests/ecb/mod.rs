@@ -273,16 +273,22 @@ async fn robust_database_allows_only_running_batch_completion() {
 async fn robust_database_rejects_truncating_every_ecb_audit_table() {
     let pool = setup_isolated_db().await;
 
-    for (table_name, trigger_name) in [
+    for (table_name, trigger_name, truncate_statement) in [
         (
             "ecb_conversion_evidence",
             "ecb_conversion_evidence_no_truncate",
+            "TRUNCATE TABLE ecb_conversion_evidence CASCADE",
         ),
         (
             "ecb_reference_rate_observations",
             "ecb_reference_rate_observations_no_truncate",
+            "TRUNCATE TABLE ecb_reference_rate_observations CASCADE",
         ),
-        ("ecb_import_batches", "ecb_import_batches_no_truncate"),
+        (
+            "ecb_import_batches",
+            "ecb_import_batches_no_truncate",
+            "TRUNCATE TABLE ecb_import_batches CASCADE",
+        ),
     ] {
         let trigger_table = sqlx::query_scalar::<_, String>(
             r#"SELECT table_class.relname
@@ -301,7 +307,7 @@ async fn robust_database_rejects_truncating_every_ecb_audit_table() {
         .unwrap();
         assert_eq!(trigger_table, table_name);
 
-        let truncate = sqlx::query(&format!("TRUNCATE TABLE {table_name} CASCADE"))
+        let truncate = sqlx::query(truncate_statement)
             .execute(&pool)
             .await
             .unwrap_err();
