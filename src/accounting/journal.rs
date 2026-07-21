@@ -4,10 +4,12 @@ use common::proto::komp_ac::accounting::{
     ListUnbalancedJournalsResponse, LockJournalRequest, PostJournalRequest, SearchJournalsRequest,
     SearchJournalsResponse, SoftDeleteJournalLineRequest, UnbalancedJournalSummary,
 };
+use common::search::JOURNAL_SEARCH_TABLE_NAME;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
+use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
 use crate::steel::server::money::{SteelMoney, require_iso_currency_code};
 
 use super::{PostingLine, PostingPlan, ValidatedPosting};
@@ -28,6 +30,7 @@ pub async fn post_journal(
         lines,
         journal_name,
     } = request;
+    let creates_journal = journal_id.is_none();
     let (new_schema_id, journal_name) = match journal_id {
         None => {
             require_iso_currency_code(&currency).map_err(Status::invalid_argument)?;
@@ -112,6 +115,20 @@ pub async fn post_journal(
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("post journal line", error))?;
+    }
+
+    if creates_journal {
+        enqueue_search_index_job(
+            &mut tx,
+            &profile_name,
+            JOURNAL_SEARCH_TABLE_NAME,
+            journal_id,
+            SearchIndexOperation::Upsert,
+        )
+        .await
+        .map_err(|error| {
+            Status::internal(format!("Failed to persist journal indexing job: {}", error))
+        })?;
     }
 
     tx.commit()
