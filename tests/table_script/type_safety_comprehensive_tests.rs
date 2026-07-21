@@ -1,6 +1,6 @@
 // tests/table_script/type_safety_comprehensive_tests.rs
 
-use crate::common::setup_isolated_db;
+use crate::common::{setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use rstest::*;
@@ -74,25 +74,15 @@ pub fn advanced_math_operations() -> Vec<(&'static str, &'static str)> {
 /// Helper function to create a test table with specified columns
 async fn create_test_table(
     pool: &PgPool,
-    _schema_id: i64,
+    schema_id: i64,
     table_name: &str,
     columns: Vec<ColumnDefinition>,
 ) -> i64 {
-    let schema_name: String = sqlx::query_scalar("SELECT current_schema()")
-        .fetch_one(pool)
-        .await
-        .expect("Failed to resolve current schema");
-
-    // Register this isolated schema as a profile and use its id.
-    let schema_id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO schemas (name) VALUES ($1)
-           ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-           RETURNING id"#,
-    )
-    .bind(&schema_name)
+    let schema_name: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
+    .bind(schema_id)
     .fetch_one(pool)
     .await
-    .expect("Failed to register test schema");
+    .expect("Failed to resolve test profile");
 
     let columns_json = serde_json::to_value(&columns).unwrap();
     let indexes_json = serde_json::json!([]);
@@ -150,12 +140,12 @@ async fn create_test_table(
     table_id
 }
 
-/// Helper function to get default schema ID
-async fn get_default_schema_id(pool: &PgPool) -> i64 {
-    sqlx::query_scalar!("SELECT id FROM schemas WHERE name = 'default'")
+async fn get_test_schema_id(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+        .bind(test_profile_name(pool).await)
         .fetch_one(pool)
         .await
-        .expect("Failed to get default schema ID")
+        .expect("Failed to get isolated test profile ID")
 }
 
 #[rstest]
@@ -172,7 +162,7 @@ async fn test_allowed_types_in_math_operations(
     allowed_math_types: &Vec<(&'static str, &'static str)>,
 ) {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     // Create table with all allowed mathematical types plus a result column
     let mut columns: Vec<ColumnDefinition> = allowed_math_types
@@ -235,7 +225,7 @@ async fn test_prohibited_types_in_math_operations(
     prohibited_math_types: &Vec<(&'static str, &'static str)>,
 ) {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     // Create table with prohibited types plus a valid result column
     let mut columns: Vec<ColumnDefinition> = prohibited_math_types
@@ -302,7 +292,7 @@ async fn test_prohibited_target_column_types(
     prohibited_target_types: &Vec<(&'static str, &'static str)>,
 ) {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     // Create table with prohibited target types plus some valid source columns
     let mut columns: Vec<ColumnDefinition> = prohibited_target_types
@@ -355,7 +345,7 @@ async fn test_prohibited_target_column_types(
 #[parallel(db)]
 async fn test_system_column_restrictions(#[case] target_column: &str, #[case] description: &str) {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
         rounding: 0,
@@ -389,7 +379,7 @@ async fn test_system_column_restrictions(#[case] target_column: &str, #[case] de
 #[parallel(db)]
 async fn test_comprehensive_type_matrix() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     // Create comprehensive table with all type categories
     let all_columns: Vec<ColumnDefinition> = vec![
@@ -516,7 +506,7 @@ async fn test_comprehensive_type_matrix() {
 #[parallel(db)]
 async fn test_complex_mathematical_expressions() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
@@ -574,7 +564,7 @@ async fn test_complex_mathematical_expressions() {
 #[parallel(db)]
 async fn test_nonexistent_column_reference() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
@@ -620,7 +610,7 @@ async fn test_nonexistent_column_reference() {
 #[parallel(db)]
 async fn test_nonexistent_table_reference() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {

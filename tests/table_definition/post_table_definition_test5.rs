@@ -129,7 +129,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
 
     let req1 = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "customers_146053".into(),
         columns: vec![],
         indexes: vec![],
@@ -140,7 +140,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
 
     let req2 = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "suppliers_146053".into(),
         columns: vec![],
         indexes: vec![],
@@ -151,7 +151,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
 
     let request = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "orders_test".into(),
         columns: vec![],
         indexes: vec![],
@@ -255,7 +255,7 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
     for i in 0..5 {
         let request = PostTableDefinitionRequest {
             base_currency: String::new(),
-            profile_name: "default".into(),
+            profile_name: test_profile_name(&pool).await,
             table_name: format!("target_table_{}", i),
             columns: vec![],
             indexes: vec![],
@@ -272,7 +272,7 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
     
     let request = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "many_links_table".into(),
         columns: vec![],
         indexes: vec![],
@@ -305,7 +305,7 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: PgPool) {
 
     let request = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "".into(),
         columns: vec![],
         indexes: vec![],
@@ -397,7 +397,7 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
 
     let request = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "test table".into(),
         columns: vec![],
         indexes: vec![],
@@ -410,7 +410,7 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
 
     let request = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "test_table".into(),
         columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "test column".into(),
@@ -447,6 +447,6 @@ async fn test_leading_or_trailing_whitespace_is_rejected_without_creation(#[futu
     assert_eq!(err.code(), Code::InvalidArgument);
     assert!(err.message().contains("leading or trailing whitespace"));
 
-    assert_table_definition_does_not_exist(&pool, "default", "strict_table").await;
-    assert_table_does_not_exist(&pool, "default", "strict_table").await;
+    assert_table_definition_does_not_exist(&pool, &test_profile_name(&pool).await, "strict_table").await;
+    assert_table_does_not_exist(&pool, &test_profile_name(&pool).await, "strict_table").await;
 }

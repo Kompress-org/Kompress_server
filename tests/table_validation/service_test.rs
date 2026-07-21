@@ -1,4 +1,4 @@
-use crate::common::setup_test_db;
+use crate::common::{setup_test_db, test_profile_name};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::table_validation::validation_set_rule_item::Source as ValidationSetRuleItemSource;
 use common::proto::komp_ac::table_validation::{
@@ -34,7 +34,7 @@ fn unique_table_name() -> String {
 async fn setup_validation_table() -> ValidationTestContext {
     let pool = setup_test_db().await;
     let table_name = unique_table_name();
-    let profile_name = "default".to_string();
+    let profile_name = test_profile_name(&pool).await;
 
     post_table_definition(
         &pool,

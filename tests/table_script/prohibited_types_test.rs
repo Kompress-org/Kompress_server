@@ -1,6 +1,6 @@
 // tests/table_script/prohibited_types_test.rs
 
-use crate::common::setup_isolated_db;
+use crate::common::{setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use server::table_script::handlers::post_table_script::post_table_script;
@@ -9,25 +9,15 @@ use sqlx::PgPool;
 /// Helper function to create a test table with specified columns
 async fn create_test_table(
     pool: &PgPool,
-    _schema_id: i64,
+    schema_id: i64,
     table_name: &str,
     columns: Vec<ColumnDefinition>,
 ) -> i64 {
-    let schema_name: String = sqlx::query_scalar("SELECT current_schema()")
-        .fetch_one(pool)
-        .await
-        .expect("Failed to resolve current schema");
-
-    // Register this isolated schema as a profile and use its id.
-    let schema_id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO schemas (name) VALUES ($1)
-           ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-           RETURNING id"#,
-    )
-    .bind(&schema_name)
+    let schema_name: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
+    .bind(schema_id)
     .fetch_one(pool)
     .await
-    .expect("Failed to register test schema");
+    .expect("Failed to resolve test profile");
 
     let columns_json = serde_json::to_value(&columns).unwrap();
     let indexes_json = serde_json::json!([]);
@@ -105,19 +95,19 @@ async fn create_table_link(
     .expect("Failed to create table link");
 }
 
-/// Helper function to get default schema ID
-async fn get_default_schema_id(pool: &PgPool) -> i64 {
-    sqlx::query_scalar!("SELECT id FROM schemas WHERE name = 'default'")
+async fn get_test_schema_id(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+        .bind(test_profile_name(pool).await)
         .fetch_one(pool)
         .await
-        .expect("Failed to get default schema ID")
+        .expect("Failed to get isolated test profile ID")
 }
 
 #[tokio::test]
 #[parallel(db)]
 async fn test_reject_bigint_target_column() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     // Create a table with a BIGINT column
     let table_id = create_test_table(
@@ -164,7 +154,7 @@ async fn test_reject_bigint_target_column() {
 #[parallel(db)]
 async fn test_reject_date_target_column() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     // Create a table with a DATE column
     let table_id = create_test_table(
@@ -211,7 +201,7 @@ async fn test_reject_date_target_column() {
 #[parallel(db)]
 async fn test_reject_timestamptz_target_column() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     // Create a table with a TIMESTAMPTZ column
     let table_id = create_test_table(
@@ -258,7 +248,7 @@ async fn test_reject_timestamptz_target_column() {
 #[parallel(db)]
 async fn test_reject_text_in_mathematical_operations() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     // Create a table with TEXT and NUMERIC columns
     let table_id = create_test_table(
@@ -313,7 +303,7 @@ async fn test_reject_text_in_mathematical_operations() {
 #[parallel(db)]
 async fn test_reject_boolean_in_mathematical_operations() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     // Create a table with BOOLEAN and NUMERIC columns
     let table_id = create_test_table(
@@ -368,7 +358,7 @@ async fn test_reject_boolean_in_mathematical_operations() {
 #[parallel(db)]
 async fn test_reject_bigint_in_mathematical_operations() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     // Create a table with BIGINT and NUMERIC columns
     let table_id = create_test_table(
@@ -417,7 +407,7 @@ async fn test_reject_bigint_in_mathematical_operations() {
 #[parallel(db)]
 async fn test_allow_valid_script_with_allowed_types() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     // Create a table with allowed column types
     let table_id = create_test_table(
@@ -477,7 +467,7 @@ async fn test_allow_valid_script_with_allowed_types() {
 #[parallel(db)]
 async fn test_allow_integer_and_numeric_in_math_operations() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     // Create a table with allowed mathematical types
     let table_id = create_test_table(
@@ -550,7 +540,7 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
 #[parallel(db)]
 async fn test_script_without_table_links_should_fail() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     // Create two separate tables
     let table_a_id = create_test_table(
@@ -612,7 +602,7 @@ async fn test_script_without_table_links_should_fail() {
 #[parallel(db)]
 async fn test_script_with_table_links_should_succeed() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     // Create two separate tables
     let table_a_id = create_test_table(

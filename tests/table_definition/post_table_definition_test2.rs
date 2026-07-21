@@ -23,7 +23,7 @@ async fn test_field_type_mapping_various_casing(#[future] pool: PgPool) {
         let tbl = format!("ftm_{}", i);
         let req = PostTableDefinitionRequest {
             base_currency: String::new(),
-            profile_name: "default".into(),
+            profile_name: test_profile_name(&pool).await,
             table_name: tbl.clone(),
             columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
                 name: "col".into(),
@@ -42,7 +42,7 @@ async fn test_field_type_mapping_various_casing(#[future] pool: PgPool) {
         );
         assert_table_structure_is_correct(
             &pool,
-            "default", // FIXED: Added schema parameter
+            &test_profile_name(&pool).await, // FIXED: Added schema parameter
             &tbl,
             &[
                 ("id", "bigint"),
@@ -70,7 +70,7 @@ async fn test_fail_on_invalid_index_names(#[future] pool: PgPool) {
     for (idx, expected_error) in test_cases {
         let req = PostTableDefinitionRequest {
             base_currency: String::new(),
-            profile_name: "default".into(),
+            profile_name: test_profile_name(&pool).await,
             table_name: "idx_bad".into(),
             columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
                 name: "good".into(),
@@ -108,7 +108,7 @@ async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
     for (name, expected_msg) in cases {
         let req = PostTableDefinitionRequest {
             base_currency: String::new(),
-            profile_name: "default".into(),
+            profile_name: test_profile_name(&pool).await,
             table_name: name.into(),
             row_display_column: "id".to_string(),
             ..Default::default()
@@ -142,7 +142,7 @@ async fn test_name_sanitization(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "My-Table!123".into(), // Invalid characters
         columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "user_name".into(),
@@ -215,7 +215,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
     // Create customers table
     let customers_req = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: customers_table.clone(),
         columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "name".into(),
@@ -231,7 +231,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
     // Create suppliers table
     let suppliers_req = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: suppliers_table.clone(),
         columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "name".into(),
@@ -247,7 +247,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
     // Create orders table that links to both
     let orders_req = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: orders_table.clone(),
         columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "amount".into(),
@@ -288,15 +288,16 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
     );
 
     // Check database-level nullability for optional FK
-    let is_nullable: String = sqlx::query_scalar!(
+    let is_nullable: String = sqlx::query_scalar::<_, Option<String>>(
         "SELECT is_nullable \
          FROM information_schema.columns \
-         WHERE table_schema='default' \
-           AND table_name=$1 \
-           AND column_name=$2",
-        orders_table,
-        format!("suppliers_{}_id", unique_suffix)
+         WHERE table_schema = $1 \
+           AND table_name = $2 \
+           AND column_name = $3",
     )
+    .bind(test_profile_name(&pool).await)
+    .bind(orders_table)
+    .bind(format!("suppliers_{}_id", unique_suffix))
     .fetch_one(&pool)
     .await
     .unwrap()
@@ -319,7 +320,7 @@ async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
     // Create the prerequisite table
     let prereq_req = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: customers_table.clone(),
         columns: vec![],
         links: vec![],
@@ -333,7 +334,7 @@ async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
     // Now, test the duplicate link scenario
     let req = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: format!("dup_links_{}", unique_id),
         columns: vec![],
         indexes: vec![],
@@ -367,7 +368,7 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
         &pool,
         PostTableDefinitionRequest {
             base_currency: String::new(),
-            profile_name: "default".into(),
+            profile_name: test_profile_name(&pool).await,
             table_name: "selfref".into(),
             row_display_column: "id".to_string(),
             ..Default::default()
@@ -379,7 +380,7 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
         &pool,
         PostTableDefinitionRequest {
             base_currency: String::new(),
-            profile_name: "default".into(),
+            profile_name: test_profile_name(&pool).await,
             table_name: "selfref_child".into(),
             links: vec![TableLink {
                 linked_table_name: "selfref".into(),
@@ -393,7 +394,10 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
     .unwrap();
     assert!(
         resp.sql
-            .contains("\"selfref_id\" BIGINT NOT NULL REFERENCES \"default\".\"selfref\"(id)"), // FIXED: Changed from gen to "default"
+            .contains(&format!(
+                "\"selfref_id\" BIGINT NOT NULL REFERENCES \"{}\".\"selfref\"(id)",
+                test_profile_name(&pool).await
+            )),
         "{:?}",
         resp.sql
     );
@@ -405,12 +409,14 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
 #[parallel(db)]
 async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool) {
     let pool = pool.await;
+    let profile_a = unique_profile_name();
+    let profile_b = unique_profile_name();
     // Profile a: foo (CHANGED: lowercase)
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
             base_currency: String::new(),
-            profile_name: "a".into(), // CHANGED: was "A"
+            profile_name: profile_a.clone(),
             table_name: "foo".into(),
             columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
                 name: "col".into(),
@@ -428,7 +434,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
         &pool,
         PostTableDefinitionRequest {
             base_currency: String::new(),
-            profile_name: "b".into(), // CHANGED: was "B"
+            profile_name: profile_b.clone(),
             table_name: "foo".into(),
             columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
                 name: "col".into(),
@@ -445,7 +451,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
         &pool,
         PostTableDefinitionRequest {
             base_currency: String::new(),
-            profile_name: "b".into(), // CHANGED: was "B"
+            profile_name: profile_b,
             table_name: "bar".into(),
             columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
                 name: "col".into(),
@@ -463,7 +469,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
         &pool,
         PostTableDefinitionRequest {
             base_currency: String::new(),
-            profile_name: "a".into(), // CHANGED: was "A"
+            profile_name: profile_a,
             table_name: "linker".into(),
             columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
                 name: "col".into(),
@@ -490,7 +496,7 @@ async fn test_sql_injection_sanitization(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "users; DROP TABLE users;".into(), // SQL injection attempt
         columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "col_drop".into(),
@@ -521,7 +527,7 @@ async fn test_reserved_column_shadowing(#[future] pool: PgPool) {
     for col in &["id", "deleted", "created_at"] {
         let req = PostTableDefinitionRequest {
             base_currency: String::new(),
-            profile_name: "default".into(),
+            profile_name: test_profile_name(&pool).await,
             table_name: format!("tbl_{}", col),
             columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
                 name: (*col).into(),
@@ -544,7 +550,7 @@ async fn test_long_identifier_length(#[future] pool: PgPool) {
     let long = "a".repeat(64);
     let req = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: long.clone(),
         columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: long.clone(),
@@ -565,7 +571,7 @@ async fn test_decimal_precision_overflow(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "dp_overflow".into(),
         columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "amount".into(),

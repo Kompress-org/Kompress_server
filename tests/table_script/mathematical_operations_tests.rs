@@ -1,6 +1,6 @@
 // tests/table_script/mathematical_operations_tests.rs
 
-use crate::common::setup_isolated_db;
+use crate::common::{setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use rstest::*;
@@ -21,25 +21,15 @@ use sqlx::PgPool;
 /// cross-test collisions in the shared catalog.
 async fn create_test_table(
     pool: &PgPool,
-    _schema_id: i64,
+    schema_id: i64,
     table_name: &str,
     columns: Vec<ColumnDefinition>,
 ) -> i64 {
-    let schema_name: String = sqlx::query_scalar("SELECT current_schema()")
-        .fetch_one(pool)
-        .await
-        .expect("Failed to resolve current schema");
-
-    // Register this isolated schema as a profile and use its id.
-    let schema_id: i64 = sqlx::query_scalar(
-        r#"INSERT INTO schemas (name) VALUES ($1)
-           ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-           RETURNING id"#,
-    )
-    .bind(&schema_name)
+    let schema_name: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
+    .bind(schema_id)
     .fetch_one(pool)
     .await
-    .expect("Failed to register test schema");
+    .expect("Failed to resolve test profile");
 
     let columns_json = serde_json::to_value(&columns).unwrap();
     let indexes_json = serde_json::json!([]);
@@ -97,12 +87,12 @@ async fn create_test_table(
     table_id
 }
 
-/// Helper function to get default schema ID
-async fn get_default_schema_id(pool: &PgPool) -> i64 {
-    sqlx::query_scalar!("SELECT id FROM schemas WHERE name = 'default'")
+async fn get_test_schema_id(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+        .bind(test_profile_name(pool).await)
         .fetch_one(pool)
         .await
-        .expect("Failed to get default schema ID")
+        .expect("Failed to get isolated test profile ID")
 }
 
 /// Test fixture providing all mathematical operations that should work with steel_decimal
@@ -160,7 +150,7 @@ async fn test_steel_decimal_literal_operations(
     #[case] value2: &str,
 ) {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
         rounding: 0,
@@ -199,7 +189,7 @@ async fn test_steel_decimal_literal_operations(
 #[parallel(db)]
 async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case] operation: &str) {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
@@ -255,7 +245,7 @@ async fn test_complex_financial_calculation(
     precision_scenarios: &Vec<(&'static str, &'static str, &'static str)>,
 ) {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     // Create a realistic financial calculation table
     let columns: Vec<ColumnDefinition> = vec![
@@ -323,7 +313,7 @@ async fn test_complex_financial_calculation(
 #[parallel(db)]
 async fn test_scientific_precision_calculations() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
@@ -386,7 +376,7 @@ async fn test_scientific_precision_calculations() {
 #[parallel(db)]
 async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] description: &str) {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
@@ -426,7 +416,7 @@ async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] 
 #[parallel(db)]
 async fn test_mixed_integer_and_numeric_operations() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
@@ -491,7 +481,7 @@ async fn test_mathematical_edge_cases(
     #[case] description: &str,
 ) {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
@@ -558,7 +548,7 @@ async fn test_mathematical_edge_cases(
 #[parallel(db)]
 async fn test_comparison_operations_with_valid_types() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
@@ -612,7 +602,7 @@ async fn test_comparison_operations_with_valid_types() {
 #[parallel(db)]
 async fn test_nested_mathematical_expressions() {
     let pool = setup_isolated_db().await;
-    let schema_id = get_default_schema_id(&pool).await;
+    let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {

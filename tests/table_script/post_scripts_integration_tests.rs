@@ -1,6 +1,6 @@
 // tests/table_script/post_scripts_integration_tests.rs
 
-use crate::common::setup_isolated_db;
+use crate::common::{setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_script::{PostTableScriptRequest, TableScriptResponse};
 use server::table_script::handlers::post_table_script::post_table_script;
@@ -17,21 +17,12 @@ impl TableScriptTestHelper {
     pub async fn new() -> Self {
         let pool = setup_isolated_db().await;
 
-        // Use this test's own isolated schema as the profile, so the physical
-        // tables created for script execution don't collide across tests.
-        let schema_name: String = sqlx::query_scalar("SELECT current_schema()")
+        let schema_name = test_profile_name(&pool).await;
+        let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
+            .bind(&schema_name)
             .fetch_one(&pool)
             .await
-            .expect("Failed to resolve current schema");
-        let schema_id: i64 = sqlx::query_scalar(
-            r#"INSERT INTO schemas (name) VALUES ($1)
-               ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-               RETURNING id"#,
-        )
-        .bind(&schema_name)
-        .fetch_one(&pool)
-        .await
-        .expect("Failed to register test schema");
+            .expect("Failed to resolve isolated test profile");
 
         Self {
             pool,
@@ -45,21 +36,8 @@ impl TableScriptTestHelper {
         table_name: &str,
         column_definitions: Vec<ColumnDefinition>,
     ) -> i64 {
-        let schema_name: String = sqlx::query_scalar("SELECT current_schema()")
-            .fetch_one(&self.pool)
-            .await
-            .expect("Failed to resolve current schema");
-
-        // Register this isolated schema as a profile and use its id.
-        let schema_id: i64 = sqlx::query_scalar(
-            r#"INSERT INTO schemas (name) VALUES ($1)
-               ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-               RETURNING id"#,
-        )
-        .bind(&schema_name)
-        .fetch_one(&self.pool)
-        .await
-        .expect("Failed to register test schema");
+        let schema_name = &self.schema_name;
+        let schema_id = self.schema_id;
 
         let columns_json = serde_json::to_value(&column_definitions).unwrap();
         let indexes_json = serde_json::json!([]);

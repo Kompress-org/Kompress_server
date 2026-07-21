@@ -36,7 +36,7 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
 
     let customers_request = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: customers_table.clone(),
         columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "name".into(),
@@ -53,7 +53,7 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
     let fk_column_name = format!("{}_id", customers_table);
     let request = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: orders_table,
         columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: fk_column_name.clone(),
@@ -94,7 +94,7 @@ async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: PgPool) 
     let table_name = "duplicate_cols";
     let request = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: table_name.into(),
         columns: vec![
             ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
@@ -116,8 +116,8 @@ async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: PgPool) 
     assert_eq!(err.code(), Code::InvalidArgument);
     assert!(err.message().contains("Duplicate column name 'product_name'"));
 
-    assert_table_definition_does_not_exist(&pool, "default", table_name).await;
-    assert_table_does_not_exist(&pool, "default", table_name).await;
+    assert_table_definition_does_not_exist(&pool, &test_profile_name(&pool).await, table_name).await;
+    assert_table_does_not_exist(&pool, &test_profile_name(&pool).await, table_name).await;
 }
 
 #[rstest]
@@ -128,7 +128,7 @@ async fn test_fail_on_duplicate_indexes_in_request(#[future] pool: PgPool) {
     let table_name = "duplicate_indexes";
     let request = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: table_name.into(),
         columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "product_name".into(),
@@ -145,8 +145,8 @@ async fn test_fail_on_duplicate_indexes_in_request(#[future] pool: PgPool) {
     assert_eq!(err.code(), Code::InvalidArgument);
     assert!(err.message().contains("Duplicate index 'product_name'"));
 
-    assert_table_definition_does_not_exist(&pool, "default", table_name).await;
-    assert_table_does_not_exist(&pool, "default", table_name).await;
+    assert_table_definition_does_not_exist(&pool, &test_profile_name(&pool).await, table_name).await;
+    assert_table_does_not_exist(&pool, &test_profile_name(&pool).await, table_name).await;
 }
 
 #[rstest]
@@ -159,7 +159,7 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
 
     let create_req = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: table_name.into(),
         columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "amount".into(),
@@ -169,11 +169,15 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
         ..Default::default()
     };
     let resp = post_table_definition(&pool, create_req).await.unwrap();
-    assert!(resp.sql.contains(&format!("\"default\".\"{}\"", table_name)));
+    assert!(resp.sql.contains(&format!(
+        "\"{}\".\"{}\"",
+        test_profile_name(&pool).await,
+        table_name
+    )));
 
     let link_req_success = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "payments".into(),
         columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "amount".into(),
@@ -197,7 +201,7 @@ async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "employees".into(),
         links: vec![TableLink {
             linked_table_name: "employees".into(),

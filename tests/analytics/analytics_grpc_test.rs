@@ -1,4 +1,4 @@
-use crate::common::{load_display_to_physical_map, setup_test_db};
+use crate::common::{load_display_to_physical_map, setup_test_db, test_profile_name};
 use chrono::NaiveDate;
 use common::proto::komp_ac::analytics::analytics_service_client::AnalyticsServiceClient;
 use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsServiceServer;
@@ -27,7 +27,6 @@ use tonic::{Code, Request, Status};
 use url::Url;
 use uuid::Uuid;
 
-const PROFILE: &str = "default";
 const VALID_TOKEN: &str = "analytics-integration-viewer";
 const DENIED_TOKEN: &str = "analytics-integration-denied";
 
@@ -61,6 +60,7 @@ struct AnalyticsHarness {
     client: AnalyticsServiceClient<Channel>,
     runtime: AnalyticsRuntime,
     pool: PgPool,
+    profile_name: String,
     table_name: String,
     shutdown: Option<oneshot::Sender<()>>,
     server_task: JoinHandle<()>,
@@ -70,9 +70,10 @@ impl AnalyticsHarness {
     async fn start() -> Self {
         dotenvy::from_filename(".env_test").ok();
         let pool = setup_test_db().await;
+        let profile_name = test_profile_name(&pool).await;
         let table_name = unique_table_name();
-        create_runtime_table(&pool, &table_name).await;
-        insert_runtime_rows(&pool, &table_name).await;
+        create_runtime_table(&pool, &profile_name, &table_name).await;
+        insert_runtime_rows(&pool, &profile_name, &table_name).await;
 
         let config = test_database_config();
         let engine = AnalyticsEngine::new(&config)
@@ -108,6 +109,7 @@ impl AnalyticsHarness {
             client,
             runtime,
             pool,
+            profile_name,
             table_name,
             shutdown: Some(shutdown),
             server_task,
@@ -124,7 +126,7 @@ impl AnalyticsHarness {
         max_rows: u32,
     ) -> Result<Vec<AnalyticsResultBatch>, Status> {
         let request = self.authorized(ExecuteAnalyticsQueryRequest {
-            profile_name: PROFILE.to_string(),
+            profile_name: self.profile_name.clone(),
             sql: sql.into(),
             max_rows,
         });
@@ -149,7 +151,7 @@ impl AnalyticsHarness {
             .expect("Analytics integration server task failed");
         let drop_sql = format!(
             "DROP TABLE IF EXISTS \"{}\".\"{}\"",
-            PROFILE, self.table_name
+            self.profile_name, self.table_name
         );
         sqlx::query(sqlx::AssertSqlSafe(drop_sql))
             .execute(&self.pool)
@@ -169,7 +171,7 @@ async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
     let missing_auth = harness
         .client
         .get_analytics_catalog(GetAnalyticsCatalogRequest {
-            profile_name: PROFILE.to_string(),
+            profile_name: harness.profile_name.clone(),
         })
         .await
         .expect_err("Analytics catalog must require authentication");
@@ -179,7 +181,7 @@ async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
         .client
         .get_analytics_catalog(request_with_token(
             GetAnalyticsCatalogRequest {
-                profile_name: PROFILE.to_string(),
+                profile_name: harness.profile_name.clone(),
             },
             DENIED_TOKEN,
         ))
@@ -188,7 +190,7 @@ async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
     assert_eq!(denied.code(), Code::PermissionDenied);
 
     let catalog_request = harness.authorized(GetAnalyticsCatalogRequest {
-        profile_name: PROFILE.to_string(),
+        profile_name: harness.profile_name.clone(),
     });
     let catalog = harness
         .client
@@ -218,7 +220,7 @@ async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
 
     let internal_catalog = harness
         .runtime
-        .catalog(PROFILE)
+        .catalog(&harness.profile_name)
         .await
         .expect("The internal API must expose the analytics catalog");
     assert!(
@@ -230,7 +232,7 @@ async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
     let internal_sql = format!("SELECT id FROM \"{}\" ORDER BY id", harness.table_name);
     let mut internal_query = harness
         .runtime
-        .execute(PROFILE, &internal_sql, 1)
+        .execute(&harness.profile_name, &internal_sql, 1)
         .await
         .expect("The internal API must prepare an Arrow query stream");
     assert_eq!(internal_query.columns()[0].0, "id");
@@ -381,7 +383,7 @@ fn unique_table_name() -> String {
     format!("analytics_{suffix}")
 }
 
-async fn create_runtime_table(pool: &PgPool, table_name: &str) {
+async fn create_runtime_table(pool: &PgPool, profile_name: &str, table_name: &str) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
@@ -393,7 +395,7 @@ async fn create_runtime_table(pool: &PgPool, table_name: &str) {
                 column("issued_on", "date"),
             ],
             indexes: Vec::new(),
-            profile_name: PROFILE.to_string(),
+            profile_name: profile_name.to_string(),
             base_currency: String::new(),
             row_display_column: "id".to_string(),
         },
@@ -411,8 +413,8 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
     }
 }
 
-async fn insert_runtime_rows(pool: &PgPool, table_name: &str) {
-    let mappings = load_display_to_physical_map(pool, PROFILE, table_name).await;
+async fn insert_runtime_rows(pool: &PgPool, profile_name: &str, table_name: &str) {
+    let mappings = load_display_to_physical_map(pool, profile_name, table_name).await;
     let customer = mappings
         .get("customer")
         .expect("customer must have a physical mapping");
@@ -425,7 +427,7 @@ async fn insert_runtime_rows(pool: &PgPool, table_name: &str) {
     let insert_sql = format!(
         "INSERT INTO \"{}\".\"{}\" (\"{}\", \"{}\", \"{}\", deleted) \
          VALUES ($1, $2, $3, $4)",
-        PROFILE, table_name, customer, invoice_total, issued_on
+        profile_name, table_name, customer, invoice_total, issued_on
     );
     let rows = [
         (

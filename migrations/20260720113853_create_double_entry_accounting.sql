@@ -53,6 +53,7 @@ LANGUAGE plpgsql
 AS $$
 DECLARE
     journal_table_definition_id BIGINT;
+    journal_source_schema TEXT := current_schema();
 BEGIN
     EXECUTE format('CREATE SCHEMA IF NOT EXISTS %I', p_schema_name);
 
@@ -71,9 +72,10 @@ BEGIN
                 locked_at IS NOT NULL AS locked,
                 locked_at,
                 created_at
-         FROM public.journal_entries
+         FROM %I.journal_entries
          WHERE schema_id = %L',
         p_schema_name,
+        journal_source_schema,
         p_schema_id
     );
 

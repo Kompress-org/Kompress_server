@@ -8,7 +8,7 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
 
     let req1 = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "team1_users".into(),
         row_display_column: "id".to_string(),
         ..Default::default()
@@ -17,7 +17,7 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
 
     let req2 = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "team2_users".into(),
         row_display_column: "id".to_string(),
         ..Default::default()
@@ -26,7 +26,7 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
 
     let linking_req = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "tasks".into(),
         links: vec![
             TableLink {
@@ -52,8 +52,15 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
     assert!(response.sql.contains("\"team2_users_id\""),
            "SQL should contain team2_users_id column");
 
-    assert!(response.sql.contains("REFERENCES \"default\".\"team1_users\"(id)"));
-    assert!(response.sql.contains("REFERENCES \"default\".\"team2_users\"(id)"));
+    let profile_name = test_profile_name(&pool).await;
+    assert!(response.sql.contains(&format!(
+        "REFERENCES \"{}\".\"team1_users\"(id)",
+        profile_name
+    )));
+    assert!(response.sql.contains(&format!(
+        "REFERENCES \"{}\".\"team2_users\"(id)",
+        profile_name
+    )));
 
     assert!(response.sql.contains("\"team1_users_id\" BIGINT NOT NULL"));
     assert!(response.sql.contains("\"team2_users_id\" BIGINT  REFERENCES"));
@@ -73,7 +80,7 @@ async fn test_sql_reserved_keywords_as_identifiers_are_allowed(#[future] pool: P
         let table_name = format!("keyword_test_{}", i);
         let request = PostTableDefinitionRequest {
             base_currency: String::new(),
-            profile_name: "default".into(),
+            profile_name: test_profile_name(&pool).await,
             table_name: table_name.clone(),
             columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
                 name: keyword.into(),
@@ -95,7 +102,7 @@ async fn test_sql_reserved_keywords_as_identifiers_are_allowed(#[future] pool: P
         assert!(response.success);
         assert!(response.sql.contains("\"1\" TEXT"));
 
-        assert_table_structure_is_correct(&pool, "default", &table_name, &[(keyword, "text")]).await;
+        assert_table_structure_is_correct(&pool, &test_profile_name(&pool).await, &table_name, &[(keyword, "text")]).await;
     }
 }
 
@@ -106,7 +113,7 @@ async fn test_sanitization_of_unicode_and_special_chars(#[future] pool: PgPool) 
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "produits_😂".into(), // Invalid unicode
         columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "col_with_unicode".into(),
@@ -154,7 +161,7 @@ async fn test_column_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "orders".into(),
         columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "legacy_order_id".into(),
@@ -181,7 +188,7 @@ async fn test_table_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
 
     let request = PostTableDefinitionRequest {
         base_currency: String::new(),
-        profile_name: "default".into(),
+        profile_name: test_profile_name(&pool).await,
         table_name: "orders_id".into(),
         columns: vec![ColumnDefinition { rounding: 0, recompute_on_dependency_change: false,
             name: "customer_name".into(),

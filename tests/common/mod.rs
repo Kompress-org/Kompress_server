@@ -7,6 +7,24 @@ use sqlx::{Connection, Executor, PgConnection, PgPool, Row, postgres::PgPoolOpti
 use std::collections::HashMap;
 use std::env;
 
+const ISOLATED_TEST_PROFILE_DESCRIPTION: &str = "__isolated_test_profile__";
+
+pub fn unique_profile_name() -> String {
+    format!(
+        "test_profile_{}_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos(),
+        rand::rng()
+            .sample_iter(&Alphanumeric)
+            .take(8)
+            .map(char::from)
+            .collect::<String>()
+            .to_lowercase()
+    )
+}
+
 fn get_database_url() -> String {
     dotenvy::from_filename(".env_test").ok();
     env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set")
@@ -47,18 +65,13 @@ pub async fn setup_isolated_db() -> PgPool {
         .await
         .unwrap_or_else(|_| panic!("Failed to create schema: {}", schema_name));
 
-    root_conn
-        .execute("CREATE SCHEMA IF NOT EXISTS \"default\"")
-        .await
-        .unwrap();
-
     let pool = PgPoolOptions::new()
         .max_connections(5)
         .after_connect(move |conn, _meta| {
             let schema_name = schema_name.clone();
             Box::pin(async move {
                 conn.execute(sqlx::AssertSqlSafe(format!(
-                    "SET search_path TO \"{}\", \"default\", \"public\"",
+                    "SET search_path TO \"{}\", \"public\"",
                     schema_name
                 )))
                 .await?;
@@ -74,16 +87,7 @@ pub async fn setup_isolated_db() -> PgPool {
         .await
         .expect("Migrations failed in isolated schema");
 
-    sqlx::query!(
-        r#"
-        INSERT INTO schemas (name)
-        VALUES ('default')
-        ON CONFLICT (name) DO NOTHING
-        "#
-    )
-    .execute(&pool)
-    .await
-    .expect("Failed to insert test profile in isolated schema");
+    create_test_profile(&pool).await;
 
     pool
 }
@@ -92,6 +96,25 @@ pub async fn setup_isolated_db() -> PgPool {
 /// This allows existing tests to continue working without modification
 pub async fn setup_test_db() -> PgPool {
     setup_isolated_db().await
+}
+
+pub async fn test_profile_name(pool: &PgPool) -> String {
+    sqlx::query_scalar("SELECT name FROM schemas WHERE description = $1")
+        .bind(ISOLATED_TEST_PROFILE_DESCRIPTION)
+        .fetch_one(pool)
+        .await
+        .expect("Isolated test profile must exist")
+}
+
+pub async fn create_test_profile(pool: &PgPool) -> String {
+    let profile_name = unique_profile_name();
+    sqlx::query("INSERT INTO schemas (name, description) VALUES ($1, $2)")
+        .bind(&profile_name)
+        .bind(ISOLATED_TEST_PROFILE_DESCRIPTION)
+        .execute(pool)
+        .await
+        .expect("Failed to create isolated test profile");
+    profile_name
 }
 
 pub async fn load_display_to_physical_map(

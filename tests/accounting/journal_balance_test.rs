@@ -1,4 +1,4 @@
-use crate::common::setup_isolated_db;
+use crate::common::{setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
     GetAccountingStatusRequest, JournalLineInput, JournalSide, ListUnbalancedJournalsRequest,
     LockJournalRequest, PostJournalRequest, SearchJournalsRequest, SoftDeleteJournalLineRequest,
@@ -23,8 +23,9 @@ async fn journals_are_registered_read_only_system_tables() {
         r#"SELECT td.table_kind
            FROM table_definitions td
            JOIN schemas schema_meta ON schema_meta.id = td.schema_id
-           WHERE schema_meta.name = 'default' AND td.table_name = 'journal_entries'"#,
+           WHERE schema_meta.name = $1 AND td.table_name = 'journal_entries'"#,
     )
+    .bind(test_profile_name(&pool).await)
     .fetch_one(&pool)
     .await
     .expect("journal system-table metadata must exist");
@@ -33,7 +34,7 @@ async fn journals_are_registered_read_only_system_tables() {
     let journal = post_journal(
         &pool,
         PostJournalRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             journal_name: "System table journal".to_string(),
             currency: "EUR".to_string(),
             lines: vec![JournalLineInput {
@@ -51,7 +52,7 @@ async fn journals_are_registered_read_only_system_tables() {
     let row = get_table_data(
         &pool,
         GetTableDataRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             table_name: "journal_entries".to_string(),
             id: journal.id,
         },
@@ -65,7 +66,7 @@ async fn journals_are_registered_read_only_system_tables() {
     let error = post_table_data(
         &pool,
         PostTableDataRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             table_name: "journal_entries".to_string(),
             ..Default::default()
         },
@@ -107,10 +108,11 @@ async fn assert_journal_totals(
 #[serial]
 async fn journal_totals_follow_every_line_state_transition() {
     let pool = setup_isolated_db().await;
-    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = 'default'")
+    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+        .bind(test_profile_name(&pool).await)
         .fetch_one(&pool)
         .await
-        .expect("default profile must exist");
+        .expect("isolated test profile must exist");
     let first_journal_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO journal_entries (schema_id, journal_name, currency, description)
            VALUES ($1, 'Sales 2026', 'EUR', 'Invoice FV-2026-001')
@@ -205,7 +207,7 @@ async fn journal_totals_follow_every_line_state_transition() {
     let status = get_accounting_status(
         &pool,
         GetAccountingStatusRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
         },
     )
     .await
@@ -218,7 +220,7 @@ async fn journal_totals_follow_every_line_state_transition() {
     let response = list_unbalanced_journals(
         &pool,
         ListUnbalancedJournalsRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             page_size: 50,
             page_token: String::new(),
             currency: String::new(),
@@ -250,7 +252,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     let created = post_journal(
         &pool,
         PostJournalRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             journal_id: None,
             currency: "EUR".to_string(),
             description: "Invoice FV-2026-001".to_string(),
@@ -291,7 +293,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     let search = search_journals(
         &pool,
         SearchJournalsRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             name_query: "sales".to_string(),
             page_size: 50,
             page_token: String::new(),
@@ -307,7 +309,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     let duplicate_name = post_journal(
         &pool,
         PostJournalRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             journal_id: None,
             currency: "EUR".to_string(),
             description: String::new(),
@@ -327,7 +329,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     let appended = post_journal(
         &pool,
         PostJournalRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             journal_id: Some(created.id),
             currency: String::new(),
             description: String::new(),
@@ -367,7 +369,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     let invalid_batch = post_journal(
         &pool,
         PostJournalRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             journal_id: Some(created.id),
             currency: String::new(),
             description: String::new(),
@@ -396,7 +398,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     let missing_journal = post_journal(
         &pool,
         PostJournalRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             journal_id: Some(i64::MAX),
             currency: String::new(),
             description: String::new(),
@@ -431,7 +433,7 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
     let created = post_journal(
         &pool,
         PostJournalRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             journal_id: None,
             currency: "EUR".to_string(),
             description: "Invoice FV-2026-LOCK".to_string(),
@@ -453,7 +455,7 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
     let unbalanced_lock = lock_journal(
         &pool,
         LockJournalRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             journal_id: created.id,
         },
         accountant_id,
@@ -465,7 +467,7 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
     let balanced = post_journal(
         &pool,
         PostJournalRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             journal_id: Some(created.id),
             currency: String::new(),
             description: String::new(),
@@ -486,7 +488,7 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
     let locked = lock_journal(
         &pool,
         LockJournalRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             journal_id: created.id,
         },
         accountant_id,
@@ -500,7 +502,7 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
     let locked_again = lock_journal(
         &pool,
         LockJournalRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             journal_id: created.id,
         },
         accountant_id,
@@ -513,7 +515,7 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
     let append_error = post_journal(
         &pool,
         PostJournalRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             journal_id: Some(created.id),
             currency: String::new(),
             description: String::new(),
@@ -533,7 +535,7 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
     let soft_delete_error = soft_delete_journal_line(
         &pool,
         SoftDeleteJournalLineRequest {
-            profile_name: "default".to_string(),
+            profile_name: test_profile_name(&pool).await,
             journal_id: created.id,
             journal_line_id: locked.lines[0].id,
         },
