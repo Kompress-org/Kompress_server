@@ -1,8 +1,6 @@
 // src/table_definition/handlers/post_table_definition.rs
 
-use crate::accounting::{
-    GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME, provision_accounting_bundle,
-};
+use crate::accounting::{JOURNAL_LINES_TABLE_NAME, provision_journal_system_table};
 use crate::shared::money::normalize_currency_code;
 use crate::table_definition::models::{expand_generated_columns, map_field_type};
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
@@ -284,32 +282,6 @@ pub async fn post_table_definition(
     db_pool: &PgPool,
     request: PostTableDefinitionRequest,
 ) -> Result<TableDefinitionResponse, Status> {
-    if request.table_name == GENERAL_LEDGER_TABLE_NAME {
-        let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
-        if is_reserved_schema(&profile_name) {
-            return Err(Status::invalid_argument(
-                "Profile name is reserved and cannot be used",
-            ));
-        }
-        if !request.columns.is_empty()
-            || !request.links.is_empty()
-            || !request.indexes.is_empty()
-            || !request.base_currency.is_empty()
-            || !request.row_display_column.is_empty()
-        {
-            return Err(Status::invalid_argument(
-                "The accounting bundle defines its tables, columns, links, indexes and currency",
-            ));
-        }
-        provision_accounting_bundle(db_pool, &profile_name).await?;
-        return Ok(TableDefinitionResponse {
-            success: true,
-            sql: format!(
-                "managed accounting bundle: {} and {}",
-                GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME
-            ),
-        });
-    }
     let prepared = prepare_table_definition(request)?;
 
     save_table_definition(db_pool, prepared).await
@@ -390,7 +362,7 @@ async fn execute_table_definition(
     let schema_id = match schema_id {
         Some(schema_id) => schema_id,
         None => {
-            sqlx::query!(
+            let schema_id = sqlx::query!(
                 "INSERT INTO schemas (name) VALUES ($1)
                  ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
                  RETURNING id",
@@ -399,7 +371,9 @@ async fn execute_table_definition(
             .fetch_one(&mut **tx)
             .await
             .map_err(|e| Status::internal(format!("Schema error: {}", e)))?
-            .id
+            .id;
+            provision_journal_system_table(tx, schema_id, &profile_name).await?;
+            schema_id
         }
     };
 

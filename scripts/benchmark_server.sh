@@ -308,13 +308,6 @@ create_table() {
 
 echo "Provisioning temporary ERP/CRM profile '$PROFILE_NAME' ..."
 create_table \
-    general_ledger \
-    '[]' \
-    '[]' \
-    '[]' \
-    '' \
-    ''
-create_table \
     customers \
     '[{"name":"name","fieldType":"TEXT"},{"name":"email","fieldType":"TEXT"},{"name":"phone","fieldType":"PHONE"},{"name":"country","fieldType":"TEXT"},{"name":"credit_limit","fieldType":"MONEY"},{"name":"active","fieldType":"BOOLEAN"}]' \
     '[]' \

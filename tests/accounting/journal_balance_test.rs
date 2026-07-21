@@ -7,8 +7,7 @@ use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequ
 use common::search::JOURNAL_TABLE_NAME;
 use server::accounting::{
     get_accounting_status, list_unbalanced_journals, lock_journal, post_journal,
-    provision_accounting_bundle, provision_journal_system_table, search_journals,
-    soft_delete_journal_line,
+    provision_journal_system_table, search_journals, soft_delete_journal_line,
 };
 use server::indexer::IndexCommand;
 use server::tables_data::handlers::{get_table_data, post_table_data};
@@ -19,10 +18,31 @@ use uuid::Uuid;
 async fn setup_accounting_db() -> PgPool {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
-    provision_accounting_bundle(&pool, &profile_name)
+    provision_test_accounting(&pool, &profile_name).await;
+    pool
+}
+
+async fn provision_test_accounting(pool: &PgPool, profile_name: &str) {
+    let mut tx = pool
+        .begin()
+        .await
+        .expect("accounting provisioning transaction must start");
+    let schema_id = sqlx::query_scalar::<_, i64>(
+        r#"INSERT INTO schemas (name)
+           VALUES ($1)
+           ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+           RETURNING id"#,
+    )
+    .bind(profile_name)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("accounting test profile must exist");
+    provision_journal_system_table(&mut tx, schema_id, profile_name)
         .await
         .expect("accounting bundle must be provisioned");
-    pool
+    tx.commit()
+        .await
+        .expect("accounting provisioning must commit");
 }
 
 fn profile_table(profile_name: &str, table_name: &str) -> String {
@@ -112,9 +132,7 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
     let pool = setup_accounting_db().await;
     let first_profile = test_profile_name(&pool).await;
     let second_profile = format!("{first_profile}_second");
-    provision_accounting_bundle(&pool, &second_profile)
-        .await
-        .expect("second profile accounting bundle must be provisioned");
+    provision_test_accounting(&pool, &second_profile).await;
 
     let first = post_journal(
         &pool,

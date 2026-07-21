@@ -75,20 +75,11 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
 
 #[tokio::test]
 #[parallel(db)]
-async fn selecting_general_ledger_creates_the_managed_accounting_bundle() {
+async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("managed_accounting");
 
-    post_table_definition(
-        &pool,
-        PostTableDefinitionRequest {
-            profile_name: profile_name.clone(),
-            table_name: "general_ledger".to_string(),
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("selecting the accounting table must create its managed bundle");
+    create_table(&pool, &profile_name, "customers").await;
 
     let response = get_profile_details(
         &pool,
@@ -105,12 +96,19 @@ async fn selecting_general_ledger_creates_the_managed_accounting_bundle() {
         .iter()
         .map(|table| table.name.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(table_names, vec!["general_ledger", "journal_lines"]);
-    assert!(response
+    assert_eq!(
+        table_names,
+        vec!["customers", "general_ledger", "journal_lines"]
+    );
+    let managed_tables = response
         .tables
         .iter()
+        .filter(|table| table.name != "customers")
+        .collect::<Vec<_>>();
+    assert!(managed_tables
+        .iter()
         .all(|table| table.table_kind == "system"));
-    assert!(response.tables.iter().all(|table| table
+    assert!(managed_tables.iter().all(|table| table
         .column_behaviors
         .values()
         .all(|behavior| behavior.read_only)));
@@ -138,27 +136,30 @@ async fn selecting_general_ledger_creates_the_managed_accounting_bundle() {
 
 #[tokio::test]
 #[parallel(db)]
-async fn managed_accounting_bundle_rejects_user_defined_shape() {
+async fn managed_accounting_table_names_are_reserved() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("managed_accounting_shape");
 
-    let error = post_table_definition(
-        &pool,
-        PostTableDefinitionRequest {
-            profile_name,
-            table_name: "general_ledger".to_string(),
-            columns: vec![ColumnDefinition {
-                name: "custom".to_string(),
-                field_type: "text".to_string(),
+    for table_name in ["general_ledger", "journal_lines"] {
+        let error = post_table_definition(
+            &pool,
+            PostTableDefinitionRequest {
+                profile_name: profile_name.clone(),
+                table_name: table_name.to_string(),
+                columns: vec![ColumnDefinition {
+                    name: "custom".to_string(),
+                    field_type: "text".to_string(),
+                    ..Default::default()
+                }],
+                row_display_column: "custom".to_string(),
                 ..Default::default()
-            }],
-            ..Default::default()
-        },
-    )
-    .await
-    .expect_err("the accounting bundle shape must be server-managed");
+            },
+        )
+        .await
+        .expect_err("managed accounting table names must remain reserved");
 
-    assert_eq!(error.code(), Code::InvalidArgument);
+        assert_eq!(error.code(), Code::InvalidArgument);
+    }
 }
 
 #[tokio::test]
@@ -191,7 +192,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
     .into_inner();
 
     assert_eq!(response.profile_name, profile_name);
-    assert_eq!(response.tables.len(), 1);
+    assert_eq!(response.tables.len(), 3);
 
     let table = response
         .tables
@@ -208,6 +209,15 @@ async fn get_profile_details_returns_tables_and_scripts() {
     assert_eq!(table.scripts[0].target_column, "computed");
     assert_eq!(table.scripts[0].description, "Computed value");
     assert!(!table.scripts[0].script.is_empty());
+
+    for managed_name in ["general_ledger", "journal_lines"] {
+        let managed = response
+            .tables
+            .iter()
+            .find(|table| table.name == managed_name)
+            .expect("managed accounting table must be present");
+        assert_eq!(managed.table_kind, "system");
+    }
 
 }
 

@@ -1,33 +1,8 @@
 use serde_json::json;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use super::relations::{GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME};
-
-pub async fn provision_accounting_bundle(
-    pool: &PgPool,
-    profile_name: &str,
-) -> Result<(), Status> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to start accounting setup: {error}")))?;
-    let schema_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO schemas (name)
-           VALUES ($1)
-           ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-           RETURNING id"#,
-    )
-    .bind(profile_name)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to resolve accounting profile: {error}")))?;
-    provision_journal_system_table(&mut tx, schema_id, profile_name).await?;
-    tx.commit()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to commit accounting setup: {error}")))?;
-    Ok(())
-}
 
 const LEDGER_COLUMNS: [(&str, &str); 9] = [
     ("journal_name", "TEXT"),
