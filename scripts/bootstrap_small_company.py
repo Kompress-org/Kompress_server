@@ -783,6 +783,9 @@ class Bootstrap:
         self.create_scripts()
         self.populate()
         self.verify()
+        # TODO(invoice-pdf): Once the document/PDF infrastructure is complete,
+        # generate and verify a PDF for every sales_invoice and supplier_invoice.
+        # Update the corresponding invoice PDF test before running that test.
         print(f"Created and verified deterministic company profile {self.args.profile!r}.")
         print(f"Rows tracked: {len(self.state['rows'])}; scripts: {len(self.state['scripts'])}.")
 

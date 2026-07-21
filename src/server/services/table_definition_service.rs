@@ -1,13 +1,15 @@
 // src/server/services/table_definition_service.rs
 use crate::table_definition::handlers::{
-    add_table_columns, copy_profile, delete_table, get_column_alias_rename_history,
-    get_profile_details, get_profile_tree, post_table_definition, rename_column_alias,
+    add_table_columns, copy_profile, create_invoice_template_table, delete_table,
+    get_column_alias_rename_history, get_profile_details, get_profile_tree, post_table_definition,
+    rename_column_alias,
 };
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
-        AddTableColumnsRequest, CopyProfileRequest, CopyProfileResponse, DeleteTableRequest,
-        DeleteTableResponse, GetColumnAliasRenameHistoryRequest,
+        AddTableColumnsRequest, CopyProfileRequest, CopyProfileResponse,
+        CreateInvoiceTemplateTableRequest, DeleteTableRequest, DeleteTableResponse,
+        GetColumnAliasRenameHistoryRequest,
         GetColumnAliasRenameHistoryResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
         PostTableDefinitionRequest, ProfileTreeResponse, RenameColumnAliasRequest,
         RenameColumnAliasResponse, TableDefinitionResponse,
@@ -43,6 +45,15 @@ impl TableDefinition for TableDefinitionService {
         request: Request<AddTableColumnsRequest>,
     ) -> Result<Response<TableDefinitionResponse>, Status> {
         let response = add_table_columns(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn create_invoice_template_table(
+        &self,
+        request: Request<CreateInvoiceTemplateTableRequest>,
+    ) -> Result<Response<TableDefinitionResponse>, Status> {
+        let response =
+            create_invoice_template_table(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 
