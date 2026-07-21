@@ -5,9 +5,9 @@ use common::proto::komp_ac::ecb::{
 };
 use rust_decimal_macros::dec;
 use server::ecb::{
-    EcbConversionContext, EcbCurrency, EcbError, PostedValueReference, convert_to_eur,
-    preview_ecb_conversion, rate_before, rate_on_or_before,
-    save_conversion_evidence_in_transaction,
+    ECB_DATA_ENDPOINT, EcbConversionContext, EcbCurrency, EcbError, PostedValueReference,
+    convert_to_eur, parse_ecb_csv, preview_ecb_conversion, rate_before, rate_on_or_before,
+    save_conversion_evidence_in_transaction, sha256_hex,
 };
 use server::tables_data::handlers::list_ecb_conversion_evidence;
 use sqlx::{PgPool, Row};
@@ -16,6 +16,41 @@ use crate::common::setup_isolated_db;
 
 fn currency(code: &str) -> EcbCurrency {
     EcbCurrency::from_user_input(code).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "calls the live ECB data API"]
+async fn live_ecb_response_matches_the_import_contract() {
+    let rate_date = NaiveDate::from_ymd_opt(2025, 1, 2).unwrap();
+    let response = reqwest::Client::new()
+        .get(ECB_DATA_ENDPOINT)
+        .query(&[
+            ("startPeriod", rate_date.to_string()),
+            ("endPeriod", rate_date.to_string()),
+            ("format", "csvdata".to_string()),
+            ("detail", "dataonly".to_string()),
+        ])
+        .send()
+        .await
+        .expect("ECB data request must succeed")
+        .error_for_status()
+        .expect("ECB data request must return a success status");
+    let payload = response
+        .bytes()
+        .await
+        .expect("ECB response body must be readable");
+    let parsed = parse_ecb_csv(&payload, rate_date, rate_date)
+        .expect("live ECB CSV must satisfy the importer contract");
+
+    assert_eq!(parsed.source_payload_hash, sha256_hex(&payload));
+    assert!(parsed.observations.len() >= 20);
+    assert!(
+        parsed
+            .observations
+            .iter()
+            .all(|observation| observation.rate_date == rate_date
+                && observation.units_per_eur > rust_decimal::Decimal::ZERO)
+    );
 }
 
 async fn import_observations(
