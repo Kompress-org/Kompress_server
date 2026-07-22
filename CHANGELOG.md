@@ -10,6 +10,147 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.32] — 2026-07-22
+
+### Added
+
+- **Invoice multi-table generation** — invoice templates now support multi-table generation,
+  enabling complex invoice structures with line items drawn from separate table sources.
+- **Bootstrap script updated** — `bootstrap_small_company.py` extended with invoice template
+  table creation for rapid environment setup.
+
+### Changed
+
+- **Table definition service extended** — the service now handles multi-table invoice template
+  definitions, with modified handlers for template table creation and post-table routing.
+
+---
+
+## [v0.8.31] — 2026-07-21
+
+### Added
+
+- **Double-entry accounting kernel** — a complete double-entry accounting system with:
+  - **Journal** (`src/accounting/journal.rs`) — journal entry creation, balance tracking, and
+    journal-to-ledger posting with full audit trail.
+  - **Posting engine** (`src/accounting/posting.rs`) — automated posting rules for debits and
+    credits across accounts.
+  - **Provisioning** (`src/accounting/provisioning.rs`) — account provisioning and chart of
+    accounts management.
+  - **Relations** (`src/accounting/relations.rs`) — account relationship mapping for
+    hierarchical account structures.
+  - **Kernel with locking** (`src/accounting/kernel.rs`) — thread-safe accounting kernel with
+    mutex-based locking for concurrent transaction safety.
+  - **Accounting gRPC service** — dedicated gRPC endpoints exposing accounting operations to
+    clients.
+- **Shared data types** — several new domain-specific shared types implemented:
+  - **IBAN validation** (`src/shared/iban.rs`) — International Bank Account Number parsing
+    and validation.
+  - **GTIN support** (`src/shared/gtin.rs`) — Global Trade Item Number with 4 GTIN format
+    variants.
+  - **Email address** (`src/shared/email_address.rs`) — validated email address type.
+  - **Credit card validator** (`src/shared/credit_card.rs`) — credit card number validation
+    with Luhn check.
+  - **System table abstraction** (`src/shared/system_table.rs`) — system-level table
+    metadata type.
+- **Accounting test suite** — comprehensive integration tests for journal balance verification
+  (`tests/accounting/journal_balance_test.rs`), ensuring ledger correctness under various
+  posting scenarios.
+- **Accounting Tantivy search** — accounting data is now included in full-text search
+  indexing for rapid lookup across journal entries.
+- **Benchmark scripts** — comprehensive server benchmarking scripts
+  (`scripts/benchmark_server.sh`) for performance testing under load.
+
+### Changed
+
+- **Money type refactored to NUMERIC only** — the `money` data type was simplified to use
+  PostgreSQL `NUMERIC` exclusively, removing the previous `rusty-money` dependency.
+  Monetary operations now use raw decimal arithmetic with proper rounding behavior.
+- **ECB constraints moved from SQL to Rust** — ECB exchange rate integrity constraints
+  were migrated from SQL-level triggers into Rust code, improving maintainability and
+  testability.
+- **Dynamic ledger generation** — ledgers are now dynamically generated based on account
+  structure rather than being statically defined, supporting flexible chart-of-accounts
+  configurations.
+- **Database immutability restored** — immutability enforcement for finalized accounting
+  periods was restored, preventing post-hoc modifications to locked journal entries.
+- **Batch indexing optimized** — Tantivy search indexing was refactored into batch
+  operations (batch indexing v1-v3), dramatically reducing indexing overhead during
+  bulk data operations.
+- **Performance optimization** — sums are now calculated at write time rather than
+  read time, reducing query latency for balance calculations.
+- **Deleted flag behavior** — soft-deleted records consistently return `false` for
+  existence checks until superadmin restore capabilities are implemented.
+- **Accounting table model** — accounting tables are now defined within the core table
+  definition system rather than as separate schema, enabling unified table management.
+
+### Fixed
+
+- **ECB immutability prevention** — fixed a bug where historical ECB rates could be
+  inadvertently overwritten; immutability enforcement now prevents retroactive rate
+  changes.
+- **Post-table script warnings removed** — cleaned up non-critical warnings in post-table
+  script execution that were cluttering logs.
+
+---
+
+## [v0.8.29] — 2026-07-19
+
+### Added
+
+- **Jiff temporal types** — the `shared/temporal` module introduces Jiff-based temporal
+  data types (`UserDateTime`, `UserDate`, `UserTime`) with timezone-aware handling,
+  replacing the previous chrono-based implementation. Includes:
+  - Jiff integration for table definitions and column types.
+  - Proper SQLx-Jiff interoperability via `jiff_sqlx`.
+  - Migration files for temporal raw value storage.
+- **Phone number type** — a dedicated phone number shared type
+  (`src/shared/phone_number.rs`) with international format parsing, validation, and
+  formatting support.
+- **Client timezone setting** — users can now set and persist their preferred timezone
+  via a dedicated auth endpoint (`src/auth/handlers/timezone.rs`), with timezone
+  propagated through JWT claims.
+- **Exchange rate currency module** — a dedicated currency module
+  (`src/ecb/currency.rs`) for ECB rate currency definitions, improving rate lookup
+  and conversion logic.
+
+### Changed
+
+- **ECB exchange rate system hardened** — the ECB rate system received significant
+  improvements:
+  - **Immutable historical rates** — once imported, historical ECB rates are treated
+    as immutable, preventing accidental overwrites with different data.
+  - **Improved evidence tracking** — conversion evidence now includes detailed metadata
+    about which rate was used and when.
+  - **Rate scheduler reliability** — the ECB rate refresh scheduler was hardened with
+    better error handling and retry logic.
+  - **Currency model refactored** — the currency type system was simplified, removing
+    redundant fields and consolidating rate storage.
+- **Exchange rate preview enhanced** — the preview endpoint now returns more detailed
+  rate information, showing the exact rate that would be applied before confirmation.
+- **Client Redundancy Reduced** — removed unnecessary `trim` operations from client
+  communication; redundant timezone handling in the client layer was eliminated.
+- **Auth service improvements** — JWT and RBAC logic were streamlined; `rbac_user_id`
+  and role assignment in middleware were optimized for reduced overhead.
+- **Table script execution improved** — Steel script execution was enhanced for better
+  error propagation; dependency analyzer and script safety checks were refined.
+- **Data services hardened** — POST/PUT data handlers were revised with improved
+  validation, error messages, and edge-case handling.
+- **Test suite expanded** — comprehensive test improvements across ECB, analytics,
+  table scripts, table definitions, and data operations.
+
+### Fixed
+
+- **Exchange rate `row_revision` tracking** — the exchange rate table now properly
+  tracks `row_revision` on PUT requests, ensuring data versioning consistency.
+- **Analytics query adjustments** — Datafusion catalog and engine adjustments for
+  improved analytical query compatibility with the updated temporal types.
+- **Table copy/profile migration** — fixed issues in `copy_profile` and
+  `add_table_columns` that could cause FK constraint violations during profile
+  migration.
+
+---
+
 ## [v0.8.28] — 2026-07-18
 
 ### Added
