@@ -153,9 +153,11 @@ pub fn expand_generated_columns(
                     "The ACCOUNTING definition row must be named 'accounting'",
                 ));
             }
+            // Frontend contract: ACCOUNTING deliberately does not generate an
+            // account column. The table creator must provide either a column
+            // named `account` or a link to a table named `account`.
             for (name, companion_type, rounding) in [
                 (ACCOUNTING_NAME_COLUMN, "text", MoneyRounding::None.into()),
-                (ACCOUNTING_ACCOUNT_COLUMN, "text", MoneyRounding::None.into()),
                 (ACCOUNTING_DEBIT_COLUMN, "money", column.rounding),
                 (ACCOUNTING_CREDIT_COLUMN, "money", column.rounding),
             ] {
@@ -313,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn accounting_expands_to_name_account_debit_and_credit() {
+    fn accounting_expands_to_name_debit_and_credit() {
         let expanded = expand_generated_columns(vec![column("accounting", "accounting")]).unwrap();
         let fields = expanded
             .iter()
@@ -324,7 +326,6 @@ mod tests {
             fields,
             vec![
                 ("name", "text"),
-                ("account", "text"),
                 ("debit", "money"),
                 ("credit", "money"),
             ]

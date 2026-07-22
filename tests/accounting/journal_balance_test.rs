@@ -65,12 +65,20 @@ async fn create_accounting_table(pool: &PgPool, profile_name: &str, table_name: 
         PostTableDefinitionRequest {
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
-            columns: vec![ColumnDefinition {
-                name: "accounting".to_string(),
-                field_type: "accounting".to_string(),
-                rounding: MoneyRounding::None.into(),
-                recompute_on_dependency_change: false,
-            }],
+            columns: vec![
+                ColumnDefinition {
+                    name: "account".to_string(),
+                    field_type: "bigint".to_string(),
+                    rounding: MoneyRounding::None.into(),
+                    recompute_on_dependency_change: false,
+                },
+                ColumnDefinition {
+                    name: "accounting".to_string(),
+                    field_type: "accounting".to_string(),
+                    rounding: MoneyRounding::None.into(),
+                    recompute_on_dependency_change: false,
+                },
+            ],
             base_currency: "EUR".to_string(),
             row_display_column: "name".to_string(),
             ..Default::default()

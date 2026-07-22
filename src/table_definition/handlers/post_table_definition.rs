@@ -29,6 +29,8 @@ pub(crate) struct PreparedTableDefinition {
     base_currency: Option<String>,
     row_display_column: String,
     accounting: bool,
+    accounting_account_physical_column: Option<String>,
+    accounting_account_is_reference: bool,
 }
 
 #[derive(Debug)]
@@ -186,7 +188,6 @@ pub(crate) fn prepare_table_definition(
         requested_column_names.extend(
             [
                 ACCOUNTING_NAME_COLUMN,
-                ACCOUNTING_ACCOUNT_COLUMN,
                 ACCOUNTING_DEBIT_COLUMN,
                 ACCOUNTING_CREDIT_COLUMN,
             ]
@@ -298,6 +299,45 @@ pub(crate) fn prepare_table_definition(
         links.push((linked_table_name, link.required));
     }
 
+    // Frontend contract: ACCOUNTING owns only name/debit/credit. Account is a
+    // user-defined dimension and must be supplied explicitly as either a
+    // column named `account` or a link to a table named `account`.
+    let accounting_account_physical_column = if accounting {
+        let column = sql_columns
+            .iter()
+            .find(|column| column.display_name == ACCOUNTING_ACCOUNT_COLUMN)
+            .map(|column| column.physical_name.clone());
+        let link = links
+            .iter()
+            .find(|(linked_table_name, _)| linked_table_name == ACCOUNTING_ACCOUNT_COLUMN)
+            .map(|(_, required)| *required);
+        match (column, link) {
+            (Some(_), Some(_)) => {
+                return Err(Status::invalid_argument(
+                    "ACCOUNTING account is ambiguous: define either column 'account' or link 'account', not both",
+                ));
+            }
+            (Some(column), None) => Some(column),
+            (None, Some(true)) => Some("account_id".to_string()),
+            (None, Some(false)) => {
+                return Err(Status::invalid_argument(
+                    "ACCOUNTING link to table 'account' must be required",
+                ));
+            }
+            (None, None) => {
+                return Err(Status::invalid_argument(
+                    "ACCOUNTING requires a user-defined column named 'account' or a link to table 'account'",
+                ));
+            }
+        }
+    } else {
+        None
+    };
+    let accounting_account_is_reference = accounting
+        && links
+            .iter()
+            .any(|(linked_table_name, _)| linked_table_name == ACCOUNTING_ACCOUNT_COLUMN);
+
     Ok(PreparedTableDefinition {
         profile_name,
         table_name,
@@ -308,6 +348,8 @@ pub(crate) fn prepare_table_definition(
         base_currency,
         row_display_column,
         accounting,
+        accounting_account_physical_column,
+        accounting_account_is_reference,
     })
 }
 
@@ -357,6 +399,8 @@ pub(crate) async fn execute_table_definition(
         base_currency,
         row_display_column,
         accounting,
+        accounting_account_physical_column,
+        accounting_account_is_reference,
     } = prepared;
 
     let existing_schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", &profile_name)
@@ -366,6 +410,7 @@ pub(crate) async fn execute_table_definition(
 
     let schema_id = existing_schema.map(|schema| schema.id);
     let mut resolved_links = Vec::new();
+    let mut accounting_account_table_definition_id = None;
     for (linked_table_name, required) in links {
         let Some(schema_id) = schema_id else {
             return Err(Status::not_found(format!(
@@ -389,6 +434,10 @@ pub(crate) async fn execute_table_definition(
                 Status::not_found(format!("Linked table {} not found", linked_table_name))
             })?
             .id;
+
+        if accounting_account_is_reference && linked_table_name == ACCOUNTING_ACCOUNT_COLUMN {
+            accounting_account_table_definition_id = Some(linked_id);
+        }
 
         resolved_links.push((linked_id, required));
     }
@@ -490,14 +539,19 @@ pub(crate) async fn execute_table_definition(
         sqlx::query(
             r#"INSERT INTO table_accounting_definitions (
                    table_definition_id, name_physical_column, account_physical_column,
-                   debit_physical_column, credit_physical_column
-               ) VALUES ($1, $2, $3, $4, $5)"#,
+                   debit_physical_column, credit_physical_column,
+                   account_source_kind, account_table_definition_id
+               ) VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
         )
         .bind(table_def_id)
         .bind(physical_column(ACCOUNTING_NAME_COLUMN)?)
-        .bind(physical_column(ACCOUNTING_ACCOUNT_COLUMN)?)
+        .bind(accounting_account_physical_column.as_deref().ok_or_else(|| {
+            Status::internal("Accounting account source is missing")
+        })?)
         .bind(physical_column(ACCOUNTING_DEBIT_COLUMN)?)
         .bind(physical_column(ACCOUNTING_CREDIT_COLUMN)?)
+        .bind(if accounting_account_is_reference { "reference" } else { "direct" })
+        .bind(accounting_account_table_definition_id)
         .execute(&mut **tx)
         .await
         .map_err(|error| {
@@ -709,6 +763,95 @@ mod tests {
             error.message(),
             "Base currency is required when the table has MONEY columns"
         );
+    }
+
+    #[test]
+    fn accounting_requires_user_owned_account_source() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "journal_rows".into(),
+            row_display_column: "name".into(),
+            base_currency: "EUR".into(),
+            columns: vec![ColumnDefinition {
+                name: "accounting".into(),
+                field_type: "accounting".into(),
+                rounding: MoneyRounding::None.into(),
+                recompute_on_dependency_change: false,
+            }],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(
+            error.message(),
+            "ACCOUNTING requires a user-defined column named 'account' or a link to table 'account'"
+        );
+    }
+
+    #[test]
+    fn accounting_accepts_non_text_account_column() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "journal_rows".into(),
+            row_display_column: "name".into(),
+            base_currency: "EUR".into(),
+            columns: vec![
+                ColumnDefinition {
+                    name: "account".into(),
+                    field_type: "bigint".into(),
+                    rounding: MoneyRounding::None.into(),
+                    recompute_on_dependency_change: false,
+                },
+                ColumnDefinition {
+                    name: "accounting".into(),
+                    field_type: "accounting".into(),
+                    rounding: MoneyRounding::None.into(),
+                    recompute_on_dependency_change: false,
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+
+        let account = prepared
+            .sql_columns
+            .iter()
+            .find(|column| column.display_name == "account")
+            .unwrap();
+        assert_eq!(account.sql_type, "BIGINT");
+        assert_eq!(
+            prepared.accounting_account_physical_column.as_deref(),
+            Some(account.physical_name.as_str())
+        );
+        assert!(!prepared.accounting_account_is_reference);
+    }
+
+    #[test]
+    fn accounting_accepts_required_account_link() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "journal_rows".into(),
+            row_display_column: "name".into(),
+            base_currency: "EUR".into(),
+            columns: vec![ColumnDefinition {
+                name: "accounting".into(),
+                field_type: "accounting".into(),
+                rounding: MoneyRounding::None.into(),
+                recompute_on_dependency_change: false,
+            }],
+            links: vec![common::proto::komp_ac::table_definition::TableLink {
+                linked_table_name: "account".into(),
+                required: true,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(
+            prepared.accounting_account_physical_column.as_deref(),
+            Some("account_id")
+        );
+        assert!(prepared.accounting_account_is_reference);
     }
 
     #[test]

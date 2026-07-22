@@ -16,6 +16,9 @@ struct AccountingDefinition {
     account_physical_column: String,
     debit_physical_column: String,
     credit_physical_column: String,
+    account_source_kind: String,
+    account_table_name: Option<String>,
+    account_value_physical_column: Option<String>,
 }
 
 pub async fn post_after_insert(
@@ -29,10 +32,23 @@ pub async fn post_after_insert(
     base_currency: Option<&str>,
 ) -> Result<Option<i64>, Status> {
     let definition = sqlx::query_as::<_, AccountingDefinition>(
-        r#"SELECT name_physical_column, account_physical_column,
-                  debit_physical_column, credit_physical_column
-           FROM table_accounting_definitions
-           WHERE table_definition_id = $1"#,
+        r#"SELECT accounting.name_physical_column,
+                  accounting.account_physical_column,
+                  accounting.debit_physical_column,
+                  accounting.credit_physical_column,
+                  accounting.account_source_kind,
+                  account_table.table_name AS account_table_name,
+                  CASE
+                      WHEN account_table.row_display_column = 'id' THEN 'id'
+                      ELSE account_value.physical_name
+                  END AS account_value_physical_column
+           FROM table_accounting_definitions accounting
+           LEFT JOIN table_definitions account_table
+             ON account_table.id = accounting.account_table_definition_id
+           LEFT JOIN table_definition_columns account_value
+             ON account_value.table_definition_id = account_table.id
+            AND account_value.display_name = account_table.row_display_column
+           WHERE accounting.table_definition_id = $1"#,
     )
     .bind(table_definition_id)
     .fetch_optional(&mut **tx)
@@ -49,15 +65,16 @@ pub async fn post_after_insert(
             table_name
         ))
     })?;
+    let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
     let (journal_name, posting) = load_source_posting(
         tx,
+        relations.profile_name(),
         qualified_table,
         source_record_id,
         currency,
         &definition,
     )
     .await?;
-    let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
     let journal_id = resolve_mutable_journal(tx, &relations, &journal_name, currency).await?;
 
     persist_posting(
@@ -115,20 +132,64 @@ pub async fn repost_after_update(
 
 async fn load_source_posting(
     tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
     qualified_table: &str,
     source_record_id: i64,
     currency: &str,
     definition: &AccountingDefinition,
 ) -> Result<(String, ValidatedPosting), Status> {
+    let (account_expression, account_join) = match definition.account_source_kind.as_str() {
+        "direct" => (
+            format!(
+                "source.{}::TEXT",
+                quote_identifier(&definition.account_physical_column)
+            ),
+            String::new(),
+        ),
+        "reference" => {
+            let account_table_name = definition.account_table_name.as_deref().ok_or_else(|| {
+                Status::internal("Referenced accounting account table is missing")
+            })?;
+            let account_value_physical_column = definition
+                .account_value_physical_column
+                .as_deref()
+                .ok_or_else(|| {
+                    Status::internal(
+                        "Referenced accounting account table has no resolvable display column",
+                    )
+                })?;
+            let account_table = format!(
+                "{}.{}",
+                quote_identifier(profile_name),
+                quote_identifier(account_table_name)
+            );
+            (
+                format!(
+                    "account_row.{}::TEXT",
+                    quote_identifier(account_value_physical_column)
+                ),
+                format!(
+                    "LEFT JOIN {account_table} account_row ON account_row.id = source.{} AND account_row.deleted = FALSE",
+                    quote_identifier(&definition.account_physical_column)
+                ),
+            )
+        }
+        _ => {
+            return Err(Status::internal(
+                "Accounting definition has an invalid account source kind",
+            ));
+        }
+    };
     let sql = format!(
-        r#"SELECT {name} AS journal_name, {account} AS account_code,
+        r#"SELECT source.{name} AS journal_name, {account} AS account_code,
                   {debit} AS debit, {credit} AS credit
-           FROM {qualified_table}
-           WHERE id = $1 AND deleted = FALSE"#,
+           FROM {qualified_table} source
+           {account_join}
+           WHERE source.id = $1 AND source.deleted = FALSE"#,
         name = quote_identifier(&definition.name_physical_column),
-        account = quote_identifier(&definition.account_physical_column),
-        debit = quote_identifier(&definition.debit_physical_column),
-        credit = quote_identifier(&definition.credit_physical_column),
+        account = account_expression,
+        debit = format!("source.{}", quote_identifier(&definition.debit_physical_column)),
+        credit = format!("source.{}", quote_identifier(&definition.credit_physical_column)),
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(source_record_id)

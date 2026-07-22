@@ -799,18 +799,64 @@ async fn copy_accounting_definitions(
     table_id_map: &HashMap<i64, i64>,
 ) -> Result<(), Status> {
     for (source_id, target_id) in table_id_map {
+        let definition = sqlx::query(
+            r#"SELECT name_physical_column, account_physical_column,
+                      debit_physical_column, credit_physical_column,
+                      account_source_kind, account_table_definition_id
+               FROM table_accounting_definitions
+               WHERE table_definition_id = $1"#,
+        )
+        .bind(*source_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| {
+            Status::internal(format!("Failed to load accounting definition: {error}"))
+        })?;
+        let Some(definition) = definition else {
+            continue;
+        };
+        let source_account_table_id =
+            definition.get::<Option<i64>, _>("account_table_definition_id");
+        let target_account_table_id = if source_account_table_id.is_some() {
+            Some(
+                sqlx::query_scalar::<_, i64>(
+                    r#"SELECT link.linked_table_id
+                       FROM table_definition_links link
+                       JOIN table_definitions linked ON linked.id = link.linked_table_id
+                       WHERE link.source_table_id = $1
+                         AND linked.table_name = 'account'"#,
+                )
+                .bind(*target_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(|error| {
+                    Status::internal(format!(
+                        "Failed to resolve copied accounting account link: {error}"
+                    ))
+                })?
+                .ok_or_else(|| {
+                    Status::internal("Copied accounting table is missing its account link")
+                })?,
+            )
+        } else {
+            None
+        };
+
         sqlx::query(
             r#"INSERT INTO table_accounting_definitions (
                    table_definition_id, name_physical_column, account_physical_column,
-                   debit_physical_column, credit_physical_column
+                   debit_physical_column, credit_physical_column,
+                   account_source_kind, account_table_definition_id
                )
-               SELECT $1, name_physical_column, account_physical_column,
-                      debit_physical_column, credit_physical_column
-               FROM table_accounting_definitions
-               WHERE table_definition_id = $2"#,
+               VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
         )
         .bind(*target_id)
-        .bind(*source_id)
+        .bind(definition.get::<String, _>("name_physical_column"))
+        .bind(definition.get::<String, _>("account_physical_column"))
+        .bind(definition.get::<String, _>("debit_physical_column"))
+        .bind(definition.get::<String, _>("credit_physical_column"))
+        .bind(definition.get::<String, _>("account_source_kind"))
+        .bind(target_account_table_id)
         .execute(&mut **tx)
         .await
         .map_err(|error| {

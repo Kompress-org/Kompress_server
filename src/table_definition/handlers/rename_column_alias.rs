@@ -108,7 +108,6 @@ async fn execute_rename_column_alias(
                  AND column_definition.display_name = $2
                  AND column_definition.physical_name IN (
                      accounting.name_physical_column,
-                     accounting.account_physical_column,
                      accounting.debit_physical_column,
                      accounting.credit_physical_column
                  )
