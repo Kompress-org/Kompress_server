@@ -16,13 +16,12 @@ const LEDGER_COLUMNS: [(&str, &str); 9] = [
     ("locked_at", "INSTANT"),
 ];
 
-const LINE_COLUMNS: [(&str, &str); 11] = [
+const LINE_COLUMNS: [(&str, &str); 10] = [
     ("journal_entry_id", "BIGINT"),
     ("line_number", "INT"),
     ("source_table_definition_id", "BIGINT"),
     ("source_record_id", "BIGINT"),
     ("source_row_revision", "BIGINT"),
-    ("posting_script_id", "BIGINT"),
     ("account_code", "TEXT"),
     ("side", "TEXT"),
     ("amount", "NUMERIC"),
@@ -133,7 +132,6 @@ pub async fn provision_journal_system_table(
                    source_table_definition_id BIGINT REFERENCES {control_schema}.table_definitions(id),
                    source_record_id BIGINT CHECK (source_record_id > 0),
                    source_row_revision BIGINT CHECK (source_row_revision > 0),
-                   posting_script_id BIGINT REFERENCES {control_schema}.table_posting_scripts(id),
                    account_code TEXT NOT NULL CHECK (length(btrim(account_code)) > 0),
                    side TEXT NOT NULL CHECK (side IN ('debit', 'credit')),
                    amount NUMERIC NOT NULL CHECK (amount > 0),
@@ -142,17 +140,14 @@ pub async fn provision_journal_system_table(
                    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
                    deleted_at TIMESTAMPTZ,
                    UNIQUE (journal_entry_id, line_number),
-                   UNIQUE (source_table_definition_id, source_record_id, posting_script_id, line_number),
                    CHECK (
                        (source_table_definition_id IS NULL
                            AND source_record_id IS NULL
-                           AND source_row_revision IS NULL
-                           AND posting_script_id IS NULL)
+                           AND source_row_revision IS NULL)
                        OR
                        (source_table_definition_id IS NOT NULL
                            AND source_record_id IS NOT NULL
-                           AND source_row_revision IS NOT NULL
-                           AND posting_script_id IS NOT NULL)
+                           AND source_row_revision IS NOT NULL)
                    )
                )"#
         ),
@@ -182,6 +177,12 @@ pub async fn provision_journal_system_table(
                 "CREATE INDEX journal_lines_source_record ON {lines} (source_table_definition_id, source_record_id) WHERE source_table_definition_id IS NOT NULL"
             ),
             "index journal source records",
+        ),
+        (
+            format!(
+                "CREATE UNIQUE INDEX journal_lines_active_source_record ON {lines} (source_table_definition_id, source_record_id) WHERE source_table_definition_id IS NOT NULL AND deleted = FALSE"
+            ),
+            "protect active source journal lines",
         ),
         (
             format!(

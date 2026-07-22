@@ -786,7 +786,7 @@ async fn load_journal(
                   line.created_at::TEXT AS created_at,
                   COALESCE(line.deleted_at::TEXT, '') AS deleted_at,
                   COALESCE(source_table.table_name, '') AS source_table_name,
-                  line.source_record_id, line.source_row_revision, line.posting_script_id
+                  line.source_record_id, line.source_row_revision
            FROM {} line
            LEFT JOIN table_definitions source_table
              ON source_table.id = line.source_table_definition_id
@@ -839,10 +839,6 @@ async fn load_journal(
                 .unwrap_or_default(),
             source_row_revision: row
                 .try_get::<Option<i64>, _>("source_row_revision")
-                .map_err(row_error)?
-                .unwrap_or_default(),
-            posting_script_id: row
-                .try_get::<Option<i64>, _>("posting_script_id")
                 .map_err(row_error)?
                 .unwrap_or_default(),
         });

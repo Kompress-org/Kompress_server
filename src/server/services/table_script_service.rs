@@ -70,18 +70,14 @@ impl TableScript for TableScriptService {
 
         let mut out = Vec::with_capacity(scripts.len());
         for script in scripts {
-            let deps = if script.target_column_type == "POSTING" {
-                Vec::new()
-            } else {
-                get_dependencies_for_script(&self.db_pool, script.id)
-                    .await
-                    .map_err(|e| {
-                        Status::internal(format!(
-                            "Failed to fetch dependencies for script {}: {}",
-                            script.id, e
-                        ))
-                    })?
-            };
+            let deps = get_dependencies_for_script(&self.db_pool, script.id)
+                .await
+                .map_err(|e| {
+                    Status::internal(format!(
+                        "Failed to fetch dependencies for script {}: {}",
+                        script.id, e
+                    ))
+                })?;
 
             let dependencies = deps
                 .into_iter()

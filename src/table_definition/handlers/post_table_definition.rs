@@ -2,7 +2,10 @@
 
 use crate::accounting::{JOURNAL_LINES_TABLE_NAME, provision_journal_system_table};
 use crate::shared::money::normalize_currency_code;
-use crate::table_definition::models::{expand_generated_columns, map_field_type};
+use crate::table_definition::models::{
+    ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN, ACCOUNTING_NAME_COLUMN,
+    expand_generated_columns, has_accounting_column, map_field_type,
+};
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::proto::komp_ac::table_definition::{
@@ -25,6 +28,7 @@ pub(crate) struct PreparedTableDefinition {
     links: Vec<(String, bool)>,
     base_currency: Option<String>,
     row_display_column: String,
+    accounting: bool,
 }
 
 #[derive(Debug)]
@@ -146,7 +150,7 @@ pub(crate) fn prepare_table_definition(
     request: PostTableDefinitionRequest,
 ) -> Result<PreparedTableDefinition, Status> {
     let base_currency = request.base_currency.clone();
-    let row_display_column = request.row_display_column.clone();
+    let mut row_display_column = request.row_display_column.clone();
     let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
 
     if is_reserved_schema(&profile_name) {
@@ -157,11 +161,34 @@ pub(crate) fn prepare_table_definition(
 
     let table_name = validate_table_identifier(&request.table_name, "Table name")?;
 
-    let requested_column_names = request
+    let accounting = has_accounting_column(&request.columns);
+    if accounting && row_display_column == "accounting" {
+        row_display_column = ACCOUNTING_NAME_COLUMN.to_string();
+    }
+    if request
+        .columns
+        .iter()
+        .filter(|column| column.field_type.eq_ignore_ascii_case("accounting"))
+        .count()
+        > 1
+    {
+        return Err(Status::invalid_argument(
+            "A table can contain only one ACCOUNTING definition",
+        ));
+    }
+    let mut requested_column_names = request
         .columns
         .iter()
         .map(|column| column.name.clone())
         .collect::<HashSet<_>>();
+    if accounting {
+        requested_column_names.remove("accounting");
+        requested_column_names.extend(
+            [ACCOUNTING_NAME_COLUMN, ACCOUNTING_DEBIT_COLUMN, ACCOUNTING_CREDIT_COLUMN]
+                .into_iter()
+                .map(str::to_string),
+        );
+    }
     let columns = expand_generated_columns(request.columns)?;
     let mut seen_columns = HashSet::new();
     let mut stored_columns = Vec::new();
@@ -275,6 +302,7 @@ pub(crate) fn prepare_table_definition(
         links,
         base_currency,
         row_display_column,
+        accounting,
     })
 }
 
@@ -323,6 +351,7 @@ pub(crate) async fn execute_table_definition(
         links,
         base_currency,
         row_display_column,
+        accounting,
     } = prepared;
 
     let existing_schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", &profile_name)
@@ -372,10 +401,10 @@ pub(crate) async fn execute_table_definition(
             .await
             .map_err(|e| Status::internal(format!("Schema error: {}", e)))?
             .id;
-            provision_journal_system_table(tx, schema_id, &profile_name).await?;
             schema_id
         }
     };
+    provision_journal_system_table(tx, schema_id, &profile_name).await?;
 
     let (create_sql, index_sql) = generate_table_sql(
         tx,
@@ -438,6 +467,37 @@ pub(crate) async fn execute_table_definition(
         .execute(&mut **tx)
         .await
         .map_err(|e| Status::internal(format!("Failed to save column mapping: {}", e)))?;
+    }
+
+    if accounting {
+        let physical_column = |display_name: &str| {
+            sql_columns
+                .iter()
+                .find(|column| column.display_name == display_name)
+                .map(|column| column.physical_name.as_str())
+                .ok_or_else(|| {
+                    Status::internal(format!(
+                        "Generated accounting column '{}' is missing",
+                        display_name
+                    ))
+                })
+        };
+        sqlx::query(
+            r#"INSERT INTO table_accounting_definitions (
+                   table_definition_id, name_physical_column, debit_physical_column,
+                   credit_physical_column, account_code
+               ) VALUES ($1, $2, $3, $4, $5)"#,
+        )
+        .bind(table_def_id)
+        .bind(physical_column(ACCOUNTING_NAME_COLUMN)?)
+        .bind(physical_column(ACCOUNTING_DEBIT_COLUMN)?)
+        .bind(physical_column(ACCOUNTING_CREDIT_COLUMN)?)
+        .bind(&table_name)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| {
+            Status::internal(format!("Failed to save accounting definition: {error}"))
+        })?;
     }
 
     for column in &sql_columns {

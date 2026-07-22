@@ -38,6 +38,17 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("period", "INTERVAL"),
 ];
 
+pub const ACCOUNTING_FIELD_TYPE: &str = "accounting";
+pub const ACCOUNTING_NAME_COLUMN: &str = "name";
+pub const ACCOUNTING_DEBIT_COLUMN: &str = "debit";
+pub const ACCOUNTING_CREDIT_COLUMN: &str = "credit";
+
+pub fn has_accounting_column(columns: &[ColumnDefinition]) -> bool {
+    columns
+        .iter()
+        .any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNTING_FIELD_TYPE))
+}
+
 pub fn is_generated_phone_field_type(field_type: &str) -> bool {
     matches!(
         field_type.to_ascii_lowercase().as_str(),
@@ -135,6 +146,32 @@ pub fn expand_generated_columns(
         }
         let field_type = column.field_type.to_ascii_lowercase();
         let source_name = column.name.clone();
+        if field_type == ACCOUNTING_FIELD_TYPE {
+            if source_name != ACCOUNTING_FIELD_TYPE {
+                return Err(Status::invalid_argument(
+                    "The ACCOUNTING definition row must be named 'accounting'",
+                ));
+            }
+            for (name, companion_type, rounding) in [
+                (ACCOUNTING_NAME_COLUMN, "text", MoneyRounding::None.into()),
+                (ACCOUNTING_DEBIT_COLUMN, "money", column.rounding),
+                (ACCOUNTING_CREDIT_COLUMN, "money", column.rounding),
+            ] {
+                if requested_names.contains(name) || !generated_names.insert(name.to_string()) {
+                    return Err(Status::invalid_argument(format!(
+                        "Column '{}' conflicts with a column generated for ACCOUNTING",
+                        name
+                    )));
+                }
+                expanded.push(ColumnDefinition {
+                    name: name.to_string(),
+                    field_type: companion_type.to_string(),
+                    rounding,
+                    recompute_on_dependency_change: false,
+                });
+            }
+            continue;
+        }
         expanded.push(column);
         let companions = match field_type.as_str() {
             "phone" => Some(phone_companion_fields(&source_name)),
@@ -271,6 +308,31 @@ mod tests {
             rounding: MoneyRounding::None.into(),
             recompute_on_dependency_change: false,
         }
+    }
+
+    #[test]
+    fn accounting_expands_to_name_debit_and_credit() {
+        let expanded = expand_generated_columns(vec![column("accounting", "accounting")]).unwrap();
+        let fields = expanded
+            .iter()
+            .map(|column| (column.name.as_str(), column.field_type.as_str()))
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            fields,
+            vec![("name", "text"), ("debit", "money"), ("credit", "money")]
+        );
+    }
+
+    #[test]
+    fn accounting_rejects_conflicting_generated_columns() {
+        assert!(
+            expand_generated_columns(vec![
+                column("accounting", "accounting"),
+                column("name", "text"),
+            ])
+            .is_err()
+        );
     }
 
     #[test]

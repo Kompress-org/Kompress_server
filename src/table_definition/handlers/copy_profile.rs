@@ -205,6 +205,7 @@ async fn execute_copy_profile(
     }
 
     copy_validation_rules(tx, &table_id_map).await?;
+    copy_accounting_definitions(tx, &table_id_map).await?;
     let scripts_copied =
         copy_scripts(tx, source_schema_id, target_schema_id, &table_id_map).await?;
 
@@ -790,41 +791,33 @@ async fn copy_scripts(
         copied += 1;
     }
 
-    let posting_rows = sqlx::query(
-        r#"SELECT posting.table_definition_id, posting.script, posting.description
-           FROM table_posting_scripts posting
-           JOIN table_definitions owner ON owner.id = posting.table_definition_id
-           WHERE owner.schema_id = $1
-             AND posting.trigger_kind = 'after_insert'
-             AND posting.active = TRUE
-           ORDER BY posting.id"#,
-    )
-    .bind(source_schema_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to load posting scripts: {}", error)))?;
+    Ok(copied)
+}
 
-    for row in posting_rows {
-        let source_table_id = row.get::<i64, _>("table_definition_id");
-        let Some(target_table_id) = table_id_map.get(&source_table_id).copied() else {
-            continue;
-        };
+async fn copy_accounting_definitions(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id_map: &HashMap<i64, i64>,
+) -> Result<(), Status> {
+    for (source_id, target_id) in table_id_map {
         sqlx::query(
-            r#"INSERT INTO table_posting_scripts
-               (table_definition_id, trigger_kind, version, script, description, active)
-               VALUES ($1, 'after_insert', 1, $2, $3, TRUE)"#,
+            r#"INSERT INTO table_accounting_definitions (
+                   table_definition_id, name_physical_column, debit_physical_column,
+                   credit_physical_column, account_code
+               )
+               SELECT $1, name_physical_column, debit_physical_column,
+                      credit_physical_column, account_code
+               FROM table_accounting_definitions
+               WHERE table_definition_id = $2"#,
         )
-        .bind(target_table_id)
-        .bind(row.get::<String, _>("script"))
-        .bind(row.get::<Option<String>, _>("description"))
+        .bind(*target_id)
+        .bind(*source_id)
         .execute(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to copy posting script: {}", error)))?;
-
-        copied += 1;
+        .map_err(|error| {
+            Status::internal(format!("Failed to copy accounting definition: {error}"))
+        })?;
     }
-
-    Ok(copied)
+    Ok(())
 }
 
 fn mapped_table_id(table_id_map: &HashMap<i64, i64>, source_table_id: i64) -> Result<i64, Status> {

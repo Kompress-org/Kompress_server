@@ -3,16 +3,22 @@ use common::proto::komp_ac::accounting::{
     GetAccountingStatusRequest, JournalLineInput, JournalSide, ListUnbalancedJournalsRequest,
     LockJournalRequest, PostJournalRequest, SearchJournalsRequest, SoftDeleteJournalLineRequest,
 };
+use common::proto::komp_ac::table_definition::{
+    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
+};
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
 use common::search::JOURNAL_TABLE_NAME;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
+use prost_types::Value;
+use prost_types::value::Kind;
 use server::accounting::{
     get_accounting_status, list_unbalanced_journals, lock_journal, post_journal,
     provision_journal_system_table, search_journals, soft_delete_journal_line,
 };
 use server::indexer::IndexCommand;
 use server::tables_data::handlers::{get_table_data, post_table_data};
+use server::table_definition::handlers::post_table_definition;
 use sqlx::{PgPool, Row};
 use tonic::Code;
 use uuid::Uuid;
@@ -45,6 +51,109 @@ async fn provision_test_accounting(pool: &PgPool, profile_name: &str) {
     tx.commit()
         .await
         .expect("accounting provisioning must commit");
+}
+
+fn text_value(value: &str) -> Value {
+    Value {
+        kind: Some(Kind::StringValue(value.to_string())),
+    }
+}
+
+async fn create_accounting_table(pool: &PgPool, profile_name: &str, table_name: &str) {
+    post_table_definition(
+        pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.to_string(),
+            table_name: table_name.to_string(),
+            columns: vec![ColumnDefinition {
+                name: "accounting".to_string(),
+                field_type: "accounting".to_string(),
+                rounding: MoneyRounding::None.into(),
+                recompute_on_dependency_change: false,
+            }],
+            base_currency: "EUR".to_string(),
+            row_display_column: "name".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("accounting table must be created");
+}
+
+#[tokio::test]
+#[serial]
+async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable() {
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    create_accounting_table(&pool, &profile_name, "receivables").await;
+    create_accounting_table(&pool, &profile_name, "revenue").await;
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+
+    for (table_name, side) in [("receivables", "debit"), ("revenue", "credit")] {
+        post_table_data(
+            &pool,
+            PostTableDataRequest {
+                profile_name: profile_name.clone(),
+                table_name: table_name.to_string(),
+                data: std::collections::HashMap::from([
+                    ("name".to_string(), text_value("Invoice 2026-1")),
+                    (side.to_string(), text_value("120.00")),
+                ]),
+                journal_id: None,
+            },
+            &indexer_tx,
+        )
+        .await
+        .expect("accounting row must create one journal line");
+    }
+
+    let journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT id FROM "{}".general_ledger WHERE journal_name = $1"#,
+        profile_name
+    )))
+    .bind("Invoice 2026-1")
+    .fetch_one(&pool)
+    .await
+    .expect("journal must exist");
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('automatic-accounting-locker', 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("locking accountant must be created");
+    let journal = lock_journal(
+        &pool,
+        LockJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("balanced journal must finish");
+    assert!(journal.locked);
+    assert_eq!(journal.lines.len(), 2);
+    assert_eq!(journal.lines[0].account_code, "receivables");
+    assert_eq!(journal.lines[1].account_code, "revenue");
+
+    let error = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name,
+            table_name: "revenue".to_string(),
+            data: std::collections::HashMap::from([
+                ("name".to_string(), text_value("Invoice 2026-1")),
+                ("credit".to_string(), text_value("1.00")),
+            ]),
+            journal_id: None,
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect_err("finished journal must reject new table lines");
+    assert_eq!(error.code(), Code::FailedPrecondition);
 }
 
 #[tokio::test]

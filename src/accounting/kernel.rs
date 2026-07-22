@@ -2,7 +2,6 @@ use rust_decimal::Decimal;
 use rusty_money::Round;
 #[cfg(test)]
 use rusty_money::iso;
-use steel::rvals::Custom;
 
 use crate::shared::money::{IsoMoney, add_money, subtract_money};
 #[cfg(test)]
@@ -33,8 +32,6 @@ pub struct PostingLine {
     money: IsoMoney,
     description: String,
 }
-
-impl Custom for PostingLine {}
 
 impl PostingLine {
     pub fn debit(
@@ -123,8 +120,6 @@ impl PostingLine {
 pub struct PostingPlan {
     lines: Vec<PostingLine>,
 }
-
-impl Custom for PostingPlan {}
 
 impl PostingPlan {
     pub fn new(lines: Vec<PostingLine>) -> Self {

@@ -5,7 +5,7 @@ use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_script::{PostTableScriptRequest, TableScriptResponse};
 use regex::Regex;
 use serde_json::Value;
-use sqlx::{Error as SqlxError, PgPool, Postgres, Row, Transaction};
+use sqlx::{Error as SqlxError, PgPool, Row};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use steel_decimal::SteelDecimal;
@@ -1074,17 +1074,6 @@ pub async fn post_table_script(
     .map_err(|e| Status::internal(format!("Failed to fetch table definition: {}", e)))?
     .ok_or_else(|| Status::not_found("Table definition not found"))?;
 
-    if request.target_column.trim().is_empty() {
-        return post_table_posting_script(
-            tx,
-            request,
-            table_def.id,
-            &table_def.table_name,
-            table_def.base_currency.as_deref(),
-        )
-        .await;
-    }
-
     // Validate the target column and get its type (includes prohibited type check)
     let (column_type, recompute_on_dependency_change) = validate_target_column(
         &table_def.table_name,
@@ -1258,172 +1247,6 @@ pub async fn post_table_script(
     })
 }
 
-async fn post_table_posting_script(
-    mut tx: Transaction<'_, Postgres>,
-    request: PostTableScriptRequest,
-    table_definition_id: i64,
-    table_name: &str,
-    base_currency: Option<&str>,
-) -> Result<TableScriptResponse, Status> {
-    let base_currency = base_currency.ok_or_else(|| {
-        Status::failed_precondition(format!(
-            "Table '{}' needs a base currency before it can post journal entries",
-            table_name
-        ))
-    })?;
-    require_iso_currency_code(base_currency).map_err(Status::failed_precondition)?;
-    validate_posting_script_functions(&request.script)?;
-
-    let available_columns = sqlx::query_scalar::<_, String>(
-        r#"SELECT display_name
-           FROM table_definition_columns
-           WHERE table_definition_id = $1"#,
-    )
-    .bind(table_definition_id)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to load posting columns: {}", error)))?
-    .into_iter()
-    .collect::<HashSet<_>>();
-    let available_foreign_keys = sqlx::query_scalar::<_, String>(
-        r#"SELECT linked.table_name || '_id'
-           FROM table_definition_links link
-           JOIN table_definitions linked ON linked.id = link.linked_table_id
-           WHERE link.source_table_id = $1"#,
-    )
-    .bind(table_definition_id)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to load posting foreign keys: {}", error)))?
-    .into_iter()
-    .collect::<HashSet<_>>();
-
-    for (referenced_table, referenced_column) in
-        extract_column_references_from_script(&request.script)
-    {
-        if referenced_table != table_name {
-            return Err(Status::invalid_argument(format!(
-                "Posting scripts can only read their source table '{}', not '{}'",
-                table_name, referenced_table
-            )));
-        }
-        let is_system_column = SYSTEM_COLUMNS.contains(&referenced_column.as_str())
-            || available_foreign_keys.contains(&referenced_column);
-        if !is_system_column && !available_columns.contains(&referenced_column) {
-            return Err(Status::invalid_argument(format!(
-                "Posting script references unknown column '{}.{}'",
-                table_name, referenced_column
-            )));
-        }
-    }
-
-    sqlx::query(
-        r#"UPDATE table_posting_scripts
-           SET active = FALSE
-           WHERE table_definition_id = $1
-             AND trigger_kind = 'after_insert'
-             AND active = TRUE"#,
-    )
-    .bind(table_definition_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to retire posting script: {}", error)))?;
-
-    let next_version = sqlx::query_scalar::<_, i32>(
-        r#"SELECT COALESCE(MAX(version), 0)::INTEGER + 1
-           FROM table_posting_scripts
-           WHERE table_definition_id = $1
-             AND trigger_kind = 'after_insert'"#,
-    )
-    .bind(table_definition_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to version posting script: {}", error)))?;
-
-    let script_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO table_posting_scripts
-           (table_definition_id, trigger_kind, version, script, description, active)
-           VALUES ($1, 'after_insert', $2, $3, $4, TRUE)
-           RETURNING id"#,
-    )
-    .bind(table_definition_id)
-    .bind(next_version)
-    .bind(&request.script)
-    .bind(&request.description)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to store posting script: {}", error)))?;
-
-    tx.commit()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to commit posting script: {}", error)))?;
-
-    Ok(TableScriptResponse {
-        id: script_id,
-        warnings: String::new(),
-    })
-}
-
-fn validate_posting_script_functions(script: &str) -> Result<(), Status> {
-    let mut parser = Parser::new(script);
-    let expressions = parser
-        .parse()
-        .map_err(|error| Status::invalid_argument(format!("Script parsing failed: {}", error)))?;
-    let mut functions = HashSet::new();
-    for expression in &expressions {
-        collect_called_functions(expression, &mut functions);
-    }
-
-    for function in &functions {
-        if function == "money-new"
-            || function == "money-mul"
-            || function == "money-div"
-            || function == "round"
-            || function == "set-precision"
-            || function == "get-precision"
-            || function == "clear-precision"
-            || function.starts_with("decimal-")
-        {
-            return Err(Status::invalid_argument(format!(
-                "Posting scripts cannot call '{}'; use the stored, table-rounded MONEY value",
-                function
-            )));
-        }
-        if function.starts_with("steel_related_") {
-            return Err(Status::invalid_argument(
-                "Posting scripts can only use values stored on the inserted source row",
-            ));
-        }
-    }
-
-    if !functions.contains("posting") {
-        return Err(Status::invalid_argument(
-            "Posting script must call 'posting'",
-        ));
-    }
-    let has_debit = functions.contains("debit") || functions.contains("debit-described");
-    let has_credit = functions.contains("credit") || functions.contains("credit-described");
-    if !has_debit && !has_credit {
-        return Err(Status::invalid_argument(
-            "Posting script must contain at least one debit or credit line",
-        ));
-    }
-
-    Ok(())
-}
-
-fn collect_called_functions(expression: &SExpr, functions: &mut HashSet<String>) {
-    let SExpr::List(elements) = expression else {
-        return;
-    };
-    if let Some(SExpr::Atom(function)) = elements.first() {
-        functions.insert(function.clone());
-    }
-    for element in elements {
-        collect_called_functions(element, functions);
-    }
-}
-
 /// Generate helpful warnings for script dependencies
 fn generate_warnings(
     dependencies: &[crate::table_script::handlers::dependency_analyzer::Dependency],
@@ -1447,7 +1270,7 @@ mod tests {
         Parser, ScriptValueType, generate_warnings, infer_money_expression_type,
         is_prohibited_reference_type, is_prohibited_target_type,
         validate_no_target_column_self_reference, validate_script_is_read_only,
-        validate_posting_script_functions, validate_target_column,
+        validate_target_column,
     };
     use crate::table_script::handlers::dependency_analyzer::{Dependency, DependencyType};
     use std::collections::HashMap;
@@ -1533,41 +1356,6 @@ mod tests {
         );
 
         assert!(result.is_ok());
-    }
-
-    #[test]
-    fn accepts_table_posting_script_using_stored_money() {
-        let result = validate_posting_script_functions(
-            r#"(posting (list
-                    (debit "311" (steel_get_column "invoice" "total"))
-                    (credit "604" (steel_get_column "invoice" "total"))))"#,
-        );
-
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn accepts_a_single_sided_journal_contribution() {
-        let result = validate_posting_script_functions(
-            r#"(posting (list
-                    (debit "311" (steel_get_column "invoice" "total"))))"#,
-        );
-
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn posting_scripts_reject_rounding_and_new_money_values() {
-        for script in [
-            r#"(posting (list
-                    (debit "311" (decimal-round "10.005" "2"))
-                    (credit "604" (steel_get_column "invoice" "total"))))"#,
-            r#"(posting (list
-                    (debit "311" (money-new "EUR" "10"))
-                    (credit "604" (steel_get_column "invoice" "total"))))"#,
-        ] {
-            assert!(validate_posting_script_functions(script).is_err());
-        }
     }
 
     #[test]

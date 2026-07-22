@@ -93,6 +93,15 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
             "At least one column must be provided",
         ));
     }
+    if request
+        .columns
+        .iter()
+        .any(|column| column.field_type.eq_ignore_ascii_case("accounting"))
+    {
+        return Err(Status::invalid_argument(
+            "ACCOUNTING must be selected when the table is created",
+        ));
+    }
 
     let requested_column_names = request
         .columns

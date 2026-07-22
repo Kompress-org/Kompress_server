@@ -976,6 +976,17 @@ async fn put_table_data_attempt(
         .map_err(|error| {
             Status::internal(format!("Failed to read updated row revision: {}", error))
         })?;
+    crate::accounting::repost_after_update(
+        &mut tx,
+        schema_id,
+        table_def.id,
+        &table_name,
+        &qualified_table,
+        updated_id,
+        row_revision,
+        table_def.base_currency.as_deref(),
+    )
+    .await?;
     enqueue_search_index_job(
         &mut tx,
         &profile_name,

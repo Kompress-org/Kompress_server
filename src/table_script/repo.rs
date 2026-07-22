@@ -72,16 +72,6 @@ pub async fn get_scripts_for_table(
                recompute_on_dependency_change
         FROM table_scripts
         WHERE schema_id = $1 AND target_table = $2
-        UNION ALL
-        SELECT posting.id, '' AS target_column, 'POSTING' AS target_column_type,
-               posting.script, posting.description,
-               FALSE AS recompute_on_dependency_change
-        FROM table_posting_scripts posting
-        JOIN table_definitions owner ON owner.id = posting.table_definition_id
-        WHERE owner.schema_id = $1
-          AND owner.table_name = $2
-          AND posting.trigger_kind = 'after_insert'
-          AND posting.active = TRUE
         ORDER BY target_column
         "#,
     )

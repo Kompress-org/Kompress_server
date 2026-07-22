@@ -9,6 +9,6 @@ pub use journal::{
     search_journals, soft_delete_journal_line, soft_delete_source_lines,
 };
 pub use kernel::{AccountSide, PostingLine, PostingPlan, ValidatedPosting};
-pub use posting::post_after_insert;
+pub use posting::{post_after_insert, repost_after_update};
 pub use provisioning::provision_journal_system_table;
 pub use relations::{GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME};
