@@ -99,7 +99,6 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
                     ("name".to_string(), text_value("Invoice 2026-1")),
                     (side.to_string(), text_value("120.00")),
                 ]),
-                journal_id: None,
             },
             &indexer_tx,
         )
@@ -147,7 +146,6 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
                 ("name".to_string(), text_value("Invoice 2026-1")),
                 ("credit".to_string(), text_value("1.00")),
             ]),
-            journal_id: None,
         },
         &indexer_tx,
     )

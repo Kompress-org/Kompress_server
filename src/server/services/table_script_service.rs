@@ -99,7 +99,6 @@ impl TableScript for TableScriptService {
                         target_table: dep.target_table_name,
                         dependency_type: dep.dependency_type,
                         column,
-                        query_fragment: String::new(),
                         operation,
                         via_table,
                     }

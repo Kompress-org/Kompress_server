@@ -317,7 +317,6 @@ async fn create_initial_advanced_record(context: &AdvancedDataTypeTestContext) -
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        journal_id: None,
         data: initial_data,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
@@ -337,7 +336,6 @@ async fn create_initial_financial_update_row(context: &FinancialUpdateTestContex
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        journal_id: None,
         data: initial_data,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
@@ -378,7 +376,6 @@ async fn create_initial_integer_row(context: &IntegerRobustnessTestContext, tabl
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: table_name.to_string(),
-        journal_id: None,
         data: initial_data,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
@@ -412,7 +409,6 @@ async fn test_update_valid_foreign_key_reference(
     let category1_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        journal_id: None,
         data: category1_data,
     };
     let category1_response = post_table_data(&context.pool, category1_request, &context.indexer_tx).await.unwrap();
@@ -422,7 +418,6 @@ async fn test_update_valid_foreign_key_reference(
     let category2_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        journal_id: None,
         data: category2_data,
     };
     let category2_response = post_table_data(&context.pool, category2_request, &context.indexer_tx).await.unwrap();
@@ -436,7 +431,6 @@ async fn test_update_valid_foreign_key_reference(
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
-        journal_id: None,
         data: product_data,
     };
     let product_response = post_table_data(&context.pool, product_request, &context.indexer_tx).await.unwrap();
@@ -491,7 +485,6 @@ async fn test_update_nonexistent_foreign_key_reference(
     let category_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        journal_id: None,
         data: category_data,
     };
     let category_response = post_table_data(&context.pool, category_request, &context.indexer_tx).await.unwrap();
@@ -504,7 +497,6 @@ async fn test_update_nonexistent_foreign_key_reference(
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
-        journal_id: None,
         data: product_data,
     };
     let product_response = post_table_data(&context.pool, product_request, &context.indexer_tx).await.unwrap();
@@ -544,7 +536,6 @@ async fn test_update_optional_foreign_key_to_null(
     let category_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        journal_id: None,
         data: category_data,
     };
     let category_response = post_table_data(&context.pool, category_request, &context.indexer_tx).await.unwrap();
@@ -557,7 +548,6 @@ async fn test_update_optional_foreign_key_to_null(
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
-        journal_id: None,
         data: product_data,
     };
     let product_response = post_table_data(&context.pool, product_request, &context.indexer_tx).await.unwrap();
@@ -572,7 +562,6 @@ async fn test_update_optional_foreign_key_to_null(
     let order_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.order_table.clone(),
-        journal_id: None,
         data: order_data,
     };
     let order_response = post_table_data(&context.pool, order_request, &context.indexer_tx).await.unwrap();

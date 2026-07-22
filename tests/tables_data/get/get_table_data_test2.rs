@@ -125,7 +125,6 @@ async fn insert_test_records_for_retrieval(context: &DataTypeRetrievalContext) -
     let complete_request = PostTableDataRequest {
         profile_name: context.schema_name.clone(),
         table_name: context.table_name.clone(),
-        journal_id: None,
         data: complete_data,
     };
 
@@ -142,7 +141,6 @@ async fn insert_test_records_for_retrieval(context: &DataTypeRetrievalContext) -
     let sparse_request = PostTableDataRequest {
         profile_name: context.schema_name.clone(),
         table_name: context.table_name.clone(),
-        journal_id: None,
         data: sparse_data,
     };
 
@@ -161,7 +159,6 @@ async fn insert_test_records_for_retrieval(context: &DataTypeRetrievalContext) -
     let edge_request = PostTableDataRequest {
         profile_name: context.schema_name.clone(),
         table_name: context.table_name.clone(),
-        journal_id: None,
         data: edge_data,
     };
 
@@ -239,7 +236,6 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
     let category_request = PostTableDataRequest {
         profile_name: schema_name.into(),
         table_name: category_table.clone(),
-        journal_id: None,
         data: category_data,
     };
 
@@ -254,7 +250,6 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
     let product_request = PostTableDataRequest {
         profile_name: schema_name.into(),
         table_name: product_table.clone(),
-        journal_id: None,
         data: product_data,
     };
 
@@ -270,7 +265,6 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
     let order_request = PostTableDataRequest {
         profile_name: schema_name.into(),
         table_name: order_table.clone(),
-        journal_id: None,
         data: order_data,
     };
 
@@ -319,7 +313,6 @@ async fn create_large_data_context(pool: &PgPool, schema_name: &str) -> Result<L
     let small_request = PostTableDataRequest {
         profile_name: schema_name.into(),
         table_name: table_name.clone(),
-        journal_id: None,
         data: small_data,
     };
 
@@ -334,7 +327,6 @@ async fn create_large_data_context(pool: &PgPool, schema_name: &str) -> Result<L
     let large_request = PostTableDataRequest {
         profile_name: schema_name.into(),
         table_name: table_name.clone(),
-        journal_id: None,
         data: large_data,
     };
 
@@ -349,7 +341,6 @@ async fn create_large_data_context(pool: &PgPool, schema_name: &str) -> Result<L
     let unicode_request = PostTableDataRequest {
         profile_name: schema_name.into(),
         table_name: table_name.clone(),
-        journal_id: None,
         data: unicode_data,
     };
 
@@ -919,7 +910,6 @@ async fn test_retrieve_deleted_record() {
     let insert_request = PostTableDataRequest {
         profile_name: schema_name.clone(),
         table_name: table_name.clone(),
-        journal_id: None,
         data,
     };
 

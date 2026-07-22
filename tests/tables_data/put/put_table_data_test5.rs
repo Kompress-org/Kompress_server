@@ -64,7 +64,6 @@ async fn test_update_required_foreign_key_to_null_fails(
     let category_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
-        journal_id: None,
         data: category_data,
     };
     let category_response = post_table_data(
@@ -86,7 +85,6 @@ async fn test_update_required_foreign_key_to_null_fails(
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.product_table.clone(),
-        journal_id: None,
         data: product_data,
     };
     let product_response =

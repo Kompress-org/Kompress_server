@@ -47,16 +47,6 @@ const MAX_BULK_POST_TABLE_DATA_ROWS: usize = 10_000;
 const BULK_POST_PROGRESS_LOG_ROWS: usize = 1_000;
 const BULK_POST_SLOW_ROW_LOG_MS: u128 = 250;
 
-fn validate_journal_id(journal_id: Option<i64>) -> Result<i64, Status> {
-    let Some(journal_id) = journal_id else {
-        return Ok(0);
-    };
-    if journal_id <= 0 {
-        return Err(Status::invalid_argument("journal_id must be positive"));
-    }
-    Ok(journal_id)
-}
-
 #[derive(sqlx::FromRow)]
 struct TableDefinitionDataRecord {
     id: i64,
@@ -189,7 +179,6 @@ async fn post_table_data_attempt(
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
-    let requested_journal_id = validate_journal_id(request.journal_id)?;
     let profile_name = request.profile_name;
     let table_name = request.table_name;
 
@@ -826,7 +815,6 @@ async fn post_table_data_attempt(
         inserted_id,
         row_revision,
         table_def.base_currency.as_deref(),
-        requested_journal_id,
     )
     .await?;
     enqueue_search_index_job(
@@ -934,7 +922,6 @@ pub async fn post_table_data_bulk_for_timezone(
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),
             data: row.data,
-            journal_id: row.journal_id,
         };
 
         match post_table_data_with_script_engine(
@@ -1100,21 +1087,4 @@ async fn queue_bulk_index_update(
         row_ids,
     });
     notify_indexer(indexer_tx, command);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::validate_journal_id;
-
-    #[test]
-    fn journal_id_is_read_from_the_dedicated_request_field() {
-        assert_eq!(validate_journal_id(Some(42)).unwrap(), 42);
-        assert_eq!(validate_journal_id(None).unwrap(), 0);
-    }
-
-    #[test]
-    fn journal_id_must_be_positive_when_supplied() {
-        assert!(validate_journal_id(Some(0)).is_err());
-        assert!(validate_journal_id(Some(-1)).is_err());
-    }
 }

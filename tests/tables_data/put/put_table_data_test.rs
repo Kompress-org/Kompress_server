@@ -112,7 +112,6 @@ async fn create_initial_test_row(
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        journal_id: None,
         data: initial_data,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)

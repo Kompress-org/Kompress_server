@@ -27,7 +27,6 @@ pub async fn post_after_insert(
     source_record_id: i64,
     source_row_revision: i64,
     base_currency: Option<&str>,
-    requested_journal_id: i64,
 ) -> Result<Option<i64>, Status> {
     let definition = sqlx::query_as::<_, AccountingDefinition>(
         r#"SELECT name_physical_column, debit_physical_column,
@@ -42,21 +41,7 @@ pub async fn post_after_insert(
         Status::internal(format!("Failed to load table accounting definition: {error}"))
     })?;
 
-    let Some(definition) = definition else {
-        if requested_journal_id != 0 {
-            return Err(Status::failed_precondition(format!(
-                "Table '{}' is not accounting-enabled",
-                table_name
-            )));
-        }
-        return Ok(None);
-    };
-
-    if requested_journal_id != 0 {
-        return Err(Status::invalid_argument(
-            "journal_id is managed by the backend for accounting-enabled tables",
-        ));
-    }
+    let Some(definition) = definition else { return Ok(None) };
 
     let currency = base_currency.ok_or_else(|| {
         Status::failed_precondition(format!(
@@ -124,7 +109,6 @@ pub async fn repost_after_update(
         source_record_id,
         source_row_revision,
         base_currency,
-        0,
     )
     .await
 }

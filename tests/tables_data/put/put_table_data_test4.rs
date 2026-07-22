@@ -243,7 +243,6 @@ async fn create_initial_comprehensive_integer_row(
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: table_name.to_string(),
-        journal_id: None,
         data: initial_data,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
@@ -274,7 +273,6 @@ async fn create_initial_advanced_decimal_row(context: &AdvancedDecimalTestContex
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        journal_id: None,
         data: initial_data,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
@@ -304,7 +302,6 @@ async fn create_initial_performance_record(context: &PerformanceTestContext) -> 
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.stress_table.clone(),
-        journal_id: None,
         data: initial_data,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)

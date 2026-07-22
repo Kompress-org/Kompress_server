@@ -139,7 +139,6 @@ async fn create_initial_data_type_row(context: &DataTypeTestContext) -> CreatedT
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        journal_id: None,
         data: initial_data,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
@@ -165,7 +164,6 @@ async fn create_initial_financial_row(context: &FinancialTestContext) -> Created
     let request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        journal_id: None,
         data: initial_data,
     };
     let response = post_table_data(&context.pool, request, &context.indexer_tx)
@@ -929,7 +927,6 @@ async fn test_update_indexer_command_generation(#[future] test_context: TestCont
     let create_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        journal_id: None,
         data: initial_data,
     };
 
@@ -995,7 +992,6 @@ async fn test_update_indexer_failure_resilience(#[future] test_context: TestCont
     let create_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        journal_id: None,
         data: initial_data,
     };
 
@@ -1320,7 +1316,6 @@ async fn test_update_indexer_multiple_rapid_updates(#[future] test_context: Test
     let create_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.table_name.clone(),
-        journal_id: None,
         data: HashMap::from([(
             "firma".to_string(),
             string_to_proto_value("Rapid Update Test"),
