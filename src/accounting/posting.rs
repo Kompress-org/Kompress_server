@@ -13,9 +13,9 @@ use common::search::JOURNAL_TABLE_NAME;
 #[derive(sqlx::FromRow)]
 struct AccountingDefinition {
     name_physical_column: String,
+    account_physical_column: String,
     debit_physical_column: String,
     credit_physical_column: String,
-    account_code: String,
 }
 
 pub async fn post_after_insert(
@@ -29,8 +29,8 @@ pub async fn post_after_insert(
     base_currency: Option<&str>,
 ) -> Result<Option<i64>, Status> {
     let definition = sqlx::query_as::<_, AccountingDefinition>(
-        r#"SELECT name_physical_column, debit_physical_column,
-                  credit_physical_column, account_code
+        r#"SELECT name_physical_column, account_physical_column,
+                  debit_physical_column, credit_physical_column
            FROM table_accounting_definitions
            WHERE table_definition_id = $1"#,
     )
@@ -121,10 +121,12 @@ async fn load_source_posting(
     definition: &AccountingDefinition,
 ) -> Result<(String, ValidatedPosting), Status> {
     let sql = format!(
-        r#"SELECT {name} AS journal_name, {debit} AS debit, {credit} AS credit
+        r#"SELECT {name} AS journal_name, {account} AS account_code,
+                  {debit} AS debit, {credit} AS credit
            FROM {qualified_table}
            WHERE id = $1 AND deleted = FALSE"#,
         name = quote_identifier(&definition.name_physical_column),
+        account = quote_identifier(&definition.account_physical_column),
         debit = quote_identifier(&definition.debit_physical_column),
         credit = quote_identifier(&definition.credit_physical_column),
     );
@@ -144,6 +146,10 @@ async fn load_source_posting(
             "Accounting name must be non-empty and cannot have surrounding whitespace",
         ));
     }
+    let account_code = row
+        .try_get::<Option<String>, _>("account_code")
+        .map_err(|error| Status::internal(format!("Failed to read accounting account: {error}")))?
+        .unwrap_or_default();
     let debit = row
         .try_get::<Option<Decimal>, _>("debit")
         .map_err(|error| Status::internal(format!("Failed to read accounting debit: {error}")))?;
@@ -153,12 +159,12 @@ async fn load_source_posting(
 
     let line = match (debit, credit) {
         (Some(amount), None) => PostingLine::debit(
-            definition.account_code.clone(),
+            account_code.clone(),
             money_from_decimal(amount, currency).map_err(Status::invalid_argument)?,
             String::new(),
         ),
         (None, Some(amount)) => PostingLine::credit(
-            definition.account_code.clone(),
+            account_code,
             money_from_decimal(amount, currency).map_err(Status::invalid_argument)?,
             String::new(),
         ),

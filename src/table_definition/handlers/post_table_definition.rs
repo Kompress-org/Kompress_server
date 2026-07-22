@@ -3,8 +3,8 @@
 use crate::accounting::{JOURNAL_LINES_TABLE_NAME, provision_journal_system_table};
 use crate::shared::money::normalize_currency_code;
 use crate::table_definition::models::{
-    ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN, ACCOUNTING_NAME_COLUMN,
-    expand_generated_columns, has_accounting_column, map_field_type,
+    ACCOUNTING_ACCOUNT_COLUMN, ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN,
+    ACCOUNTING_NAME_COLUMN, expand_generated_columns, has_accounting_column, map_field_type,
 };
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
@@ -184,7 +184,12 @@ pub(crate) fn prepare_table_definition(
     if accounting {
         requested_column_names.remove("accounting");
         requested_column_names.extend(
-            [ACCOUNTING_NAME_COLUMN, ACCOUNTING_DEBIT_COLUMN, ACCOUNTING_CREDIT_COLUMN]
+            [
+                ACCOUNTING_NAME_COLUMN,
+                ACCOUNTING_ACCOUNT_COLUMN,
+                ACCOUNTING_DEBIT_COLUMN,
+                ACCOUNTING_CREDIT_COLUMN,
+            ]
                 .into_iter()
                 .map(str::to_string),
         );
@@ -484,15 +489,15 @@ pub(crate) async fn execute_table_definition(
         };
         sqlx::query(
             r#"INSERT INTO table_accounting_definitions (
-                   table_definition_id, name_physical_column, debit_physical_column,
-                   credit_physical_column, account_code
+                   table_definition_id, name_physical_column, account_physical_column,
+                   debit_physical_column, credit_physical_column
                ) VALUES ($1, $2, $3, $4, $5)"#,
         )
         .bind(table_def_id)
         .bind(physical_column(ACCOUNTING_NAME_COLUMN)?)
+        .bind(physical_column(ACCOUNTING_ACCOUNT_COLUMN)?)
         .bind(physical_column(ACCOUNTING_DEBIT_COLUMN)?)
         .bind(physical_column(ACCOUNTING_CREDIT_COLUMN)?)
-        .bind(&table_name)
         .execute(&mut **tx)
         .await
         .map_err(|error| {

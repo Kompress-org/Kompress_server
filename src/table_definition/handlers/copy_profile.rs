@@ -801,11 +801,11 @@ async fn copy_accounting_definitions(
     for (source_id, target_id) in table_id_map {
         sqlx::query(
             r#"INSERT INTO table_accounting_definitions (
-                   table_definition_id, name_physical_column, debit_physical_column,
-                   credit_physical_column, account_code
+                   table_definition_id, name_physical_column, account_physical_column,
+                   debit_physical_column, credit_physical_column
                )
-               SELECT $1, name_physical_column, debit_physical_column,
-                      credit_physical_column, account_code
+               SELECT $1, name_physical_column, account_physical_column,
+                      debit_physical_column, credit_physical_column
                FROM table_accounting_definitions
                WHERE table_definition_id = $2"#,
         )

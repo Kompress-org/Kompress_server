@@ -85,18 +85,18 @@ async fn create_accounting_table(pool: &PgPool, profile_name: &str, table_name: 
 async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
-    create_accounting_table(&pool, &profile_name, "receivables").await;
-    create_accounting_table(&pool, &profile_name, "revenue").await;
+    create_accounting_table(&pool, &profile_name, "journal_rows").await;
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
 
-    for (table_name, side) in [("receivables", "debit"), ("revenue", "credit")] {
+    for (account, side) in [("311", "debit"), ("604", "credit")] {
         post_table_data(
             &pool,
             PostTableDataRequest {
                 profile_name: profile_name.clone(),
-                table_name: table_name.to_string(),
+                table_name: "journal_rows".to_string(),
                 data: std::collections::HashMap::from([
                     ("name".to_string(), text_value("Invoice 2026-1")),
+                    ("account".to_string(), text_value(account)),
                     (side.to_string(), text_value("120.00")),
                 ]),
             },
@@ -134,16 +134,17 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
     .expect("balanced journal must finish");
     assert!(journal.locked);
     assert_eq!(journal.lines.len(), 2);
-    assert_eq!(journal.lines[0].account_code, "receivables");
-    assert_eq!(journal.lines[1].account_code, "revenue");
+    assert_eq!(journal.lines[0].account_code, "311");
+    assert_eq!(journal.lines[1].account_code, "604");
 
     let error = post_table_data(
         &pool,
         PostTableDataRequest {
             profile_name,
-            table_name: "revenue".to_string(),
+            table_name: "journal_rows".to_string(),
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("Invoice 2026-1")),
+                ("account".to_string(), text_value("604")),
                 ("credit".to_string(), text_value("1.00")),
             ]),
         },
