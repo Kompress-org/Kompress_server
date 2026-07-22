@@ -1,34 +1,135 @@
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, CreateInvoiceTemplateTableRequest, MoneyRounding,
-    PostTableDefinitionRequest, TableDefinitionResponse, TableLink,
+    ColumnDefinition, CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse,
+    GeneratedInvoiceTemplateTable, MoneyRounding, PostTableDefinitionRequest, TableLink,
 };
 use regex::Regex;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
-use super::post_table_definition::post_table_definition;
+use super::post_table_definition::{execute_table_definition, prepare_table_definition};
 
 const CONTRACT_NAME: &str = "komp_ac_fields";
 
 pub async fn create_invoice_template_table(
     db_pool: &PgPool,
     request: CreateInvoiceTemplateTableRequest,
-) -> Result<TableDefinitionResponse, Status> {
-    let table_request = table_request_from_template(request)?;
-    post_table_definition(db_pool, table_request).await
+) -> Result<CreateInvoiceTemplateTableResponse, Status> {
+    let table_requests = table_requests_from_template(request)?;
+    let prepared = table_requests
+        .into_iter()
+        .map(|table| {
+            let GeneratedTableRequest {
+                table_name,
+                collection_path,
+                parent_table_name,
+                request,
+            } = table;
+            let definition = prepare_table_definition(request)?;
+            Ok((
+                table_name,
+                collection_path,
+                parent_table_name,
+                definition,
+            ))
+        })
+        .collect::<Result<Vec<_>, Status>>()?;
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to start transaction: {error}")))?;
+    let mut tables = Vec::with_capacity(prepared.len());
+    for (table_name, collection_path, parent_table_name, definition) in prepared {
+        let result = match execute_table_definition(&mut tx, definition).await {
+            Ok(result) => result,
+            Err(error) => {
+                let _ = tx.rollback().await;
+                return Err(error);
+            }
+        };
+        tables.push(GeneratedInvoiceTemplateTable {
+            table_name,
+            collection_path: collection_path.unwrap_or_default(),
+            parent_table_name: parent_table_name.unwrap_or_default(),
+            sql: result.sql,
+        });
+    }
+    tx.commit()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to commit transaction: {error}")))?;
+    Ok(CreateInvoiceTemplateTableResponse {
+        success: true,
+        tables,
+    })
 }
 
-fn table_request_from_template(
-    request: CreateInvoiceTemplateTableRequest,
-) -> Result<PostTableDefinitionRequest, Status> {
-    let fields = parse_contract(&request.typst_source)?;
-    let mut columns = Vec::new();
-    let mut column_names = HashSet::new();
-    let mut links = Vec::new();
-    let mut link_indexes = HashMap::new();
-    let mut paths = HashSet::new();
+#[derive(Debug)]
+struct GeneratedTableRequest {
+    table_name: String,
+    collection_path: Option<String>,
+    parent_table_name: Option<String>,
+    request: PostTableDefinitionRequest,
+}
 
+#[derive(Debug)]
+struct TableScope {
+    collection_path: Option<String>,
+    parent_collection_path: Option<String>,
+    fields: Vec<(String, ContractValue)>,
+}
+
+fn table_requests_from_template(
+    request: CreateInvoiceTemplateTableRequest,
+) -> Result<Vec<GeneratedTableRequest>, Status> {
+    let fields = parse_contract(&request.typst_source)?;
+    let scopes = group_fields_by_scope(fields)?;
+    let mut table_names = HashMap::new();
+    table_names.insert(None, request.table_name.clone());
+    for scope in scopes.iter().skip(1) {
+        let collection_path = scope.collection_path.as_ref().expect("child scope");
+        table_names.insert(
+            scope.collection_path.clone(),
+            child_table_name(&request.table_name, collection_path),
+        );
+    }
+    let mut result = Vec::with_capacity(scopes.len());
+    for scope in scopes {
+        let table_name = table_names
+            .get(&scope.collection_path)
+            .expect("scope table name")
+            .clone();
+        let parent_table_name = scope.collection_path.as_ref().map(|_| {
+            table_names
+                .get(&scope.parent_collection_path)
+                .expect("parent scope table name")
+                .clone()
+        });
+        let table_request = table_request_for_scope(
+            &request,
+            &table_name,
+            parent_table_name.as_deref(),
+            scope.fields,
+        )?;
+        result.push(GeneratedTableRequest {
+            table_name,
+            collection_path: scope.collection_path,
+            parent_table_name,
+            request: table_request,
+        });
+    }
+    Ok(result)
+}
+
+fn group_fields_by_scope(
+    fields: Vec<(String, ContractValue)>,
+) -> Result<Vec<TableScope>, Status> {
+    let mut scopes = vec![TableScope {
+        collection_path: None,
+        parent_collection_path: None,
+        fields: Vec::new(),
+    }];
+    let mut scope_indexes = HashMap::from([(None, 0_usize)]);
+    let mut paths = HashSet::new();
     for (path, value) in fields {
         if path.trim().is_empty() {
             return Err(Status::invalid_argument(
@@ -40,6 +141,87 @@ fn table_request_from_template(
                 "Duplicate invoice template field path '{path}'"
             )));
         }
+        if path.ends_with("[]") {
+            return Err(Status::invalid_argument(format!(
+                "Invoice template field path '{path}' names a collection, not a field inside it"
+            )));
+        }
+        let collection_paths = collection_paths(&path)?;
+        let mut parent_collection_path = None;
+        for collection_path in &collection_paths {
+            let key = Some(collection_path.clone());
+            if !scope_indexes.contains_key(&key) {
+                let index = scopes.len();
+                scopes.push(TableScope {
+                    collection_path: key.clone(),
+                    parent_collection_path: parent_collection_path.clone(),
+                    fields: Vec::new(),
+                });
+                scope_indexes.insert(key, index);
+            }
+            parent_collection_path = Some(collection_path.clone());
+        }
+        let scope_key = collection_paths.last().cloned();
+        let index = *scope_indexes.get(&scope_key).expect("field scope");
+        scopes[index].fields.push((path, value));
+    }
+    Ok(scopes)
+}
+
+fn collection_paths(path: &str) -> Result<Vec<String>, Status> {
+    let segments = path.split('.').collect::<Vec<_>>();
+    if segments.iter().any(|segment| segment.is_empty()) {
+        return Err(Status::invalid_argument(format!(
+            "Invoice template field path '{path}' contains an empty segment"
+        )));
+    }
+    let mut prefix = Vec::new();
+    let mut collections = Vec::new();
+    for segment in segments {
+        prefix.push(segment);
+        if segment.ends_with("[]") {
+            if segment == "[]" || segment.trim_end_matches("[]").contains(['[', ']']) {
+                return Err(Status::invalid_argument(format!(
+                    "Invoice template field path '{path}' has an invalid collection segment"
+                )));
+            }
+            collections.push(prefix.join("."));
+        } else if segment.contains(['[', ']']) {
+            return Err(Status::invalid_argument(format!(
+                "Invoice template field path '{path}' has invalid array syntax"
+            )));
+        }
+    }
+    Ok(collections)
+}
+
+fn child_table_name(root_table_name: &str, collection_path: &str) -> String {
+    let suffix = collection_path
+        .split('.')
+        .map(|segment| segment.trim_end_matches("[]"))
+        .collect::<Vec<_>>()
+        .join("_");
+    format!("{root_table_name}_{suffix}")
+}
+
+fn table_request_for_scope(
+    request: &CreateInvoiceTemplateTableRequest,
+    table_name: &str,
+    parent_table_name: Option<&str>,
+    fields: Vec<(String, ContractValue)>,
+) -> Result<PostTableDefinitionRequest, Status> {
+    let mut columns = Vec::new();
+    let mut column_names = HashSet::new();
+    let mut links = Vec::new();
+    let mut link_indexes = HashMap::new();
+    if let Some(parent_table_name) = parent_table_name {
+        link_indexes.insert(parent_table_name.to_string(), 0_usize);
+        links.push(TableLink {
+            linked_table_name: parent_table_name.to_string(),
+            required: true,
+        });
+    }
+    for (path, value) in fields {
         let spec = value.into_dict(&path)?;
         let source = required_text(&spec, "source", &path)?;
         match source.as_str() {
@@ -116,17 +298,24 @@ fn table_request_from_template(
         }
     }
 
+    let has_money = columns
+        .iter()
+        .any(|column| column.field_type.eq_ignore_ascii_case("money"));
     Ok(PostTableDefinitionRequest {
-        table_name: request.table_name,
+        table_name: table_name.to_string(),
         links,
         columns,
         indexes: Vec::new(),
-        profile_name: request.profile_name,
-        base_currency: request.base_currency,
-        row_display_column: if request.row_display_column.is_empty() {
+        profile_name: request.profile_name.clone(),
+        base_currency: if has_money {
+            request.base_currency.clone()
+        } else {
+            String::new()
+        },
+        row_display_column: if parent_table_name.is_some() || request.row_display_column.is_empty() {
             "id".to_string()
         } else {
-            request.row_display_column
+            request.row_display_column.clone()
         },
     })
 }
@@ -459,7 +648,7 @@ fn contract_syntax_error(message: &str, token: Option<Token>) -> Status {
 
 #[cfg(test)]
 mod tests {
-    use super::table_request_from_template;
+    use super::table_requests_from_template;
     use common::proto::komp_ac::table_definition::CreateInvoiceTemplateTableRequest;
 
     fn request(typst_source: &str) -> CreateInvoiceTemplateTableRequest {
@@ -473,13 +662,14 @@ mod tests {
     }
 
     #[test]
-    fn builds_columns_and_deduplicated_references() {
-        let result = table_request_from_template(request(
+    fn creates_a_root_and_one_table_for_an_array() {
+        let result = table_requests_from_template(request(
             r#"
             #let komp_ac_fields = (
                 "invoice.number": (source: "local", field_type: "TEXT", write: "user"),
                 "items[].quantity": (source: "local", field_type: "DECIMAL(12,3)", write: "user"),
-                "invoice.total": (source: "local", field_type: "MONEY", write: "script", rounding: "half_up"),
+                "items[].total": (source: "local", field_type: "MONEY", write: "script", rounding: "half_up"),
+                "items[].product": (source: "reference", table: "stock", required: true),
                 "customer.name": (source: "reference", table: "customer", required: true),
                 "customer.vat": (source: "reference", table: "customer", required: true),
             )
@@ -488,13 +678,23 @@ mod tests {
         ))
         .expect("valid contract");
 
-        assert_eq!(result.columns.len(), 3);
-        assert_eq!(result.columns[0].name, "number");
-        assert_eq!(result.columns[1].name, "quantity");
-        assert!(result.columns[2].recompute_on_dependency_change);
-        assert_eq!(result.links.len(), 1);
-        assert_eq!(result.links[0].linked_table_name, "customer");
-        assert!(result.links[0].required);
+        assert_eq!(result.len(), 2);
+        assert_eq!(result[0].table_name, "retail_invoice");
+        assert_eq!(result[0].request.columns[0].name, "number");
+        assert_eq!(result[0].request.links.len(), 1);
+        assert_eq!(result[0].request.links[0].linked_table_name, "customer");
+        assert!(result[0].request.base_currency.is_empty());
+
+        assert_eq!(result[1].table_name, "retail_invoice_items");
+        assert_eq!(result[1].collection_path.as_deref(), Some("items[]"));
+        assert_eq!(result[1].parent_table_name.as_deref(), Some("retail_invoice"));
+        assert_eq!(result[1].request.row_display_column, "id");
+        assert_eq!(result[1].request.columns[0].name, "quantity");
+        assert!(result[1].request.columns[1].recompute_on_dependency_change);
+        assert_eq!(result[1].request.base_currency, "EUR");
+        assert_eq!(result[1].request.links.len(), 2);
+        assert_eq!(result[1].request.links[0].linked_table_name, "retail_invoice");
+        assert_eq!(result[1].request.links[1].linked_table_name, "stock");
     }
 
     #[test]
@@ -512,13 +712,55 @@ mod tests {
         request.base_currency.clear();
         request.row_display_column = "invoice_number".to_string();
 
-        let result = table_request_from_template(request).expect("valid contract");
-        assert_eq!(result.columns[0].name, "invoice_number");
+        let result = table_requests_from_template(request).expect("valid contract");
+        assert_eq!(result[0].request.columns[0].name, "invoice_number");
+    }
+
+    #[test]
+    fn creates_one_child_table_for_each_sibling_array() {
+        let result = table_requests_from_template(request(
+            r#"#let komp_ac_fields = (
+                "number": (source: "local", field_type: "TEXT"),
+                "items[].quantity": (source: "local", field_type: "INT"),
+                "payments[].amount": (source: "local", field_type: "MONEY"),
+            )"#,
+        ))
+        .expect("valid contract");
+
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[1].table_name, "retail_invoice_items");
+        assert_eq!(result[2].table_name, "retail_invoice_payments");
+        assert_eq!(result[1].parent_table_name.as_deref(), Some("retail_invoice"));
+        assert_eq!(result[2].parent_table_name.as_deref(), Some("retail_invoice"));
+    }
+
+    #[test]
+    fn nested_array_references_its_immediate_parent_table() {
+        let result = table_requests_from_template(request(
+            r#"#let komp_ac_fields = (
+                "number": (source: "local", field_type: "TEXT"),
+                "packages[].label": (source: "local", field_type: "TEXT"),
+                "packages[].items[].quantity": (source: "local", field_type: "INT"),
+            )"#,
+        ))
+        .expect("valid contract");
+
+        assert_eq!(result.len(), 3);
+        assert_eq!(result[1].table_name, "retail_invoice_packages");
+        assert_eq!(result[2].table_name, "retail_invoice_packages_items");
+        assert_eq!(
+            result[2].parent_table_name.as_deref(),
+            Some("retail_invoice_packages")
+        );
+        assert_eq!(
+            result[2].request.links[0].linked_table_name,
+            "retail_invoice_packages"
+        );
     }
 
     #[test]
     fn rejects_conflicting_reference_requirements() {
-        let error = table_request_from_template(request(
+        let error = table_requests_from_template(request(
             r#"#let komp_ac_fields = (
                 "customer.name": (source: "reference", table: "customer", required: true),
                 "customer.email": (source: "reference", table: "customer", required: false),
@@ -531,7 +773,7 @@ mod tests {
 
     #[test]
     fn rejects_missing_contract() {
-        let error = table_request_from_template(request("#let title = [Invoice]"))
+        let error = table_requests_from_template(request("#let title = [Invoice]"))
             .expect_err("missing contract");
         assert!(error.message().contains("has no '#let komp_ac_fields"));
     }

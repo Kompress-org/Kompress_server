@@ -16,7 +16,7 @@ use tonic::Status;
 const MAX_IDENTIFIER_LENGTH: usize = 63;
 
 #[derive(Debug)]
-struct PreparedTableDefinition {
+pub(crate) struct PreparedTableDefinition {
     profile_name: String,
     table_name: String,
     stored_columns: Vec<ColumnDefinition>,
@@ -142,7 +142,7 @@ pub(crate) fn validate_table_identifier(
     Ok(table_name)
 }
 
-fn prepare_table_definition(
+pub(crate) fn prepare_table_definition(
     request: PostTableDefinitionRequest,
 ) -> Result<PreparedTableDefinition, Status> {
     let base_currency = request.base_currency.clone();
@@ -310,7 +310,7 @@ async fn save_table_definition(
     }
 }
 
-async fn execute_table_definition(
+pub(crate) async fn execute_table_definition(
     tx: &mut Transaction<'_, Postgres>,
     prepared: PreparedTableDefinition,
 ) -> Result<TableDefinitionResponse, Status> {
