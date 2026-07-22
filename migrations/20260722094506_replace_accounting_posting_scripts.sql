@@ -32,6 +32,10 @@ BEGIN
             profile.name
         );
         EXECUTE format(
+            'ALTER TABLE %I.general_ledger ADD CONSTRAINT general_ledger_name_length CHECK (char_length(journal_name) <= 10)',
+            profile.name
+        );
+        EXECUTE format(
             'CREATE UNIQUE INDEX journal_lines_active_source_record ON %I.journal_lines (source_table_definition_id, source_record_id) WHERE source_table_definition_id IS NOT NULL AND deleted = FALSE',
             profile.name
         );

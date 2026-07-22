@@ -96,7 +96,9 @@ pub async fn provision_journal_system_table(
                    deleted BOOLEAN NOT NULL DEFAULT FALSE CHECK (deleted = FALSE),
                    row_revision BIGINT NOT NULL DEFAULT 1 CHECK (row_revision = 1),
                    journal_name TEXT NOT NULL CHECK (
-                       journal_name <> '' AND journal_name = btrim(journal_name)
+                       journal_name <> ''
+                       AND journal_name = btrim(journal_name)
+                       AND char_length(journal_name) <= 10
                    ),
                    currency TEXT NOT NULL CHECK (currency ~ '^[A-Z]{{3}}$'),
                    description TEXT NOT NULL DEFAULT '',

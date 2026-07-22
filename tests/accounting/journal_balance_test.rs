@@ -95,7 +95,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
                 profile_name: profile_name.clone(),
                 table_name: "journal_rows".to_string(),
                 data: std::collections::HashMap::from([
-                    ("name".to_string(), text_value("Invoice 2026-1")),
+                    ("name".to_string(), text_value("INV2026001")),
                     ("account".to_string(), text_value(account)),
                     (side.to_string(), text_value("120.00")),
                 ]),
@@ -110,7 +110,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
         r#"SELECT id FROM "{}".general_ledger WHERE journal_name = $1"#,
         profile_name
     )))
-    .bind("Invoice 2026-1")
+    .bind("INV2026001")
     .fetch_one(&pool)
     .await
     .expect("journal must exist");
@@ -143,7 +143,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
             profile_name,
             table_name: "journal_rows".to_string(),
             data: std::collections::HashMap::from([
-                ("name".to_string(), text_value("Invoice 2026-1")),
+                ("name".to_string(), text_value("INV2026001")),
                 ("account".to_string(), text_value("604")),
                 ("credit".to_string(), text_value("1.00")),
             ]),
@@ -271,7 +271,7 @@ async fn journals_are_registered_read_only_system_tables() {
         &pool,
         PostJournalRequest {
             profile_name: test_profile_name(&pool).await,
-            journal_name: "System table journal".to_string(),
+            journal_name: "SYSTEM0001".to_string(),
             currency: "EUR".to_string(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
@@ -296,7 +296,7 @@ async fn journals_are_registered_read_only_system_tables() {
     .await
     .expect("journal must be readable through the generic table API");
     assert_eq!(row.row_display_column, "journal_name");
-    assert_eq!(row.row_display_value, "System table journal");
+    assert_eq!(row.row_display_value, "SYSTEM0001");
 
     let line = get_table_data(
         &pool,
@@ -340,7 +340,7 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
         &pool,
         PostJournalRequest {
             profile_name: first_profile.clone(),
-            journal_name: "First profile journal".to_string(),
+            journal_name: "FIRST00001".to_string(),
             currency: "EUR".to_string(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
@@ -357,7 +357,7 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
         &pool,
         PostJournalRequest {
             profile_name: second_profile.clone(),
-            journal_name: "Second profile journal".to_string(),
+            journal_name: "SECOND0001".to_string(),
             currency: "EUR".to_string(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
@@ -392,11 +392,11 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
     .expect("second profile journal search must succeed");
 
     assert_eq!(first_results.journals.len(), 1);
-    assert_eq!(first_results.journals[0].journal_name, "First profile journal");
+    assert_eq!(first_results.journals[0].journal_name, "FIRST00001");
     assert_eq!(second_results.journals.len(), 1);
     assert_eq!(
         second_results.journals[0].journal_name,
-        "Second profile journal"
+        "SECOND0001"
     );
 }
 
@@ -896,7 +896,7 @@ async fn robust_lock_recalculates_totals_from_actual_active_lines() {
             journal_id: None,
             currency: "EUR".to_string(),
             description: String::new(),
-            journal_name: "Authoritative totals".to_string(),
+            journal_name: "TOTALS0001".to_string(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
                 account_code: "311".to_string(),

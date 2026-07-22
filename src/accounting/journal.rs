@@ -20,6 +20,7 @@ use super::relations::{
 };
 
 const MAX_JOURNAL_DESCRIPTION_LENGTH: usize = 1_000;
+pub(super) const MAX_JOURNAL_NAME_LENGTH: usize = 10;
 const DEFAULT_JOURNAL_PAGE_SIZE: i32 = 50;
 const MAX_JOURNAL_PAGE_SIZE: i32 = 500;
 
@@ -647,6 +648,11 @@ fn validate_journal_name(journal_name: &str) -> Result<String, Status> {
         Err(Status::invalid_argument(
             "Journal name is required when creating a journal",
         ))
+    } else if journal_name.chars().count() > MAX_JOURNAL_NAME_LENGTH {
+        Err(Status::invalid_argument(format!(
+            "Journal name cannot exceed {} characters",
+            MAX_JOURNAL_NAME_LENGTH
+        )))
     } else {
         Ok(journal_name.to_string())
     }
@@ -1077,6 +1083,7 @@ mod tests {
         assert_eq!(validate_journal_name("  Sales 2026  ").unwrap(), "Sales 2026");
         assert!(validate_journal_name("").is_err());
         assert!(validate_journal_name("   ").is_err());
+        assert!(validate_journal_name("12345678901").is_err());
     }
 
     #[test]

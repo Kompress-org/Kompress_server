@@ -5,7 +5,7 @@ use tonic::Status;
 use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
 use crate::shared::money::money_from_decimal;
 
-use super::journal::{journal_mutation_error, refresh_journal_totals};
+use super::journal::{MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, refresh_journal_totals};
 use super::relations::resolve_accounting_relations_for_schema_id;
 use super::{PostingLine, PostingPlan, ValidatedPosting};
 use common::search::JOURNAL_TABLE_NAME;
@@ -145,6 +145,12 @@ async fn load_source_posting(
         return Err(Status::invalid_argument(
             "Accounting name must be non-empty and cannot have surrounding whitespace",
         ));
+    }
+    if journal_name.chars().count() > MAX_JOURNAL_NAME_LENGTH {
+        return Err(Status::invalid_argument(format!(
+            "Accounting name cannot exceed {} characters",
+            MAX_JOURNAL_NAME_LENGTH
+        )));
     }
     let account_code = row
         .try_get::<Option<String>, _>("account_code")
