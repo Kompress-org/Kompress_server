@@ -42,15 +42,16 @@ pub async fn post_quantity_entry(
     .map_err(|error| Status::internal(format!("Failed to load current quantity: {error}")))?;
 
     let previous_balance = if let Some(previous) = previous {
-        let previous_type: String = previous
+        let previous_type_code: i16 = previous
             .try_get("type")
             .map_err(|error| Status::internal(format!("Failed to read quantity type: {error}")))?;
+        let previous_type = QuantityType::from_code(previous_type_code)?;
         let previous_unit: String = previous
             .try_get("unit")
             .map_err(|error| Status::internal(format!("Failed to read quantity unit: {error}")))?;
-        if previous_type != entry.quantity_type.as_str() || previous_unit != entry.unit {
+        if previous_type != entry.quantity_type || previous_unit != entry.unit {
             return Err(Status::failed_precondition(format!(
-                "Quantity '{}' already uses type '{}' and unit '{}'",
+                "Quantity '{}' already uses type '{:?}' and unit '{}'",
                 entry.name, previous_type, previous_unit
             )));
         }
@@ -85,7 +86,7 @@ pub async fn post_quantity_entry(
         relation.table()
     )))
     .bind(&entry.name)
-    .bind(entry.quantity_type.as_str())
+    .bind(entry.quantity_type.code())
     .bind(&entry.unit)
     .bind(subtract)
     .bind(add)
@@ -132,7 +133,7 @@ fn entry_from_row(
     profile_name: &str,
     row: &sqlx::postgres::PgRow,
 ) -> Result<QuantityLedgerEntry, Status> {
-    let stored_type: String = row
+    let stored_type: i16 = row
         .try_get("type")
         .map_err(|error| Status::internal(format!("Failed to read quantity type: {error}")))?;
     Ok(QuantityLedgerEntry {
@@ -143,7 +144,7 @@ fn entry_from_row(
         name: row
             .try_get("name")
             .map_err(|error| Status::internal(format!("Failed to read quantity name: {error}")))?,
-        quantity_type: QuantityType::parse(&stored_type)?,
+        quantity_type: QuantityType::from_code(stored_type)?,
         unit: row
             .try_get("unit")
             .map_err(|error| Status::internal(format!("Failed to read quantity unit: {error}")))?,

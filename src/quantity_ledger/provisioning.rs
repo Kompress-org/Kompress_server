@@ -10,7 +10,7 @@ use super::relations::QUANTITY_LEDGER_TABLE_NAME;
 
 const QUANTITY_LEDGER_COLUMNS: [(&str, &str); 6] = [
     ("name", "TEXT"),
-    ("type", "TEXT"),
+    ("type", "SMALLINT"),
     ("unit", "TEXT"),
     ("sub", "NUMERIC"),
     ("add", "NUMERIC"),
@@ -80,7 +80,7 @@ pub async fn provision_quantity_ledger_system_table(
                    ADD CONSTRAINT quantity_ledger_deleted_false CHECK (deleted = FALSE),
                    ADD CONSTRAINT quantity_ledger_revision_one CHECK (row_revision = 1),
                    ADD CONSTRAINT quantity_ledger_name_present CHECK (length(btrim(name)) > 0),
-                   ADD CONSTRAINT quantity_ledger_type_valid CHECK ("type" IN ('integer', 'decimal', 'money')),
+                   ADD CONSTRAINT quantity_ledger_type_valid CHECK ("type" IN (1, 2, 3)),
                    ADD CONSTRAINT quantity_ledger_unit_present CHECK (length(btrim(unit)) > 0),
                    ADD CONSTRAINT quantity_ledger_one_change CHECK (
                        ("sub" IS NULL AND "add" > 0)

@@ -8,28 +8,25 @@ const MAX_QUANTITY_NAME_LENGTH: usize = 128;
 const MAX_QUANTITY_UNIT_LENGTH: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i16)]
 pub enum QuantityType {
-    Integer,
-    Decimal,
-    Money,
+    Integer = 1,
+    Decimal = 2,
+    Money = 3,
 }
 
 impl QuantityType {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Integer => "integer",
-            Self::Decimal => "decimal",
-            Self::Money => "money",
-        }
+    pub(crate) fn code(self) -> i16 {
+        self as i16
     }
 
-    pub(crate) fn parse(value: &str) -> Result<Self, Status> {
+    pub(crate) fn from_code(value: i16) -> Result<Self, Status> {
         match value {
-            "integer" => Ok(Self::Integer),
-            "decimal" => Ok(Self::Decimal),
-            "money" => Ok(Self::Money),
+            1 => Ok(Self::Integer),
+            2 => Ok(Self::Decimal),
+            3 => Ok(Self::Money),
             _ => Err(Status::internal(format!(
-                "Stored quantity type '{}' is invalid",
+                "Stored quantity type code '{}' is invalid",
                 value
             ))),
         }
@@ -164,5 +161,18 @@ mod tests {
     fn change_must_be_positive() {
         assert!(validate_entry(entry(QuantityType::Decimal, "kg", Decimal::ZERO)).is_err());
         assert!(validate_entry(entry(QuantityType::Decimal, "kg", dec!(-1))).is_err());
+    }
+
+    #[test]
+    fn quantity_type_uses_stable_numeric_codes() {
+        for (quantity_type, code) in [
+            (QuantityType::Integer, 1),
+            (QuantityType::Decimal, 2),
+            (QuantityType::Money, 3),
+        ] {
+            assert_eq!(quantity_type.code(), code);
+            assert_eq!(QuantityType::from_code(code).unwrap(), quantity_type);
+        }
+        assert!(QuantityType::from_code(0).is_err());
     }
 }

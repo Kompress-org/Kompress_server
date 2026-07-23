@@ -301,6 +301,8 @@ fn quote_identifier(identifier: &str) -> String {
 fn managed_sql_type(field_type: &str) -> Result<String, Status> {
     if field_type.eq_ignore_ascii_case("numeric") {
         Ok("NUMERIC".to_string())
+    } else if field_type.eq_ignore_ascii_case("smallint") {
+        Ok("SMALLINT".to_string())
     } else {
         map_field_type(field_type)
     }
