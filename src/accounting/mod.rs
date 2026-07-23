@@ -2,7 +2,7 @@ mod journal;
 mod kernel;
 mod posting;
 mod provisioning;
-mod relations;
+pub(crate) mod relations;
 
 pub use journal::{
     get_accounting_status, get_journal, list_unbalanced_journals, lock_journal, post_journal,

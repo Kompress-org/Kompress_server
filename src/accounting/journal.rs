@@ -118,6 +118,7 @@ pub async fn post_journal(
         .map_err(|error| journal_mutation_error("post journal line", error))?;
     }
     refresh_journal_totals(&mut tx, &relations, journal_id).await?;
+    crate::account_tracking::refresh_journal_accounts(&mut tx, &relations, journal_id).await?;
 
     enqueue_search_index_job(
         &mut tx,
@@ -194,6 +195,12 @@ pub async fn lock_journal(
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("lock journal", error))?;
+        crate::account_tracking::refresh_journal_accounts(
+            &mut tx,
+            &relations,
+            request.journal_id,
+        )
+        .await?;
     }
 
     enqueue_search_index_job(
@@ -458,6 +465,12 @@ pub async fn soft_delete_journal_line(
         )));
     }
     refresh_journal_totals(&mut tx, &relations, request.journal_id).await?;
+    crate::account_tracking::refresh_journal_accounts(
+        &mut tx,
+        &relations,
+        request.journal_id,
+    )
+    .await?;
 
     enqueue_search_index_job(
         &mut tx,
@@ -548,6 +561,7 @@ pub async fn soft_delete_source_lines(
     for journal in affected_journals {
         let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
         refresh_journal_totals(tx, &relations, journal_id).await?;
+        crate::account_tracking::refresh_journal_accounts(tx, &relations, journal_id).await?;
         enqueue_search_index_job(
             tx,
             relations.profile_name(),

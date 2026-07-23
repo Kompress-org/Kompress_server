@@ -1,0 +1,182 @@
+use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
+use sqlx::{Postgres, Transaction};
+use tonic::Status;
+
+use crate::table_definition::managed_table::{
+    ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
+};
+
+use super::relations::ACCOUNTS_TABLE_NAME;
+
+const ACCOUNT_COLUMNS: [(&str, &str); 7] = [
+    ("account", "TEXT"),
+    ("currency", "TEXT"),
+    ("debit", "NUMERIC"),
+    ("credit", "NUMERIC"),
+    ("locked", "NUMERIC"),
+    ("unlocked", "NUMERIC"),
+    ("total", "NUMERIC"),
+];
+
+pub async fn provision_accounts_system_table(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    profile_name: &str,
+) -> Result<(), Status> {
+    let stored_profile_name = sqlx::query_scalar::<_, String>(
+        "SELECT name FROM schemas WHERE id = $1 FOR UPDATE",
+    )
+    .bind(schema_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to lock profile metadata: {error}")))?
+    .ok_or_else(|| Status::not_found(format!("Profile ID {schema_id} was not found")))?;
+    if stored_profile_name != profile_name {
+        return Err(Status::failed_precondition(format!(
+            "Profile ID {schema_id} is named '{stored_profile_name}', not '{profile_name}'"
+        )));
+    }
+
+    let existing_kind = sqlx::query_scalar::<_, String>(
+        r#"SELECT table_kind
+           FROM table_definitions
+           WHERE schema_id = $1 AND table_name = $2"#,
+    )
+    .bind(schema_id)
+    .bind(ACCOUNTS_TABLE_NAME)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to inspect account metadata: {error}")))?;
+    if let Some(existing_kind) = existing_kind {
+        if existing_kind == "system" {
+            return Ok(());
+        }
+        return Err(Status::failed_precondition(format!(
+            "Profile '{profile_name}' contains a conflicting '{ACCOUNTS_TABLE_NAME}' table"
+        )));
+    }
+
+    create_managed_table(tx, &managed_accounts_table(schema_id, profile_name)?).await?;
+
+    let table = format!(
+        "{}.{}",
+        quote_identifier(profile_name),
+        quote_identifier(ACCOUNTS_TABLE_NAME)
+    );
+    execute_ddl(
+        tx,
+        format!(
+            r#"ALTER TABLE {table}
+                   ALTER COLUMN account SET NOT NULL,
+                   ALTER COLUMN currency SET NOT NULL,
+                   ALTER COLUMN debit SET DEFAULT 0,
+                   ALTER COLUMN debit SET NOT NULL,
+                   ALTER COLUMN credit SET DEFAULT 0,
+                   ALTER COLUMN credit SET NOT NULL,
+                   ALTER COLUMN locked SET DEFAULT 0,
+                   ALTER COLUMN locked SET NOT NULL,
+                   ALTER COLUMN unlocked SET DEFAULT 0,
+                   ALTER COLUMN unlocked SET NOT NULL,
+                   ALTER COLUMN total SET DEFAULT 0,
+                   ALTER COLUMN total SET NOT NULL,
+                   ADD CONSTRAINT accounts_deleted_false CHECK (deleted = FALSE),
+                   ADD CONSTRAINT accounts_account_present CHECK (
+                       length(btrim(account)) > 0 AND account = btrim(account)
+                   ),
+                   ADD CONSTRAINT accounts_currency_format CHECK (currency ~ '^[A-Z]{{3}}$'),
+                   ADD CONSTRAINT accounts_debit_nonnegative CHECK (debit >= 0),
+                   ADD CONSTRAINT accounts_credit_nonnegative CHECK (credit >= 0),
+                   ADD CONSTRAINT accounts_identity_unique UNIQUE (account, currency)"#
+        ),
+        "apply account tracking behavior",
+    )
+    .await?;
+    backfill_accounts(tx, profile_name).await?;
+
+    Ok(())
+}
+
+async fn backfill_accounts(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+) -> Result<(), Status> {
+    let accounting =
+        crate::accounting::relations::resolve_accounting_relations_in_transaction(
+            tx,
+            profile_name,
+        )
+        .await?;
+    let journal_ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} ORDER BY id",
+        accounting.general_ledger()
+    )))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to load journals for account tracking backfill: {error}"
+        ))
+    })?;
+    for journal_id in journal_ids {
+        super::projection::refresh_journal_accounts(tx, &accounting, journal_id).await?;
+    }
+    Ok(())
+}
+
+fn managed_accounts_table(
+    schema_id: i64,
+    profile_name: &str,
+) -> Result<ManagedTableDefinition, Status> {
+    let stored_columns = ACCOUNT_COLUMNS
+        .iter()
+        .map(|(name, field_type)| ColumnDefinition {
+            name: (*name).to_string(),
+            field_type: (*field_type).to_string(),
+            rounding: MoneyRounding::None.into(),
+            recompute_on_dependency_change: false,
+        })
+        .collect::<Vec<_>>();
+    let columns = ACCOUNT_COLUMNS
+        .iter()
+        .enumerate()
+        .map(|(index, (name, field_type))| {
+            Ok(ManagedColumnDefinition {
+                ordinal: i32::try_from(index + 1)
+                    .map_err(|_| Status::internal("Account column ordinal overflow"))?,
+                display_name: (*name).to_string(),
+                physical_name: (*name).to_string(),
+                field_type: (*field_type).to_string(),
+                rounding: MoneyRounding::None,
+            })
+        })
+        .collect::<Result<Vec<_>, Status>>()?;
+
+    Ok(ManagedTableDefinition {
+        schema_id,
+        profile_name: profile_name.to_string(),
+        table_name: ACCOUNTS_TABLE_NAME.to_string(),
+        stored_columns,
+        columns,
+        indexes: vec!["account".to_string(), "currency".to_string()],
+        links: Vec::new(),
+        base_currency: None,
+        row_display_column: "account".to_string(),
+        table_kind: ManagedTableKind::System,
+    })
+}
+
+async fn execute_ddl(
+    tx: &mut Transaction<'_, Postgres>,
+    sql: String,
+    action: &str,
+) -> Result<(), Status> {
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to {action}: {error}")))?;
+    Ok(())
+}
+
+fn quote_identifier(identifier: &str) -> String {
+    format!(r#""{}""#, identifier.replace('"', "\"\""))
+}

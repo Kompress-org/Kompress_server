@@ -16,7 +16,9 @@ use server::accounting::{
     get_accounting_status, list_unbalanced_journals, lock_journal, post_journal,
     provision_journal_system_table, search_journals, soft_delete_journal_line,
 };
+use server::account_tracking::provision_accounts_system_table;
 use server::indexer::IndexCommand;
+use server::quantity_ledger::provision_quantity_ledger_system_table;
 use server::tables_data::handlers::{get_table_data, post_table_data};
 use server::table_definition::handlers::post_table_definition;
 use sqlx::{PgPool, Row};
@@ -48,6 +50,12 @@ async fn provision_test_accounting(pool: &PgPool, profile_name: &str) {
     provision_journal_system_table(&mut tx, schema_id, profile_name)
         .await
         .expect("accounting bundle must be provisioned");
+    provision_quantity_ledger_system_table(&mut tx, schema_id, profile_name)
+        .await
+        .expect("quantity ledger must be provisioned");
+    provision_accounts_system_table(&mut tx, schema_id, profile_name)
+        .await
+        .expect("account tracking must be provisioned");
     tx.commit()
         .await
         .expect("accounting provisioning must commit");
@@ -900,6 +908,119 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
         .and_then(|error| error.code())
         .map(|code| code.into_owned());
     assert_eq!(unlock_code.as_deref(), Some("55000"));
+
+    pool.close().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn account_projection_tracks_unlocked_and_locked_money_through_quantity_ledger() {
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('account-projection-locker', 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("locking accountant must be created");
+    let journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: String::new(),
+            journal_name: "Projection".to_string(),
+            lines: vec![
+                JournalLineInput {
+                    side: JournalSide::Debit.into(),
+                    account_code: "311".to_string(),
+                    amount: "120".to_string(),
+                    description: String::new(),
+                },
+                JournalLineInput {
+                    side: JournalSide::Credit.into(),
+                    account_code: "604".to_string(),
+                    amount: "120".to_string(),
+                    description: String::new(),
+                },
+            ],
+        },
+    )
+    .await
+    .expect("balanced journal must post");
+
+    let receivable = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT debit::TEXT, credit::TEXT, locked::TEXT, unlocked::TEXT, total::TEXT
+           FROM {}
+           WHERE account = '311' AND currency = 'EUR'"#,
+        profile_table(&profile_name, "accounts")
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("unlocked receivable projection must exist");
+    assert_eq!(receivable.get::<String, _>(0), "120");
+    assert_eq!(receivable.get::<String, _>(1), "0");
+    assert_eq!(receivable.get::<String, _>(2), "0");
+    assert_eq!(receivable.get::<String, _>(3), "120");
+    assert_eq!(receivable.get::<String, _>(4), "120");
+
+    let revenue = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT debit::TEXT, credit::TEXT, locked::TEXT, unlocked::TEXT, total::TEXT
+           FROM {}
+           WHERE account = '604' AND currency = 'EUR'"#,
+        profile_table(&profile_name, "accounts")
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("unlocked revenue projection must exist");
+    assert_eq!(revenue.get::<String, _>(0), "0");
+    assert_eq!(revenue.get::<String, _>(1), "120");
+    assert_eq!(revenue.get::<String, _>(2), "0");
+    assert_eq!(revenue.get::<String, _>(3), "-120");
+    assert_eq!(revenue.get::<String, _>(4), "-120");
+
+    lock_journal(
+        &pool,
+        LockJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: journal.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("balanced journal must lock");
+
+    let states = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT account, locked::TEXT, unlocked::TEXT, total::TEXT
+           FROM {}
+           ORDER BY account"#,
+        profile_table(&profile_name, "accounts")
+    )))
+    .fetch_all(&pool)
+    .await
+    .expect("locked account projections must be readable");
+    assert_eq!(states[0].get::<String, _>("account"), "311");
+    assert_eq!(states[0].get::<String, _>("locked"), "120");
+    assert_eq!(states[0].get::<String, _>("unlocked"), "0");
+    assert_eq!(states[0].get::<String, _>("total"), "120");
+    assert_eq!(states[1].get::<String, _>("account"), "604");
+    assert_eq!(states[1].get::<String, _>("locked"), "-120");
+    assert_eq!(states[1].get::<String, _>("unlocked"), "0");
+    assert_eq!(states[1].get::<String, _>("total"), "-120");
+
+    let quantity_entries = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*)::BIGINT
+           FROM {}
+           WHERE name LIKE 'accounts:%'"#,
+        profile_table(&profile_name, "quantity_ledger")
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("account quantity history must be readable");
+    assert_eq!(quantity_entries, 10);
 
     pool.close().await;
 }

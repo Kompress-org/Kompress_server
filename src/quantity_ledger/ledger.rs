@@ -1,5 +1,5 @@
 use rust_decimal::Decimal;
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 
 use super::model::{
@@ -13,18 +13,30 @@ pub async fn post_quantity_entry(
     pool: &PgPool,
     entry: PostQuantityEntry,
 ) -> Result<QuantityLedgerEntry, Status> {
-    let entry = validate_entry(entry)?;
     let mut tx = pool
         .begin()
         .await
         .map_err(|error| Status::internal(format!("Failed to start quantity transaction: {error}")))?;
+    let posted = post_quantity_entry_in_transaction(&mut tx, entry).await?;
+
+    tx.commit()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to commit quantity entry: {error}")))?;
+    Ok(posted)
+}
+
+pub(crate) async fn post_quantity_entry_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    entry: PostQuantityEntry,
+) -> Result<QuantityLedgerEntry, Status> {
+    let entry = validate_entry(entry)?;
     let relation =
-        resolve_quantity_ledger_relation_in_transaction(&mut tx, &entry.profile_name).await?;
+        resolve_quantity_ledger_relation_in_transaction(tx, &entry.profile_name).await?;
 
     let lock_name = format!("{}\u{1f}{}", relation.profile_name(), entry.name);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
         .bind(lock_name)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|error| Status::internal(format!("Failed to lock quantity ledger: {error}")))?;
 
@@ -37,7 +49,7 @@ pub async fn post_quantity_entry(
         relation.table()
     )))
     .bind(&entry.name)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to load current quantity: {error}")))?;
 
@@ -91,15 +103,10 @@ pub async fn post_quantity_entry(
     .bind(subtract)
     .bind(add)
     .bind(balance)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to post quantity entry: {error}")))?;
-    let posted = entry_from_row(relation.profile_name(), &row)?;
-
-    tx.commit()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to commit quantity entry: {error}")))?;
-    Ok(posted)
+    entry_from_row(relation.profile_name(), &row)
 }
 
 pub async fn get_current_quantity(

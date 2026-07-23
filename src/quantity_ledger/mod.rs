@@ -1,4 +1,4 @@
-mod ledger;
+pub(crate) mod ledger;
 mod model;
 mod provisioning;
 mod relations;
@@ -8,3 +8,4 @@ pub use model::{
     PostQuantityEntry, QuantityChange, QuantityLedgerEntry, QuantityType,
 };
 pub use provisioning::provision_quantity_ledger_system_table;
+pub use relations::QUANTITY_LEDGER_TABLE_NAME;

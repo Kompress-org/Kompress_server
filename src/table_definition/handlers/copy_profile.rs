@@ -1,4 +1,5 @@
 use crate::accounting::provision_journal_system_table;
+use crate::account_tracking::provision_accounts_system_table;
 use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::table_definition::handlers::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
@@ -334,6 +335,7 @@ async fn get_or_create_target_schema(
             target_profile_name,
         )
         .await?;
+        provision_accounts_system_table(tx, target_schema_id, target_profile_name).await?;
         return Ok(target_schema_id);
     }
 
@@ -356,6 +358,7 @@ async fn get_or_create_target_schema(
     ensure_physical_schema(tx, target_profile_name).await?;
     provision_journal_system_table(tx, target_schema_id, target_profile_name).await?;
     provision_quantity_ledger_system_table(tx, target_schema_id, target_profile_name).await?;
+    provision_accounts_system_table(tx, target_schema_id, target_profile_name).await?;
 
     Ok(target_schema_id)
 }

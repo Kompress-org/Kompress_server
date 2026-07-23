@@ -98,7 +98,13 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
         .collect::<Vec<_>>();
     assert_eq!(
         table_names,
-        vec!["customers", "general_ledger", "journal_lines"]
+        vec![
+            "accounts",
+            "customers",
+            "general_ledger",
+            "journal_lines",
+            "quantity_ledger"
+        ]
     );
     let managed_tables = response
         .tables
@@ -118,7 +124,9 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
            FROM pg_class relation
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
            WHERE namespace.nspname = $1
-             AND relation.relname IN ('general_ledger', 'journal_lines')
+             AND relation.relname IN (
+                 'accounts', 'general_ledger', 'journal_lines', 'quantity_ledger'
+             )
            ORDER BY relation.relname"#,
     )
     .bind(&profile_name)
@@ -128,8 +136,10 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
     assert_eq!(
         physical_tables,
         vec![
+            ("accounts".to_string(), "r".to_string()),
             ("general_ledger".to_string(), "r".to_string()),
             ("journal_lines".to_string(), "r".to_string()),
+            ("quantity_ledger".to_string(), "r".to_string()),
         ]
     );
 }
@@ -140,7 +150,12 @@ async fn managed_accounting_table_names_are_reserved() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("managed_accounting_shape");
 
-    for table_name in ["general_ledger", "journal_lines"] {
+    for table_name in [
+        "accounts",
+        "general_ledger",
+        "journal_lines",
+        "quantity_ledger",
+    ] {
         let error = post_table_definition(
             &pool,
             PostTableDefinitionRequest {
@@ -192,7 +207,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
     .into_inner();
 
     assert_eq!(response.profile_name, profile_name);
-    assert_eq!(response.tables.len(), 3);
+    assert_eq!(response.tables.len(), 5);
 
     let table = response
         .tables
@@ -210,7 +225,12 @@ async fn get_profile_details_returns_tables_and_scripts() {
     assert_eq!(table.scripts[0].description, "Computed value");
     assert!(!table.scripts[0].script.is_empty());
 
-    for managed_name in ["general_ledger", "journal_lines"] {
+    for managed_name in [
+        "accounts",
+        "general_ledger",
+        "journal_lines",
+        "quantity_ledger",
+    ] {
         let managed = response
             .tables
             .iter()

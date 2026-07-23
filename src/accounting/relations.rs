@@ -5,7 +5,7 @@ pub const GENERAL_LEDGER_TABLE_NAME: &str = "general_ledger";
 pub const JOURNAL_LINES_TABLE_NAME: &str = "journal_lines";
 
 #[derive(Clone, Debug)]
-pub(super) struct AccountingRelations {
+pub(crate) struct AccountingRelations {
     profile_name: String,
     general_ledger: String,
     journal_lines: String,
@@ -21,15 +21,15 @@ impl AccountingRelations {
         }
     }
 
-    pub(super) fn profile_name(&self) -> &str {
+    pub(crate) fn profile_name(&self) -> &str {
         &self.profile_name
     }
 
-    pub(super) fn general_ledger(&self) -> &str {
+    pub(crate) fn general_ledger(&self) -> &str {
         &self.general_ledger
     }
 
-    pub(super) fn journal_lines(&self) -> &str {
+    pub(crate) fn journal_lines(&self) -> &str {
         &self.journal_lines
     }
 }
@@ -63,7 +63,7 @@ pub(super) async fn resolve_accounting_relations(
     Ok(AccountingRelations::new(profile_name))
 }
 
-pub(super) async fn resolve_accounting_relations_in_transaction(
+pub(crate) async fn resolve_accounting_relations_in_transaction(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
 ) -> Result<AccountingRelations, Status> {
