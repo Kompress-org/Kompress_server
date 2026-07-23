@@ -1,6 +1,7 @@
 // src/table_definition/handlers/post_table_definition.rs
 
 use crate::accounting::{JOURNAL_LINES_TABLE_NAME, provision_journal_system_table};
+use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::shared::money::normalize_currency_code;
 use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
@@ -452,6 +453,7 @@ pub(crate) async fn execute_table_definition(
         }
     };
     provision_journal_system_table(tx, schema_id, &profile_name).await?;
+    provision_quantity_ledger_system_table(tx, schema_id, &profile_name).await?;
 
     let managed_table = ManagedTableDefinition {
         schema_id,

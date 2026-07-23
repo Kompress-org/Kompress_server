@@ -11,6 +11,7 @@ pub mod db;
 pub mod document_data;
 pub mod ecb;
 pub mod indexer;
+pub mod quantity_ledger;
 pub mod search_schema;
 pub mod server;
 pub mod shared;

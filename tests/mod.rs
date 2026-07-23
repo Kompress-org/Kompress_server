@@ -8,6 +8,7 @@ pub mod analytics;
 pub mod accounting;
 pub mod common;
 pub mod ecb;
+pub mod quantity_ledger;
 pub mod table_definition;
 pub mod table_script;
 pub mod table_structure;
