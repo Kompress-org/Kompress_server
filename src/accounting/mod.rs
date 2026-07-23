@@ -1,3 +1,4 @@
+pub(crate) mod definition;
 mod journal;
 mod kernel;
 mod posting;

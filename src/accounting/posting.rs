@@ -5,6 +5,7 @@ use tonic::Status;
 use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
 use crate::shared::money::money_from_decimal;
 
+use super::definition::{AccountSource, validate_accounting_columns};
 use super::journal::{MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, refresh_journal_totals};
 use super::relations::resolve_accounting_relations_for_schema_id;
 use super::{PostingLine, PostingPlan, ValidatedPosting};
@@ -17,6 +18,7 @@ struct AccountingDefinition {
     debit_physical_column: String,
     credit_physical_column: String,
     account_source_kind: String,
+    account_table_definition_id: Option<i64>,
     account_table_name: Option<String>,
     account_value_physical_column: Option<String>,
 }
@@ -37,6 +39,7 @@ pub async fn post_after_insert(
                   accounting.debit_physical_column,
                   accounting.credit_physical_column,
                   accounting.account_source_kind,
+                  accounting.account_table_definition_id,
                   account_table.table_name AS account_table_name,
                   CASE
                       WHEN account_table.row_display_column = 'id' THEN 'id'
@@ -58,6 +61,18 @@ pub async fn post_after_insert(
     })?;
 
     let Some(definition) = definition else { return Ok(None) };
+    validate_accounting_columns(
+        &definition.name_physical_column,
+        &definition.account_physical_column,
+        &definition.debit_physical_column,
+        &definition.credit_physical_column,
+    )
+    .map_err(|error| Status::internal(format!("Invalid table accounting definition: {error}")))?;
+    let account_source = AccountSource::from_stored(
+        &definition.account_source_kind,
+        definition.account_table_definition_id,
+    )
+    .map_err(|error| Status::internal(format!("Invalid table accounting definition: {error}")))?;
 
     let currency = base_currency.ok_or_else(|| {
         Status::failed_precondition(format!(
@@ -73,6 +88,7 @@ pub async fn post_after_insert(
         source_record_id,
         currency,
         &definition,
+        account_source,
     )
     .await?;
     let journal_id = resolve_mutable_journal(tx, &relations, &journal_name, currency).await?;
@@ -137,16 +153,17 @@ async fn load_source_posting(
     source_record_id: i64,
     currency: &str,
     definition: &AccountingDefinition,
+    account_source: AccountSource,
 ) -> Result<(String, ValidatedPosting), Status> {
-    let (account_expression, account_join) = match definition.account_source_kind.as_str() {
-        "direct" => (
+    let (account_expression, account_join) = match account_source {
+        AccountSource::Direct => (
             format!(
                 "source.{}::TEXT",
                 quote_identifier(&definition.account_physical_column)
             ),
             String::new(),
         ),
-        "reference" => {
+        AccountSource::Reference { .. } => {
             let account_table_name = definition.account_table_name.as_deref().ok_or_else(|| {
                 Status::internal("Referenced accounting account table is missing")
             })?;
@@ -173,11 +190,6 @@ async fn load_source_posting(
                     quote_identifier(&definition.account_physical_column)
                 ),
             )
-        }
-        _ => {
-            return Err(Status::internal(
-                "Accounting definition has an invalid account source kind",
-            ));
         }
     };
     let sql = format!(

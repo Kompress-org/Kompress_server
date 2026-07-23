@@ -243,7 +243,11 @@ async fn test_concurrent_schema_creation(#[future] pool: PgPool) {
     });
     
     let results = join_all(futures).await;
-    assert!(results.iter().all(|r| r.is_ok()));
+    let errors = results
+        .iter()
+        .filter_map(|result| result.as_ref().err())
+        .collect::<Vec<_>>();
+    assert!(errors.is_empty(), "concurrent schema creation errors: {errors:#?}");
 }
 
 #[rstest]

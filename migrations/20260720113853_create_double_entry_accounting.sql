@@ -1,20 +1,3 @@
--- Add migration script here
-CREATE TABLE table_posting_scripts (
-    id BIGSERIAL PRIMARY KEY,
-    table_definition_id BIGINT NOT NULL REFERENCES table_definitions(id),
-    trigger_kind TEXT NOT NULL CHECK (trigger_kind = 'after_insert'),
-    version INTEGER NOT NULL CHECK (version > 0),
-    script TEXT NOT NULL,
-    description TEXT,
-    active BOOLEAN NOT NULL DEFAULT TRUE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    UNIQUE (table_definition_id, trigger_kind, version)
-);
-
-CREATE UNIQUE INDEX table_posting_scripts_one_active_trigger
-    ON table_posting_scripts (table_definition_id, trigger_kind)
-    WHERE active = TRUE;
-
 CREATE FUNCTION enforce_journal_entry_permanent_lock()
 RETURNS TRIGGER
 LANGUAGE plpgsql

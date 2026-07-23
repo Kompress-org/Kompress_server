@@ -274,7 +274,11 @@ async fn get_profile_details_describes_generated_phone_columns() {
     .await
     .expect("expected successful profile details response")
     .into_inner();
-    let table = &response.tables[0];
+    let table = response
+        .tables
+        .iter()
+        .find(|table| table.name == "contacts")
+        .expect("contacts table must be present");
 
     let phone = &table.column_behaviors["work_phone"];
     assert!(!phone.generated);
@@ -331,7 +335,11 @@ async fn get_profile_details_describes_generated_iban_columns() {
     .await
     .expect("expected successful profile details response")
     .into_inner();
-    let table = &response.tables[0];
+    let table = response
+        .tables
+        .iter()
+        .find(|table| table.name == "bank_accounts")
+        .expect("bank_accounts table must be present");
 
     let iban = &table.column_behaviors["account"];
     assert!(!iban.generated);

@@ -1,4 +1,5 @@
 use crate::accounting::provision_journal_system_table;
+use crate::accounting::definition::{AccountSource, validate_accounting_columns};
 use crate::account_tracking::provision_accounts_system_table;
 use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::table_definition::handlers::post_table_definition::{
@@ -852,6 +853,27 @@ async fn copy_accounting_definitions(
         } else {
             None
         };
+        let name_physical_column = definition.get::<String, _>("name_physical_column");
+        let account_physical_column = definition.get::<String, _>("account_physical_column");
+        let debit_physical_column = definition.get::<String, _>("debit_physical_column");
+        let credit_physical_column = definition.get::<String, _>("credit_physical_column");
+        let account_source_kind = definition.get::<String, _>("account_source_kind");
+        validate_accounting_columns(
+            &name_physical_column,
+            &account_physical_column,
+            &debit_physical_column,
+            &credit_physical_column,
+        )
+        .map_err(|error| {
+            Status::internal(format!("Copied accounting definition is invalid: {error}"))
+        })?;
+        let account_source = AccountSource::from_stored(
+            &account_source_kind,
+            target_account_table_id,
+        )
+        .map_err(|error| {
+            Status::internal(format!("Copied accounting definition is invalid: {error}"))
+        })?;
 
         sqlx::query(
             r#"INSERT INTO table_accounting_definitions (
@@ -862,12 +884,12 @@ async fn copy_accounting_definitions(
                VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
         )
         .bind(*target_id)
-        .bind(definition.get::<String, _>("name_physical_column"))
-        .bind(definition.get::<String, _>("account_physical_column"))
-        .bind(definition.get::<String, _>("debit_physical_column"))
-        .bind(definition.get::<String, _>("credit_physical_column"))
-        .bind(definition.get::<String, _>("account_source_kind"))
-        .bind(target_account_table_id)
+        .bind(name_physical_column)
+        .bind(account_physical_column)
+        .bind(debit_physical_column)
+        .bind(credit_physical_column)
+        .bind(account_source.kind())
+        .bind(account_source.table_definition_id())
         .execute(&mut **tx)
         .await
         .map_err(|error| {

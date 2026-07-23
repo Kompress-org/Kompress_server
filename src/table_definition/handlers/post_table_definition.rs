@@ -1,6 +1,7 @@
 // src/table_definition/handlers/post_table_definition.rs
 
 use crate::accounting::{JOURNAL_LINES_TABLE_NAME, provision_journal_system_table};
+use crate::accounting::definition::{AccountSource, validate_accounting_columns};
 use crate::account_tracking::{ACCOUNTS_TABLE_NAME, provision_accounts_system_table};
 use crate::quantity_ledger::{
     QUANTITY_LEDGER_TABLE_NAME, provision_quantity_ledger_system_table,
@@ -490,6 +491,30 @@ pub(crate) async fn execute_table_definition(
                     ))
                 })
         };
+        let name_physical_column = physical_column(ACCOUNTING_NAME_COLUMN)?;
+        let account_physical_column =
+            accounting_account_physical_column.as_deref().ok_or_else(|| {
+                Status::internal("Accounting account source is missing")
+            })?;
+        let debit_physical_column = physical_column(ACCOUNTING_DEBIT_COLUMN)?;
+        let credit_physical_column = physical_column(ACCOUNTING_CREDIT_COLUMN)?;
+        let account_source = if accounting_account_is_reference {
+            AccountSource::Reference {
+                table_definition_id: accounting_account_table_definition_id.ok_or_else(|| {
+                    Status::internal("Referenced accounting account table is missing")
+                })?,
+            }
+        } else {
+            AccountSource::Direct
+        };
+        validate_accounting_columns(
+            name_physical_column,
+            account_physical_column,
+            debit_physical_column,
+            credit_physical_column,
+        )
+        .map_err(Status::internal)?;
+
         sqlx::query(
             r#"INSERT INTO table_accounting_definitions (
                    table_definition_id, name_physical_column, account_physical_column,
@@ -498,14 +523,12 @@ pub(crate) async fn execute_table_definition(
                ) VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
         )
         .bind(created_table.table_definition_id)
-        .bind(physical_column(ACCOUNTING_NAME_COLUMN)?)
-        .bind(accounting_account_physical_column.as_deref().ok_or_else(|| {
-            Status::internal("Accounting account source is missing")
-        })?)
-        .bind(physical_column(ACCOUNTING_DEBIT_COLUMN)?)
-        .bind(physical_column(ACCOUNTING_CREDIT_COLUMN)?)
-        .bind(if accounting_account_is_reference { "reference" } else { "direct" })
-        .bind(accounting_account_table_definition_id)
+        .bind(name_physical_column)
+        .bind(account_physical_column)
+        .bind(debit_physical_column)
+        .bind(credit_physical_column)
+        .bind(account_source.kind())
+        .bind(account_source.table_definition_id())
         .execute(&mut **tx)
         .await
         .map_err(|error| {
