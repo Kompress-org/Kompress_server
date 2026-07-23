@@ -172,11 +172,22 @@ async fn robust_database_enforces_ecb_append_only_records() {
             .unwrap_err();
     assert_ecb_immutability_error(observation_delete);
 
-    let table_definition_id =
-        sqlx::query_scalar::<_, i64>("SELECT id FROM table_definitions ORDER BY id LIMIT 1")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let schema_id = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM schemas WHERE name = $1",
+    )
+    .bind(test_profile_name(&pool).await)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let table_definition_id = sqlx::query_scalar::<_, i64>(
+        r#"INSERT INTO table_definitions (schema_id, table_name, columns, indexes)
+           VALUES ($1, 'ecb_evidence_fixture', '[]', '[]')
+           RETURNING id"#,
+    )
+    .bind(schema_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     let evidence_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO ecb_conversion_evidence (
                table_definition_id, record_id, row_revision, column_physical_name,

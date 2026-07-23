@@ -107,12 +107,27 @@ pub async fn test_profile_name(pool: &PgPool) -> String {
 
 pub async fn create_test_profile(pool: &PgPool) -> String {
     let profile_name = unique_profile_name();
+    let mut transaction = pool
+        .begin()
+        .await
+        .expect("Failed to start isolated test profile transaction");
     sqlx::query("INSERT INTO schemas (name, description) VALUES ($1, $2)")
         .bind(&profile_name)
         .bind(ISOLATED_TEST_PROFILE_DESCRIPTION)
-        .execute(pool)
+        .execute(&mut *transaction)
         .await
         .expect("Failed to create isolated test profile");
+    transaction
+        .execute(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA \"{}\"",
+            profile_name
+        )))
+        .await
+        .expect("Failed to create isolated test profile schema");
+    transaction
+        .commit()
+        .await
+        .expect("Failed to commit isolated test profile");
     profile_name
 }
 
