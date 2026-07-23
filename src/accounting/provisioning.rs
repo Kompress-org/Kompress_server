@@ -1,6 +1,10 @@
-use serde_json::json;
+use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
+
+use crate::table_definition::managed_table::{
+    ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
+};
 
 use super::relations::{GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME};
 
@@ -82,67 +86,96 @@ pub async fn provision_journal_system_table(
     let ledger = format!("{profile_schema}.{}", quote_identifier(GENERAL_LEDGER_TABLE_NAME));
     let lines = format!("{profile_schema}.{}", quote_identifier(JOURNAL_LINES_TABLE_NAME));
 
-    execute_ddl(
+    create_managed_table(
         tx,
-        format!("CREATE SCHEMA IF NOT EXISTS {profile_schema}"),
-        "create profile schema",
+        &managed_accounting_table(
+            schema_id,
+            profile_name,
+            GENERAL_LEDGER_TABLE_NAME,
+            "journal_name",
+            &LEDGER_COLUMNS,
+        )?,
     )
     .await?;
+    create_managed_table(
+        tx,
+        &managed_accounting_table(
+            schema_id,
+            profile_name,
+            JOURNAL_LINES_TABLE_NAME,
+            "account_code",
+            &LINE_COLUMNS,
+        )?,
+    )
+    .await?;
+
     execute_ddl(
         tx,
         format!(
-            r#"CREATE TABLE {ledger} (
-                   id BIGSERIAL PRIMARY KEY,
-                   deleted BOOLEAN NOT NULL DEFAULT FALSE CHECK (deleted = FALSE),
-                   row_revision BIGINT NOT NULL DEFAULT 1 CHECK (row_revision = 1),
-                   journal_name TEXT NOT NULL CHECK (
+            r#"ALTER TABLE {ledger}
+                   DROP COLUMN balance,
+                   DROP COLUMN locked,
+                   ADD COLUMN balance NUMERIC GENERATED ALWAYS AS (total_credit - total_debit) STORED,
+                   ADD COLUMN locked BOOLEAN GENERATED ALWAYS AS (locked_at IS NOT NULL) STORED,
+                   ADD COLUMN locked_by_user_id UUID REFERENCES {control_schema}.users(id),
+                   ALTER COLUMN journal_name SET NOT NULL,
+                   ALTER COLUMN currency SET NOT NULL,
+                   ALTER COLUMN description SET DEFAULT '',
+                   ALTER COLUMN description SET NOT NULL,
+                   ALTER COLUMN total_debit SET DEFAULT 0,
+                   ALTER COLUMN total_debit SET NOT NULL,
+                   ALTER COLUMN total_credit SET DEFAULT 0,
+                   ALTER COLUMN total_credit SET NOT NULL,
+                   ALTER COLUMN active_line_count SET DEFAULT 0,
+                   ALTER COLUMN active_line_count SET NOT NULL,
+                   ALTER COLUMN created_at SET NOT NULL,
+                   ADD CONSTRAINT general_ledger_deleted_false CHECK (deleted = FALSE),
+                   ADD CONSTRAINT general_ledger_name_valid CHECK (
                        journal_name <> ''
                        AND journal_name = btrim(journal_name)
                        AND char_length(journal_name) <= 10
                    ),
-                   currency TEXT NOT NULL CHECK (currency ~ '^[A-Z]{{3}}$'),
-                   description TEXT NOT NULL DEFAULT '',
-                   total_debit NUMERIC NOT NULL DEFAULT 0 CHECK (total_debit >= 0),
-                   total_credit NUMERIC NOT NULL DEFAULT 0 CHECK (total_credit >= 0),
-                   active_line_count BIGINT NOT NULL DEFAULT 0 CHECK (active_line_count >= 0),
-                   balance NUMERIC GENERATED ALWAYS AS (total_credit - total_debit) STORED,
-                   locked_at TIMESTAMPTZ,
-                   locked BOOLEAN GENERATED ALWAYS AS (locked_at IS NOT NULL) STORED,
-                   locked_by_user_id UUID REFERENCES {control_schema}.users(id),
-                   created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                   CONSTRAINT general_ledger_lock_metadata_consistent CHECK (
+                   ADD CONSTRAINT general_ledger_currency_format CHECK (currency ~ '^[A-Z]{{3}}$'),
+                   ADD CONSTRAINT general_ledger_total_debit_nonnegative CHECK (total_debit >= 0),
+                   ADD CONSTRAINT general_ledger_total_credit_nonnegative CHECK (total_credit >= 0),
+                   ADD CONSTRAINT general_ledger_active_line_count_nonnegative CHECK (active_line_count >= 0),
+                   ADD CONSTRAINT general_ledger_lock_metadata_consistent CHECK (
                        (locked_at IS NULL AND locked_by_user_id IS NULL)
                        OR (locked_at IS NOT NULL AND locked_by_user_id IS NOT NULL)
                    ),
-                   CONSTRAINT general_ledger_locked_balance_zero CHECK (
+                   ADD CONSTRAINT general_ledger_locked_balance_zero CHECK (
                        locked_at IS NULL OR total_debit = total_credit
                    ),
-                   CONSTRAINT general_ledger_name_unique UNIQUE (journal_name)
-               )"#
+                   ADD CONSTRAINT general_ledger_name_unique UNIQUE (journal_name)"#
         ),
-        "create general ledger",
+        "apply general ledger accounting behavior",
     )
     .await?;
     execute_ddl(
         tx,
         format!(
-            r#"CREATE TABLE {lines} (
-                   id BIGSERIAL PRIMARY KEY,
-                   row_revision BIGINT NOT NULL DEFAULT 1,
-                   journal_entry_id BIGINT NOT NULL REFERENCES {ledger}(id),
-                   line_number INTEGER NOT NULL CHECK (line_number > 0),
-                   source_table_definition_id BIGINT REFERENCES {control_schema}.table_definitions(id),
-                   source_record_id BIGINT CHECK (source_record_id > 0),
-                   source_row_revision BIGINT CHECK (source_row_revision > 0),
-                   account_code TEXT NOT NULL CHECK (length(btrim(account_code)) > 0),
-                   side TEXT NOT NULL CHECK (side IN ('debit', 'credit')),
-                   amount NUMERIC NOT NULL CHECK (amount > 0),
-                   description TEXT NOT NULL DEFAULT '',
-                   deleted BOOLEAN NOT NULL DEFAULT FALSE,
-                   created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                   deleted_at TIMESTAMPTZ,
-                   UNIQUE (journal_entry_id, line_number),
-                   CHECK (
+            r#"ALTER TABLE {lines}
+                   ALTER COLUMN journal_entry_id SET NOT NULL,
+                   ALTER COLUMN line_number SET NOT NULL,
+                   ALTER COLUMN account_code SET NOT NULL,
+                   ALTER COLUMN side SET NOT NULL,
+                   ALTER COLUMN amount SET NOT NULL,
+                   ALTER COLUMN description SET DEFAULT '',
+                   ALTER COLUMN description SET NOT NULL,
+                   ALTER COLUMN created_at SET NOT NULL,
+                   ADD CONSTRAINT journal_lines_journal_entry_fk
+                       FOREIGN KEY (journal_entry_id) REFERENCES {ledger}(id),
+                   ADD CONSTRAINT journal_lines_source_table_definition_fk
+                       FOREIGN KEY (source_table_definition_id)
+                       REFERENCES {control_schema}.table_definitions(id),
+                   ADD CONSTRAINT journal_lines_line_number_positive CHECK (line_number > 0),
+                   ADD CONSTRAINT journal_lines_source_record_positive CHECK (source_record_id > 0),
+                   ADD CONSTRAINT journal_lines_source_revision_positive CHECK (source_row_revision > 0),
+                   ADD CONSTRAINT journal_lines_account_code_present CHECK (length(btrim(account_code)) > 0),
+                   ADD CONSTRAINT journal_lines_side_valid CHECK (side IN ('debit', 'credit')),
+                   ADD CONSTRAINT journal_lines_amount_positive CHECK (amount > 0),
+                   ADD CONSTRAINT journal_lines_number_unique UNIQUE (journal_entry_id, line_number),
+                   ADD CONSTRAINT journal_lines_source_complete CHECK (
                        (source_table_definition_id IS NULL
                            AND source_record_id IS NULL
                            AND source_row_revision IS NULL)
@@ -150,10 +183,9 @@ pub async fn provision_journal_system_table(
                        (source_table_definition_id IS NOT NULL
                            AND source_record_id IS NOT NULL
                            AND source_row_revision IS NOT NULL)
-                   )
-               )"#
+                   )"#
         ),
-        "create journal lines",
+        "apply journal line accounting behavior",
     )
     .await?;
 
@@ -214,78 +246,52 @@ pub async fn provision_journal_system_table(
         execute_ddl(tx, sql, action).await?;
     }
 
-    insert_table_metadata(
-        tx,
-        schema_id,
-        GENERAL_LEDGER_TABLE_NAME,
-        "journal_name",
-        &LEDGER_COLUMNS,
-    )
-    .await?;
-    insert_table_metadata(
-        tx,
-        schema_id,
-        JOURNAL_LINES_TABLE_NAME,
-        "account_code",
-        &LINE_COLUMNS,
-    )
-    .await?;
     Ok(())
 }
 
-async fn insert_table_metadata(
-    tx: &mut Transaction<'_, Postgres>,
+fn managed_accounting_table(
     schema_id: i64,
+    profile_name: &str,
     table_name: &str,
     row_display_column: &str,
     columns: &[(&str, &str)],
-) -> Result<(), Status> {
+) -> Result<ManagedTableDefinition, Status> {
     let stored_columns = columns
         .iter()
-        .map(|(name, field_type)| {
-            json!({
-                "name": name,
-                "field_type": field_type,
-                "rounding": 0,
-                "recompute_on_dependency_change": false,
-            })
+        .map(|(name, field_type)| ColumnDefinition {
+            name: (*name).to_string(),
+            field_type: (*field_type).to_string(),
+            rounding: MoneyRounding::None.into(),
+            recompute_on_dependency_change: false,
         })
         .collect::<Vec<_>>();
-    let definition_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO table_definitions (
-               schema_id, table_name, columns, indexes, table_kind, row_display_column
-           )
-           VALUES ($1, $2, $3, '[]'::JSONB, 'system', $4)
-           RETURNING id"#,
-    )
-    .bind(schema_id)
-    .bind(table_name)
-    .bind(json!(stored_columns))
-    .bind(row_display_column)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to create {table_name} metadata: {error}")))?;
+    let columns = columns
+        .iter()
+        .enumerate()
+        .map(|(index, (name, field_type))| {
+            Ok(ManagedColumnDefinition {
+                ordinal: i32::try_from(index + 1)
+                    .map_err(|_| Status::internal("Accounting column ordinal overflow"))?,
+                display_name: (*name).to_string(),
+                physical_name: (*name).to_string(),
+                field_type: (*field_type).to_string(),
+                rounding: MoneyRounding::None,
+            })
+        })
+        .collect::<Result<Vec<_>, Status>>()?;
 
-    for (index, (name, field_type)) in columns.iter().enumerate() {
-        let ordinal = i32::try_from(index + 1)
-            .map_err(|_| Status::internal("Accounting column ordinal overflow"))?;
-        sqlx::query(
-            r#"INSERT INTO table_definition_columns (
-                   table_definition_id, ordinal, physical_name, display_name,
-                   field_type, rounding
-               ) VALUES ($1, $2, $3, $3, $4, 'none')"#,
-        )
-        .bind(definition_id)
-        .bind(ordinal)
-        .bind(name)
-        .bind(field_type)
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            Status::internal(format!("Failed to create {table_name}.{name} metadata: {error}"))
-        })?;
-    }
-    Ok(())
+    Ok(ManagedTableDefinition {
+        schema_id,
+        profile_name: profile_name.to_string(),
+        table_name: table_name.to_string(),
+        stored_columns,
+        columns,
+        indexes: Vec::new(),
+        links: Vec::new(),
+        base_currency: None,
+        row_display_column: row_display_column.to_string(),
+        table_kind: ManagedTableKind::System,
+    })
 }
 
 async fn execute_ddl(

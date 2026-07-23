@@ -488,6 +488,26 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
     .expect("Rust soft deletion must recalculate journal totals");
     assert_journal_totals(&pool, created.id, "120", "100", "-20", 2).await;
 
+    let journal_lines = profile_table(&profile_name, "journal_lines");
+    let deleted_line_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT row_revision FROM {journal_lines} WHERE id = $1"
+    )))
+    .bind(created.lines[2].id)
+    .fetch_one(&pool)
+    .await
+    .expect("the managed-table revision trigger must revise a soft-deleted journal line");
+    assert_eq!(deleted_line_revision, 2);
+
+    let general_ledger = profile_table(&profile_name, "general_ledger");
+    let ledger_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT row_revision FROM {general_ledger} WHERE id = $1"
+    )))
+    .bind(created.id)
+    .fetch_one(&pool)
+    .await
+    .expect("the managed-table revision trigger must revise refreshed journal totals");
+    assert!(ledger_revision > 1);
+
     let status = get_accounting_status(
         &pool,
         GetAccountingStatusRequest {
@@ -1018,5 +1038,34 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
     .await
     .expect("journal column count must be readable");
     assert_eq!(definition_count, 2);
-    assert_eq!(column_count, 20);
+    assert_eq!(column_count, 19);
+
+    let validation_count = sqlx::query_scalar::<_, i64>(
+        r#"SELECT COUNT(*)::BIGINT
+           FROM table_validation_rules validation
+           JOIN table_definitions definition ON definition.id = validation.table_def_id
+           WHERE definition.schema_id = $1
+             AND definition.table_name IN ('general_ledger', 'journal_lines')"#,
+    )
+    .bind(schema_id)
+    .fetch_one(&pool)
+    .await
+    .expect("managed accounting validation defaults must be readable");
+    assert_eq!(validation_count, 19);
+
+    let revision_trigger_count = sqlx::query_scalar::<_, i64>(
+        r#"SELECT COUNT(*)::BIGINT
+           FROM pg_trigger trigger_meta
+           JOIN pg_class relation ON relation.oid = trigger_meta.tgrelid
+           JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
+           WHERE namespace.nspname = $1
+             AND relation.relname IN ('general_ledger', 'journal_lines')
+             AND trigger_meta.tgname = 'bump_row_revision'
+             AND NOT trigger_meta.tgisinternal"#,
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .expect("managed accounting revision triggers must be inspectable");
+    assert_eq!(revision_trigger_count, 2);
 }

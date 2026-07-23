@@ -2,11 +2,13 @@
 
 use crate::accounting::{JOURNAL_LINES_TABLE_NAME, provision_journal_system_table};
 use crate::shared::money::normalize_currency_code;
+use crate::table_definition::managed_table::{
+    ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
+};
 use crate::table_definition::models::{
     ACCOUNTING_ACCOUNT_COLUMN, ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN,
     ACCOUNTING_NAME_COLUMN, expand_generated_columns, has_accounting_column, map_field_type,
 };
-use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::proto::komp_ac::table_definition::{
     PostTableDefinitionRequest, TableDefinitionResponse,
@@ -33,15 +35,7 @@ pub(crate) struct PreparedTableDefinition {
     accounting_account_is_reference: bool,
 }
 
-#[derive(Debug)]
-struct SqlColumnDefinition {
-    ordinal: i32,
-    display_name: String,
-    physical_name: String,
-    field_type: String,
-    sql_type: String,
-    rounding: MoneyRounding,
-}
+type SqlColumnDefinition = ManagedColumnDefinition;
 
 pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Result<(), Status> {
     if s.is_empty() {
@@ -210,7 +204,7 @@ pub(crate) fn prepare_table_definition(
             )));
         }
 
-        let sql_type = map_field_type(&col_def.field_type)?;
+        map_field_type(&col_def.field_type)?;
         let is_money = col_def.field_type.eq_ignore_ascii_case("money");
         has_money |= is_money;
         let rounding = MoneyRounding::try_from(col_def.rounding)
@@ -226,7 +220,6 @@ pub(crate) fn prepare_table_definition(
             display_name: col_name.clone(),
             physical_name: (idx + 1).to_string(),
             field_type: col_def.field_type.clone(),
-            sql_type,
             rounding,
         });
         stored_columns.push(ColumnDefinition {
@@ -460,72 +453,24 @@ pub(crate) async fn execute_table_definition(
     };
     provision_journal_system_table(tx, schema_id, &profile_name).await?;
 
-    let (create_sql, index_sql) = generate_table_sql(
-        tx,
-        &profile_name,
-        &table_name,
-        &sql_columns,
-        &indexes,
-        &resolved_links,
-    )
-    .await?;
-
-    let stored_columns_json = serde_json::to_value(&stored_columns)
-        .map_err(|e| Status::internal(format!("Failed to serialize columns: {}", e)))?;
-
-    let stored_indexes_json = serde_json::to_value(&indexes)
-        .map_err(|e| Status::internal(format!("Failed to serialize indexes: {}", e)))?;
-
-    let table_def_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO table_definitions
-           (schema_id, table_name, columns, indexes, base_currency, row_display_column)
-           VALUES ($1, $2, $3, $4, $5, $6)
-           RETURNING id"#,
-    )
-    .bind(schema_id)
-    .bind(&table_name)
-    .bind(stored_columns_json)
-    .bind(stored_indexes_json)
-    .bind(base_currency)
-    .bind(row_display_column)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|e| {
-        if let Some(db_err) = e.as_database_error() {
-            if db_err.constraint() == Some("idx_table_definitions_schema_table") {
-                return Status::already_exists("Table already exists in this profile");
-            }
-        }
-        Status::internal(format!("Database error: {}", e))
-    })?;
-
-    for column in &sql_columns {
-        sqlx::query(
-            r#"
-            INSERT INTO table_definition_columns (
-                table_definition_id, ordinal, physical_name, display_name, field_type,
-                rounding
-            )
-            VALUES ($1, $2, $3, $4, $5, $6)
-            "#,
-        )
-        .bind(table_def_id)
-        .bind(column.ordinal)
-        .bind(&column.physical_name)
-        .bind(&column.display_name)
-        .bind(&column.field_type)
-        .bind(match column.rounding {
-            MoneyRounding::None => "none",
-            MoneyRounding::HalfUp => "half_up",
-        })
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| Status::internal(format!("Failed to save column mapping: {}", e)))?;
-    }
+    let managed_table = ManagedTableDefinition {
+        schema_id,
+        profile_name,
+        table_name,
+        stored_columns,
+        columns: sql_columns,
+        indexes,
+        links: resolved_links,
+        base_currency,
+        row_display_column,
+        table_kind: ManagedTableKind::Dynamic,
+    };
+    let created_table = create_managed_table(tx, &managed_table).await?;
 
     if accounting {
         let physical_column = |display_name: &str| {
-            sql_columns
+            managed_table
+                .columns
                 .iter()
                 .find(|column| column.display_name == display_name)
                 .map(|column| column.physical_name.as_str())
@@ -543,7 +488,7 @@ pub(crate) async fn execute_table_definition(
                    account_source_kind, account_table_definition_id
                ) VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
         )
-        .bind(table_def_id)
+        .bind(created_table.table_definition_id)
         .bind(physical_column(ACCOUNTING_NAME_COLUMN)?)
         .bind(accounting_account_physical_column.as_deref().ok_or_else(|| {
             Status::internal("Accounting account source is missing")
@@ -559,163 +504,14 @@ pub(crate) async fn execute_table_definition(
         })?;
     }
 
-    for column in &sql_columns {
-        let default_cfg =
-            serialize_field_validation(&empty_field_validation(column.display_name.clone()))?;
-
-        sqlx::query!(
-            r#"INSERT INTO table_validation_rules (table_def_id, data_key, config)
-           VALUES ($1, $2, $3)
-           ON CONFLICT (table_def_id, data_key) DO NOTHING"#,
-            table_def_id,
-            &column.display_name,
-            default_cfg
-        )
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| {
-            Status::internal(format!(
-                "Failed to insert default validation rule for column {}: {}",
-                column.display_name, e
-            ))
-        })?;
-    }
-
-    for (linked_id, is_required) in resolved_links {
-        sqlx::query!(
-            "INSERT INTO table_definition_links
-             (source_table_id, linked_table_id, is_required)
-             VALUES ($1, $2, $3)",
-            table_def_id,
-            linked_id,
-            is_required
-        )
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| Status::internal(format!("Failed to save link: {}", e)))?;
-    }
-
-    let create_schema_sql = format!("CREATE SCHEMA IF NOT EXISTS \"{}\"", profile_name);
-    sqlx::query(sqlx::AssertSqlSafe(create_schema_sql))
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| Status::internal(format!("Schema creation failed: {}", e)))?;
-
-    sqlx::query(sqlx::AssertSqlSafe(create_sql.as_str()))
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| Status::internal(format!("Table creation failed: {}", e)))?;
-
-    let revision_trigger_sql = format!(
-        "CREATE TRIGGER bump_row_revision BEFORE UPDATE ON \"{}\".\"{}\" FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision()",
-        profile_name, table_name
-    );
-    sqlx::query(sqlx::AssertSqlSafe(revision_trigger_sql))
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| Status::internal(format!("Revision trigger creation failed: {}", e)))?;
-
-    for sql in &index_sql {
-        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| Status::internal(format!("Index creation failed: {}", e)))?;
-    }
-
     Ok(TableDefinitionResponse {
         success: true,
-        sql: format!("{}\n{}", create_sql, index_sql.join("\n")),
+        sql: format!(
+            "{}\n{}",
+            created_table.create_sql,
+            created_table.index_sql.join("\n")
+        ),
     })
-}
-
-async fn generate_table_sql(
-    tx: &mut Transaction<'_, Postgres>,
-    profile_name: &str,
-    table_name: &str,
-    columns: &[SqlColumnDefinition],
-    indexes: &[String],
-    links: &[(i64, bool)],
-) -> Result<(String, Vec<String>), Status> {
-    let qualified_table = format!("\"{}\".\"{}\"", profile_name, table_name);
-    let mut system_columns = vec![
-        "id BIGSERIAL PRIMARY KEY".to_string(),
-        "deleted BOOLEAN NOT NULL DEFAULT FALSE".to_string(),
-        "row_revision BIGINT NOT NULL DEFAULT 1".to_string(),
-    ];
-
-    for (linked_id, required) in links {
-        let linked_table = get_table_name_by_id(tx, *linked_id).await?;
-        let qualified_linked_table = format!("\"{}\".\"{}\"", profile_name, linked_table);
-
-        let null_clause = if *required { "NOT NULL" } else { "" };
-        system_columns.push(format!(
-            "\"{}_id\" BIGINT {} REFERENCES {}(id)",
-            linked_table, null_clause, qualified_linked_table
-        ));
-    }
-
-    let index_columns = indexes
-        .iter()
-        .map(|display_name| {
-            columns
-                .iter()
-                .find(|column| &column.display_name == display_name)
-                .map(|column| (display_name, column.physical_name.as_str()))
-                .ok_or_else(|| {
-                    Status::invalid_argument(format!("Index column '{}' not found", display_name))
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-
-    let user_sql_columns = columns
-        .iter()
-        .map(|column| format!("\"{}\" {}", column.physical_name, column.sql_type))
-        .collect::<Vec<_>>();
-
-    let all_columns = system_columns
-        .iter()
-        .chain(user_sql_columns.iter())
-        .cloned()
-        .collect::<Vec<_>>();
-
-    let create_sql = format!(
-        "CREATE TABLE {} (\n    {},\n    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP\n)",
-        qualified_table,
-        all_columns.join(",\n    ")
-    );
-
-    let mut all_indexes = Vec::new();
-    for (linked_id, _) in links {
-        let linked_table = get_table_name_by_id(tx, *linked_id).await?;
-        all_indexes.push(format!(
-            "CREATE INDEX \"idx_{}_{}_fk\" ON {} (\"{}_id\")",
-            table_name, linked_table, qualified_table, linked_table
-        ));
-    }
-
-    for (display_name, physical_name) in index_columns {
-        all_indexes.push(format!(
-            "CREATE INDEX \"idx_{}_{}\" ON {} (\"{}\")",
-            table_name, display_name, qualified_table, physical_name
-        ));
-    }
-
-    Ok((create_sql, all_indexes))
-}
-
-async fn get_table_name_by_id(
-    tx: &mut Transaction<'_, Postgres>,
-    table_id: i64,
-) -> Result<String, Status> {
-    let record = sqlx::query!(
-        "SELECT table_name FROM table_definitions WHERE id = $1",
-        table_id
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|e| Status::internal(format!("Table lookup failed: {}", e)))?;
-
-    Ok(record.table_name)
 }
 
 #[cfg(test)]
@@ -752,7 +548,10 @@ mod tests {
         .unwrap();
 
         assert_eq!(prepared.base_currency.as_deref(), Some("EUR"));
-        assert_eq!(prepared.sql_columns[0].sql_type, "NUMERIC");
+        assert_eq!(
+            map_field_type(&prepared.sql_columns[0].field_type).unwrap(),
+            "NUMERIC"
+        );
         assert_eq!(prepared.sql_columns[0].rounding, MoneyRounding::HalfUp);
     }
 
@@ -818,7 +617,7 @@ mod tests {
             .iter()
             .find(|column| column.display_name == "account")
             .unwrap();
-        assert_eq!(account.sql_type, "BIGINT");
+        assert_eq!(map_field_type(&account.field_type).unwrap(), "BIGINT");
         assert_eq!(
             prepared.accounting_account_physical_column.as_deref(),
             Some(account.physical_name.as_str())
