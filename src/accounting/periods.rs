@@ -1,0 +1,489 @@
+use chrono::NaiveDate;
+use common::proto::komp_ac::accounting::{
+    AccountingPeriod, AccountingPeriodStatus, ConfigureAccountingPeriodRequest,
+    GetAccountingPeriodRequest, ListAccountingPeriodsRequest, ListAccountingPeriodsResponse,
+    ListPeriodBalancesRequest, ListPeriodBalancesResponse, LockAccountingPeriodRequest,
+    PeriodBalance,
+};
+use rust_decimal::Decimal;
+use sqlx::{PgPool, Postgres, Row, Transaction};
+use tonic::Status;
+use uuid::Uuid;
+
+use super::relations::{
+    AccountingRelations, resolve_accounting_relations, resolve_accounting_relations_in_transaction,
+};
+
+pub async fn configure_accounting_period(
+    db_pool: &PgPool,
+    request: ConfigureAccountingPeriodRequest,
+) -> Result<AccountingPeriod, Status> {
+    let period_start = parse_accounting_date(&request.period_start, "period_start")?;
+    let period_end = parse_accounting_date(&request.period_end, "period_end")?;
+    if period_end < period_start {
+        return Err(Status::invalid_argument(
+            "period_end must be on or after period_start",
+        ));
+    }
+
+    let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
+    let mut tx = db_pool.begin().await.map_err(|error| {
+        Status::internal(format!("Failed to start period configuration: {error}"))
+    })?;
+
+    if let Some(previous_period_id) = request.previous_period_id {
+        if previous_period_id <= 0 {
+            return Err(Status::invalid_argument(
+                "previous_period_id must be positive when supplied",
+            ));
+        }
+        let previous_found = sqlx::query_scalar::<_, i64>(
+            r#"SELECT id
+               FROM accounting_periods
+               WHERE id = $1
+               FOR UPDATE"#,
+        )
+        .bind(previous_period_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to load previous period: {error}")))?;
+        if previous_found.is_none() {
+            return Err(Status::not_found(format!(
+                "Previous period {previous_period_id} was not found"
+            )));
+        }
+    }
+
+    let period_id = sqlx::query_scalar::<_, i64>(
+        r#"INSERT INTO accounting_periods (
+               schema_id, period_start, period_end, previous_period_id
+           ) VALUES ($1, $2, $3, $4)
+           RETURNING id"#,
+    )
+    .bind(relations.schema_id())
+    .bind(period_start)
+    .bind(period_end)
+    .bind(request.previous_period_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(configure_period_error)?;
+
+    tx.commit().await.map_err(|error| {
+        Status::internal(format!("Failed to commit period configuration: {error}"))
+    })?;
+    load_period(db_pool, period_id).await
+}
+
+pub async fn lock_accounting_period(
+    db_pool: &PgPool,
+    request: LockAccountingPeriodRequest,
+    locked_by_user_id: Uuid,
+) -> Result<AccountingPeriod, Status> {
+    if request.period_id <= 0 {
+        return Err(Status::invalid_argument("period_id must be positive"));
+    }
+
+    let mut tx = db_pool.begin().await.map_err(|error| {
+        Status::internal(format!("Failed to start period lock transaction: {error}"))
+    })?;
+    let period = sqlx::query(
+        r#"SELECT id, schema_id, period_start, period_end, status
+           FROM accounting_periods
+           WHERE id = $1
+           FOR UPDATE"#,
+    )
+    .bind(request.period_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load accounting period: {error}")))?
+    .ok_or_else(|| Status::not_found(format!("Period {} was not found", request.period_id)))?;
+
+    let status: String = period.try_get("status").map_err(period_row_error)?;
+    if status == "locked" {
+        tx.commit().await.map_err(|error| {
+            Status::internal(format!("Failed to commit period lock: {error}"))
+        })?;
+        return load_period(db_pool, request.period_id).await;
+    }
+
+    let schema_id: i64 = period.try_get("schema_id").map_err(period_row_error)?;
+    let period_start: NaiveDate = period.try_get("period_start").map_err(period_row_error)?;
+    let period_end: NaiveDate = period.try_get("period_end").map_err(period_row_error)?;
+    let relations = resolve_accounting_relations_for_schema(&mut tx, schema_id).await?;
+
+    let unlocked_journals = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*)::BIGINT
+           FROM {}
+           WHERE accounting_date BETWEEN $1 AND $2
+             AND locked_at IS NULL"#,
+        relations.general_ledger()
+    )))
+    .bind(period_start)
+    .bind(period_end)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!("Failed to inspect unlocked journals: {error}"))
+    })?;
+    if unlocked_journals > 0 {
+        return Err(Status::failed_precondition(format!(
+            "Period {} still has {unlocked_journals} unlocked journal(s) in its date range",
+            request.period_id
+        )));
+    }
+
+    sqlx::query(
+        r#"DELETE FROM accounting_period_balances
+           WHERE period_id = $1"#,
+    )
+    .bind(request.period_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!("Failed to clear previous period balances: {error}"))
+    })?;
+
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"WITH activity AS (
+               SELECT line.account_code,
+                      journal.currency,
+                      COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS period_debit,
+                      COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS period_credit
+               FROM {lines} line
+               JOIN {ledger} journal ON journal.id = line.journal_entry_id
+               WHERE journal.accounting_date BETWEEN $2 AND $3
+                 AND line.deleted = FALSE
+               GROUP BY line.account_code, journal.currency
+           ),
+           opening AS (
+               SELECT line.account_code,
+                      journal.currency,
+                      COALESCE(SUM(
+                          CASE WHEN line.side = 'debit' THEN line.amount ELSE -line.amount END
+                      ), 0) AS opening_balance
+               FROM {lines} line
+               JOIN {ledger} journal ON journal.id = line.journal_entry_id
+               WHERE journal.accounting_date < $2
+                 AND line.deleted = FALSE
+               GROUP BY line.account_code, journal.currency
+           ),
+           accounts AS (
+               SELECT account_code, currency FROM activity
+               UNION
+               SELECT account_code, currency FROM opening
+           )
+           INSERT INTO accounting_period_balances (
+               period_id, account_code, currency,
+               opening_balance, period_debit, period_credit, closing_balance
+           )
+           SELECT $1,
+                  accounts.account_code,
+                  accounts.currency,
+                  COALESCE(opening.opening_balance, 0),
+                  COALESCE(activity.period_debit, 0),
+                  COALESCE(activity.period_credit, 0),
+                  COALESCE(opening.opening_balance, 0)
+                      + COALESCE(activity.period_debit, 0)
+                      - COALESCE(activity.period_credit, 0)
+           FROM accounts
+           LEFT JOIN activity
+             ON activity.account_code = accounts.account_code
+            AND activity.currency = accounts.currency
+           LEFT JOIN opening
+             ON opening.account_code = accounts.account_code
+            AND opening.currency = accounts.currency"#,
+        lines = relations.journal_lines(),
+        ledger = relations.general_ledger()
+    )))
+    .bind(request.period_id)
+    .bind(period_start)
+    .bind(period_end)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!("Failed to snapshot period balances: {error}"))
+    })?;
+
+    sqlx::query(
+        r#"UPDATE accounting_periods
+           SET status = 'locked',
+               locked_at = CURRENT_TIMESTAMP,
+               locked_by_user_id = $2,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $1"#,
+    )
+    .bind(request.period_id)
+    .bind(locked_by_user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to lock accounting period: {error}")))?;
+
+    tx.commit()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to commit period lock: {error}")))?;
+    load_period(db_pool, request.period_id).await
+}
+
+pub async fn get_accounting_period(
+    db_pool: &PgPool,
+    request: GetAccountingPeriodRequest,
+) -> Result<AccountingPeriod, Status> {
+    if request.period_id <= 0 {
+        return Err(Status::invalid_argument("period_id must be positive"));
+    }
+    load_period(db_pool, request.period_id).await
+}
+
+pub async fn list_accounting_periods(
+    db_pool: &PgPool,
+    request: ListAccountingPeriodsRequest,
+) -> Result<ListAccountingPeriodsResponse, Status> {
+    let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
+    let rows = sqlx::query(
+        r#"SELECT period.id,
+                  schema_meta.name AS profile_name,
+                  period.period_start::TEXT AS period_start,
+                  period.period_end::TEXT AS period_end,
+                  period.status,
+                  COALESCE(period.previous_period_id, 0) AS previous_period_id,
+                  COALESCE(period.locked_at::TEXT, '') AS locked_at,
+                  COALESCE(period.locked_by_user_id::TEXT, '') AS locked_by_user_id
+           FROM accounting_periods period
+           JOIN schemas schema_meta ON schema_meta.id = period.schema_id
+           WHERE period.schema_id = $1
+           ORDER BY period.period_start, period.id"#,
+    )
+    .bind(relations.schema_id())
+    .fetch_all(db_pool)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to list accounting periods: {error}")))?;
+
+    let periods = rows
+        .into_iter()
+        .map(period_from_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ListAccountingPeriodsResponse { periods })
+}
+
+pub async fn list_period_balances(
+    db_pool: &PgPool,
+    request: ListPeriodBalancesRequest,
+) -> Result<ListPeriodBalancesResponse, Status> {
+    if request.period_id <= 0 {
+        return Err(Status::invalid_argument("period_id must be positive"));
+    }
+    let exists = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM accounting_periods WHERE id = $1
+           )"#,
+    )
+    .bind(request.period_id)
+    .fetch_one(db_pool)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to inspect accounting period: {error}")))?;
+    if !exists {
+        return Err(Status::not_found(format!(
+            "Period {} was not found",
+            request.period_id
+        )));
+    }
+
+    let rows = sqlx::query(
+        r#"SELECT period_id, account_code, currency,
+                  opening_balance, period_debit, period_credit, closing_balance
+           FROM accounting_period_balances
+           WHERE period_id = $1
+           ORDER BY account_code, currency"#,
+    )
+    .bind(request.period_id)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to list period balances: {error}")))?;
+
+    let mut balances = Vec::with_capacity(rows.len());
+    for row in rows {
+        let currency: String = row.try_get("currency").map_err(period_row_error)?;
+        balances.push(PeriodBalance {
+            period_id: row.try_get("period_id").map_err(period_row_error)?,
+            account_code: row.try_get("account_code").map_err(period_row_error)?,
+            currency: currency.clone(),
+            opening_balance: decimal_text(&row, "opening_balance")?,
+            period_debit: decimal_text(&row, "period_debit")?,
+            period_credit: decimal_text(&row, "period_credit")?,
+            closing_balance: decimal_text(&row, "closing_balance")?,
+        });
+    }
+    Ok(ListPeriodBalancesResponse { balances })
+}
+
+pub(crate) async fn ensure_accounting_date_mutable(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    accounting_date: NaiveDate,
+) -> Result<(), Status> {
+    let locked_period = sqlx::query_scalar::<_, i64>(
+        r#"SELECT id
+           FROM accounting_periods
+           WHERE schema_id = $1
+             AND status = 'locked'
+             AND $2 BETWEEN period_start AND period_end
+           LIMIT 1"#,
+    )
+    .bind(schema_id)
+    .bind(accounting_date)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to inspect locked periods: {error}")))?;
+    if let Some(period_id) = locked_period {
+        return Err(Status::failed_precondition(format!(
+            "Accounting date {accounting_date} falls inside locked period {period_id}"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) async fn ensure_journal_period_mutable(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
+    journal_id: i64,
+) -> Result<NaiveDate, Status> {
+    let accounting_date = sqlx::query_scalar::<_, NaiveDate>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT accounting_date
+           FROM {}
+           WHERE id = $1"#,
+        relations.general_ledger()
+    )))
+    .bind(journal_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load journal accounting date: {error}")))?
+    .ok_or_else(|| Status::not_found(format!("Journal {journal_id} was not found")))?;
+    ensure_accounting_date_mutable(tx, relations.schema_id(), accounting_date).await?;
+    Ok(accounting_date)
+}
+
+pub(crate) fn parse_accounting_date(value: &str, field_name: &str) -> Result<NaiveDate, Status> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(Status::invalid_argument(format!(
+            "{field_name} is required"
+        )));
+    }
+    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").map_err(|_| {
+        Status::invalid_argument(format!(
+            "{field_name} must be a valid calendar date in YYYY-MM-DD format"
+        ))
+    })
+}
+
+pub(crate) fn resolve_create_accounting_date(value: &str) -> Result<NaiveDate, Status> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Ok(chrono::Utc::now().date_naive());
+    }
+    parse_accounting_date(trimmed, "accounting_date")
+}
+
+async fn load_period(db_pool: &PgPool, period_id: i64) -> Result<AccountingPeriod, Status> {
+    let row = sqlx::query(
+        r#"SELECT period.id,
+                  schema_meta.name AS profile_name,
+                  period.period_start::TEXT AS period_start,
+                  period.period_end::TEXT AS period_end,
+                  period.status,
+                  COALESCE(period.previous_period_id, 0) AS previous_period_id,
+                  COALESCE(period.locked_at::TEXT, '') AS locked_at,
+                  COALESCE(period.locked_by_user_id::TEXT, '') AS locked_by_user_id
+           FROM accounting_periods period
+           JOIN schemas schema_meta ON schema_meta.id = period.schema_id
+           WHERE period.id = $1"#,
+    )
+    .bind(period_id)
+    .fetch_optional(db_pool)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load accounting period: {error}")))?
+    .ok_or_else(|| Status::not_found(format!("Period {period_id} was not found")))?;
+    period_from_row(row)
+}
+
+fn period_from_row(row: sqlx::postgres::PgRow) -> Result<AccountingPeriod, Status> {
+    let status: String = row.try_get("status").map_err(period_row_error)?;
+    let status = match status.as_str() {
+        "open" => AccountingPeriodStatus::Open,
+        "locked" => AccountingPeriodStatus::Locked,
+        _ => {
+            return Err(Status::internal(format!(
+                "Unknown accounting period status '{status}'"
+            )));
+        }
+    };
+    Ok(AccountingPeriod {
+        id: row.try_get("id").map_err(period_row_error)?,
+        profile_name: row.try_get("profile_name").map_err(period_row_error)?,
+        period_start: row.try_get("period_start").map_err(period_row_error)?,
+        period_end: row.try_get("period_end").map_err(period_row_error)?,
+        status: status.into(),
+        previous_period_id: row.try_get("previous_period_id").map_err(period_row_error)?,
+        locked_at: row.try_get("locked_at").map_err(period_row_error)?,
+        locked_by_user_id: row.try_get("locked_by_user_id").map_err(period_row_error)?,
+    })
+}
+
+async fn resolve_accounting_relations_for_schema(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<AccountingRelations, Status> {
+    let profile_name = sqlx::query_scalar::<_, String>(
+        r#"SELECT name FROM schemas WHERE id = $1"#,
+    )
+    .bind(schema_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to resolve period profile: {error}")))?
+    .ok_or_else(|| Status::not_found(format!("Schema {schema_id} was not found")))?;
+    resolve_accounting_relations_in_transaction(tx, &profile_name).await
+}
+
+fn configure_period_error(error: sqlx::Error) -> Status {
+    if error
+        .as_database_error()
+        .and_then(|database_error| database_error.constraint())
+        == Some("accounting_periods_no_overlap")
+    {
+        Status::failed_precondition(
+            "Accounting period overlaps an existing period for this profile",
+        )
+    } else if error
+        .as_database_error()
+        .and_then(|database_error| database_error.constraint())
+        == Some("accounting_periods_previous_period_id_fkey")
+    {
+        Status::not_found("previous_period_id was not found")
+    } else {
+        Status::internal(format!("Failed to configure accounting period: {error}"))
+    }
+}
+
+fn decimal_text(row: &sqlx::postgres::PgRow, column: &str) -> Result<String, Status> {
+    let amount: Decimal = row.try_get(column).map_err(period_row_error)?;
+    Ok(amount.normalize().to_string())
+}
+
+fn period_row_error(error: sqlx::Error) -> Status {
+    Status::internal(format!("Failed to read accounting period: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accounting_dates_require_iso_format() {
+        assert_eq!(
+            parse_accounting_date("2027-01-31", "period_start").unwrap(),
+            NaiveDate::from_ymd_opt(2027, 1, 31).unwrap()
+        );
+        assert!(parse_accounting_date("", "period_start").is_err());
+        assert!(parse_accounting_date("31-01-2027", "period_start").is_err());
+    }
+}

@@ -6,19 +6,25 @@ pub const JOURNAL_LINES_TABLE_NAME: &str = "journal_lines";
 
 #[derive(Clone, Debug)]
 pub(crate) struct AccountingRelations {
+    schema_id: i64,
     profile_name: String,
     general_ledger: String,
     journal_lines: String,
 }
 
 impl AccountingRelations {
-    fn new(profile_name: String) -> Self {
+    fn new(schema_id: i64, profile_name: String) -> Self {
         let schema = quote_identifier(&profile_name);
         Self {
+            schema_id,
             profile_name,
             general_ledger: format!("{schema}.{}", quote_identifier(GENERAL_LEDGER_TABLE_NAME)),
             journal_lines: format!("{schema}.{}", quote_identifier(JOURNAL_LINES_TABLE_NAME)),
         }
+    }
+
+    pub(crate) fn schema_id(&self) -> i64 {
+        self.schema_id
     }
 
     pub(crate) fn profile_name(&self) -> &str {
@@ -38,8 +44,8 @@ pub(super) async fn resolve_accounting_relations(
     pool: &PgPool,
     profile_name: &str,
 ) -> Result<AccountingRelations, Status> {
-    let profile_name = sqlx::query_scalar::<_, String>(
-        r#"SELECT schema_meta.name
+    let profile = sqlx::query_as::<_, (i64, String)>(
+        r#"SELECT schema_meta.id, schema_meta.name
            FROM schemas schema_meta
            JOIN table_definitions definition
              ON definition.schema_id = schema_meta.id
@@ -60,15 +66,15 @@ pub(super) async fn resolve_accounting_relations(
             "Accounting is not enabled for profile '{profile_name}'"
         ))
     })?;
-    Ok(AccountingRelations::new(profile_name))
+    Ok(AccountingRelations::new(profile.0, profile.1))
 }
 
 pub(crate) async fn resolve_accounting_relations_in_transaction(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
 ) -> Result<AccountingRelations, Status> {
-    let profile_name = sqlx::query_scalar::<_, String>(
-        r#"SELECT schema_meta.name
+    let profile = sqlx::query_as::<_, (i64, String)>(
+        r#"SELECT schema_meta.id, schema_meta.name
            FROM schemas schema_meta
            JOIN table_definitions definition
              ON definition.schema_id = schema_meta.id
@@ -89,15 +95,15 @@ pub(crate) async fn resolve_accounting_relations_in_transaction(
             "Accounting is not enabled for profile '{profile_name}'"
         ))
     })?;
-    Ok(AccountingRelations::new(profile_name))
+    Ok(AccountingRelations::new(profile.0, profile.1))
 }
 
 pub(super) async fn resolve_accounting_relations_for_schema_id(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<AccountingRelations, Status> {
-    let profile_name = sqlx::query_scalar::<_, String>(
-        r#"SELECT schema_meta.name
+    let profile = sqlx::query_as::<_, (i64, String)>(
+        r#"SELECT schema_meta.id, schema_meta.name
            FROM schemas schema_meta
            JOIN table_definitions definition
              ON definition.schema_id = schema_meta.id
@@ -114,7 +120,7 @@ pub(super) async fn resolve_accounting_relations_for_schema_id(
     .await
     .map_err(|error| Status::internal(format!("Accounting lookup failed: {error}")))?
     .ok_or_else(|| Status::failed_precondition("Accounting is not enabled for this profile"))?;
-    Ok(AccountingRelations::new(profile_name))
+    Ok(AccountingRelations::new(profile.0, profile.1))
 }
 
 fn quote_identifier(identifier: &str) -> String {

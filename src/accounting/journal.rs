@@ -14,6 +14,9 @@ use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
 use crate::shared::money::{add_money, money_from_decimal, money_from_strings, require_iso_currency_code};
 
 use super::{PostingLine, PostingPlan, ValidatedPosting};
+use super::periods::{
+    ensure_accounting_date_mutable, ensure_journal_period_mutable, resolve_create_accounting_date,
+};
 use super::relations::{
     AccountingRelations, resolve_accounting_relations,
     resolve_accounting_relations_in_transaction,
@@ -35,13 +38,17 @@ pub async fn post_journal(
         description,
         lines,
         journal_name,
+        accounting_date,
     } = request;
     let relations = resolve_accounting_relations(db_pool, &profile_name).await?;
-    let journal_name = match journal_id {
+    let (journal_name, create_accounting_date) = match journal_id {
         None => {
             require_iso_currency_code(&currency).map_err(Status::invalid_argument)?;
             validate_journal_description(&description)?;
-            validate_journal_name(&journal_name)?
+            (
+                validate_journal_name(&journal_name)?,
+                resolve_create_accounting_date(&accounting_date)?,
+            )
         }
         Some(journal_id) => {
             validate_journal_id(journal_id)?;
@@ -58,7 +65,12 @@ pub async fn post_journal(
                     "Journal name may only be supplied when creating a journal",
                 ));
             }
-            String::new()
+            if !accounting_date.trim().is_empty() {
+                return Err(Status::invalid_argument(
+                    "Accounting date may only be supplied when creating a journal",
+                ));
+            }
+            (String::new(), chrono::Utc::now().date_naive())
         }
     };
 
@@ -68,15 +80,22 @@ pub async fn post_journal(
         .map_err(|error| Status::internal(format!("Failed to start journal transaction: {}", error)))?;
     let (journal_id, journal_currency) = match journal_id {
         None => {
+            ensure_accounting_date_mutable(
+                &mut tx,
+                relations.schema_id(),
+                create_accounting_date,
+            )
+            .await?;
             let journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-                r#"INSERT INTO {} (journal_name, currency, description)
-                   VALUES ($1, $2, $3)
+                r#"INSERT INTO {} (journal_name, currency, description, accounting_date)
+                   VALUES ($1, $2, $3, $4)
                    RETURNING id"#,
                 relations.general_ledger()
             )))
             .bind(&journal_name)
             .bind(&currency)
             .bind(&description)
+            .bind(create_accounting_date)
             .fetch_one(&mut *tx)
             .await
             .map_err(|error| create_journal_error(&journal_name, error))?;
@@ -84,6 +103,7 @@ pub async fn post_journal(
         }
         Some(journal_id) => {
             let journal_currency = lock_mutable_journal(&mut tx, &relations, journal_id).await?;
+            ensure_journal_period_mutable(&mut tx, &relations, journal_id).await?;
             if !currency.is_empty() && currency != journal_currency {
                 return Err(Status::failed_precondition(format!(
                     "Journal {} uses {}, but the request specifies {}",
@@ -165,6 +185,7 @@ pub async fn lock_journal(
     })?;
     let locked: bool = state.try_get("locked").map_err(row_error)?;
     if !locked {
+        ensure_journal_period_mutable(&mut tx, &relations, request.journal_id).await?;
         refresh_journal_totals(&mut tx, &relations, request.journal_id).await?;
         let balanced = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
             "SELECT balance = 0 FROM {} WHERE id = $1",
@@ -270,7 +291,8 @@ pub async fn search_journals(
                   balance,
                   active_line_count,
                   locked_at IS NOT NULL AS locked,
-                  created_at::TEXT AS created_at
+                  created_at::TEXT AS created_at,
+                  accounting_date::TEXT AS accounting_date
            FROM {}
            WHERE STRPOS(LOWER(journal_name), LOWER($1)) > 0
              AND id > $2
@@ -385,7 +407,8 @@ pub async fn list_unbalanced_journals(
                   CASE WHEN balance > 0 THEN 'debit' ELSE 'credit' END AS missing_side,
                   ABS(balance) AS missing_amount,
                   active_line_count,
-                  created_at::TEXT AS created_at
+                  created_at::TEXT AS created_at,
+                  accounting_date::TEXT AS accounting_date
            FROM {}
            WHERE balance <> 0
              AND ($1::TEXT IS NULL OR currency = $1)
@@ -445,6 +468,7 @@ pub async fn soft_delete_journal_line(
         .map_err(|error| Status::internal(format!("Failed to start journal transaction: {}", error)))?;
     let relations = resolve_accounting_relations_in_transaction(&mut tx, &request.profile_name).await?;
     lock_mutable_journal(&mut tx, &relations, request.journal_id).await?;
+    ensure_journal_period_mutable(&mut tx, &relations, request.journal_id).await?;
     let deleted_line = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"UPDATE {}
            SET deleted = TRUE,
@@ -533,13 +557,14 @@ pub async fn soft_delete_source_lines(
     })?;
 
     for journal in &affected_journals {
+        let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
         if journal.try_get::<bool, _>("locked").map_err(row_error)? {
-            let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
             return Err(Status::failed_precondition(format!(
                 "Journal {} is permanently locked",
                 journal_id
             )));
         }
+        ensure_journal_period_mutable(tx, &relations, journal_id).await?;
     }
 
     let rows_affected = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -783,6 +808,7 @@ async fn load_journal(
     let header = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.journal_name, journal.currency, journal.description,
                   journal.created_at::TEXT AS created_at,
+                  journal.accounting_date::TEXT AS accounting_date,
                   journal.total_debit,
                   journal.total_credit,
                   journal.balance,
@@ -878,6 +904,7 @@ async fn load_journal(
         locked: header.try_get("locked").map_err(row_error)?,
         locked_at: header.try_get("locked_at").map_err(row_error)?,
         locked_by_user_id: header.try_get("locked_by_user_id").map_err(row_error)?,
+        accounting_date: header.try_get("accounting_date").map_err(row_error)?,
     })
 }
 
@@ -962,6 +989,9 @@ fn unbalanced_journal_from_row(
         created_at: row
             .try_get("created_at")
             .map_err(unbalanced_journal_row_error)?,
+        accounting_date: row
+            .try_get("accounting_date")
+            .map_err(unbalanced_journal_row_error)?,
     })
 }
 
@@ -1000,6 +1030,9 @@ fn journal_summary_from_row(row: sqlx::postgres::PgRow) -> Result<JournalSummary
         locked: row.try_get("locked").map_err(journal_search_row_error)?,
         created_at: row
             .try_get("created_at")
+            .map_err(journal_search_row_error)?,
+        accounting_date: row
+            .try_get("accounting_date")
             .map_err(journal_search_row_error)?,
     })
 }

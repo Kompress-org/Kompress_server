@@ -478,6 +478,7 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
                     description: "VAT".to_string(),
                 },
             ],
+            accounting_date: String::new(),
         },
     )
     .await
@@ -568,6 +569,7 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
                 amount: "20".to_string(),
                 description: "Replacement VAT line".to_string(),
             }],
+            accounting_date: String::new(),
         },
     )
     .await
@@ -595,6 +597,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                 amount: "120".to_string(),
                 description: "Receivable".to_string(),
             }],
+            accounting_date: String::new(),
         },
     )
     .await
@@ -652,6 +655,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                 amount: "1".to_string(),
                 description: String::new(),
             }],
+            accounting_date: String::new(),
         },
     )
     .await
@@ -680,6 +684,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                     description: "VAT".to_string(),
                 },
             ],
+            accounting_date: String::new(),
         },
     )
     .await
@@ -720,6 +725,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                     description: String::new(),
                 },
             ],
+            accounting_date: String::new(),
         },
     )
     .await
@@ -741,6 +747,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                 amount: "1".to_string(),
                 description: String::new(),
             }],
+            accounting_date: String::new(),
         },
     )
     .await
@@ -776,6 +783,7 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
                 amount: "120".to_string(),
                 description: "Receivable".to_string(),
             }],
+            accounting_date: String::new(),
         },
     )
     .await
@@ -810,6 +818,7 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
                 amount: "120".to_string(),
                 description: "Revenue".to_string(),
             }],
+            accounting_date: String::new(),
         },
     )
     .await
@@ -858,6 +867,7 @@ async fn balanced_journal_locks_only_on_request_and_stays_immutable() {
                 amount: "1".to_string(),
                 description: String::new(),
             }],
+            accounting_date: String::new(),
         },
     )
     .await
@@ -947,6 +957,7 @@ async fn account_projection_tracks_unlocked_and_locked_money_through_quantity_le
                     description: String::new(),
                 },
             ],
+            accounting_date: String::new(),
         },
     )
     .await
@@ -1052,6 +1063,7 @@ async fn robust_lock_recalculates_totals_from_actual_active_lines() {
                 amount: "10".to_string(),
                 description: String::new(),
             }],
+            accounting_date: String::new(),
         },
     )
     .await
@@ -1159,7 +1171,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
     .await
     .expect("journal column count must be readable");
     assert_eq!(definition_count, 2);
-    assert_eq!(column_count, 19);
+    assert_eq!(column_count, 20);
 
     let validation_count = sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)::BIGINT
@@ -1172,7 +1184,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
     .fetch_one(&pool)
     .await
     .expect("managed accounting validation defaults must be readable");
-    assert_eq!(validation_count, 19);
+    assert_eq!(validation_count, 20);
 
     let revision_trigger_count = sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)::BIGINT

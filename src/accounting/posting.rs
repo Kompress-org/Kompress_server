@@ -7,6 +7,7 @@ use crate::shared::money::money_from_decimal;
 
 use super::definition::{AccountSource, validate_accounting_columns};
 use super::journal::{MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, refresh_journal_totals};
+use super::periods::ensure_journal_period_mutable;
 use super::relations::resolve_accounting_relations_for_schema_id;
 use super::{PostingLine, PostingPlan, ValidatedPosting};
 use common::search::JOURNAL_TABLE_NAME;
@@ -284,6 +285,7 @@ async fn resolve_mutable_journal(
     .await
     .map_err(|error| Status::internal(format!("Failed to create accounting journal: {error}")))?;
     if let Some(journal_id) = inserted_id {
+        ensure_journal_period_mutable(tx, relations, journal_id).await?;
         return Ok(journal_id);
     }
 
@@ -320,6 +322,7 @@ async fn resolve_mutable_journal(
             journal_name, stored_currency, currency
         )));
     }
+    ensure_journal_period_mutable(tx, relations, journal_id).await?;
     Ok(journal_id)
 }
 

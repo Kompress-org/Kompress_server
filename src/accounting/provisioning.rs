@@ -8,10 +8,11 @@ use crate::table_definition::managed_table::{
 
 use super::relations::{GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME};
 
-const LEDGER_COLUMNS: [(&str, &str); 9] = [
+const LEDGER_COLUMNS: [(&str, &str); 10] = [
     ("journal_name", "TEXT"),
     ("currency", "TEXT"),
     ("description", "TEXT"),
+    ("accounting_date", "DATE"),
     ("total_debit", "NUMERIC"),
     ("total_credit", "NUMERIC"),
     ("active_line_count", "BIGINT"),
@@ -122,6 +123,8 @@ pub async fn provision_journal_system_table(
                    ALTER COLUMN currency SET NOT NULL,
                    ALTER COLUMN description SET DEFAULT '',
                    ALTER COLUMN description SET NOT NULL,
+                   ALTER COLUMN accounting_date SET DEFAULT CURRENT_DATE,
+                   ALTER COLUMN accounting_date SET NOT NULL,
                    ALTER COLUMN total_debit SET DEFAULT 0,
                    ALTER COLUMN total_debit SET NOT NULL,
                    ALTER COLUMN total_credit SET DEFAULT 0,
@@ -193,6 +196,12 @@ pub async fn provision_journal_system_table(
         (
             format!("CREATE INDEX general_ledger_created_at ON {ledger} (created_at, id)"),
             "index general ledger creation time",
+        ),
+        (
+            format!(
+                "CREATE INDEX general_ledger_accounting_date ON {ledger} (accounting_date, id)"
+            ),
+            "index general ledger accounting dates",
         ),
         (
             format!(
