@@ -7,7 +7,7 @@ use crate::shared::money::money_from_decimal;
 
 use super::definition::{AccountSource, validate_accounting_columns};
 use super::journal::{MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, refresh_journal_totals};
-use super::periods::ensure_journal_period_mutable;
+use super::periods::{ensure_journal_period_mutable, utc_accounting_date};
 use super::relations::resolve_accounting_relations_for_schema_id;
 use super::{PostingLine, PostingPlan, ValidatedPosting};
 use common::search::JOURNAL_TABLE_NAME;
@@ -273,14 +273,15 @@ async fn resolve_mutable_journal(
     currency: &str,
 ) -> Result<i64, Status> {
     let inserted_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO {} (journal_name, currency, description)
-           VALUES ($1, $2, '')
+        r#"INSERT INTO {} (journal_name, currency, description, accounting_date)
+           VALUES ($1, $2, '', $3)
            ON CONFLICT (journal_name) DO NOTHING
            RETURNING id"#,
         relations.general_ledger()
     )))
     .bind(journal_name)
     .bind(currency)
+    .bind(utc_accounting_date())
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to create accounting journal: {error}")))?;

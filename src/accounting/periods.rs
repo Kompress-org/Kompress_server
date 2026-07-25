@@ -31,14 +31,22 @@ pub async fn configure_accounting_period(
         Status::internal(format!("Failed to start period configuration: {error}"))
     })?;
 
+    lock_schema_periods_exclusive(&mut tx, relations.schema_id()).await?;
+
     if let Some(previous_period_id) = request.previous_period_id {
         if previous_period_id <= 0 {
             return Err(Status::invalid_argument(
                 "previous_period_id must be positive when supplied",
             ));
         }
-        let previous_found = sqlx::query_scalar::<_, i64>(
-            r#"SELECT id
+        let previous = sqlx::query_as::<_, (i64, NaiveDate, bool)>(
+            r#"SELECT schema_id,
+                      period_end,
+                      EXISTS (
+                          SELECT 1
+                          FROM accounting_periods successor
+                          WHERE successor.previous_period_id = accounting_periods.id
+                      ) AS has_successor
                FROM accounting_periods
                WHERE id = $1
                FOR UPDATE"#,
@@ -47,9 +55,54 @@ pub async fn configure_accounting_period(
         .fetch_optional(&mut *tx)
         .await
         .map_err(|error| Status::internal(format!("Failed to load previous period: {error}")))?;
-        if previous_found.is_none() {
+        let Some((previous_schema_id, previous_end, has_successor)) = previous else {
             return Err(Status::not_found(format!(
                 "Previous period {previous_period_id} was not found"
+            )));
+        };
+        if has_successor {
+            return Err(Status::failed_precondition(format!(
+                "Previous period {previous_period_id} already has a successor"
+            )));
+        }
+        if previous_end.succ_opt() != Some(period_start) {
+            return Err(Status::failed_precondition(format!(
+                "Period must start on the day after previous period {previous_period_id} ends"
+            )));
+        }
+        if previous_schema_id != relations.schema_id() {
+            let existing_period = sqlx::query_scalar::<_, i64>(
+                r#"SELECT id
+                   FROM accounting_periods
+                   WHERE schema_id = $1
+                   LIMIT 1"#,
+            )
+            .bind(relations.schema_id())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| {
+                Status::internal(format!("Failed to inspect target period chain: {error}"))
+            })?;
+            if let Some(existing_period) = existing_period {
+                return Err(Status::failed_precondition(format!(
+                    "Profile already belongs to accounting period chain {existing_period}"
+                )));
+            }
+        }
+    } else {
+        let existing_root = sqlx::query_scalar::<_, i64>(
+            r#"SELECT id
+               FROM accounting_periods
+               WHERE schema_id = $1
+               LIMIT 1"#,
+        )
+        .bind(relations.schema_id())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to inspect root period: {error}")))?;
+        if let Some(existing_root) = existing_root {
+            return Err(Status::failed_precondition(format!(
+                "Profile already has root accounting period {existing_root}"
             )));
         }
     }
@@ -86,8 +139,17 @@ pub async fn lock_accounting_period(
     let mut tx = db_pool.begin().await.map_err(|error| {
         Status::internal(format!("Failed to start period lock transaction: {error}"))
     })?;
+    let schema_id = sqlx::query_scalar::<_, i64>(
+        "SELECT schema_id FROM accounting_periods WHERE id = $1",
+    )
+    .bind(request.period_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to locate accounting period: {error}")))?
+    .ok_or_else(|| Status::not_found(format!("Period {} was not found", request.period_id)))?;
+    lock_schema_periods_exclusive(&mut tx, schema_id).await?;
     let period = sqlx::query(
-        r#"SELECT id, schema_id, period_start, period_end, status
+        r#"SELECT id, schema_id, period_start, period_end, status, previous_period_id
            FROM accounting_periods
            WHERE id = $1
            FOR UPDATE"#,
@@ -109,16 +171,45 @@ pub async fn lock_accounting_period(
     let schema_id: i64 = period.try_get("schema_id").map_err(period_row_error)?;
     let period_start: NaiveDate = period.try_get("period_start").map_err(period_row_error)?;
     let period_end: NaiveDate = period.try_get("period_end").map_err(period_row_error)?;
+    let previous_period_id: Option<i64> = period
+        .try_get("previous_period_id")
+        .map_err(period_row_error)?;
+    if let Some(previous_period_id) = previous_period_id {
+        let previous = sqlx::query_as::<_, (NaiveDate, String)>(
+            r#"SELECT period_end, status
+               FROM accounting_periods
+               WHERE id = $1
+               FOR SHARE"#,
+        )
+        .bind(previous_period_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to load previous period: {error}")))?
+        .ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "Previous period {previous_period_id} was not found"
+            ))
+        })?;
+        if previous.1 != "locked" {
+            return Err(Status::failed_precondition(format!(
+                "Previous period {previous_period_id} must be locked first"
+            )));
+        }
+        if previous.0.succ_opt() != Some(period_start) {
+            return Err(Status::failed_precondition(format!(
+                "Period does not immediately follow previous period {previous_period_id}"
+            )));
+        }
+    }
     let relations = resolve_accounting_relations_for_schema(&mut tx, schema_id).await?;
 
     let unlocked_journals = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)::BIGINT
            FROM {}
-           WHERE accounting_date BETWEEN $1 AND $2
+           WHERE accounting_date <= $1
              AND locked_at IS NULL"#,
         relations.general_ledger()
     )))
-    .bind(period_start)
     .bind(period_end)
     .fetch_one(&mut *tx)
     .await
@@ -127,7 +218,7 @@ pub async fn lock_accounting_period(
     })?;
     if unlocked_journals > 0 {
         return Err(Status::failed_precondition(format!(
-            "Period {} still has {unlocked_journals} unlocked journal(s) in its date range",
+            "Period {} still has {unlocked_journals} unlocked journal(s) through its end date",
             request.period_id
         )));
     }
@@ -156,6 +247,12 @@ pub async fn lock_accounting_period(
                GROUP BY line.account_code, journal.currency
            ),
            opening AS (
+               SELECT account_code, currency, closing_balance AS opening_balance
+               FROM accounting_period_balances
+               WHERE period_id = $4
+
+               UNION ALL
+
                SELECT line.account_code,
                       journal.currency,
                       COALESCE(SUM(
@@ -163,7 +260,8 @@ pub async fn lock_accounting_period(
                       ), 0) AS opening_balance
                FROM {lines} line
                JOIN {ledger} journal ON journal.id = line.journal_entry_id
-               WHERE journal.accounting_date < $2
+               WHERE $4::BIGINT IS NULL
+                 AND journal.accounting_date < $2
                  AND line.deleted = FALSE
                GROUP BY line.account_code, journal.currency
            ),
@@ -198,6 +296,7 @@ pub async fn lock_accounting_period(
     .bind(request.period_id)
     .bind(period_start)
     .bind(period_end)
+    .bind(previous_period_id)
     .execute(&mut *tx)
     .await
     .map_err(|error| {
@@ -321,12 +420,14 @@ pub(crate) async fn ensure_accounting_date_mutable(
     schema_id: i64,
     accounting_date: NaiveDate,
 ) -> Result<(), Status> {
+    lock_schema_periods_shared(tx, schema_id).await?;
     let locked_period = sqlx::query_scalar::<_, i64>(
         r#"SELECT id
            FROM accounting_periods
            WHERE schema_id = $1
              AND status = 'locked'
-             AND $2 BETWEEN period_start AND period_end
+             AND $2 <= period_end
+           ORDER BY period_end DESC
            LIMIT 1"#,
     )
     .bind(schema_id)
@@ -336,7 +437,7 @@ pub(crate) async fn ensure_accounting_date_mutable(
     .map_err(|error| Status::internal(format!("Failed to inspect locked periods: {error}")))?;
     if let Some(period_id) = locked_period {
         return Err(Status::failed_precondition(format!(
-            "Accounting date {accounting_date} falls inside locked period {period_id}"
+            "Accounting date {accounting_date} is at or before locked period {period_id}"
         )));
     }
     Ok(())
@@ -379,9 +480,39 @@ pub(crate) fn parse_accounting_date(value: &str, field_name: &str) -> Result<Nai
 pub(crate) fn resolve_create_accounting_date(value: &str) -> Result<NaiveDate, Status> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Ok(chrono::Utc::now().date_naive());
+        return Ok(utc_accounting_date());
     }
     parse_accounting_date(trimmed, "accounting_date")
+}
+
+pub(crate) fn utc_accounting_date() -> NaiveDate {
+    chrono::Utc::now().date_naive()
+}
+
+async fn lock_schema_periods_shared(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<(), Status> {
+    let lock_name = format!("accounting-period:{schema_id}");
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))")
+        .bind(lock_name)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to coordinate period posting: {error}")))?;
+    Ok(())
+}
+
+async fn lock_schema_periods_exclusive(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<(), Status> {
+    let lock_name = format!("accounting-period:{schema_id}");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(lock_name)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to coordinate period lock: {error}")))?;
+    Ok(())
 }
 
 async fn load_period(db_pool: &PgPool, period_id: i64) -> Result<AccountingPeriod, Status> {
@@ -453,6 +584,14 @@ fn configure_period_error(error: sqlx::Error) -> Status {
         Status::failed_precondition(
             "Accounting period overlaps an existing period for this profile",
         )
+    } else if matches!(
+        error
+            .as_database_error()
+            .and_then(|database_error| database_error.constraint()),
+        Some("accounting_periods_one_root_per_schema")
+            | Some("accounting_periods_one_successor")
+    ) {
+        Status::failed_precondition("Accounting period chain already has that root or successor")
     } else if error
         .as_database_error()
         .and_then(|database_error| database_error.constraint())

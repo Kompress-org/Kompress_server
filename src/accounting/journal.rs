@@ -16,6 +16,7 @@ use crate::shared::money::{add_money, money_from_decimal, money_from_strings, re
 use super::{PostingLine, PostingPlan, ValidatedPosting};
 use super::periods::{
     ensure_accounting_date_mutable, ensure_journal_period_mutable, resolve_create_accounting_date,
+    utc_accounting_date,
 };
 use super::relations::{
     AccountingRelations, resolve_accounting_relations,
@@ -70,7 +71,7 @@ pub async fn post_journal(
                     "Accounting date may only be supplied when creating a journal",
                 ));
             }
-            (String::new(), chrono::Utc::now().date_naive())
+            (String::new(), utc_accounting_date())
         }
     };
 

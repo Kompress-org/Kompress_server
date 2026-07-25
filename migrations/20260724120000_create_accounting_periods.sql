@@ -22,6 +22,14 @@ CREATE TABLE accounting_periods (
 CREATE INDEX accounting_periods_schema_start_idx
     ON accounting_periods (schema_id, period_start);
 
+CREATE UNIQUE INDEX accounting_periods_one_root_per_schema
+    ON accounting_periods (schema_id)
+    WHERE previous_period_id IS NULL;
+
+CREATE UNIQUE INDEX accounting_periods_one_successor
+    ON accounting_periods (previous_period_id)
+    WHERE previous_period_id IS NOT NULL;
+
 ALTER TABLE accounting_periods
     ADD CONSTRAINT accounting_periods_no_overlap
     EXCLUDE USING gist (
@@ -63,7 +71,20 @@ BEGIN
     LOOP
         EXECUTE format(
             'ALTER TABLE %I.general_ledger
-                 ADD COLUMN IF NOT EXISTS accounting_date DATE NOT NULL DEFAULT CURRENT_DATE',
+                 ADD COLUMN IF NOT EXISTS accounting_date DATE',
+            profile.profile_name
+        );
+        EXECUTE format(
+            'UPDATE %I.general_ledger
+                SET accounting_date = (created_at AT TIME ZONE ''UTC'')::DATE
+              WHERE accounting_date IS NULL',
+            profile.profile_name
+        );
+        EXECUTE format(
+            'ALTER TABLE %I.general_ledger
+                 ALTER COLUMN accounting_date
+                     SET DEFAULT ((CURRENT_TIMESTAMP AT TIME ZONE ''UTC'')::DATE),
+                 ALTER COLUMN accounting_date SET NOT NULL',
             profile.profile_name
         );
         EXECUTE format(
@@ -110,5 +131,37 @@ BEGIN
                 'none'
             );
         END IF;
+
+
+        UPDATE table_definitions
+        SET columns = columns || jsonb_build_array(jsonb_build_object(
+            'name', 'accounting_date',
+            'field_type', 'DATE',
+            'rounding', 0,
+            'recompute_on_dependency_change', FALSE
+        ))
+        WHERE id = ledger_table_id
+          AND NOT EXISTS (
+              SELECT 1
+              FROM jsonb_array_elements(columns) AS stored_column
+              WHERE stored_column->>'name' = 'accounting_date'
+          );
+
+        INSERT INTO table_validation_rules (table_def_id, data_key, config)
+        VALUES (
+            ledger_table_id,
+            'accounting_date',
+            jsonb_build_object(
+                'data_key', 'accounting_date',
+                'limits', NULL,
+                'pattern', NULL,
+                'allowed_values', NULL,
+                'external_validation_enabled', FALSE,
+                'mask', NULL,
+                'required', FALSE,
+                'locked', FALSE
+            )
+        )
+        ON CONFLICT (table_def_id, data_key) DO NOTHING;
     END LOOP;
 END $$;

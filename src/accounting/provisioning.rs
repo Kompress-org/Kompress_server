@@ -123,7 +123,8 @@ pub async fn provision_journal_system_table(
                    ALTER COLUMN currency SET NOT NULL,
                    ALTER COLUMN description SET DEFAULT '',
                    ALTER COLUMN description SET NOT NULL,
-                   ALTER COLUMN accounting_date SET DEFAULT CURRENT_DATE,
+                   ALTER COLUMN accounting_date
+                       SET DEFAULT ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE),
                    ALTER COLUMN accounting_date SET NOT NULL,
                    ALTER COLUMN total_debit SET DEFAULT 0,
                    ALTER COLUMN total_debit SET NOT NULL,
