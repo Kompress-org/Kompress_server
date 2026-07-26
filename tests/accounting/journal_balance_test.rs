@@ -1185,7 +1185,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
     .await
     .expect("journal column count must be readable");
     assert_eq!(definition_count, 2);
-    assert_eq!(column_count, 20);
+    assert_eq!(column_count, 23);
 
     let validation_count = sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)::BIGINT
@@ -1198,7 +1198,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
     .fetch_one(&pool)
     .await
     .expect("managed accounting validation defaults must be readable");
-    assert_eq!(validation_count, 20);
+    assert_eq!(validation_count, 23);
 
     let revision_trigger_count = sqlx::query_scalar::<_, i64>(
         r#"SELECT COUNT(*)::BIGINT
