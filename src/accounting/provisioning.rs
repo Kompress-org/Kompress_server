@@ -17,8 +17,8 @@ const LEDGER_COLUMNS: [(&str, &str); 10] = [
     ("total_credit", "NUMERIC"),
     ("active_line_count", "BIGINT"),
     ("balance", "NUMERIC"),
-    ("locked", "BOOLEAN"),
-    ("locked_at", "INSTANT"),
+    ("closed", "BOOLEAN"),
+    ("closed_at", "INSTANT"),
 ];
 
 const LINE_COLUMNS: [(&str, &str); 10] = [
@@ -115,10 +115,10 @@ pub async fn provision_journal_system_table(
         format!(
             r#"ALTER TABLE {ledger}
                    DROP COLUMN balance,
-                   DROP COLUMN locked,
+                   DROP COLUMN closed,
                    ADD COLUMN balance NUMERIC GENERATED ALWAYS AS (total_credit - total_debit) STORED,
-                   ADD COLUMN locked BOOLEAN GENERATED ALWAYS AS (locked_at IS NOT NULL) STORED,
-                   ADD COLUMN locked_by_user_id UUID REFERENCES {control_schema}.users(id),
+                   ADD COLUMN closed BOOLEAN GENERATED ALWAYS AS (closed_at IS NOT NULL) STORED,
+                   ADD COLUMN closed_by_user_id UUID REFERENCES {control_schema}.users(id),
                    ALTER COLUMN journal_name SET NOT NULL,
                    ALTER COLUMN currency SET NOT NULL,
                    ALTER COLUMN description SET DEFAULT '',
@@ -143,12 +143,12 @@ pub async fn provision_journal_system_table(
                    ADD CONSTRAINT general_ledger_total_debit_nonnegative CHECK (total_debit >= 0),
                    ADD CONSTRAINT general_ledger_total_credit_nonnegative CHECK (total_credit >= 0),
                    ADD CONSTRAINT general_ledger_active_line_count_nonnegative CHECK (active_line_count >= 0),
-                   ADD CONSTRAINT general_ledger_lock_metadata_consistent CHECK (
-                       (locked_at IS NULL AND locked_by_user_id IS NULL)
-                       OR (locked_at IS NOT NULL AND locked_by_user_id IS NOT NULL)
+                   ADD CONSTRAINT general_ledger_close_metadata_consistent CHECK (
+                       (closed_at IS NULL AND closed_by_user_id IS NULL)
+                       OR (closed_at IS NOT NULL AND closed_by_user_id IS NOT NULL)
                    ),
-                   ADD CONSTRAINT general_ledger_locked_balance_zero CHECK (
-                       locked_at IS NULL OR total_debit = total_credit
+                   ADD CONSTRAINT general_ledger_closed_balance_zero CHECK (
+                       closed_at IS NULL OR total_debit = total_credit
                    ),
                    ADD CONSTRAINT general_ledger_name_unique UNIQUE (journal_name)"#
         ),
@@ -230,15 +230,15 @@ pub async fn provision_journal_system_table(
         ),
         (
             format!(
-                "CREATE TRIGGER general_ledger_enforce_permanent_lock BEFORE INSERT OR UPDATE OR DELETE ON {ledger} FOR EACH ROW EXECUTE FUNCTION {control_schema}.enforce_journal_entry_permanent_lock()"
+                "CREATE TRIGGER general_ledger_enforce_closed_state BEFORE INSERT OR UPDATE OR DELETE ON {ledger} FOR EACH ROW EXECUTE FUNCTION {control_schema}.enforce_journal_entry_closed_state()"
             ),
-            "protect permanent journal locks",
+            "protect closed journal state",
         ),
         (
             format!(
                 "CREATE TRIGGER journal_lines_enforce_mutable_journal BEFORE INSERT OR UPDATE OR DELETE ON {lines} FOR EACH ROW EXECUTE FUNCTION {control_schema}.enforce_journal_line_mutable()"
             ),
-            "protect locked journal lines",
+            "protect closed journal lines",
         ),
         (
             format!(

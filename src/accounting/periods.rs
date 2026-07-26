@@ -1,9 +1,9 @@
 use chrono::NaiveDate;
 use common::proto::komp_ac::accounting::{
-    AccountingPeriod, AccountingPeriodStatus, ConfigureAccountingPeriodRequest,
-    GetAccountingPeriodRequest, ListAccountingPeriodsRequest, ListAccountingPeriodsResponse,
-    ListPeriodBalancesRequest, ListPeriodBalancesResponse, LockAccountingPeriodRequest,
-    PeriodBalance,
+    AccountingPeriod, AccountingPeriodStatus, ApproveAccountingPeriodRequest,
+    CloseAccountingPeriodRequest, ConfigureAccountingPeriodRequest, GetAccountingPeriodRequest,
+    ListAccountingPeriodsRequest, ListAccountingPeriodsResponse, ListPeriodBalancesRequest,
+    ListPeriodBalancesResponse, PeriodBalance, ReopenAccountingPeriodRequest,
 };
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -127,26 +127,17 @@ pub async fn configure_accounting_period(
     load_period(db_pool, period_id).await
 }
 
-pub async fn lock_accounting_period(
+pub async fn close_accounting_period(
     db_pool: &PgPool,
-    request: LockAccountingPeriodRequest,
-    locked_by_user_id: Uuid,
+    request: CloseAccountingPeriodRequest,
+    closed_by_user_id: Uuid,
 ) -> Result<AccountingPeriod, Status> {
-    if request.period_id <= 0 {
-        return Err(Status::invalid_argument("period_id must be positive"));
-    }
+    validate_period_id(request.period_id)?;
 
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to start period lock transaction: {error}"))
+        Status::internal(format!("Failed to start period close transaction: {error}"))
     })?;
-    let schema_id = sqlx::query_scalar::<_, i64>(
-        "SELECT schema_id FROM accounting_periods WHERE id = $1",
-    )
-    .bind(request.period_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to locate accounting period: {error}")))?
-    .ok_or_else(|| Status::not_found(format!("Period {} was not found", request.period_id)))?;
+    let schema_id = period_schema_id(&mut tx, request.period_id).await?;
     lock_schema_periods_exclusive(&mut tx, schema_id).await?;
     let period = sqlx::query(
         r#"SELECT id, schema_id, period_start, period_end, status, previous_period_id
@@ -161,11 +152,17 @@ pub async fn lock_accounting_period(
     .ok_or_else(|| Status::not_found(format!("Period {} was not found", request.period_id)))?;
 
     let status: String = period.try_get("status").map_err(period_row_error)?;
-    if status == "locked" {
+    if status == "closed" {
         tx.commit().await.map_err(|error| {
-            Status::internal(format!("Failed to commit period lock: {error}"))
+            Status::internal(format!("Failed to commit period close: {error}"))
         })?;
         return load_period(db_pool, request.period_id).await;
+    }
+    if status == "approved" {
+        return Err(Status::failed_precondition(format!(
+            "Period {} is approved and cannot be closed again",
+            request.period_id
+        )));
     }
 
     let schema_id: i64 = period.try_get("schema_id").map_err(period_row_error)?;
@@ -190,9 +187,9 @@ pub async fn lock_accounting_period(
                 "Previous period {previous_period_id} was not found"
             ))
         })?;
-        if previous.1 != "locked" {
+        if previous.1 == "open" {
             return Err(Status::failed_precondition(format!(
-                "Previous period {previous_period_id} must be locked first"
+                "Previous period {previous_period_id} must be closed first"
             )));
         }
         if previous.0.succ_opt() != Some(period_start) {
@@ -203,22 +200,22 @@ pub async fn lock_accounting_period(
     }
     let relations = resolve_accounting_relations_for_schema(&mut tx, schema_id).await?;
 
-    let unlocked_journals = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+    let open_journals = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)::BIGINT
            FROM {}
            WHERE accounting_date <= $1
-             AND locked_at IS NULL"#,
+             AND closed_at IS NULL"#,
         relations.general_ledger()
     )))
     .bind(period_end)
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to inspect unlocked journals: {error}"))
+        Status::internal(format!("Failed to inspect open journals: {error}"))
     })?;
-    if unlocked_journals > 0 {
+    if open_journals > 0 {
         return Err(Status::failed_precondition(format!(
-            "Period {} still has {unlocked_journals} unlocked journal(s) through its end date",
+            "Period {} still has {open_journals} open journal(s) through its end date",
             request.period_id
         )));
     }
@@ -305,21 +302,185 @@ pub async fn lock_accounting_period(
 
     sqlx::query(
         r#"UPDATE accounting_periods
-           SET status = 'locked',
-               locked_at = CURRENT_TIMESTAMP,
-               locked_by_user_id = $2,
+           SET status = 'closed',
+               closed_at = CURRENT_TIMESTAMP,
+               closed_by_user_id = $2,
                updated_at = CURRENT_TIMESTAMP
            WHERE id = $1"#,
     )
     .bind(request.period_id)
-    .bind(locked_by_user_id)
+    .bind(closed_by_user_id)
     .execute(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to lock accounting period: {error}")))?;
+    .map_err(|error| Status::internal(format!("Failed to close accounting period: {error}")))?;
 
     tx.commit()
         .await
-        .map_err(|error| Status::internal(format!("Failed to commit period lock: {error}")))?;
+        .map_err(|error| Status::internal(format!("Failed to commit period close: {error}")))?;
+    load_period(db_pool, request.period_id).await
+}
+
+pub async fn reopen_accounting_period(
+    db_pool: &PgPool,
+    request: ReopenAccountingPeriodRequest,
+) -> Result<AccountingPeriod, Status> {
+    validate_period_id(request.period_id)?;
+    let mut tx = db_pool.begin().await.map_err(|error| {
+        Status::internal(format!("Failed to start period reopen transaction: {error}"))
+    })?;
+    let schema_id = period_schema_id(&mut tx, request.period_id).await?;
+    lock_schema_periods_exclusive(&mut tx, schema_id).await?;
+    let period = sqlx::query_as::<_, (String,)>(
+        r#"SELECT status
+           FROM accounting_periods
+           WHERE id = $1
+           FOR UPDATE"#,
+    )
+    .bind(request.period_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load accounting period: {error}")))?
+    .ok_or_else(|| Status::not_found(format!("Period {} was not found", request.period_id)))?;
+
+    if period.0 == "open" {
+        tx.commit().await.map_err(|error| {
+            Status::internal(format!("Failed to commit period reopen: {error}"))
+        })?;
+        return load_period(db_pool, request.period_id).await;
+    }
+    if period.0 == "approved" {
+        return Err(Status::failed_precondition(format!(
+            "Period {} is approved and cannot be reopened",
+            request.period_id
+        )));
+    }
+
+    let later_non_open = sqlx::query_as::<_, (i64, String)>(
+        r#"WITH RECURSIVE successors AS (
+               SELECT id, status
+               FROM accounting_periods
+               WHERE previous_period_id = $1
+               UNION ALL
+               SELECT period.id, period.status
+               FROM accounting_periods period
+               JOIN successors previous ON period.previous_period_id = previous.id
+           )
+           SELECT id, status
+           FROM successors
+           WHERE status <> 'open'
+           ORDER BY id
+           LIMIT 1"#,
+    )
+    .bind(request.period_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to inspect later periods: {error}")))?;
+    if let Some((later_period_id, later_status)) = later_non_open {
+        return Err(Status::failed_precondition(format!(
+            "Later period {later_period_id} is {later_status} and must be reopened first"
+        )));
+    }
+
+    sqlx::query(
+        r#"DELETE FROM accounting_period_balances
+           WHERE period_id = $1"#,
+    )
+    .bind(request.period_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to invalidate period balances: {error}")))?;
+    sqlx::query(
+        r#"UPDATE accounting_periods
+           SET status = 'open',
+               closed_at = NULL,
+               closed_by_user_id = NULL,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $1"#,
+    )
+    .bind(request.period_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to reopen accounting period: {error}")))?;
+    tx.commit()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to commit period reopen: {error}")))?;
+    load_period(db_pool, request.period_id).await
+}
+
+pub async fn approve_accounting_period(
+    db_pool: &PgPool,
+    request: ApproveAccountingPeriodRequest,
+    approved_by_user_id: Uuid,
+) -> Result<AccountingPeriod, Status> {
+    validate_period_id(request.period_id)?;
+    let mut tx = db_pool.begin().await.map_err(|error| {
+        Status::internal(format!("Failed to start period approval transaction: {error}"))
+    })?;
+    let schema_id = period_schema_id(&mut tx, request.period_id).await?;
+    lock_schema_periods_exclusive(&mut tx, schema_id).await?;
+    let period = sqlx::query_as::<_, (String, Option<i64>)>(
+        r#"SELECT status, previous_period_id
+           FROM accounting_periods
+           WHERE id = $1
+           FOR UPDATE"#,
+    )
+    .bind(request.period_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load accounting period: {error}")))?
+    .ok_or_else(|| Status::not_found(format!("Period {} was not found", request.period_id)))?;
+
+    if period.0 == "approved" {
+        tx.commit().await.map_err(|error| {
+            Status::internal(format!("Failed to commit period approval: {error}"))
+        })?;
+        return load_period(db_pool, request.period_id).await;
+    }
+    if period.0 != "closed" {
+        return Err(Status::failed_precondition(format!(
+            "Period {} must be closed before it can be approved",
+            request.period_id
+        )));
+    }
+    if let Some(previous_period_id) = period.1 {
+        let previous_status = sqlx::query_scalar::<_, String>(
+            r#"SELECT status
+               FROM accounting_periods
+               WHERE id = $1
+               FOR SHARE"#,
+        )
+        .bind(previous_period_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to load previous period: {error}")))?
+        .ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "Previous period {previous_period_id} was not found"
+            ))
+        })?;
+        if previous_status != "approved" {
+            return Err(Status::failed_precondition(format!(
+                "Previous period {previous_period_id} must be approved first"
+            )));
+        }
+    }
+
+    sqlx::query(
+        r#"UPDATE accounting_periods
+           SET status = 'approved',
+               approved_at = CURRENT_TIMESTAMP,
+               approved_by_user_id = $2,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $1"#,
+    )
+    .bind(request.period_id)
+    .bind(approved_by_user_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to approve accounting period: {error}")))?;
+    tx.commit()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to commit period approval: {error}")))?;
     load_period(db_pool, request.period_id).await
 }
 
@@ -327,9 +488,7 @@ pub async fn get_accounting_period(
     db_pool: &PgPool,
     request: GetAccountingPeriodRequest,
 ) -> Result<AccountingPeriod, Status> {
-    if request.period_id <= 0 {
-        return Err(Status::invalid_argument("period_id must be positive"));
-    }
+    validate_period_id(request.period_id)?;
     load_period(db_pool, request.period_id).await
 }
 
@@ -345,8 +504,10 @@ pub async fn list_accounting_periods(
                   period.period_end::TEXT AS period_end,
                   period.status,
                   COALESCE(period.previous_period_id, 0) AS previous_period_id,
-                  COALESCE(period.locked_at::TEXT, '') AS locked_at,
-                  COALESCE(period.locked_by_user_id::TEXT, '') AS locked_by_user_id
+                  COALESCE(period.closed_at::TEXT, '') AS closed_at,
+                  COALESCE(period.closed_by_user_id::TEXT, '') AS closed_by_user_id,
+                  COALESCE(period.approved_at::TEXT, '') AS approved_at,
+                  COALESCE(period.approved_by_user_id::TEXT, '') AS approved_by_user_id
            FROM accounting_periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.schema_id = $1
@@ -368,9 +529,7 @@ pub async fn list_period_balances(
     db_pool: &PgPool,
     request: ListPeriodBalancesRequest,
 ) -> Result<ListPeriodBalancesResponse, Status> {
-    if request.period_id <= 0 {
-        return Err(Status::invalid_argument("period_id must be positive"));
-    }
+    validate_period_id(request.period_id)?;
     let exists = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1 FROM accounting_periods WHERE id = $1
@@ -421,11 +580,11 @@ pub(crate) async fn ensure_accounting_date_mutable(
     accounting_date: NaiveDate,
 ) -> Result<(), Status> {
     lock_schema_periods_shared(tx, schema_id).await?;
-    let locked_period = sqlx::query_scalar::<_, i64>(
+    let closed_period = sqlx::query_scalar::<_, i64>(
         r#"SELECT id
            FROM accounting_periods
            WHERE schema_id = $1
-             AND status = 'locked'
+             AND status IN ('closed', 'approved')
              AND $2 <= period_end
            ORDER BY period_end DESC
            LIMIT 1"#,
@@ -434,10 +593,10 @@ pub(crate) async fn ensure_accounting_date_mutable(
     .bind(accounting_date)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to inspect locked periods: {error}")))?;
-    if let Some(period_id) = locked_period {
+    .map_err(|error| Status::internal(format!("Failed to inspect closed periods: {error}")))?;
+    if let Some(period_id) = closed_period {
         return Err(Status::failed_precondition(format!(
-            "Accounting date {accounting_date} is at or before locked period {period_id}"
+            "Accounting date {accounting_date} is at or before closed period {period_id}"
         )));
     }
     Ok(())
@@ -489,6 +648,26 @@ pub(crate) fn utc_accounting_date() -> NaiveDate {
     chrono::Utc::now().date_naive()
 }
 
+fn validate_period_id(period_id: i64) -> Result<(), Status> {
+    if period_id > 0 {
+        Ok(())
+    } else {
+        Err(Status::invalid_argument("period_id must be positive"))
+    }
+}
+
+async fn period_schema_id(
+    tx: &mut Transaction<'_, Postgres>,
+    period_id: i64,
+) -> Result<i64, Status> {
+    sqlx::query_scalar::<_, i64>("SELECT schema_id FROM accounting_periods WHERE id = $1")
+        .bind(period_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to locate accounting period: {error}")))?
+        .ok_or_else(|| Status::not_found(format!("Period {period_id} was not found")))
+}
+
 async fn lock_schema_periods_shared(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
@@ -511,7 +690,7 @@ async fn lock_schema_periods_exclusive(
         .bind(lock_name)
         .execute(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to coordinate period lock: {error}")))?;
+        .map_err(|error| Status::internal(format!("Failed to coordinate period state: {error}")))?;
     Ok(())
 }
 
@@ -523,8 +702,10 @@ async fn load_period(db_pool: &PgPool, period_id: i64) -> Result<AccountingPerio
                   period.period_end::TEXT AS period_end,
                   period.status,
                   COALESCE(period.previous_period_id, 0) AS previous_period_id,
-                  COALESCE(period.locked_at::TEXT, '') AS locked_at,
-                  COALESCE(period.locked_by_user_id::TEXT, '') AS locked_by_user_id
+                  COALESCE(period.closed_at::TEXT, '') AS closed_at,
+                  COALESCE(period.closed_by_user_id::TEXT, '') AS closed_by_user_id,
+                  COALESCE(period.approved_at::TEXT, '') AS approved_at,
+                  COALESCE(period.approved_by_user_id::TEXT, '') AS approved_by_user_id
            FROM accounting_periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.id = $1"#,
@@ -541,7 +722,8 @@ fn period_from_row(row: sqlx::postgres::PgRow) -> Result<AccountingPeriod, Statu
     let status: String = row.try_get("status").map_err(period_row_error)?;
     let status = match status.as_str() {
         "open" => AccountingPeriodStatus::Open,
-        "locked" => AccountingPeriodStatus::Locked,
+        "closed" => AccountingPeriodStatus::Closed,
+        "approved" => AccountingPeriodStatus::Approved,
         _ => {
             return Err(Status::internal(format!(
                 "Unknown accounting period status '{status}'"
@@ -555,8 +737,12 @@ fn period_from_row(row: sqlx::postgres::PgRow) -> Result<AccountingPeriod, Statu
         period_end: row.try_get("period_end").map_err(period_row_error)?,
         status: status.into(),
         previous_period_id: row.try_get("previous_period_id").map_err(period_row_error)?,
-        locked_at: row.try_get("locked_at").map_err(period_row_error)?,
-        locked_by_user_id: row.try_get("locked_by_user_id").map_err(period_row_error)?,
+        closed_at: row.try_get("closed_at").map_err(period_row_error)?,
+        closed_by_user_id: row.try_get("closed_by_user_id").map_err(period_row_error)?,
+        approved_at: row.try_get("approved_at").map_err(period_row_error)?,
+        approved_by_user_id: row
+            .try_get("approved_by_user_id")
+            .map_err(period_row_error)?,
     })
 }
 

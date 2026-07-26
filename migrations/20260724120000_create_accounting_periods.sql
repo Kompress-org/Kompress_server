@@ -6,16 +6,25 @@ CREATE TABLE accounting_periods (
     period_start DATE NOT NULL,
     period_end DATE NOT NULL,
     status TEXT NOT NULL DEFAULT 'open'
-        CHECK (status IN ('open', 'locked')),
+        CHECK (status IN ('open', 'closed', 'approved')),
     previous_period_id BIGINT REFERENCES accounting_periods(id),
-    locked_at TIMESTAMPTZ,
-    locked_by_user_id UUID REFERENCES users(id),
+    closed_at TIMESTAMPTZ,
+    closed_by_user_id UUID REFERENCES users(id),
+    approved_at TIMESTAMPTZ,
+    approved_by_user_id UUID REFERENCES users(id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CHECK (period_end >= period_start),
     CHECK (
-        (status = 'open' AND locked_at IS NULL AND locked_by_user_id IS NULL)
-        OR (status = 'locked' AND locked_at IS NOT NULL AND locked_by_user_id IS NOT NULL)
+        (status = 'open'
+            AND closed_at IS NULL AND closed_by_user_id IS NULL
+            AND approved_at IS NULL AND approved_by_user_id IS NULL)
+        OR (status = 'closed'
+            AND closed_at IS NOT NULL AND closed_by_user_id IS NOT NULL
+            AND approved_at IS NULL AND approved_by_user_id IS NULL)
+        OR (status = 'approved'
+            AND closed_at IS NOT NULL AND closed_by_user_id IS NOT NULL
+            AND approved_at IS NOT NULL AND approved_by_user_id IS NOT NULL)
     )
 );
 

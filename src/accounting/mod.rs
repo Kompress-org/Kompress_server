@@ -7,13 +7,14 @@ mod provisioning;
 pub(crate) mod relations;
 
 pub use journal::{
-    get_accounting_status, get_journal, list_unbalanced_journals, lock_journal, post_journal,
-    search_journals, soft_delete_journal_line, soft_delete_source_lines,
+    close_journal, get_accounting_status, get_journal, list_unbalanced_journals, post_journal,
+    reopen_journal, search_journals, soft_delete_journal_line, soft_delete_source_lines,
 };
 pub use kernel::{AccountSide, PostingLine, PostingPlan, ValidatedPosting};
 pub use periods::{
-    configure_accounting_period, get_accounting_period, list_accounting_periods,
-    list_period_balances, lock_accounting_period,
+    approve_accounting_period, close_accounting_period, configure_accounting_period,
+    get_accounting_period, list_accounting_periods, list_period_balances,
+    reopen_accounting_period,
 };
 pub use posting::{post_after_insert, repost_after_update};
 pub use provisioning::provision_journal_system_table;

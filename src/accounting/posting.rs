@@ -291,7 +291,7 @@ async fn resolve_mutable_journal(
     }
 
     let journal = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id, currency, locked_at IS NOT NULL AS locked
+        r#"SELECT id, currency, closed_at IS NOT NULL AS closed
            FROM {}
            WHERE journal_name = $1
            FOR UPDATE"#,
@@ -306,11 +306,11 @@ async fn resolve_mutable_journal(
         .try_get("id")
         .map_err(|error| Status::internal(format!("Failed to read journal id: {error}")))?;
     if journal
-        .try_get::<bool, _>("locked")
+        .try_get::<bool, _>("closed")
         .map_err(|error| Status::internal(format!("Failed to read journal state: {error}")))?
     {
         return Err(Status::failed_precondition(format!(
-            "Journal '{}' is finished and immutable",
+            "Journal '{}' is closed",
             journal_name
         )));
     }

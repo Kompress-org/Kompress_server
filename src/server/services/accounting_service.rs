@@ -1,20 +1,22 @@
 use common::proto::komp_ac::accounting::accounting_server::Accounting;
 use common::proto::komp_ac::accounting::{
-    AccountingPeriod, AccountingStatus, ConfigureAccountingPeriodRequest,
+    AccountingPeriod, AccountingStatus, ApproveAccountingPeriodRequest,
+    CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
     GetAccountingPeriodRequest, GetAccountingStatusRequest, GetJournalRequest, Journal,
     ListAccountingPeriodsRequest, ListAccountingPeriodsResponse, ListPeriodBalancesRequest,
     ListPeriodBalancesResponse, ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse,
-    LockAccountingPeriodRequest, LockJournalRequest, PostJournalRequest, SearchJournalsRequest,
-    SearchJournalsResponse, SoftDeleteJournalLineRequest,
+    PostJournalRequest, ReopenAccountingPeriodRequest, ReopenJournalRequest,
+    SearchJournalsRequest, SearchJournalsResponse, SoftDeleteJournalLineRequest,
 };
 use sqlx::PgPool;
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
 use crate::accounting::{
+    approve_accounting_period, close_accounting_period, close_journal,
     configure_accounting_period, get_accounting_period, get_accounting_status, get_journal,
-    list_accounting_periods, list_period_balances, list_unbalanced_journals, lock_accounting_period,
-    lock_journal, post_journal, search_journals, soft_delete_journal_line,
+    list_accounting_periods, list_period_balances, list_unbalanced_journals, post_journal,
+    reopen_accounting_period, reopen_journal, search_journals, soft_delete_journal_line,
 };
 use crate::auth::logic::jwt::Claims;
 use crate::indexer::{IndexCommand, IndexCommandData, notify_indexer};
@@ -34,7 +36,7 @@ fn authorize_accountant<T>(request: &Request<T>) -> Result<Uuid, Status> {
         Ok(claims.sub)
     } else {
         Err(Status::permission_denied(
-            "Only accountant role can modify journals",
+            "Only accountant role can modify accounting state",
         ))
     }
 }
@@ -71,13 +73,23 @@ impl Accounting for AccountingServiceImpl {
         Ok(Response::new(journal))
     }
 
-    async fn lock_journal(
+    async fn close_journal(
         &self,
-        request: Request<LockJournalRequest>,
+        request: Request<CloseJournalRequest>,
     ) -> Result<Response<Journal>, Status> {
-        let locked_by_user_id = authorize_accountant(&request)?;
+        let closed_by_user_id = authorize_accountant(&request)?;
         let journal =
-            lock_journal(&self.db_pool, request.into_inner(), locked_by_user_id).await?;
+            close_journal(&self.db_pool, request.into_inner(), closed_by_user_id).await?;
+        notify_journal_indexer(&self.indexer_tx, &journal);
+        Ok(Response::new(journal))
+    }
+
+    async fn reopen_journal(
+        &self,
+        request: Request<ReopenJournalRequest>,
+    ) -> Result<Response<Journal>, Status> {
+        authorize_accountant(&request)?;
+        let journal = reopen_journal(&self.db_pool, request.into_inner()).await?;
         notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
     }
@@ -136,13 +148,36 @@ impl Accounting for AccountingServiceImpl {
         Ok(Response::new(period))
     }
 
-    async fn lock_accounting_period(
+    async fn close_accounting_period(
         &self,
-        request: Request<LockAccountingPeriodRequest>,
+        request: Request<CloseAccountingPeriodRequest>,
     ) -> Result<Response<AccountingPeriod>, Status> {
-        let locked_by_user_id = authorize_accountant(&request)?;
+        let closed_by_user_id = authorize_accountant(&request)?;
         let period =
-            lock_accounting_period(&self.db_pool, request.into_inner(), locked_by_user_id).await?;
+            close_accounting_period(&self.db_pool, request.into_inner(), closed_by_user_id).await?;
+        Ok(Response::new(period))
+    }
+
+    async fn reopen_accounting_period(
+        &self,
+        request: Request<ReopenAccountingPeriodRequest>,
+    ) -> Result<Response<AccountingPeriod>, Status> {
+        authorize_accountant(&request)?;
+        let period = reopen_accounting_period(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(period))
+    }
+
+    async fn approve_accounting_period(
+        &self,
+        request: Request<ApproveAccountingPeriodRequest>,
+    ) -> Result<Response<AccountingPeriod>, Status> {
+        let approved_by_user_id = authorize_accountant(&request)?;
+        let period = approve_accounting_period(
+            &self.db_pool,
+            request.into_inner(),
+            approved_by_user_id,
+        )
+        .await?;
         Ok(Response::new(period))
     }
 

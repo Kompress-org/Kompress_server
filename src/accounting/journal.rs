@@ -1,8 +1,9 @@
 use common::proto::komp_ac::accounting::{
-    AccountingStatus, GetAccountingStatusRequest, GetJournalRequest, Journal, JournalLine,
-    JournalLineInput, JournalSide, JournalSummary, ListUnbalancedJournalsRequest,
-    ListUnbalancedJournalsResponse, LockJournalRequest, PostJournalRequest, SearchJournalsRequest,
-    SearchJournalsResponse, SoftDeleteJournalLineRequest, UnbalancedJournalSummary,
+    AccountingStatus, CloseJournalRequest, GetAccountingStatusRequest, GetJournalRequest, Journal,
+    JournalLine, JournalLineInput, JournalSide, JournalSummary, ListUnbalancedJournalsRequest,
+    ListUnbalancedJournalsResponse, PostJournalRequest, ReopenJournalRequest,
+    SearchJournalsRequest, SearchJournalsResponse, SoftDeleteJournalLineRequest,
+    UnbalancedJournalSummary,
 };
 use common::search::JOURNAL_TABLE_NAME;
 use rust_decimal::Decimal;
@@ -159,19 +160,19 @@ pub async fn post_journal(
     load_journal(db_pool, &profile_name, journal_id, false).await
 }
 
-pub async fn lock_journal(
+pub async fn close_journal(
     db_pool: &PgPool,
-    request: LockJournalRequest,
-    locked_by_user_id: Uuid,
+    request: CloseJournalRequest,
+    closed_by_user_id: Uuid,
 ) -> Result<Journal, Status> {
     validate_journal_id(request.journal_id)?;
     let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
 
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to start journal lock transaction: {}", error))
+        Status::internal(format!("Failed to start journal close transaction: {}", error))
     })?;
     let state = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT locked_at IS NOT NULL AS locked
+        r#"SELECT closed_at IS NOT NULL AS closed
            FROM {}
            WHERE id = $1
            FOR UPDATE"#,
@@ -180,12 +181,12 @@ pub async fn lock_journal(
     .bind(request.journal_id)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load journal lock state: {}", error)))?
+    .map_err(|error| Status::internal(format!("Failed to load journal close state: {}", error)))?
     .ok_or_else(|| {
         Status::not_found(format!("Journal {} was not found", request.journal_id))
     })?;
-    let locked: bool = state.try_get("locked").map_err(row_error)?;
-    if !locked {
+    let closed: bool = state.try_get("closed").map_err(row_error)?;
+    if !closed {
         ensure_journal_period_mutable(&mut tx, &relations, request.journal_id).await?;
         refresh_journal_totals(&mut tx, &relations, request.journal_id).await?;
         let balanced = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
@@ -200,23 +201,23 @@ pub async fn lock_journal(
         })?;
         if !balanced {
             return Err(Status::failed_precondition(format!(
-                "Journal {} must be balanced before it can be locked",
+                "Journal {} must be balanced before it can be closed",
                 request.journal_id
             )));
         }
 
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"UPDATE {}
-               SET locked_at = CURRENT_TIMESTAMP,
-                   locked_by_user_id = $2
+               SET closed_at = CURRENT_TIMESTAMP,
+                   closed_by_user_id = $2
                WHERE id = $1"#,
             relations.general_ledger()
         )))
         .bind(request.journal_id)
-        .bind(locked_by_user_id)
+        .bind(closed_by_user_id)
         .execute(&mut *tx)
         .await
-        .map_err(|error| journal_mutation_error("lock journal", error))?;
+        .map_err(|error| journal_mutation_error("close journal", error))?;
         crate::account_tracking::refresh_journal_accounts(
             &mut tx,
             &relations,
@@ -239,7 +240,73 @@ pub async fn lock_journal(
 
     tx.commit()
         .await
-        .map_err(|error| Status::internal(format!("Failed to commit journal lock: {}", error)))?;
+        .map_err(|error| Status::internal(format!("Failed to commit journal close: {}", error)))?;
+    load_journal(
+        db_pool,
+        &request.profile_name,
+        request.journal_id,
+        false,
+    )
+    .await
+}
+
+pub async fn reopen_journal(
+    db_pool: &PgPool,
+    request: ReopenJournalRequest,
+) -> Result<Journal, Status> {
+    validate_journal_id(request.journal_id)?;
+    let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
+    let mut tx = db_pool.begin().await.map_err(|error| {
+        Status::internal(format!("Failed to start journal reopen transaction: {error}"))
+    })?;
+    let closed = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT closed_at IS NOT NULL
+           FROM {}
+           WHERE id = $1
+           FOR UPDATE"#,
+        relations.general_ledger()
+    )))
+    .bind(request.journal_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load journal state: {error}")))?
+    .ok_or_else(|| Status::not_found(format!("Journal {} was not found", request.journal_id)))?;
+
+    if closed {
+        ensure_journal_period_mutable(&mut tx, &relations, request.journal_id).await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE {}
+               SET closed_at = NULL,
+                   closed_by_user_id = NULL
+               WHERE id = $1"#,
+            relations.general_ledger()
+        )))
+        .bind(request.journal_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| journal_mutation_error("reopen journal", error))?;
+        crate::account_tracking::refresh_journal_accounts(
+            &mut tx,
+            &relations,
+            request.journal_id,
+        )
+        .await?;
+    }
+
+    enqueue_search_index_job(
+        &mut tx,
+        &request.profile_name,
+        JOURNAL_TABLE_NAME,
+        request.journal_id,
+        SearchIndexOperation::Upsert,
+    )
+    .await
+    .map_err(|error| {
+        Status::internal(format!("Failed to persist journal indexing job: {error}"))
+    })?;
+    tx.commit()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to commit journal reopen: {error}")))?;
     load_journal(
         db_pool,
         &request.profile_name,
@@ -291,7 +358,7 @@ pub async fn search_journals(
                   total_credit,
                   balance,
                   active_line_count,
-                  locked_at IS NOT NULL AS locked,
+                  closed_at IS NOT NULL AS closed,
                   created_at::TEXT AS created_at,
                   accounting_date::TEXT AS accounting_date
            FROM {}
@@ -534,7 +601,7 @@ pub async fn soft_delete_source_lines(
     let relations = resolve_accounting_relations_in_transaction(tx, &profile_name).await?;
     let affected_journals = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.id,
-                  journal.locked_at IS NOT NULL AS locked
+                  journal.closed_at IS NOT NULL AS closed
            FROM {} journal
            WHERE EXISTS (
                SELECT 1
@@ -559,9 +626,9 @@ pub async fn soft_delete_source_lines(
 
     for journal in &affected_journals {
         let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
-        if journal.try_get::<bool, _>("locked").map_err(row_error)? {
+        if journal.try_get::<bool, _>("closed").map_err(row_error)? {
             return Err(Status::failed_precondition(format!(
-                "Journal {} is permanently locked",
+                "Journal {} is closed",
                 journal_id
             )));
         }
@@ -761,7 +828,7 @@ async fn lock_mutable_journal(
 ) -> Result<String, Status> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.currency,
-                  journal.locked_at IS NOT NULL AS locked
+                  journal.closed_at IS NOT NULL AS closed
            FROM {} journal
            WHERE journal.id = $1
            FOR UPDATE OF journal"#,
@@ -772,10 +839,10 @@ async fn lock_mutable_journal(
     .await
     .map_err(|error| Status::internal(format!("Failed to lock journal: {}", error)))?
     .ok_or_else(|| Status::not_found(format!("Journal {} was not found", journal_id)))?;
-    let locked: bool = row.try_get("locked").map_err(row_error)?;
-    if locked {
+    let closed: bool = row.try_get("closed").map_err(row_error)?;
+    if closed {
         return Err(Status::failed_precondition(format!(
-            "Journal {} is permanently locked",
+            "Journal {} is closed",
             journal_id
         )));
     }
@@ -813,9 +880,9 @@ async fn load_journal(
                   journal.total_debit,
                   journal.total_credit,
                   journal.balance,
-                  journal.locked_at IS NOT NULL AS locked,
-                  COALESCE(journal.locked_at::TEXT, '') AS locked_at,
-                  COALESCE(journal.locked_by_user_id::TEXT, '') AS locked_by_user_id
+                  journal.closed_at IS NOT NULL AS closed,
+                  COALESCE(journal.closed_at::TEXT, '') AS closed_at,
+                  COALESCE(journal.closed_by_user_id::TEXT, '') AS closed_by_user_id
            FROM {} journal
            WHERE journal.id = $1"#,
         relations.general_ledger()
@@ -902,9 +969,9 @@ async fn load_journal(
         total_debit: journal_money_text(&header, "total_debit", &currency, row_error)?,
         total_credit: journal_money_text(&header, "total_credit", &currency, row_error)?,
         balance: journal_money_text(&header, "balance", &currency, row_error)?,
-        locked: header.try_get("locked").map_err(row_error)?,
-        locked_at: header.try_get("locked_at").map_err(row_error)?,
-        locked_by_user_id: header.try_get("locked_by_user_id").map_err(row_error)?,
+        closed: header.try_get("closed").map_err(row_error)?,
+        closed_at: header.try_get("closed_at").map_err(row_error)?,
+        closed_by_user_id: header.try_get("closed_by_user_id").map_err(row_error)?,
         accounting_date: header.try_get("accounting_date").map_err(row_error)?,
     })
 }
@@ -1028,7 +1095,7 @@ fn journal_summary_from_row(row: sqlx::postgres::PgRow) -> Result<JournalSummary
         active_line_count: row
             .try_get("active_line_count")
             .map_err(journal_search_row_error)?,
-        locked: row.try_get("locked").map_err(journal_search_row_error)?,
+        closed: row.try_get("closed").map_err(journal_search_row_error)?,
         created_at: row
             .try_get("created_at")
             .map_err(journal_search_row_error)?,
@@ -1063,7 +1130,7 @@ pub(super) fn journal_mutation_error(action: &str, error: sqlx::Error) -> Status
         let message = error
             .as_database_error()
             .map(|database_error| database_error.message().to_string())
-            .unwrap_or_else(|| "Journal is permanently locked".to_string());
+            .unwrap_or_else(|| "Journal is closed".to_string());
         Status::failed_precondition(message)
     } else {
         Status::internal(format!("Failed to {}: {}", action, error))

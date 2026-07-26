@@ -10,7 +10,7 @@ use crate::quantity_ledger::{
 
 use super::relations::resolve_account_tracking_relation;
 
-const TRACKED_COLUMNS: [&str; 5] = ["debit", "credit", "locked", "unlocked", "total"];
+const TRACKED_COLUMNS: [&str; 5] = ["debit", "credit", "closed", "open", "total"];
 
 pub(crate) async fn refresh_journal_accounts(
     tx: &mut Transaction<'_, Postgres>,
@@ -64,7 +64,7 @@ async fn refresh_account(
     .await
     .map_err(|error| Status::internal(format!("Failed to create tracked account: {error}")))?;
     let current = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id, debit, credit, locked, unlocked, total
+        r#"SELECT id, debit, credit, closed, open, total
            FROM {}
            WHERE account = $1 AND currency = $2
            FOR UPDATE"#,
@@ -84,10 +84,10 @@ async fn refresh_account(
                COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS credit,
                COALESCE(SUM(
                    CASE WHEN line.side = 'debit' THEN line.amount ELSE -line.amount END
-               ) FILTER (WHERE journal.locked_at IS NOT NULL), 0) AS locked,
+               ) FILTER (WHERE journal.closed_at IS NOT NULL), 0) AS closed,
                COALESCE(SUM(
                    CASE WHEN line.side = 'debit' THEN line.amount ELSE -line.amount END
-               ) FILTER (WHERE journal.locked_at IS NULL), 0) AS unlocked,
+               ) FILTER (WHERE journal.closed_at IS NULL), 0) AS open,
                COALESCE(SUM(
                    CASE WHEN line.side = 'debit' THEN line.amount ELSE -line.amount END
                ), 0) AS total
@@ -139,7 +139,7 @@ async fn refresh_account(
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"UPDATE {}
-           SET debit = $2, credit = $3, locked = $4, unlocked = $5, total = $6
+           SET debit = $2, credit = $3, closed = $4, open = $5, total = $6
            WHERE id = $1"#,
         accounts.table()
     )))

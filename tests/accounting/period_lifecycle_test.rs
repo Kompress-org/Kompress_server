@@ -1,11 +1,14 @@
 use crate::common::{setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
-    AccountingPeriodStatus, ConfigureAccountingPeriodRequest, JournalLineInput, JournalSide,
-    ListPeriodBalancesRequest, LockAccountingPeriodRequest, LockJournalRequest, PostJournalRequest,
+    AccountingPeriodStatus, ApproveAccountingPeriodRequest, CloseAccountingPeriodRequest,
+    CloseJournalRequest, ConfigureAccountingPeriodRequest, JournalLineInput, JournalSide,
+    ListPeriodBalancesRequest, PostJournalRequest, ReopenAccountingPeriodRequest,
+    ReopenJournalRequest,
 };
 use server::accounting::{
-    configure_accounting_period, list_period_balances, lock_accounting_period, lock_journal,
-    post_journal, provision_journal_system_table,
+    approve_accounting_period, close_accounting_period, close_journal,
+    configure_accounting_period, list_period_balances, post_journal,
+    provision_journal_system_table, reopen_accounting_period, reopen_journal,
 };
 use server::account_tracking::provision_accounts_system_table;
 use server::quantity_ledger::provision_quantity_ledger_system_table;
@@ -66,11 +69,11 @@ fn balanced_lines() -> Vec<JournalLineInput> {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn locked_period_freezes_balances_and_blocks_dated_postings() {
+async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     let (pool, profile_name) = setup_accounting_db().await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
-           VALUES ('period-locker', 'accountant', 'Europe/Bratislava', 'SK')
+           VALUES ('period-closer', 'accountant', 'Europe/Bratislava', 'SK')
            RETURNING id"#,
     )
     .fetch_one(&pool)
@@ -93,16 +96,16 @@ async fn locked_period_freezes_balances_and_blocks_dated_postings() {
     .expect("journal in open period must post");
     assert_eq!(journal.accounting_date, "2027-01-15");
 
-    lock_journal(
+    close_journal(
         &pool,
-        LockJournalRequest {
+        CloseJournalRequest {
             profile_name: profile_name.clone(),
             journal_id: journal.id,
         },
         accountant_id,
     )
     .await
-    .expect("balanced journal must lock");
+    .expect("balanced journal must close");
 
     let period = configure_accounting_period(
         &pool,
@@ -117,17 +120,17 @@ async fn locked_period_freezes_balances_and_blocks_dated_postings() {
     .expect("period must configure");
     assert_eq!(period.status, AccountingPeriodStatus::Open as i32);
 
-    let locked = lock_accounting_period(
+    let closed = close_accounting_period(
         &pool,
-        LockAccountingPeriodRequest {
+        CloseAccountingPeriodRequest {
             period_id: period.id,
         },
         accountant_id,
     )
     .await
-    .expect("period with locked journals must lock");
-    assert_eq!(locked.status, AccountingPeriodStatus::Locked as i32);
-    assert!(!locked.locked_at.is_empty());
+    .expect("period with closed journals must close");
+    assert_eq!(closed.status, AccountingPeriodStatus::Closed as i32);
+    assert!(!closed.closed_at.is_empty());
 
     let balances = list_period_balances(
         &pool,
@@ -136,7 +139,7 @@ async fn locked_period_freezes_balances_and_blocks_dated_postings() {
         },
     )
     .await
-    .expect("locked balances must load");
+    .expect("closed balances must load");
     assert_eq!(balances.balances.len(), 2);
     let cash = balances
         .balances
@@ -161,7 +164,7 @@ async fn locked_period_freezes_balances_and_blocks_dated_postings() {
         },
     )
     .await
-    .expect_err("posting into a locked period must fail");
+    .expect_err("posting into a closed period must fail");
     assert_eq!(rejected.code(), Code::FailedPrecondition);
 
     let february = post_journal(
@@ -177,13 +180,164 @@ async fn locked_period_freezes_balances_and_blocks_dated_postings() {
         },
     )
     .await
-    .expect("posting outside the locked period must succeed");
+    .expect("posting outside the closed period must succeed");
     assert_eq!(february.accounting_date, "2027-02-01");
 }
 
 #[tokio::test]
 #[serial_test::serial]
-async fn successor_uses_locked_predecessor_and_freezes_all_earlier_dates() {
+async fn closed_period_can_reopen_but_approved_period_is_final() {
+    let (pool, profile_name) = setup_accounting_db().await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .bind(format!("period-approval-{}", Uuid::new_v4()))
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must be created");
+    let journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: "January entry".to_string(),
+            lines: balanced_lines(),
+            journal_name: "LIFECYCLE".to_string(),
+            accounting_date: "2027-01-15".to_string(),
+        },
+    )
+    .await
+    .expect("journal must post");
+    close_journal(
+        &pool,
+        CloseJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: journal.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("journal must close");
+    let period = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
+            period_end: "2027-01-31".to_string(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .expect("period must configure");
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: period.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("period must close");
+
+    let journal_rejected = reopen_journal(
+        &pool,
+        ReopenJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: journal.id,
+        },
+    )
+    .await
+    .expect_err("journal must not reopen while its period is closed");
+    assert_eq!(journal_rejected.code(), Code::FailedPrecondition);
+
+    let reopened_period = reopen_accounting_period(
+        &pool,
+        ReopenAccountingPeriodRequest {
+            period_id: period.id,
+        },
+    )
+    .await
+    .expect("closed period must reopen");
+    assert_eq!(reopened_period.status, AccountingPeriodStatus::Open as i32);
+    assert!(reopened_period.closed_at.is_empty());
+    let balances = list_period_balances(
+        &pool,
+        ListPeriodBalancesRequest {
+            period_id: period.id,
+        },
+    )
+    .await
+    .expect("reopened period balances must be readable");
+    assert!(balances.balances.is_empty());
+
+    reopen_journal(
+        &pool,
+        ReopenJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: journal.id,
+        },
+    )
+    .await
+    .expect("journal in an open period must reopen");
+    close_journal(
+        &pool,
+        CloseJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: journal.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("journal must close again");
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: period.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("period must close again");
+    let approved = approve_accounting_period(
+        &pool,
+        ApproveAccountingPeriodRequest {
+            period_id: period.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("closed period must approve");
+    assert_eq!(approved.status, AccountingPeriodStatus::Approved as i32);
+    assert!(!approved.approved_at.is_empty());
+    assert_eq!(approved.approved_by_user_id, accountant_id.to_string());
+
+    let period_rejected = reopen_accounting_period(
+        &pool,
+        ReopenAccountingPeriodRequest {
+            period_id: period.id,
+        },
+    )
+    .await
+    .expect_err("approved period must never reopen");
+    assert_eq!(period_rejected.code(), Code::FailedPrecondition);
+    let journal_rejected = reopen_journal(
+        &pool,
+        ReopenJournalRequest {
+            profile_name,
+            journal_id: journal.id,
+        },
+    )
+    .await
+    .expect_err("journal in an approved period must not reopen");
+    assert_eq!(journal_rejected.code(), Code::FailedPrecondition);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
     let (pool, profile_name) = setup_accounting_db().await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
@@ -209,16 +363,16 @@ async fn successor_uses_locked_predecessor_and_freezes_all_earlier_dates() {
     )
     .await
     .expect("January journal must post");
-    lock_journal(
+    close_journal(
         &pool,
-        LockJournalRequest {
+        CloseJournalRequest {
             profile_name: profile_name.clone(),
             journal_id: january_journal.id,
         },
         accountant_id,
     )
     .await
-    .expect("January journal must lock");
+    .expect("January journal must close");
 
     let january = configure_accounting_period(
         &pool,
@@ -243,26 +397,26 @@ async fn successor_uses_locked_predecessor_and_freezes_all_earlier_dates() {
     .await
     .expect("February period must configure");
 
-    let premature = lock_accounting_period(
+    let premature = close_accounting_period(
         &pool,
-        LockAccountingPeriodRequest {
+        CloseAccountingPeriodRequest {
             period_id: february.id,
         },
         accountant_id,
     )
     .await
-    .expect_err("a successor must not lock before its predecessor");
+    .expect_err("a successor must not close before its predecessor");
     assert_eq!(premature.code(), Code::FailedPrecondition);
 
-    lock_accounting_period(
+    close_accounting_period(
         &pool,
-        LockAccountingPeriodRequest {
+        CloseAccountingPeriodRequest {
             period_id: january.id,
         },
         accountant_id,
     )
     .await
-    .expect("January period must lock");
+    .expect("January period must close");
 
     let backdated = post_journal(
         &pool,
@@ -277,7 +431,7 @@ async fn successor_uses_locked_predecessor_and_freezes_all_earlier_dates() {
         },
     )
     .await
-    .expect_err("locking January must freeze all earlier accounting dates");
+    .expect_err("closing January must freeze all earlier accounting dates");
     assert_eq!(backdated.code(), Code::FailedPrecondition);
 
     let february_journal = post_journal(
@@ -294,25 +448,25 @@ async fn successor_uses_locked_predecessor_and_freezes_all_earlier_dates() {
     )
     .await
     .expect("February journal must post");
-    lock_journal(
+    close_journal(
         &pool,
-        LockJournalRequest {
+        CloseJournalRequest {
             profile_name,
             journal_id: february_journal.id,
         },
         accountant_id,
     )
     .await
-    .expect("February journal must lock");
-    lock_accounting_period(
+    .expect("February journal must close");
+    close_accounting_period(
         &pool,
-        LockAccountingPeriodRequest {
+        CloseAccountingPeriodRequest {
             period_id: february.id,
         },
         accountant_id,
     )
     .await
-    .expect("February period must lock after January");
+    .expect("February period must close after January");
 
     let balances = list_period_balances(
         &pool,
@@ -331,11 +485,50 @@ async fn successor_uses_locked_predecessor_and_freezes_all_earlier_dates() {
     assert_eq!(cash.period_debit, "1000");
     assert_eq!(cash.period_credit, "0");
     assert_eq!(cash.closing_balance, "2000");
+
+    let reopen_earlier = reopen_accounting_period(
+        &pool,
+        ReopenAccountingPeriodRequest {
+            period_id: january.id,
+        },
+    )
+    .await
+    .expect_err("an earlier period must not reopen while a later period is closed");
+    assert_eq!(reopen_earlier.code(), Code::FailedPrecondition);
+
+    let approve_later = approve_accounting_period(
+        &pool,
+        ApproveAccountingPeriodRequest {
+            period_id: february.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect_err("a later period must not approve before its predecessor");
+    assert_eq!(approve_later.code(), Code::FailedPrecondition);
+    approve_accounting_period(
+        &pool,
+        ApproveAccountingPeriodRequest {
+            period_id: january.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("January must approve first");
+    approve_accounting_period(
+        &pool,
+        ApproveAccountingPeriodRequest {
+            period_id: february.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("February must approve after January");
 }
 
 #[tokio::test]
 #[serial_test::serial]
-async fn posting_waits_for_concurrent_period_lock_and_observes_locked_state() {
+async fn posting_waits_for_concurrent_period_close_and_observes_closed_state() {
     let (pool, profile_name) = setup_accounting_db().await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
@@ -393,20 +586,20 @@ async fn posting_waits_for_concurrent_period_lock_and_observes_locked_state() {
         timeout(Duration::from_millis(100), &mut posting)
             .await
             .is_err(),
-        "posting must wait while period locking holds the exclusive coordination lock"
+        "posting must wait while period closing holds the exclusive coordination lock"
     );
 
     sqlx::query(
         r#"UPDATE accounting_periods
-           SET status = 'locked', locked_at = CURRENT_TIMESTAMP,
-               locked_by_user_id = $2, updated_at = CURRENT_TIMESTAMP
+           SET status = 'closed', closed_at = CURRENT_TIMESTAMP,
+               closed_by_user_id = $2, updated_at = CURRENT_TIMESTAMP
            WHERE id = $1"#,
     )
     .bind(period.id)
     .bind(accountant_id)
     .execute(&mut *period_tx)
     .await
-    .expect("period must become locked before releasing coordination");
+    .expect("period must become closed before releasing coordination");
     period_tx
         .commit()
         .await
@@ -414,8 +607,8 @@ async fn posting_waits_for_concurrent_period_lock_and_observes_locked_state() {
 
     let rejected = timeout(Duration::from_secs(5), posting)
         .await
-        .expect("posting must resume after period lock commits")
+        .expect("posting must resume after period close commits")
         .expect("posting task must complete")
-        .expect_err("posting must observe the committed locked period");
+        .expect_err("posting must observe the committed closed period");
     assert_eq!(rejected.code(), Code::FailedPrecondition);
 }
