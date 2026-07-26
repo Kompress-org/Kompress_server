@@ -39,7 +39,9 @@ async fn save_conversion_evidence_on_connection(
             "column physical name cannot be empty".to_string(),
         ));
     }
-    let column_is_money = sqlx::query_scalar::<_, bool>(
+    // A journal line amount is money too, but the accounting bundle declares it as a
+    // plain NUMERIC system column rather than a user-configurable MONEY column.
+    let column_holds_money = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1
                FROM table_definition_columns column_definition
@@ -48,14 +50,19 @@ async fn save_conversion_evidence_on_connection(
                WHERE definition.id = $1
                  AND definition.deleted = FALSE
                  AND column_definition.physical_name = $2
-                 AND LOWER(column_definition.field_type) = 'money'
+                 AND (
+                     LOWER(column_definition.field_type) = 'money'
+                     OR (definition.table_kind = 'system'
+                         AND definition.table_name = 'journal_lines'
+                         AND column_definition.physical_name = 'amount')
+                 )
            )"#,
     )
     .bind(posted_value.table_definition_id)
     .bind(&posted_value.column_physical_name)
     .fetch_one(&mut *connection)
     .await?;
-    if !column_is_money {
+    if !column_holds_money {
         return Err(EcbError::InvalidEvidence(
             "evidence target must be an existing money column".to_string(),
         ));

@@ -10,6 +10,8 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
+use crate::shared::money::EUR_CURRENCY_CODE;
+
 use super::relations::{
     AccountingRelations, resolve_accounting_relations, resolve_accounting_relations_in_transaction,
 };
@@ -234,14 +236,14 @@ pub async fn close_accounting_period(
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"WITH activity AS (
                SELECT line.account_code,
-                      journal.currency,
+                      '{eur}' AS currency,
                       COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS period_debit,
                       COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS period_credit
                FROM {lines} line
                JOIN {ledger} journal ON journal.id = line.journal_entry_id
                WHERE journal.accounting_date BETWEEN $2 AND $3
                  AND line.deleted = FALSE
-               GROUP BY line.account_code, journal.currency
+               GROUP BY line.account_code
            ),
            opening AS (
                SELECT account_code, currency, closing_balance AS opening_balance
@@ -251,7 +253,7 @@ pub async fn close_accounting_period(
                UNION ALL
 
                SELECT line.account_code,
-                      journal.currency,
+                      '{eur}' AS currency,
                       COALESCE(SUM(
                           CASE WHEN line.side = 'debit' THEN line.amount ELSE -line.amount END
                       ), 0) AS opening_balance
@@ -260,7 +262,7 @@ pub async fn close_accounting_period(
                WHERE $4::BIGINT IS NULL
                  AND journal.accounting_date < $2
                  AND line.deleted = FALSE
-               GROUP BY line.account_code, journal.currency
+               GROUP BY line.account_code
            ),
            accounts AS (
                SELECT account_code, currency FROM activity
@@ -288,7 +290,8 @@ pub async fn close_accounting_period(
              ON opening.account_code = accounts.account_code
             AND opening.currency = accounts.currency"#,
         lines = relations.journal_lines(),
-        ledger = relations.general_ledger()
+        ledger = relations.general_ledger(),
+        eur = EUR_CURRENCY_CODE
     )))
     .bind(request.period_id)
     .bind(period_start)

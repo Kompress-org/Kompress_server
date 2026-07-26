@@ -5,6 +5,9 @@ use tonic::Status;
 
 pub type IsoMoney = Money<'static, iso::Currency>;
 
+/// Accounting records are kept in euros; every other currency is converted on entry.
+pub const EUR_CURRENCY_CODE: &str = "EUR";
+
 pub fn parse_decimal_exact(value: &str) -> Result<Decimal, String> {
     if value.is_empty() || value.len() > 128 {
         return Err("Decimal must contain between 1 and 128 characters".to_string());

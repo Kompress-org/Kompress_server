@@ -40,6 +40,32 @@ impl AccountingRelations {
     }
 }
 
+/// Identifier of the managed `journal_lines` definition, used to anchor ECB
+/// conversion evidence to the amount column of a posted line.
+pub(crate) async fn journal_lines_definition_id(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
+) -> Result<i64, Status> {
+    sqlx::query_scalar::<_, i64>(
+        r#"SELECT id
+           FROM table_definitions
+           WHERE schema_id = $1
+             AND table_name = $2
+             AND table_kind = 'system'"#,
+    )
+    .bind(relations.schema_id())
+    .bind(JOURNAL_LINES_TABLE_NAME)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to resolve journal line metadata: {error}")))?
+    .ok_or_else(|| {
+        Status::failed_precondition(format!(
+            "Accounting is not enabled for profile '{}'",
+            relations.profile_name()
+        ))
+    })
+}
+
 pub(super) async fn resolve_accounting_relations(
     pool: &PgPool,
     profile_name: &str,

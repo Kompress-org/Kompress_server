@@ -5,14 +5,23 @@ use common::proto::komp_ac::accounting::{
     SearchJournalsRequest, SearchJournalsResponse, SoftDeleteJournalLineRequest,
     UnbalancedJournalSummary,
 };
+use common::proto::komp_ac::table_definition::MoneyRounding;
 use common::search::JOURNAL_TABLE_NAME;
+use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
 use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
-use crate::shared::money::{add_money, money_from_decimal, money_from_strings, require_iso_currency_code};
+use crate::ecb::{
+    EcbConversionContext, EcbError, EurConversion, PostedValueReference, convert_to_eur,
+    save_conversion_evidence_in_transaction,
+};
+use crate::shared::money::{
+    IsoMoney, add_money, money_from_decimal, money_from_strings, require_iso_currency_code,
+    round_money,
+};
 
 use super::{PostingLine, PostingPlan, ValidatedPosting};
 use super::periods::{
@@ -20,10 +29,14 @@ use super::periods::{
     utc_accounting_date,
 };
 use super::relations::{
-    AccountingRelations, resolve_accounting_relations,
+    AccountingRelations, journal_lines_definition_id, resolve_accounting_relations,
     resolve_accounting_relations_in_transaction,
 };
 
+/// Accounting records are kept in euros; every other currency is converted on entry.
+const EUR_CURRENCY_CODE: &str = "EUR";
+/// Physical column the ECB conversion evidence of a journal line points at.
+const JOURNAL_LINE_AMOUNT_COLUMN: &str = "amount";
 const MAX_JOURNAL_DESCRIPTION_LENGTH: usize = 1_000;
 pub(super) const MAX_JOURNAL_NAME_LENGTH: usize = 10;
 const DEFAULT_JOURNAL_PAGE_SIZE: i32 = 50;
@@ -80,7 +93,7 @@ pub async fn post_journal(
         .begin()
         .await
         .map_err(|error| Status::internal(format!("Failed to start journal transaction: {}", error)))?;
-    let (journal_id, journal_currency) = match journal_id {
+    let (journal_id, journal_currency, transaction_date) = match journal_id {
         None => {
             ensure_accounting_date_mutable(
                 &mut tx,
@@ -101,40 +114,80 @@ pub async fn post_journal(
             .fetch_one(&mut *tx)
             .await
             .map_err(|error| create_journal_error(&journal_name, error))?;
-            (journal_id, currency)
+            (journal_id, currency, create_accounting_date)
         }
         Some(journal_id) => {
             let journal_currency = lock_mutable_journal(&mut tx, &relations, journal_id).await?;
-            ensure_journal_period_mutable(&mut tx, &relations, journal_id).await?;
+            let accounting_date =
+                ensure_journal_period_mutable(&mut tx, &relations, journal_id).await?;
             if !currency.is_empty() && currency != journal_currency {
                 return Err(Status::failed_precondition(format!(
                     "Journal {} uses {}, but the request specifies {}",
                     journal_id, journal_currency, currency
                 )));
             }
-            (journal_id, journal_currency)
+            (journal_id, journal_currency, accounting_date)
         }
     };
     let posting = validate_manual_posting(&journal_currency, lines)?;
     let first_line_number = next_line_number(&mut tx, &relations, journal_id).await?;
+    let lines_definition_id = journal_lines_definition_id(&mut tx, &relations).await?;
     for (index, line) in posting.lines().iter().enumerate() {
         let line_offset = i32::try_from(index)
             .map_err(|_| Status::out_of_range("Journal has too many lines"))?;
         let line_number = first_line_number
             .checked_add(line_offset)
             .ok_or_else(|| Status::out_of_range("Journal line number overflow"))?;
+
+        // Books are kept in euros. A line arriving in another currency is converted
+        // with the ECB reference rate of the day before the accounting case, and the
+        // original amount plus its evidence are retained alongside the euro figure.
+        let conversion =
+            convert_posting_line_to_eur(db_pool, &line.money(), transaction_date).await?;
+        let line_id = reserve_journal_line_id(&mut tx, &relations).await?;
+        let (euro_amount, original_amount, original_currency, evidence_id) = match conversion {
+            None => (line.amount(), None, None, None),
+            Some(conversion) => {
+                let evidence_id = save_conversion_evidence_in_transaction(
+                    &mut tx,
+                    &PostedValueReference {
+                        table_definition_id: lines_definition_id,
+                        record_id: line_id,
+                        row_revision: 1,
+                        column_physical_name: JOURNAL_LINE_AMOUNT_COLUMN.to_string(),
+                    },
+                    &conversion,
+                )
+                .await
+                .map_err(conversion_evidence_error)?;
+                let euro_amount =
+                    *round_money(conversion.eur_money(), MoneyRounding::HalfUp).amount();
+                (
+                    euro_amount,
+                    Some(*conversion.original_money().amount()),
+                    Some(conversion.original_currency().code().to_string()),
+                    Some(evidence_id),
+                )
+            }
+        };
+
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO {}
-               (journal_entry_id, line_number, account_code, side, amount, description)
-               VALUES ($1, $2, $3, $4, $5, $6)"#,
+               (id, journal_entry_id, line_number, account_code, side, amount, description,
+                original_amount, original_currency, conversion_evidence_id)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
             relations.journal_lines()
         )))
+        .bind(line_id)
         .bind(journal_id)
         .bind(line_number)
         .bind(line.account_code())
         .bind(line.side().as_str())
-        .bind(line.amount())
+        .bind(euro_amount)
         .bind(line.description())
+        .bind(original_amount)
+        .bind(original_currency)
+        .bind(evidence_id)
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("post journal line", error))?;
@@ -1107,6 +1160,52 @@ fn journal_summary_from_row(row: sqlx::postgres::PgRow) -> Result<JournalSummary
 
 fn row_error(error: sqlx::Error) -> Status {
     Status::internal(format!("Failed to read journal: {}", error))
+}
+
+/// Convert a posting line into euros using the ECB reference rate of the day before
+/// the accounting case, as required for an ordinary accounting case. Returns `None`
+/// when the line already arrived in euros and no conversion took place.
+async fn convert_posting_line_to_eur(
+    db_pool: &PgPool,
+    money: &IsoMoney,
+    transaction_date: NaiveDate,
+) -> Result<Option<EurConversion>, Status> {
+    if money.currency().iso_alpha_code == EUR_CURRENCY_CODE {
+        return Ok(None);
+    }
+    let conversion = convert_to_eur(
+        db_pool,
+        *money,
+        EcbConversionContext::OrdinaryTransaction { transaction_date },
+    )
+    .await
+    .map_err(conversion_evidence_error)?;
+    Ok(Some(conversion))
+}
+
+/// Claim the identifier of the line before inserting it, so its conversion evidence
+/// can be written first and the stored row is complete at revision 1.
+async fn reserve_journal_line_id(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    relations: &AccountingRelations,
+) -> Result<i64, Status> {
+    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT nextval(pg_get_serial_sequence('{}', 'id'))",
+        relations.journal_lines().replace('\'', "''")
+    )))
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to reserve journal line: {error}")))
+}
+
+fn conversion_evidence_error(error: EcbError) -> Status {
+    match error {
+        EcbError::CoverageIncomplete { .. } | EcbError::UnsupportedCurrencyForDate { .. } => {
+            Status::failed_precondition(error.to_string())
+        }
+        EcbError::InvalidCurrency(_) => Status::invalid_argument(error.to_string()),
+        other => Status::internal(format!("Failed to convert journal line: {other}")),
+    }
 }
 
 fn journal_money_text(

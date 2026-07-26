@@ -3,6 +3,7 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::accounting::relations::AccountingRelations;
+use crate::shared::money::EUR_CURRENCY_CODE;
 use crate::quantity_ledger::{
     PostQuantityEntry, QuantityChange, QuantityType,
     ledger::post_quantity_entry_in_transaction,
@@ -18,15 +19,9 @@ pub(crate) async fn refresh_journal_accounts(
     journal_id: i64,
 ) -> Result<(), Status> {
     let accounts = resolve_account_tracking_relation(tx, accounting.profile_name()).await?;
-    let currency = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
-        "SELECT currency FROM {} WHERE id = $1",
-        accounting.general_ledger()
-    )))
-    .bind(journal_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to load tracked journal currency: {error}")))?
-    .ok_or_else(|| Status::not_found(format!("Journal {journal_id} was not found")))?;
+    // Journal line amounts are stored in euros regardless of the currency the
+    // accounting case arrived in, so tracked balances are euro balances.
+    let currency = EUR_CURRENCY_CODE.to_string();
     let account_codes = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         r#"SELECT DISTINCT account_code
            FROM {}
