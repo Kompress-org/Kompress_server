@@ -88,6 +88,7 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     let journal = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: profile_name.clone(),
             journal_id: None,
             currency: "EUR".to_string(),
@@ -160,6 +161,7 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     let rejected = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: profile_name.clone(),
             journal_id: None,
             currency: "EUR".to_string(),
@@ -176,6 +178,7 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     let february = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name,
             journal_id: None,
             currency: "EUR".to_string(),
@@ -206,6 +209,7 @@ async fn closed_period_can_reopen_but_approved_period_is_final() {
     let journal = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: profile_name.clone(),
             journal_id: None,
             currency: "EUR".to_string(),
@@ -359,6 +363,7 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
     let january_journal = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: profile_name.clone(),
             journal_id: None,
             currency: "EUR".to_string(),
@@ -430,6 +435,7 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
     let backdated = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: profile_name.clone(),
             journal_id: None,
             currency: "EUR".to_string(),
@@ -446,6 +452,7 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
     let february_journal = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: profile_name.clone(),
             journal_id: None,
             currency: "EUR".to_string(),
@@ -574,6 +581,7 @@ async fn posting_waits_for_concurrent_period_close_and_observes_closed_state() {
         post_journal(
             &posting_pool,
             PostJournalRequest {
+                use_custom_rate: false,
                 profile_name: posting_profile,
                 journal_id: None,
                 currency: "EUR".to_string(),

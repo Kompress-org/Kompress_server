@@ -8,7 +8,7 @@ use common::proto::komp_ac::ecb::{
 use rust_decimal_macros::dec;
 use server::ecb::{
     ECB_DATA_ENDPOINT, EcbConversionContext, EcbCurrency, EcbError, EcbRateObservation,
-    PostedValueReference, convert_to_eur, ecb_observation_on, parse_ecb_csv,
+    PostedValueReference, RequestedRate, convert_to_eur, ecb_observation_on, parse_ecb_csv,
     preview_ecb_conversion, required_publication_date, save_conversion_evidence_in_transaction,
     sha256_hex,
 };
@@ -499,6 +499,7 @@ async fn eur_amounts_pass_through_untouched_without_coverage() {
         EcbConversionContext::OrdinaryTransaction {
             transaction_date: NaiveDate::from_ymd_opt(2026, 7, 6).unwrap(),
         },
+        RequestedRate::EcbReference,
     )
     .await
     .unwrap();
@@ -519,6 +520,7 @@ async fn missing_coverage_is_reported_before_any_rate_is_used() {
         EcbConversionContext::OrdinaryTransaction {
             transaction_date: NaiveDate::from_ymd_opt(2026, 7, 6).unwrap(),
         },
+        RequestedRate::EcbReference,
     )
     .await
     .unwrap_err();
@@ -533,6 +535,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
         &pool,
         PreviewEcbConversionRequest {
             profile_name: profile_name.clone(),
+            use_custom_rate: false,
             original_amount: "not-a-number".to_string(),
             original_currency: "USD".to_string(),
             conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
@@ -547,6 +550,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
         &pool,
         PreviewEcbConversionRequest {
             profile_name: profile_name.clone(),
+            use_custom_rate: false,
             original_amount: "100".to_string(),
             original_currency: "USD".to_string(),
             conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
@@ -562,6 +566,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
             &pool,
             PreviewEcbConversionRequest {
                 profile_name: profile_name.clone(),
+                use_custom_rate: false,
                 original_amount: original_amount.to_string(),
                 original_currency: "USD".to_string(),
                 conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
@@ -578,6 +583,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
             &pool,
             PreviewEcbConversionRequest {
                 profile_name: profile_name.clone(),
+                use_custom_rate: false,
                 original_amount: "100".to_string(),
                 original_currency: original_currency.to_string(),
                 conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
@@ -594,6 +600,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
             &pool,
             PreviewEcbConversionRequest {
                 profile_name: profile_name.clone(),
+                use_custom_rate: false,
                 original_amount: "100".to_string(),
                 original_currency: "USD".to_string(),
                 conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
@@ -619,6 +626,7 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
         &pool,
         PreviewEcbConversionRequest {
             profile_name: profile_name.clone(),
+            use_custom_rate: false,
             original_amount: "100".to_string(),
             original_currency: "USD".to_string(),
             conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
@@ -698,6 +706,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
         EcbConversionContext::OrdinaryTransaction {
             transaction_date: monday,
         },
+        RequestedRate::EcbReference,
     )
     .await
     .unwrap();

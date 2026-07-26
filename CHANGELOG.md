@@ -12,31 +12,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Custom exchange rates** — a profile can override the ECB reference rate with one it
-  enters itself, in a new per-profile `custom_exchange_rates` system table provisioned
-  with the accounting bundle (`rate_date`, `currency`, `units_per_eur`, `note`). Rows are
-  written through the ordinary data API; the table's structure stays backend-owned.
+- **Custom exchange rates** — a profile can convert a posting at a rate it entered itself
+  instead of the ECB reference rate, from a new per-profile `custom_exchange_rates` system
+  table provisioned with the accounting bundle (`rate_date`, `currency`, `units_per_eur`,
+  `note`). Rows are written through the ordinary data API; the table's structure stays
+  backend-owned.
+  - **Opt-in per posting** — `PostJournal` and `PreviewEcbConversion` take
+    `use_custom_rate`, defaulting to false. Entering a rate makes it available but never
+    applies it on its own, so two accounting cases on the same day can be converted
+    differently and deliberately. A posting that asks for a rate that was not entered is
+    refused rather than repriced at the official rate.
   - **Selection follows the ECB rule exactly** — a custom row is consulted at the same
     TARGET publication date the ECB observation would be, so a Friday rate serves
     Monday's accounting cases and a Tuesday case needs a Monday row. Nothing reaches
     back to a nearer date.
-  - **Fallback** — where no custom row exists for the required date and currency, the ECB
-    observation is used with its coverage requirement intact. A custom rate does not
-    require ECB coverage of that date. An unknown profile, or one without a rate table,
-    is reported as a configuration fault rather than quietly converted at the official
-    rate. Euro amounts are exempt, needing neither configuration nor coverage.
+  - **Defaults and faults** — a conversion that requests nothing uses ECB with its
+    coverage requirement intact, and needs no rate table or configured profile. A custom
+    rate does not require ECB coverage of that date. Asking for a custom rate against an
+    unknown profile, or one without a rate table, is reported as a configuration fault.
+    Euro amounts are exempt, needing neither configuration nor coverage.
   - **Evidence** — conversions record `determination_method = custom_rate` with the
     applied figures plus the row's definition id, record id, revision, and note. The rate
     row remains editable, so editing it never rewrites an existing posting.
-  - **Preview** — `PreviewEcbConversion` now takes `profile_name` and reports the custom
-    rate a posting into that profile would actually use.
+  - **Preview** — `PreviewEcbConversion` now takes `profile_name` and `use_custom_rate`,
+    and reports the rate a posting sending the same request would actually use.
 
 ### Changed
 
-- **`convert_to_eur` is profile-scoped** — the single conversion entry point now takes the
-  profile whose custom rates apply, and `rate_before` / `rate_on_or_before` were replaced
-  by `required_publication_date` plus `ecb_observation_on` so the custom and ECB lookups
-  share one date rule.
+- **`convert_to_eur` is profile-scoped and takes an explicit rate request** — the single
+  conversion entry point now takes the profile whose rates apply plus a `RequestedRate`
+  (`EcbReference` by default, or `CustomEntry`), and `rate_before` / `rate_on_or_before`
+  were replaced by `required_publication_date` plus `ecb_observation_on` so both rate
+  sources share one date rule.
 - **System tables may be user-maintained** — the row-level data API distinguishes
   backend-owned system tables from ones the profile fills in itself. Only
   `custom_exchange_rates` is in the second group, and its columns are no longer reported

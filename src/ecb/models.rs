@@ -209,6 +209,10 @@ pub enum EcbError {
         date: NaiveDate,
         reason: String,
     },
+    #[error(
+        "No custom {currency} rate was entered for {date}, which this posting asked to use"
+    )]
+    CustomRateNotEntered { currency: String, date: NaiveDate },
     #[error("Profile '{profile}' does not exist")]
     UnknownProfile { profile: String },
     #[error(

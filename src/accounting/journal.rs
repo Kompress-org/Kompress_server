@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
 use crate::ecb::{
-    EcbConversionContext, EcbError, EurConversion, PostedValueReference, convert_to_eur,
-    save_conversion_evidence_in_transaction,
+    EcbConversionContext, EcbError, EurConversion, PostedValueReference, RequestedRate,
+    convert_to_eur, save_conversion_evidence_in_transaction,
 };
 use crate::shared::money::{
     IsoMoney, add_money, money_from_decimal, money_from_strings, require_iso_currency_code,
@@ -53,6 +53,7 @@ pub async fn post_journal(
         lines,
         journal_name,
         accounting_date,
+        use_custom_rate,
     } = request;
     let relations = resolve_accounting_relations(db_pool, &profile_name).await?;
     let (journal_name, create_accounting_date) = match journal_id {
@@ -139,15 +140,16 @@ pub async fn post_journal(
             .checked_add(line_offset)
             .ok_or_else(|| Status::out_of_range("Journal line number overflow"))?;
 
-        // Books are kept in euros. A line arriving in another currency is converted
-        // with the ECB reference rate of the day before the accounting case, and the
-        // original amount plus its evidence are retained alongside the euro figure.
+        // Books are kept in euros. A line arriving in another currency is converted at
+        // the rate this posting asked for, dated the day before the accounting case, and
+        // the original amount plus its evidence are retained alongside the euro figure.
         let conversion = convert_posting_line_to_base(
             db_pool,
             relations.profile_name(),
             &line.money(),
             &base_currency,
             transaction_date,
+            RequestedRate::from_use_custom_rate(use_custom_rate),
         )
         .await?;
         let line_id = reserve_journal_line_id(&mut tx, &relations).await?;
@@ -1168,15 +1170,17 @@ fn row_error(error: sqlx::Error) -> Status {
     Status::internal(format!("Failed to read journal: {}", error))
 }
 
-/// Convert a posting line into the currency the profile keeps its books in, using the
-/// ECB reference rate of the day before the accounting case as an ordinary accounting
-/// case requires. Returns `None` when the line already arrived in that currency.
+/// Convert a posting line into the currency the profile keeps its books in, at the rate
+/// dated the day before the accounting case as an ordinary accounting case requires.
+/// `requested` decides whether that rate is the official one or the profile's own.
+/// Returns `None` when the line already arrived in that currency.
 async fn convert_posting_line_to_base(
     db_pool: &PgPool,
     profile_name: &str,
     money: &IsoMoney,
     base_currency: &str,
     transaction_date: NaiveDate,
+    requested: RequestedRate,
 ) -> Result<Option<EurConversion>, Status> {
     if money.currency().iso_alpha_code == base_currency {
         return Ok(None);
@@ -1193,6 +1197,7 @@ async fn convert_posting_line_to_base(
         profile_name,
         *money,
         EcbConversionContext::OrdinaryTransaction { transaction_date },
+        requested,
     )
     .await
     .map_err(conversion_evidence_error)?;
@@ -1219,6 +1224,7 @@ fn conversion_evidence_error(error: EcbError) -> Status {
         EcbError::CoverageIncomplete { .. }
         | EcbError::UnsupportedCurrencyForDate { .. }
         | EcbError::InvalidCustomRate { .. }
+        | EcbError::CustomRateNotEntered { .. }
         | EcbError::UnknownProfile { .. }
         | EcbError::CustomRateTableMissing { .. } => {
             Status::failed_precondition(error.to_string())

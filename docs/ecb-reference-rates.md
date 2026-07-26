@@ -84,39 +84,54 @@ TARGET publication date on or before `D`.
 
 ## Custom rates
 
-A profile may override the official rate with one it enters itself. The
-overrides live in `custom_exchange_rates`, a per-profile table provisioned with
-the accounting bundle and written through the ordinary data API. Its columns are
+A profile may convert a posting at a rate it enters itself instead of the
+official one. Those rates live in `custom_exchange_rates`, a per-profile table
+provisioned with the accounting bundle and written through the ordinary data
+API. Its columns are
 `rate_date`, `currency`, `units_per_eur` and `note`, quoted exactly the way an
 ECB observation is: `USD = 1.10` means `1 EUR = 1.10 USD`.
 
+### Entering a rate does not apply it
+
+A rate in the table is *available*, not *in force*. `PostJournal` converts at the
+ECB reference rate unless it sets `use_custom_rate`, and so does
+`PreviewEcbConversion`. Entering a rate therefore never re-prices a posting that
+did not ask for it, and several accounting cases on the same day can be
+converted differently on purpose: one at the official rate, the next at the
+profile's own.
+
+The default is the official rate in every direction. A conversion that requests
+nothing needs no rate table and no configured profile at all.
+
+### Which day a request may ask for
+
 Selection happens at the publication date derived above, and only there. A row
 entered for Friday therefore serves Monday's accounting cases. A Tuesday case is
-entitled to Monday's publication, so it does not reach back to that Friday row;
-a profile that wants Tuesday converted by hand enters a Monday row. A rate
-entered for a day that is not a TARGET publication date is never selected at all.
+entitled to Monday's publication, so it cannot reach back to that Friday row; a
+profile that wants Tuesday converted by hand enters a Monday row. A rate entered
+for a day that is not a TARGET publication date can never be asked for.
 
-Resolution has exactly three outcomes:
+Asking for the profile's rate has three outcomes:
 
-- a custom row exists for the required date and currency, and is used without
-  consulting ECB at all;
-- the profile holds rates but has none for that date and currency, so the ECB
-  observation applies with its coverage requirement intact;
+- a row exists for the required date and currency, and is used without consulting
+  ECB at all;
+- no row exists for that date and currency, which is refused;
 - the profile does not exist, or exists without a rate table, which is reported
   as a configuration fault.
 
-The third case is deliberately not a fallback. Converting at the official rate
-because the rate table was missing would hide the fact that the profile's own
-rates were never consulted, and would produce a posting nobody can distinguish
-from a correctly configured one.
+The second and third are deliberately not fallbacks. Quietly converting at the
+official rate after a posting asked for a different one would produce a figure
+nobody can distinguish from an intended one, and would hide both a missing rate
+and a missing table.
 
 A custom rate does not require ECB coverage of that date, because the user
 supplied the figure themselves. Euro amounts are exempt from all of this: they
-are not converted, so they need neither a configured profile nor coverage.
+are not converted, so neither the request nor the configuration can change their
+outcome, and neither may make them fail.
 
 At most one active row may exist per date and currency. Soft-deleting a row
-returns subsequent conversions to the ECB observation; it does not disturb
-conversions already posted.
+withdraws it from what a posting may ask for; it does not disturb conversions
+already posted.
 
 Evidence records `determination_method = custom_rate` together with the applied
 `rate_date` and `units_per_eur`, and identifies the row through
@@ -153,11 +168,12 @@ komp_ac.ecb.EcbService/PreviewEcbConversion
 ```
 
 It accepts an exact decimal amount, a three-letter currency code, accounting
-context, anchor date, and the profile whose custom rates apply. It calls the
-authoritative `convert_to_eur` function that posting and script integrations must
-also call, including its custom-rate precedence and its strict coverage and
-expected-fixture checks. It performs no rounding and writes no conversion
-evidence.
+context, anchor date, the profile whose rates apply, and which rate to use. It
+calls the authoritative `convert_to_eur` function that posting and script
+integrations must also call, including its strict coverage and expected-fixture
+checks. It performs no rounding and writes no conversion evidence. Preview with
+the same `use_custom_rate` the posting will send, or it describes a conversion
+that will not happen.
 
 Example ordinary-transaction preview:
 
@@ -166,6 +182,7 @@ grpcurl -plaintext \
   -H 'authorization: Bearer TOKEN' \
   -d '{
     "profileName": "default",
+    "useCustomRate": false,
     "originalAmount": "100",
     "originalCurrency": "USD",
     "conversionContext": "ECB_CONVERSION_CONTEXT_ORDINARY_TRANSACTION",

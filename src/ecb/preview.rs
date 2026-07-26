@@ -7,7 +7,7 @@ use sqlx::PgPool;
 use tonic::Status;
 
 use crate::shared::money::{money_from_decimal, parse_decimal_exact};
-use super::{EcbConversionContext, EcbError, convert_to_eur};
+use super::{EcbConversionContext, EcbError, RequestedRate, convert_to_eur};
 
 pub async fn preview_ecb_conversion(
     pool: &PgPool,
@@ -54,9 +54,15 @@ pub async fn preview_ecb_conversion(
     }
     let original_money = money_from_decimal(amount, &request.original_currency)
         .map_err(Status::invalid_argument)?;
-    let conversion = convert_to_eur(pool, &request.profile_name, original_money, context)
-        .await
-        .map_err(conversion_error_to_status)?;
+    let conversion = convert_to_eur(
+        pool,
+        &request.profile_name,
+        original_money,
+        context,
+        RequestedRate::from_use_custom_rate(request.use_custom_rate),
+    )
+    .await
+    .map_err(conversion_error_to_status)?;
     // rate_date and units_per_eur describe whichever rate was applied. The blocks below
     // add only the provenance particular to one source or the other.
     let (
@@ -119,6 +125,7 @@ fn conversion_error_to_status(error: EcbError) -> Status {
         EcbError::CoverageIncomplete { .. }
         | EcbError::UnsupportedCurrencyForDate { .. }
         | EcbError::InvalidCustomRate { .. }
+        | EcbError::CustomRateNotEntered { .. }
         | EcbError::CustomRateTableMissing { .. } => {
             Status::failed_precondition(error.to_string())
         }

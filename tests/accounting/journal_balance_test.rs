@@ -294,6 +294,7 @@ async fn journals_are_registered_read_only_system_tables() {
     let journal = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_name: "SYSTEM0001".to_string(),
             currency: "EUR".to_string(),
@@ -363,6 +364,7 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
     let first = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: first_profile.clone(),
             journal_name: "FIRST00001".to_string(),
             currency: "EUR".to_string(),
@@ -380,6 +382,7 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
     let second = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: second_profile.clone(),
             journal_name: "SECOND0001".to_string(),
             currency: "EUR".to_string(),
@@ -461,6 +464,7 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
     let created = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: profile_name.clone(),
             journal_id: None,
             currency: "EUR".to_string(),
@@ -566,6 +570,7 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
     post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name,
             journal_id: Some(created.id),
             currency: String::new(),
@@ -594,6 +599,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     let created = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_id: None,
             currency: "EUR".to_string(),
@@ -652,6 +658,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     let duplicate_name = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_id: None,
             currency: "EUR".to_string(),
@@ -673,6 +680,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     let appended = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_id: Some(created.id),
             currency: String::new(),
@@ -714,6 +722,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     let invalid_batch = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_id: Some(created.id),
             currency: String::new(),
@@ -744,6 +753,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     let missing_journal = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_id: Some(i64::MAX),
             currency: String::new(),
@@ -780,6 +790,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
     let created = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_id: None,
             currency: "EUR".to_string(),
@@ -815,6 +826,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
     let balanced = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_id: Some(created.id),
             currency: String::new(),
@@ -864,6 +876,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
     let append_error = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_id: Some(created.id),
             currency: String::new(),
@@ -942,6 +955,7 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
     let journal = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: profile_name.clone(),
             journal_id: None,
             currency: "EUR".to_string(),
@@ -1056,6 +1070,7 @@ async fn robust_close_recalculates_totals_from_actual_active_lines() {
     let journal = post_journal(
         &pool,
         PostJournalRequest {
+            use_custom_rate: false,
             profile_name: profile_name.clone(),
             journal_id: None,
             currency: "EUR".to_string(),
