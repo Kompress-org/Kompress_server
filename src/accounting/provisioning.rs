@@ -21,7 +21,7 @@ const LEDGER_COLUMNS: [(&str, &str); 10] = [
     ("closed_at", "INSTANT"),
 ];
 
-const LINE_COLUMNS: [(&str, &str); 10] = [
+const LINE_COLUMNS: [(&str, &str); 11] = [
     ("journal_entry_id", "BIGINT"),
     ("line_number", "INT"),
     ("source_table_definition_id", "BIGINT"),
@@ -32,6 +32,7 @@ const LINE_COLUMNS: [(&str, &str); 10] = [
     ("amount", "NUMERIC"),
     ("description", "TEXT"),
     ("deleted_at", "INSTANT"),
+    ("conversion_evidence_id", "BIGINT"),
 ];
 
 pub async fn provision_journal_system_table(
@@ -172,6 +173,10 @@ pub async fn provision_journal_system_table(
                    ADD CONSTRAINT journal_lines_source_table_definition_fk
                        FOREIGN KEY (source_table_definition_id)
                        REFERENCES {control_schema}.table_definitions(id),
+                   ADD CONSTRAINT journal_lines_conversion_evidence_fk
+                       FOREIGN KEY (conversion_evidence_id)
+                       REFERENCES {control_schema}.ecb_conversion_evidence(id)
+                       ON DELETE RESTRICT,
                    ADD CONSTRAINT journal_lines_line_number_positive CHECK (line_number > 0),
                    ADD CONSTRAINT journal_lines_source_record_positive CHECK (source_record_id > 0),
                    ADD CONSTRAINT journal_lines_source_revision_positive CHECK (source_row_revision > 0),
