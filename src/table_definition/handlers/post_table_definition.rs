@@ -1,6 +1,8 @@
 // src/table_definition/handlers/post_table_definition.rs
 
-use crate::accounting::{JOURNAL_LINES_TABLE_NAME, provision_journal_system_table};
+use crate::accounting::{
+    SUPPORTED_ACCOUNTING_CURRENCY, JOURNAL_LINES_TABLE_NAME, provision_journal_system_table,
+};
 use crate::accounting::definition::{AccountSource, validate_accounting_columns};
 use crate::account_tracking::{ACCOUNTS_TABLE_NAME, provision_accounts_system_table};
 use crate::quantity_ledger::{
@@ -34,6 +36,10 @@ pub(crate) struct PreparedTableDefinition {
     indexes: Vec<String>,
     links: Vec<(String, bool)>,
     base_currency: Option<String>,
+    /// Currency the profile keeps its books in. Unrelated to `base_currency`, which
+    /// describes this table's own MONEY columns: tables may hold money in any
+    /// currency, and amounts convert to this one when they reach the ledger.
+    accounting_currency: Option<String>,
     row_display_column: String,
     accounting: bool,
     accounting_account_physical_column: Option<String>,
@@ -154,6 +160,7 @@ pub(crate) fn prepare_table_definition(
     request: PostTableDefinitionRequest,
 ) -> Result<PreparedTableDefinition, Status> {
     let base_currency = request.base_currency.clone();
+    let accounting_currency = request.accounting_currency.clone();
     let mut row_display_column = request.row_display_column.clone();
     let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
 
@@ -261,6 +268,11 @@ pub(crate) fn prepare_table_definition(
         }
         None
     };
+    let accounting_currency = if accounting_currency.is_empty() {
+        None
+    } else {
+        Some(normalize_currency_code(&accounting_currency)?)
+    };
 
     let mut seen_indexes = HashSet::new();
     let mut indexes = Vec::new();
@@ -347,6 +359,7 @@ pub(crate) fn prepare_table_definition(
         indexes,
         links,
         base_currency,
+        accounting_currency,
         row_display_column,
         accounting,
         accounting_account_physical_column,
@@ -398,6 +411,7 @@ pub(crate) async fn execute_table_definition(
         indexes,
         links,
         base_currency,
+        accounting_currency,
         row_display_column,
         accounting,
         accounting_account_physical_column,
@@ -443,6 +457,7 @@ pub(crate) async fn execute_table_definition(
         resolved_links.push((linked_id, required));
     }
 
+    let profile_is_new = schema_id.is_none();
     let schema_id = match schema_id {
         Some(schema_id) => schema_id,
         None => {
@@ -459,7 +474,17 @@ pub(crate) async fn execute_table_definition(
             schema_id
         }
     };
-    provision_journal_system_table(tx, schema_id, &profile_name).await?;
+    // Opening a profile opens its books, so the call that creates the profile is the
+    // one that must state the currency they are kept in. Later calls find the bundle
+    // already provisioned and the currency is ignored.
+    if profile_is_new && accounting_currency.is_none() {
+        return Err(Status::invalid_argument(format!(
+            "Creating profile '{profile_name}' requires accounting_currency, the currency \
+             its books are kept in"
+        )));
+    }
+    provision_journal_system_table(tx, schema_id, &profile_name, accounting_currency.as_deref())
+        .await?;
     provision_quantity_ledger_system_table(tx, schema_id, &profile_name).await?;
     provision_accounts_system_table(tx, schema_id, &profile_name).await?;
 
@@ -585,6 +610,51 @@ mod tests {
             "NUMERIC"
         );
         assert_eq!(prepared.sql_columns[0].rounding, MoneyRounding::HalfUp);
+    }
+
+    #[test]
+    fn accounting_currency_is_independent_of_the_tables_own_money_currency() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            base_currency: "USD".into(),
+            accounting_currency: "EUR".into(),
+            ..money_request()
+        })
+        .unwrap();
+
+        assert_eq!(prepared.base_currency.as_deref(), Some("USD"));
+        assert_eq!(prepared.accounting_currency.as_deref(), Some("EUR"));
+    }
+
+    #[test]
+    fn a_table_without_money_columns_still_states_the_accounting_currency() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
+            columns: vec![ColumnDefinition {
+                name: "label".into(),
+                field_type: "TEXT".into(),
+                rounding: MoneyRounding::None.into(),
+                recompute_on_dependency_change: false,
+            }],
+            ..money_request()
+        })
+        .unwrap();
+
+        assert_eq!(prepared.accounting_currency.as_deref(), Some("EUR"));
+        assert_eq!(prepared.base_currency, None);
+    }
+
+    #[test]
+    fn accounting_currency_must_be_a_known_iso_code() {
+        for currency in ["eur", " EUR", "AAA", "EURO"] {
+            assert!(
+                prepare_table_definition(PostTableDefinitionRequest {
+                    accounting_currency: currency.into(),
+                    ..money_request()
+                })
+                .is_err(),
+                "unexpectedly accepted {currency:?}"
+            );
+        }
     }
 
     #[test]

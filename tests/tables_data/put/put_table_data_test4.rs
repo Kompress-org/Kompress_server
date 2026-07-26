@@ -42,6 +42,7 @@ async fn create_comprehensive_integer_tables(
 
     // Table with both INTEGER and BIGINT columns for comprehensive testing
     let mixed_def = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: mixed_table.clone(),
@@ -62,6 +63,7 @@ async fn create_comprehensive_integer_tables(
 
     // Table with only BIGINT columns for edge case testing
     let bigint_def = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: bigint_table.clone(),
@@ -79,6 +81,7 @@ async fn create_comprehensive_integer_tables(
 
     // Table with only INTEGER columns for boundary testing
     let integer_def = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: integer_table.clone(),
@@ -113,6 +116,7 @@ async fn create_advanced_decimal_table(
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
@@ -139,6 +143,7 @@ async fn create_performance_stress_table(
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),

@@ -2,6 +2,7 @@ use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
+use crate::shared::money::normalize_currency_code;
 use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
 };
@@ -37,11 +38,42 @@ const LINE_COLUMNS: [(&str, &str); 13] = [
     ("conversion_evidence_id", "BIGINT"),
 ];
 
+/// The only currency a set of books can currently be kept in. Conversion of foreign
+/// accounting cases relies on ECB reference rates, which are quoted against the euro.
+pub const SUPPORTED_ACCOUNTING_CURRENCY: &str = "EUR";
+
+/// A profile keeps one set of books in one currency, the way a legal entity does.
+/// Conversion of foreign accounting cases relies on ECB reference rates, which are
+/// quoted against the euro, so euro books are the only ones that can be served today.
+fn require_supported_accounting_currency(
+    accounting_currency: Option<&str>,
+    profile_name: &str,
+) -> Result<String, Status> {
+    let accounting_currency = accounting_currency.ok_or_else(|| {
+        Status::invalid_argument(format!(
+            "Profile '{profile_name}' must state the currency its books are kept in before \
+             accounting can be provisioned"
+        ))
+    })?;
+    let accounting_currency = normalize_currency_code(accounting_currency)?;
+    if accounting_currency != SUPPORTED_ACCOUNTING_CURRENCY {
+        return Err(Status::failed_precondition(format!(
+            "Accounting is supported only for profiles keeping books in {SUPPORTED_ACCOUNTING_CURRENCY}, \
+             because currency conversion uses ECB reference rates; '{accounting_currency}' would \
+             require a different reference-rate authority"
+        )));
+    }
+    Ok(accounting_currency)
+}
+
 pub async fn provision_journal_system_table(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     profile_name: &str,
+    accounting_currency: Option<&str>,
 ) -> Result<(), Status> {
+    let accounting_currency =
+        require_supported_accounting_currency(accounting_currency, profile_name)?;
     let profile = sqlx::query_as::<_, (String, String)>(
         r#"SELECT profile.name, namespace.nspname
            FROM schemas profile
@@ -98,6 +130,7 @@ pub async fn provision_journal_system_table(
             GENERAL_LEDGER_TABLE_NAME,
             "journal_name",
             &LEDGER_COLUMNS,
+            Some(accounting_currency.clone()),
         )?,
     )
     .await?;
@@ -109,6 +142,7 @@ pub async fn provision_journal_system_table(
             JOURNAL_LINES_TABLE_NAME,
             "account_code",
             &LINE_COLUMNS,
+            None,
         )?,
     )
     .await?;
@@ -287,6 +321,7 @@ fn managed_accounting_table(
     table_name: &str,
     row_display_column: &str,
     columns: &[(&str, &str)],
+    base_currency: Option<String>,
 ) -> Result<ManagedTableDefinition, Status> {
     let stored_columns = columns
         .iter()
@@ -320,7 +355,7 @@ fn managed_accounting_table(
         columns,
         indexes: Vec::new(),
         links: Vec::new(),
-        base_currency: None,
+        base_currency,
         row_display_column: row_display_column.to_string(),
         table_kind: ManagedTableKind::System,
     })

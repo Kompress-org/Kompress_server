@@ -20,6 +20,7 @@ use server::tables_data::handlers::put_table_data::put_table_data;
 async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) -> i64 {
     // Create table definition
     let request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
@@ -449,6 +450,7 @@ async fn test_put_division_with_precision(pool: PgPool) {
 #[sqlx::test]
 async fn test_put_advanced_math_functions(pool: PgPool) {
     let request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: "test_put_advanced_math".to_string(),
         table_name: "calculations".to_string(),
@@ -578,6 +580,7 @@ async fn test_put_advanced_math_functions(pool: PgPool) {
 #[sqlx::test]
 async fn test_put_financial_calculations(pool: PgPool) {
     let request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: "test_put_financial".to_string(),
         table_name: "finance".to_string(),
@@ -932,6 +935,7 @@ async fn test_decimal_precision_behavior(pool: PgPool) {
 
     // Create table with high precision decimal
     let request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: "test_precision".to_string(),
         table_name: "precision_test".to_string(),
@@ -1070,6 +1074,7 @@ async fn setup_test_schema_via_handler(
     println!("📋 Creating table schema: {}.{}", profile_name, table_name);
 
     let request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),

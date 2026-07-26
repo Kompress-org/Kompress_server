@@ -2,8 +2,7 @@ use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
-use crate::accounting::relations::AccountingRelations;
-use crate::shared::money::EUR_CURRENCY_CODE;
+use crate::accounting::relations::{AccountingRelations, accounting_base_currency};
 use crate::quantity_ledger::{
     PostQuantityEntry, QuantityChange, QuantityType,
     ledger::post_quantity_entry_in_transaction,
@@ -19,9 +18,9 @@ pub(crate) async fn refresh_journal_accounts(
     journal_id: i64,
 ) -> Result<(), Status> {
     let accounts = resolve_account_tracking_relation(tx, accounting.profile_name()).await?;
-    // Journal line amounts are stored in euros regardless of the currency the
-    // accounting case arrived in, so tracked balances are euro balances.
-    let currency = EUR_CURRENCY_CODE.to_string();
+    // Journal line amounts are stored in the profile's accounting currency regardless
+    // of the currency each accounting case arrived in, so tracked balances follow it.
+    let currency = accounting_base_currency(tx, accounting).await?;
     let account_codes = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         r#"SELECT DISTINCT account_code
            FROM {}
@@ -89,13 +88,11 @@ async fn refresh_account(
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_entry_id
            WHERE line.account_code = $1
-             AND journal.currency = $2
              AND line.deleted = FALSE"#,
         accounting.journal_lines(),
         accounting.general_ledger()
     )))
     .bind(account_code)
-    .bind(currency)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to calculate account balances: {error}")))?;

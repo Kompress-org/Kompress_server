@@ -312,6 +312,9 @@ fn table_request_for_scope(
         } else {
             String::new()
         },
+        // Invoice templates are added to a profile that already keeps books, so the
+        // accounting currency is not restated here.
+        accounting_currency: String::new(),
         row_display_column: if parent_table_name.is_some() || request.row_display_column.is_empty() {
             "id".to_string()
         } else {

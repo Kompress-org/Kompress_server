@@ -40,6 +40,36 @@ impl AccountingRelations {
     }
 }
 
+/// Currency the profile keeps its books in. A profile is one accounting entity, so it
+/// has exactly one, recorded on the general ledger definition when accounting is
+/// provisioned. Business tables may quote other currencies; those convert on posting.
+pub(crate) async fn accounting_base_currency(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
+) -> Result<String, Status> {
+    sqlx::query_scalar::<_, Option<String>>(
+        r#"SELECT base_currency
+           FROM table_definitions
+           WHERE schema_id = $1
+             AND table_name = $2
+             AND table_kind = 'system'"#,
+    )
+    .bind(relations.schema_id())
+    .bind(GENERAL_LEDGER_TABLE_NAME)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!("Failed to resolve accounting currency: {error}"))
+    })?
+    .flatten()
+    .ok_or_else(|| {
+        Status::failed_precondition(format!(
+            "Profile '{}' has no accounting currency recorded on its general ledger",
+            relations.profile_name()
+        ))
+    })
+}
+
 /// Identifier of the managed `journal_lines` definition, used to anchor ECB
 /// conversion evidence to the amount column of a posted line.
 pub(crate) async fn journal_lines_definition_id(

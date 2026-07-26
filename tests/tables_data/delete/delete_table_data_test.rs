@@ -126,6 +126,7 @@ async fn existing_table(
 
     // Use post_table_definition instead of manual table creation
     let table_def_request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
@@ -225,6 +226,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
     let product_table = format!("products_adv_del_{}", unique_id);
 
     let category_def = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: category_table.clone(),
@@ -241,6 +243,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
     post_table_definition(&pool, category_def).await.unwrap();
 
     let product_def = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: product_table.clone(),

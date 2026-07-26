@@ -23,18 +23,17 @@ use crate::shared::money::{
     round_money,
 };
 
+use super::provisioning::SUPPORTED_ACCOUNTING_CURRENCY;
 use super::{PostingLine, PostingPlan, ValidatedPosting};
 use super::periods::{
     ensure_accounting_date_mutable, ensure_journal_period_mutable, resolve_create_accounting_date,
     utc_accounting_date,
 };
 use super::relations::{
-    AccountingRelations, journal_lines_definition_id, resolve_accounting_relations,
-    resolve_accounting_relations_in_transaction,
+    AccountingRelations, accounting_base_currency, journal_lines_definition_id,
+    resolve_accounting_relations, resolve_accounting_relations_in_transaction,
 };
 
-/// Accounting records are kept in euros; every other currency is converted on entry.
-const EUR_CURRENCY_CODE: &str = "EUR";
 /// Physical column the ECB conversion evidence of a journal line points at.
 const JOURNAL_LINE_AMOUNT_COLUMN: &str = "amount";
 const MAX_JOURNAL_DESCRIPTION_LENGTH: usize = 1_000;
@@ -132,6 +131,7 @@ pub async fn post_journal(
     let posting = validate_manual_posting(&journal_currency, lines)?;
     let first_line_number = next_line_number(&mut tx, &relations, journal_id).await?;
     let lines_definition_id = journal_lines_definition_id(&mut tx, &relations).await?;
+    let base_currency = accounting_base_currency(&mut tx, &relations).await?;
     for (index, line) in posting.lines().iter().enumerate() {
         let line_offset = i32::try_from(index)
             .map_err(|_| Status::out_of_range("Journal has too many lines"))?;
@@ -143,7 +143,8 @@ pub async fn post_journal(
         // with the ECB reference rate of the day before the accounting case, and the
         // original amount plus its evidence are retained alongside the euro figure.
         let conversion =
-            convert_posting_line_to_eur(db_pool, &line.money(), transaction_date).await?;
+            convert_posting_line_to_base(db_pool, &line.money(), &base_currency, transaction_date)
+                .await?;
         let line_id = reserve_journal_line_id(&mut tx, &relations).await?;
         let (euro_amount, original_amount, original_currency, evidence_id) = match conversion {
             None => (line.amount(), None, None, None),
@@ -1162,16 +1163,24 @@ fn row_error(error: sqlx::Error) -> Status {
     Status::internal(format!("Failed to read journal: {}", error))
 }
 
-/// Convert a posting line into euros using the ECB reference rate of the day before
-/// the accounting case, as required for an ordinary accounting case. Returns `None`
-/// when the line already arrived in euros and no conversion took place.
-async fn convert_posting_line_to_eur(
+/// Convert a posting line into the currency the profile keeps its books in, using the
+/// ECB reference rate of the day before the accounting case as an ordinary accounting
+/// case requires. Returns `None` when the line already arrived in that currency.
+async fn convert_posting_line_to_base(
     db_pool: &PgPool,
     money: &IsoMoney,
+    base_currency: &str,
     transaction_date: NaiveDate,
 ) -> Result<Option<EurConversion>, Status> {
-    if money.currency().iso_alpha_code == EUR_CURRENCY_CODE {
+    if money.currency().iso_alpha_code == base_currency {
         return Ok(None);
+    }
+    if base_currency != SUPPORTED_ACCOUNTING_CURRENCY {
+        return Err(Status::failed_precondition(format!(
+            "Profile keeps its books in {base_currency}, so a {} accounting case cannot be \
+             converted: ECB reference rates are quoted against {SUPPORTED_ACCOUNTING_CURRENCY}",
+            money.currency().iso_alpha_code
+        )));
     }
     let conversion = convert_to_eur(
         db_pool,

@@ -73,6 +73,7 @@ async fn table_definition(
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
             base_currency: String::new(),
             profile_name: schema_name.clone(),
             table_name: table_name.clone(),

@@ -6,8 +6,8 @@ use common::proto::komp_ac::accounting::{
     ReopenJournalRequest,
 };
 use server::accounting::{
-    approve_accounting_period, close_accounting_period, close_journal,
-    configure_accounting_period, list_period_balances, post_journal,
+    SUPPORTED_ACCOUNTING_CURRENCY, approve_accounting_period, close_accounting_period,
+    close_journal, configure_accounting_period, list_period_balances, post_journal,
     provision_journal_system_table, reopen_accounting_period, reopen_journal,
 };
 use server::account_tracking::provision_accounts_system_table;
@@ -35,7 +35,7 @@ async fn setup_accounting_db() -> (PgPool, String) {
     .fetch_one(&mut *tx)
     .await
     .expect("accounting test profile must exist");
-    provision_journal_system_table(&mut tx, schema_id, &profile_name)
+    provision_journal_system_table(&mut tx, schema_id, &profile_name, Some(SUPPORTED_ACCOUNTING_CURRENCY))
         .await
         .expect("accounting bundle must be provisioned");
     provision_quantity_ledger_system_table(&mut tx, schema_id, &profile_name)

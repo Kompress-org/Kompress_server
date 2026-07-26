@@ -17,5 +17,5 @@ pub use periods::{
     reopen_accounting_period,
 };
 pub use posting::{post_after_insert, repost_after_update};
-pub use provisioning::provision_journal_system_table;
+pub use provisioning::{SUPPORTED_ACCOUNTING_CURRENCY, provision_journal_system_table};
 pub use relations::{GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME};

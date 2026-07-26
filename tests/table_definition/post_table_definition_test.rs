@@ -94,6 +94,7 @@ async fn closed_pool(#[future] pool: PgPool) -> PgPool {
 async fn pool_with_preexisting_table(#[future] pool: PgPool) -> PgPool {
     let pool = pool.await;
     let create_customers_req = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "customers".into(),
@@ -205,6 +206,7 @@ async fn test_create_table_success(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "invoices".into(),
@@ -293,6 +295,7 @@ async fn test_fail_on_invalid_decimal_format(#[future] pool: PgPool) {
 
     for invalid_type in invalid_types {
         let request = PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
             base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("table_{}", invalid_type),
@@ -318,6 +321,7 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPo
     // Arrange
     let pool = pool_with_preexisting_table.await;
     let request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "orders".into(),
@@ -367,6 +371,7 @@ async fn test_fail_on_duplicate_table_name(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "reused_name".into(),
@@ -391,6 +396,7 @@ async fn test_fail_on_duplicate_table_name(#[future] pool: PgPool) {
 async fn test_fail_on_invalid_table_name(#[future] pool: PgPool) {
     let pool = pool.await;
     let mut request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "ends_with_id".into(), // Invalid name
@@ -413,6 +419,7 @@ async fn test_fail_on_invalid_column_type(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_col_type".into(),
@@ -442,6 +449,7 @@ async fn test_fail_on_index_for_nonexistent_column(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_index".into(),
@@ -473,6 +481,7 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_link".into(),
@@ -504,6 +513,7 @@ async fn test_database_error_on_closed_pool(#[future] closed_pool: PgPool) {
     // Arrange
     let pool = closed_pool.await;
     let request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: unique_profile_name(),
         table_name: "wont_be_created".into(),
@@ -533,6 +543,7 @@ async fn test_valid_decimal_variants(#[future] pool: PgPool) {
     ];
     for (i, (typ, expect)) in cases.into_iter().enumerate() {
         let request = PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
             base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("dec_valid_{}", i),
@@ -572,6 +583,7 @@ async fn test_fail_on_malformed_decimal_inputs(#[future] pool: PgPool) {
     ];
     for (i, typ) in bad.into_iter().enumerate() {
         let request = PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
             base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("dec_bad_{}", i),
@@ -599,6 +611,7 @@ async fn test_fail_on_invalid_column_names(#[future] pool: PgPool) {
     let bad_names = vec!["1col", "_col", "col name", "col-name", ""];
     for name in bad_names {
         let request = PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
             base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: "tbl_invalid_cols".into(),
@@ -624,6 +637,7 @@ async fn test_fail_on_invalid_column_names(#[future] pool: PgPool) {
 async fn test_fail_on_column_name_suffix_id(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "valid_table".into(), // FIXED: Use valid table name
@@ -653,6 +667,7 @@ async fn test_invalid_characters_are_rejected(#[future] pool: PgPool) {
     // RENAMED: was test_name_sanitization
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "My-Table!".into(), // Invalid characters
@@ -685,6 +700,7 @@ async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
     // RENAMED: was test_sanitization_of_unicode_and_special_chars
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "produits_😂".into(), // Invalid unicode
@@ -716,6 +732,7 @@ async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
 async fn test_sql_injection_attempts_are_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "users; DROP TABLE users;".into(), // SQL injection attempt

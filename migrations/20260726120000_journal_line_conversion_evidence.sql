@@ -2,6 +2,15 @@
 -- another currency, the line additionally retains the original amount, the original
 -- currency, and a link to the ECB conversion evidence that produced the euro figure.
 -- All three are NULL together for a line that was recorded directly in euros.
+-- A profile is one accounting entity and keeps one set of books in one currency.
+-- Record that currency on the general ledger definition so posting reads it from the
+-- data instead of assuming it. Existing profiles were provisioned as euro books.
+UPDATE table_definitions
+SET base_currency = 'EUR'
+WHERE table_name = 'general_ledger'
+  AND table_kind = 'system'
+  AND base_currency IS NULL;
+
 DO $$
 DECLARE
     profile RECORD;

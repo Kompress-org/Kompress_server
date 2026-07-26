@@ -10,10 +10,9 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
-use crate::shared::money::EUR_CURRENCY_CODE;
-
 use super::relations::{
-    AccountingRelations, resolve_accounting_relations, resolve_accounting_relations_in_transaction,
+    AccountingRelations, accounting_base_currency, resolve_accounting_relations,
+    resolve_accounting_relations_in_transaction,
 };
 
 pub async fn configure_accounting_period(
@@ -201,6 +200,7 @@ pub async fn close_accounting_period(
         }
     }
     let relations = resolve_accounting_relations_for_schema(&mut tx, schema_id).await?;
+    let base_currency = accounting_base_currency(&mut tx, &relations).await?;
 
     let open_journals = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)::BIGINT
@@ -236,7 +236,7 @@ pub async fn close_accounting_period(
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"WITH activity AS (
                SELECT line.account_code,
-                      '{eur}' AS currency,
+                      '{base}' AS currency,
                       COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS period_debit,
                       COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS period_credit
                FROM {lines} line
@@ -253,7 +253,7 @@ pub async fn close_accounting_period(
                UNION ALL
 
                SELECT line.account_code,
-                      '{eur}' AS currency,
+                      '{base}' AS currency,
                       COALESCE(SUM(
                           CASE WHEN line.side = 'debit' THEN line.amount ELSE -line.amount END
                       ), 0) AS opening_balance
@@ -291,7 +291,7 @@ pub async fn close_accounting_period(
             AND opening.currency = accounts.currency"#,
         lines = relations.journal_lines(),
         ledger = relations.general_ledger(),
-        eur = EUR_CURRENCY_CODE
+        base = base_currency.replace('\'', "''")
     )))
     .bind(request.period_id)
     .bind(period_start)

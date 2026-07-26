@@ -32,6 +32,7 @@ async fn create_data_type_test_table(
     profile_name: &str
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
@@ -58,6 +59,7 @@ async fn create_financial_table(
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
         base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),

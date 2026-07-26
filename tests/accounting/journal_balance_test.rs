@@ -14,7 +14,8 @@ use rust_decimal_macros::dec;
 use prost_types::Value;
 use prost_types::value::Kind;
 use server::accounting::{
-    close_journal, get_accounting_status, list_unbalanced_journals, post_journal,
+    SUPPORTED_ACCOUNTING_CURRENCY, close_journal, get_accounting_status,
+    list_unbalanced_journals, post_journal,
     provision_journal_system_table, reopen_journal, search_journals, soft_delete_journal_line,
 };
 use server::account_tracking::provision_accounts_system_table;
@@ -48,7 +49,7 @@ async fn provision_test_accounting(pool: &PgPool, profile_name: &str) {
     .fetch_one(&mut *tx)
     .await
     .expect("accounting test profile must exist");
-    provision_journal_system_table(&mut tx, schema_id, profile_name)
+    provision_journal_system_table(&mut tx, schema_id, profile_name, Some(SUPPORTED_ACCOUNTING_CURRENCY))
         .await
         .expect("accounting bundle must be provisioned");
     provision_quantity_ledger_system_table(&mut tx, schema_id, profile_name)
@@ -72,6 +73,7 @@ async fn create_accounting_table(pool: &PgPool, profile_name: &str, table_name: 
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![
@@ -1138,10 +1140,10 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
         .await
         .expect("isolated profile must exist");
     let mut tx = pool.begin().await.expect("provisioning transaction must start");
-    provision_journal_system_table(&mut tx, schema_id, &profile_name)
+    provision_journal_system_table(&mut tx, schema_id, &profile_name, Some(SUPPORTED_ACCOUNTING_CURRENCY))
         .await
         .expect("first repeated provisioning must succeed");
-    provision_journal_system_table(&mut tx, schema_id, &profile_name)
+    provision_journal_system_table(&mut tx, schema_id, &profile_name, Some(SUPPORTED_ACCOUNTING_CURRENCY))
         .await
         .expect("second repeated provisioning must succeed");
     tx.commit().await.expect("provisioning must commit");

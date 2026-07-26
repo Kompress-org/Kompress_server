@@ -33,6 +33,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
             base_currency: String::new(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
@@ -159,6 +160,7 @@ async fn managed_accounting_table_names_are_reserved() {
         let error = post_table_definition(
             &pool,
             PostTableDefinitionRequest {
+                accounting_currency: "EUR".into(),
                 profile_name: profile_name.clone(),
                 table_name: table_name.to_string(),
                 columns: vec![ColumnDefinition {
@@ -250,6 +252,7 @@ async fn get_profile_details_describes_generated_phone_columns() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
             base_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: "contacts".to_string(),
@@ -311,6 +314,7 @@ async fn get_profile_details_describes_generated_iban_columns() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
             base_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: "bank_accounts".to_string(),
