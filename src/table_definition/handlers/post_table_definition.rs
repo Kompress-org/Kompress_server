@@ -1,6 +1,8 @@
 // src/table_definition/handlers/post_table_definition.rs
 
-use crate::accounting::{JOURNAL_LINES_TABLE_NAME, provision_journal_system_table};
+use crate::accounting::{
+    CUSTOM_EXCHANGE_RATES_TABLE_NAME, JOURNAL_LINES_TABLE_NAME, provision_journal_system_table,
+};
 use crate::accounting::definition::{AccountSource, validate_accounting_columns};
 use crate::account_tracking::{ACCOUNTS_TABLE_NAME, provision_accounts_system_table};
 use crate::quantity_ledger::{
@@ -136,6 +138,7 @@ pub(crate) fn validate_table_identifier(
                 | JOURNAL_LINES_TABLE_NAME
                 | QUANTITY_LEDGER_TABLE_NAME
                 | ACCOUNTS_TABLE_NAME
+                | CUSTOM_EXCHANGE_RATES_TABLE_NAME
         )
     {
         return Err(Status::invalid_argument(format!(

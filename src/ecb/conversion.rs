@@ -3,15 +3,25 @@ use sqlx::PgPool;
 
 use crate::shared::money::IsoMoney;
 use super::{
-    EcbConversionContext, EcbCurrency, EcbError, EurConversion, rate_before, rate_on_or_before,
+    ConversionRate, EcbConversionContext, EcbCurrency, EcbError, EurConversion, custom_rate_on,
+    ecb_observation_on, required_publication_date,
 };
 
 pub const ECB_DETERMINATION_METHOD: &str = "ecb_reference_rate";
+pub const CUSTOM_DETERMINATION_METHOD: &str = "custom_rate";
 pub const EUR_DETERMINATION_METHOD: &str = "already_eur";
 pub const NO_ROUNDING_METHOD: &str = "none";
 
+/// The single door every conversion goes through, for posting and for preview alike.
+///
+/// The context decides which publication date the conversion is entitled to. That one
+/// date is then offered first to the profile's hand-entered rates and only then to the
+/// ECB observations, so a profile overrides the official rate by entering its own for
+/// the same day — and by no other means. Nothing here reaches for a neighbouring date on
+/// the user's behalf.
 pub async fn convert_to_eur(
     pool: &PgPool,
+    profile_name: &str,
     original_money: IsoMoney,
     context: EcbConversionContext,
 ) -> Result<EurConversion, EcbError> {
@@ -21,27 +31,31 @@ pub async fn convert_to_eur(
             original_money,
             eur_money: original_money,
             context,
-            rate_observation: None,
+            rate: ConversionRate::AlreadyEur,
         });
     }
 
-    let observation = match context {
-        EcbConversionContext::OrdinaryTransaction { transaction_date } => {
-            rate_before(pool, transaction_date, currency).await?
-        }
-        EcbConversionContext::FinancialStatement { statement_date } => {
-            rate_on_or_before(pool, statement_date, currency).await?
-        }
-        EcbConversionContext::DecisiveDate { decisive_date } => {
-            rate_on_or_before(pool, decisive_date, currency).await?
-        }
+    let rate_date = required_publication_date(context)?;
+    // A hand-entered rate is the user's own evidence, so it does not additionally
+    // require the ECB import to have covered that date.
+    let rate = match custom_rate_on(pool, profile_name, currency, rate_date).await? {
+        Some(custom) => ConversionRate::Custom(custom),
+        None => ConversionRate::Ecb(
+            ecb_observation_on(pool, rate_date, currency, context.anchor_date()).await?,
+        ),
     };
-    let eur_money = convert_foreign_money_to_eur(original_money, observation.units_per_eur)?;
+    let units_per_eur = match &rate {
+        ConversionRate::Ecb(observation) => observation.units_per_eur,
+        ConversionRate::Custom(custom) => custom.units_per_eur,
+        ConversionRate::AlreadyEur => unreachable!("euro input returned above"),
+    };
+
+    let eur_money = convert_foreign_money_to_eur(original_money, units_per_eur)?;
     Ok(EurConversion {
         original_money,
         eur_money,
         context,
-        rate_observation: Some(observation),
+        rate,
     })
 }
 

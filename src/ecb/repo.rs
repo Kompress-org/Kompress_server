@@ -3,9 +3,37 @@ use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
 
 use super::{
-    EcbCurrency, EcbError, EcbRateObservation, ecb_history_start,
+    EcbConversionContext, EcbCurrency, EcbError, EcbRateObservation, ecb_history_start,
     latest_target_business_day_on_or_before,
 };
+
+/// The single publication date a conversion is entitled to use, derived from the
+/// accounting rule that applies to its context. Both the ECB observations and a
+/// profile's hand-entered rates are looked up at exactly this date, so the two can never
+/// disagree about *which day* was in force — only about the rate published on it.
+///
+/// An ordinary transaction dated D uses the last TARGET publication before D, so
+/// Monday's cases use Friday's rate. A statement or decisive date uses the last
+/// publication on or before D.
+pub fn required_publication_date(context: EcbConversionContext) -> Result<NaiveDate, EcbError> {
+    match context {
+        EcbConversionContext::OrdinaryTransaction { transaction_date } => {
+            let day_before = transaction_date
+                .pred_opt()
+                .ok_or(EcbError::InvalidDateRange {
+                    from: ecb_history_start(),
+                    through: transaction_date,
+                })?;
+            latest_target_business_day_on_or_before(day_before)
+        }
+        EcbConversionContext::FinancialStatement { statement_date } => {
+            latest_target_business_day_on_or_before(statement_date)
+        }
+        EcbConversionContext::DecisiveDate { decisive_date } => {
+            latest_target_business_day_on_or_before(decisive_date)
+        }
+    }
+}
 
 pub async fn latest_verified_coverage(pool: &PgPool) -> Result<Option<NaiveDate>, EcbError> {
     sqlx::query_scalar::<_, Option<NaiveDate>>(
@@ -18,42 +46,22 @@ pub async fn latest_verified_coverage(pool: &PgPool) -> Result<Option<NaiveDate>
     .map_err(EcbError::from)
 }
 
-pub async fn rate_before(
+/// The ECB observation published on `rate_date`, which the caller has already derived
+/// from the conversion context. `anchor_date` is carried only so a failure names the
+/// accounting date the user asked about rather than the publication date behind it.
+pub async fn ecb_observation_on(
     pool: &PgPool,
-    transaction_date: NaiveDate,
+    rate_date: NaiveDate,
     currency: EcbCurrency,
+    anchor_date: NaiveDate,
 ) -> Result<EcbRateObservation, EcbError> {
-    let required_through = transaction_date
-        .pred_opt()
-        .ok_or(EcbError::InvalidDateRange {
-            from: ecb_history_start(),
-            through: transaction_date,
-        })?;
-    let expected_rate_date = latest_target_business_day_on_or_before(required_through)?;
-    require_coverage(pool, expected_rate_date).await?;
-    let observation = load_observation(pool, currency, expected_rate_date)
+    require_coverage(pool, rate_date).await?;
+    load_observation(pool, currency, rate_date)
         .await?
         .ok_or_else(|| EcbError::UnsupportedCurrencyForDate {
             currency: currency.code().to_string(),
-            date: transaction_date,
-        })?;
-    Ok(observation)
-}
-
-pub async fn rate_on_or_before(
-    pool: &PgPool,
-    statement_date: NaiveDate,
-    currency: EcbCurrency,
-) -> Result<EcbRateObservation, EcbError> {
-    let expected_rate_date = latest_target_business_day_on_or_before(statement_date)?;
-    require_coverage(pool, expected_rate_date).await?;
-    let observation = load_observation(pool, currency, expected_rate_date)
-        .await?
-        .ok_or_else(|| EcbError::UnsupportedCurrencyForDate {
-            currency: currency.code().to_string(),
-            date: statement_date,
-        })?;
-    Ok(observation)
+            date: anchor_date,
+        })
 }
 
 async fn require_coverage(pool: &PgPool, required_date: NaiveDate) -> Result<(), EcbError> {

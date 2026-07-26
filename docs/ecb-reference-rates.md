@@ -82,6 +82,40 @@ no older currency observation is used.
 A financial-statement or decisive-date conversion requires the exact latest
 TARGET publication date on or before `D`.
 
+## Custom rates
+
+A profile may override the official rate with one it enters itself. The
+overrides live in `custom_exchange_rates`, a per-profile table provisioned with
+the accounting bundle and written through the ordinary data API. Its columns are
+`rate_date`, `currency`, `units_per_eur` and `note`, quoted exactly the way an
+ECB observation is: `USD = 1.10` means `1 EUR = 1.10 USD`.
+
+Selection happens at the publication date derived above, and only there. A row
+entered for Friday therefore serves Monday's accounting cases. A Tuesday case is
+entitled to Monday's publication, so it does not reach back to that Friday row;
+a profile that wants Tuesday converted by hand enters a Monday row. A rate
+entered for a day that is not a TARGET publication date is never selected at all.
+
+Where a custom row exists for the required date and currency, it wins. Where
+none exists, the ECB observation is used, with its coverage requirement intact.
+A custom rate does not require ECB coverage of that date, because the user
+supplied the figure themselves.
+
+At most one active row may exist per date and currency. Soft-deleting a row
+returns subsequent conversions to the ECB observation; it does not disturb
+conversions already posted.
+
+Evidence records `determination_method = custom_rate` together with the applied
+`rate_date` and `units_per_eur`, and identifies the row through
+`custom_rate_table_definition_id`, `custom_rate_record_id`,
+`custom_rate_row_revision`, and a copy of its note. The row itself stays
+editable, so the applied figures are copied into evidence rather than followed by
+reference: editing a rate never rewrites what was already posted.
+
+The table is a system table, so it cannot be dropped, renamed, or given extra
+columns, and scripts and validation rules cannot target it. Its rows, however,
+are ordinary user data.
+
 Foreign-to-EUR arithmetic uses checked exact-decimal division:
 
 ```text
@@ -106,10 +140,11 @@ komp_ac.ecb.EcbService/PreviewEcbConversion
 ```
 
 It accepts an exact decimal amount, a three-letter currency code, accounting
-context, and anchor date. It calls the authoritative `convert_to_eur` function
-that posting and script integrations must also call, including its strict
-coverage and expected-fixture checks. It performs no rounding and writes no
-conversion evidence.
+context, anchor date, and the profile whose custom rates apply. It calls the
+authoritative `convert_to_eur` function that posting and script integrations must
+also call, including its custom-rate precedence and its strict coverage and
+expected-fixture checks. It performs no rounding and writes no conversion
+evidence.
 
 Example ordinary-transaction preview:
 
@@ -117,6 +152,7 @@ Example ordinary-transaction preview:
 grpcurl -plaintext \
   -H 'authorization: Bearer TOKEN' \
   -d '{
+    "profileName": "default",
     "originalAmount": "100",
     "originalCurrency": "USD",
     "conversionContext": "ECB_CONVERSION_CONTEXT_ORDINARY_TRANSACTION",

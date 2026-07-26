@@ -142,9 +142,14 @@ pub async fn post_journal(
         // Books are kept in euros. A line arriving in another currency is converted
         // with the ECB reference rate of the day before the accounting case, and the
         // original amount plus its evidence are retained alongside the euro figure.
-        let conversion =
-            convert_posting_line_to_base(db_pool, &line.money(), &base_currency, transaction_date)
-                .await?;
+        let conversion = convert_posting_line_to_base(
+            db_pool,
+            relations.profile_name(),
+            &line.money(),
+            &base_currency,
+            transaction_date,
+        )
+        .await?;
         let line_id = reserve_journal_line_id(&mut tx, &relations).await?;
         let (euro_amount, original_amount, original_currency, evidence_id) = match conversion {
             None => (line.amount(), None, None, None),
@@ -1168,6 +1173,7 @@ fn row_error(error: sqlx::Error) -> Status {
 /// case requires. Returns `None` when the line already arrived in that currency.
 async fn convert_posting_line_to_base(
     db_pool: &PgPool,
+    profile_name: &str,
     money: &IsoMoney,
     base_currency: &str,
     transaction_date: NaiveDate,
@@ -1184,6 +1190,7 @@ async fn convert_posting_line_to_base(
     }
     let conversion = convert_to_eur(
         db_pool,
+        profile_name,
         *money,
         EcbConversionContext::OrdinaryTransaction { transaction_date },
     )

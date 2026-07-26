@@ -4,6 +4,11 @@ use tonic::Status;
 pub const GENERAL_LEDGER_TABLE_NAME: &str = "general_ledger";
 pub const JOURNAL_LINES_TABLE_NAME: &str = "journal_lines";
 
+/// Hand-entered exchange rates that take precedence over the ECB observation for the
+/// same publication date. Users maintain it through the ordinary data API, which is why
+/// it is provisioned as an ordinary managed table rather than a control-schema one.
+pub const CUSTOM_EXCHANGE_RATES_TABLE_NAME: &str = "custom_exchange_rates";
+
 #[derive(Clone, Debug)]
 pub(crate) struct AccountingRelations {
     schema_id: i64,

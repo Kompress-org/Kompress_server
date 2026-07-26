@@ -10,6 +10,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Custom exchange rates** — a profile can override the ECB reference rate with one it
+  enters itself, in a new per-profile `custom_exchange_rates` system table provisioned
+  with the accounting bundle (`rate_date`, `currency`, `units_per_eur`, `note`). Rows are
+  written through the ordinary data API; the table's structure stays backend-owned.
+  - **Selection follows the ECB rule exactly** — a custom row is consulted at the same
+    TARGET publication date the ECB observation would be, so a Friday rate serves
+    Monday's accounting cases and a Tuesday case needs a Monday row. Nothing reaches
+    back to a nearer date.
+  - **Fallback** — where no custom row exists for the required date and currency, the ECB
+    observation is used with its coverage requirement intact. A custom rate does not
+    require ECB coverage of that date.
+  - **Evidence** — conversions record `determination_method = custom_rate` with the
+    applied figures plus the row's definition id, record id, revision, and note. The rate
+    row remains editable, so editing it never rewrites an existing posting.
+  - **Preview** — `PreviewEcbConversion` now takes `profile_name` and reports the custom
+    rate a posting into that profile would actually use.
+
+### Changed
+
+- **`convert_to_eur` is profile-scoped** — the single conversion entry point now takes the
+  profile whose custom rates apply, and `rate_before` / `rate_on_or_before` were replaced
+  by `required_publication_date` plus `ecb_observation_on` so the custom and ECB lookups
+  share one date rule.
+- **System tables may be user-maintained** — the row-level data API distinguishes
+  backend-owned system tables from ones the profile fills in itself. Only
+  `custom_exchange_rates` is in the second group, and its columns are no longer reported
+  as read-only.
+
 ## [v0.8.32] — 2026-07-22
 
 ### Added

@@ -1,7 +1,19 @@
 use sqlx::PgPool;
 use tonic::Status;
 
+use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
+
 const SYSTEM_TABLE_KIND: &str = "system";
+
+/// System tables whose *rows* are the user's own data even though their structure stays
+/// backend-owned. The custom exchange rate table is the only one: a profile fills it in
+/// through the ordinary data API and the conversion layer merely reads it. Its shape is
+/// still fixed, so it remains undeletable and unalterable like any other system table.
+const USER_MAINTAINED_SYSTEM_TABLES: [&str; 1] = [CUSTOM_EXCHANGE_RATES_TABLE_NAME];
+
+pub fn is_user_maintained_system_table(table_name: &str) -> bool {
+    USER_MAINTAINED_SYSTEM_TABLES.contains(&table_name)
+}
 
 fn system_table_write_error() -> Status {
     Status::failed_precondition(
@@ -44,6 +56,38 @@ pub async fn reject_system_table_by_id(
     .ok_or_else(|| Status::not_found("Table definition not found"))?;
 
     if table_kind == SYSTEM_TABLE_KIND {
+        return Err(system_table_write_error());
+    }
+    Ok(())
+}
+
+/// Guard for the row-level data API. It differs from the structural guards above by
+/// letting a profile write the system tables it is meant to maintain itself.
+pub async fn reject_system_table_rows_by_name(
+    db_pool: &PgPool,
+    schema_id: i64,
+    table_name: &str,
+) -> Result<(), Status> {
+    if is_user_maintained_system_table(table_name) {
+        return Ok(());
+    }
+    reject_system_table_by_name(db_pool, schema_id, table_name).await
+}
+
+pub async fn reject_system_table_rows_by_id(
+    db_pool: &PgPool,
+    table_definition_id: i64,
+) -> Result<(), Status> {
+    let table = sqlx::query_as::<_, (String, String)>(
+        "SELECT table_kind, table_name FROM table_definitions WHERE id = $1",
+    )
+    .bind(table_definition_id)
+    .fetch_optional(db_pool)
+    .await
+    .map_err(|error| Status::internal(format!("Table kind lookup failed: {}", error)))?
+    .ok_or_else(|| Status::not_found("Table definition not found"))?;
+
+    if table.0 == SYSTEM_TABLE_KIND && !is_user_maintained_system_table(&table.1) {
         return Err(system_table_write_error());
     }
     Ok(())

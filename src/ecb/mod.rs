@@ -1,6 +1,7 @@
 mod calendar;
 mod conversion;
 mod currency;
+mod custom_rate;
 mod evidence;
 mod importer;
 mod models;
@@ -12,6 +13,7 @@ mod scheduler;
 pub use calendar::*;
 pub use conversion::*;
 pub use currency::*;
+pub use custom_rate::*;
 pub use evidence::*;
 pub use importer::*;
 pub use models::*;

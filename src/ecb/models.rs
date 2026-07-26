@@ -3,7 +3,7 @@ use rust_decimal::Decimal;
 use thiserror::Error;
 
 use crate::shared::money::IsoMoney;
-use super::EcbCurrency;
+use super::{CustomRateObservation, EcbCurrency};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedEcbObservation {
@@ -72,12 +72,22 @@ impl EcbConversionContext {
     }
 }
 
+/// Where the rate that produced a euro figure came from. Euro input needs no rate at
+/// all; otherwise the profile's own entry wins over the ECB observation for the same
+/// publication date.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConversionRate {
+    AlreadyEur,
+    Ecb(EcbRateObservation),
+    Custom(CustomRateObservation),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EurConversion {
     pub(super) original_money: IsoMoney,
     pub(super) eur_money: IsoMoney,
     pub(super) context: EcbConversionContext,
-    pub(super) rate_observation: Option<EcbRateObservation>,
+    pub(super) rate: ConversionRate,
 }
 
 impl EurConversion {
@@ -97,15 +107,47 @@ impl EurConversion {
         self.context
     }
 
+    pub fn rate(&self) -> &ConversionRate {
+        &self.rate
+    }
+
     pub fn rate_observation(&self) -> Option<&EcbRateObservation> {
-        self.rate_observation.as_ref()
+        match &self.rate {
+            ConversionRate::Ecb(observation) => Some(observation),
+            _ => None,
+        }
+    }
+
+    pub fn custom_rate(&self) -> Option<&CustomRateObservation> {
+        match &self.rate {
+            ConversionRate::Custom(custom) => Some(custom),
+            _ => None,
+        }
+    }
+
+    /// Publication date of the rate that was applied, whoever supplied it.
+    pub fn rate_date(&self) -> Option<NaiveDate> {
+        match &self.rate {
+            ConversionRate::AlreadyEur => None,
+            ConversionRate::Ecb(observation) => Some(observation.rate_date),
+            ConversionRate::Custom(custom) => Some(custom.rate_date),
+        }
+    }
+
+    /// The rate that was applied, quoted as foreign units per euro.
+    pub fn units_per_eur(&self) -> Option<Decimal> {
+        match &self.rate {
+            ConversionRate::AlreadyEur => None,
+            ConversionRate::Ecb(observation) => Some(observation.units_per_eur),
+            ConversionRate::Custom(custom) => Some(custom.units_per_eur),
+        }
     }
 
     pub fn determination_method(&self) -> &'static str {
-        if self.rate_observation.is_some() {
-            super::ECB_DETERMINATION_METHOD
-        } else {
-            super::EUR_DETERMINATION_METHOD
+        match &self.rate {
+            ConversionRate::AlreadyEur => super::EUR_DETERMINATION_METHOD,
+            ConversionRate::Ecb(_) => super::ECB_DETERMINATION_METHOD,
+            ConversionRate::Custom(_) => super::CUSTOM_DETERMINATION_METHOD,
         }
     }
 
@@ -161,6 +203,12 @@ pub enum EcbError {
     },
     #[error("Currency {currency} has no ECB reference rate applicable to {date}")]
     UnsupportedCurrencyForDate { currency: String, date: NaiveDate },
+    #[error("Custom {currency} rate for {date} is unusable: {reason}")]
+    InvalidCustomRate {
+        currency: String,
+        date: NaiveDate,
+        reason: String,
+    },
     #[error("Invalid currency code: {0}")]
     InvalidCurrency(String),
     #[error("ECB conversion arithmetic overflowed")]

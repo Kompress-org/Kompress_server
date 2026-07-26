@@ -30,7 +30,7 @@ use crate::shared::money::{
     money_from_decimal, parse_decimal_exact, round_money, stored_rounding,
 };
 use crate::shared::phone_number::enrich_phone_values;
-use crate::shared::system_table::reject_system_table_by_name;
+use crate::shared::system_table::reject_system_table_rows_by_name;
 use crate::shared::temporal::{
     add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx, TemporalType,
 };
@@ -196,7 +196,7 @@ async fn post_table_data_attempt(
         .ok_or_else(|| Status::not_found("Profile not found"))?
         .id;
 
-    reject_system_table_by_name(db_pool, schema_id, &table_name).await?;
+    reject_system_table_rows_by_name(db_pool, schema_id, &table_name).await?;
 
     let phase_start = Instant::now();
     let table_def = sqlx::query_as::<_, TableDefinitionDataRecord>(

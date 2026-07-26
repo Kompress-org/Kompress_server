@@ -77,7 +77,7 @@ pub async fn list_ecb_conversion_evidence(
                WHERE table_definition_id = $1
                  AND record_id = $2
                  AND column_physical_name = $3
-                 AND determination_method = 'ecb_reference_rate'
+                 AND determination_method IN ('ecb_reference_rate', 'custom_rate')
            )"#,
     )
     .bind(table_definition_id)
@@ -101,6 +101,10 @@ pub async fn list_ecb_conversion_evidence(
                   evidence.rate_date,
                   evidence.units_per_eur,
                   evidence.rate_observation_id,
+                  evidence.custom_rate_table_definition_id,
+                  evidence.custom_rate_record_id,
+                  evidence.custom_rate_row_revision,
+                  evidence.custom_rate_note,
                   evidence.created_at AS evidence_created_at,
                   observation.observation_hash,
                   observation.source_payload_hash,
@@ -200,6 +204,16 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
         import_batch_id: row.try_get("import_batch_id").map_err(row_read_error)?,
         source_endpoint: row.try_get("source_endpoint").map_err(row_read_error)?,
         evidence_created_at,
+        custom_rate_table_definition_id: row
+            .try_get("custom_rate_table_definition_id")
+            .map_err(row_read_error)?,
+        custom_rate_record_id: row
+            .try_get("custom_rate_record_id")
+            .map_err(row_read_error)?,
+        custom_rate_row_revision: row
+            .try_get("custom_rate_row_revision")
+            .map_err(row_read_error)?,
+        custom_rate_note: row.try_get("custom_rate_note").map_err(row_read_error)?,
     })
 }
 

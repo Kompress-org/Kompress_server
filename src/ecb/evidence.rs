@@ -1,6 +1,9 @@
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 
-use super::{EcbError, EurConversion, PostedValueReference};
+use super::{
+    ConversionRate, CustomRateObservation, EcbError, EurConversion, PostedValueReference,
+    required_publication_date,
+};
 
 pub async fn save_conversion_evidence(
     pool: &PgPool,
@@ -70,24 +73,22 @@ async fn save_conversion_evidence_on_connection(
 
     validate_conversion(connection, conversion).await?;
 
-    let (rate_date, units_per_eur, rate_observation_id) = conversion
-        .rate_observation()
-        .map(|observation| {
-            (
-                Some(observation.rate_date),
-                Some(observation.units_per_eur),
-                Some(observation.id),
-            )
-        })
-        .unwrap_or((None, None, None));
+    let rate_observation_id = conversion.rate_observation().map(|observation| observation.id);
+    // The custom row stays editable after posting, so the figures that were actually
+    // applied are copied into evidence and the identifiers below only say where to find
+    // what the user typed.
+    let custom = conversion.custom_rate();
     let row = sqlx::query(
         r#"INSERT INTO ecb_conversion_evidence (
                table_definition_id, record_id, row_revision, column_physical_name,
                original_amount, original_currency, eur_amount,
                conversion_context, anchor_date, determination_method,
-               rounding_method, rate_date, units_per_eur, rate_observation_id
+               rounding_method, rate_date, units_per_eur, rate_observation_id,
+               custom_rate_table_definition_id, custom_rate_record_id,
+               custom_rate_row_revision, custom_rate_note
            )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                   $15, $16, $17, $18)
            RETURNING id"#,
     )
     .bind(posted_value.table_definition_id)
@@ -101,27 +102,72 @@ async fn save_conversion_evidence_on_connection(
     .bind(conversion.context().anchor_date())
     .bind(conversion.determination_method())
     .bind(conversion.rounding_method())
-    .bind(rate_date)
-    .bind(units_per_eur)
+    .bind(conversion.rate_date())
+    .bind(conversion.units_per_eur())
     .bind(rate_observation_id)
+    .bind(custom.map(|custom| custom.table_definition_id))
+    .bind(custom.map(|custom| custom.record_id))
+    .bind(custom.map(|custom| custom.row_revision))
+    .bind(custom.map(|custom| custom.note.as_str()))
     .fetch_one(&mut *connection)
     .await?;
     row.try_get("id").map_err(EcbError::from)
+}
+
+/// A hand-entered rate is checked against the arithmetic and the calendar, not against
+/// the stored row. The row is user-editable by design, so re-reading it here would let a
+/// later edit invalidate evidence for a posting that already happened; the applied
+/// figures travel with the conversion instead.
+fn validate_custom_conversion(
+    conversion: &EurConversion,
+    custom: &CustomRateObservation,
+) -> Result<(), EcbError> {
+    if conversion.original_currency().is_eur() || conversion.original_currency() != custom.currency
+    {
+        return Err(EcbError::InvalidEvidence(
+            "conversion currency must match its custom rate".to_string(),
+        ));
+    }
+    if custom.table_definition_id <= 0 || custom.record_id <= 0 || custom.row_revision <= 0 {
+        return Err(EcbError::InvalidEvidence(
+            "custom rate must identify a stored row".to_string(),
+        ));
+    }
+    let expected_eur_amount = conversion
+        .original_currency()
+        .checked_eur_money(conversion.original_money(), custom.units_per_eur)?;
+    if conversion.eur_money() != expected_eur_amount {
+        return Err(EcbError::InvalidEvidence(
+            "EUR amount does not match the custom rate".to_string(),
+        ));
+    }
+    // Exactly the publication date the context is entitled to, never a nearby one.
+    if custom.rate_date != required_publication_date(conversion.context())? {
+        return Err(EcbError::InvalidEvidence(
+            "custom rate date is not the publication date required by the conversion context"
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 async fn validate_conversion(
     connection: &mut PgConnection,
     conversion: &EurConversion,
 ) -> Result<(), EcbError> {
-    let Some(observation) = conversion.rate_observation() else {
-        if !conversion.original_currency().is_eur()
-            || conversion.original_money() != conversion.eur_money()
-        {
-            return Err(EcbError::InvalidEvidence(
-                "a conversion without an ECB observation must be unchanged EUR".to_string(),
-            ));
+    let observation = match conversion.rate() {
+        ConversionRate::AlreadyEur => {
+            if !conversion.original_currency().is_eur()
+                || conversion.original_money() != conversion.eur_money()
+            {
+                return Err(EcbError::InvalidEvidence(
+                    "a conversion without a rate must be unchanged EUR".to_string(),
+                ));
+            }
+            return Ok(());
         }
-        return Ok(());
+        ConversionRate::Custom(custom) => return validate_custom_conversion(conversion, custom),
+        ConversionRate::Ecb(observation) => observation,
     };
 
     if conversion.original_currency().is_eur()

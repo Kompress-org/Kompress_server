@@ -47,14 +47,19 @@ pub async fn preview_ecb_conversion(
         }
     };
 
+    if request.profile_name.trim().is_empty() {
+        return Err(Status::invalid_argument(
+            "profile_name is required so the profile's custom rates are consulted",
+        ));
+    }
     let original_money = money_from_decimal(amount, &request.original_currency)
         .map_err(Status::invalid_argument)?;
-    let conversion = convert_to_eur(pool, original_money, context)
+    let conversion = convert_to_eur(pool, &request.profile_name, original_money, context)
         .await
         .map_err(conversion_error_to_status)?;
+    // rate_date and units_per_eur describe whichever rate was applied. The blocks below
+    // add only the provenance particular to one source or the other.
     let (
-        rate_date,
-        units_per_eur,
         rate_observation_id,
         observation_hash,
         source_payload_hash,
@@ -70,8 +75,6 @@ pub async fn preview_ecb_conversion(
         .await
         .map_err(|error| Status::internal(format!("ECB source lookup failed: {error}")))?;
         (
-            Some(observation.rate_date.to_string()),
-            Some(observation.units_per_eur.to_string()),
             Some(observation.id),
             Some(observation.observation_hash.clone()),
             Some(observation.source_payload_hash.clone()),
@@ -80,8 +83,9 @@ pub async fn preview_ecb_conversion(
             Some(source_endpoint),
         )
     } else {
-        (None, None, None, None, None, None, None, None)
+        (None, None, None, None, None, None)
     };
+    let custom = conversion.custom_rate();
 
     Ok(PreviewEcbConversionResponse {
         original_amount: conversion.original_money().amount().to_string(),
@@ -91,14 +95,18 @@ pub async fn preview_ecb_conversion(
         anchor_date: anchor_date.to_string(),
         determination_method: conversion.determination_method().to_string(),
         rounding_method: conversion.rounding_method().to_string(),
-        rate_date,
-        units_per_eur,
+        rate_date: conversion.rate_date().map(|date| date.to_string()),
+        units_per_eur: conversion.units_per_eur().map(|rate| rate.to_string()),
         rate_observation_id,
         observation_hash,
         source_payload_hash,
         rate_fetched_at,
         import_batch_id,
         source_endpoint,
+        custom_rate_table_definition_id: custom.map(|custom| custom.table_definition_id),
+        custom_rate_record_id: custom.map(|custom| custom.record_id),
+        custom_rate_row_revision: custom.map(|custom| custom.row_revision),
+        custom_rate_note: custom.map(|custom| custom.note.clone()),
     })
 }
 
@@ -107,9 +115,9 @@ fn conversion_error_to_status(error: EcbError) -> Status {
         EcbError::InvalidCurrency(_) | EcbError::InvalidDateRange { .. } => {
             Status::invalid_argument(error.to_string())
         }
-        EcbError::CoverageIncomplete { .. } | EcbError::UnsupportedCurrencyForDate { .. } => {
-            Status::failed_precondition(error.to_string())
-        }
+        EcbError::CoverageIncomplete { .. }
+        | EcbError::UnsupportedCurrencyForDate { .. }
+        | EcbError::InvalidCustomRate { .. } => Status::failed_precondition(error.to_string()),
         EcbError::ArithmeticOverflow => Status::out_of_range(error.to_string()),
         _ => Status::internal(error.to_string()),
     }

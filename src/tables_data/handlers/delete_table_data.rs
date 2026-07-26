@@ -6,7 +6,7 @@ use crate::indexer::{
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::shared::column_mapping::load_table_column_mappings;
 use crate::shared::money::money_from_decimal;
-use crate::shared::system_table::reject_system_table_by_id;
+use crate::shared::system_table::reject_system_table_rows_by_id;
 use crate::tables_data::handlers::derived_recompute::{
     FieldChange, propagate_derived_changes, recomputed_row_responses,
 };
@@ -84,7 +84,7 @@ async fn delete_table_data_attempt(
 
     let table_definition =
         table_definition.ok_or_else(|| Status::not_found("Table not found in profile"))?;
-    reject_system_table_by_id(db_pool, table_definition.id).await?;
+    reject_system_table_rows_by_id(db_pool, table_definition.id).await?;
     let columns = serde_json::from_value::<Vec<ColumnDefinition>>(table_definition.columns)
         .map_err(|error| Status::internal(format!("Invalid table columns: {}", error)))?;
     let column_mappings = load_table_column_mappings(db_pool, table_definition.id, &columns)

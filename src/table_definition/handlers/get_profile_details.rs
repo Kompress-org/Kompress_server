@@ -7,6 +7,7 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use tonic::{Request, Response, Status};
 
+use crate::shared::system_table::is_user_maintained_system_table;
 use crate::table_definition::handlers::post_table_definition::validate_exact_identifier;
 use crate::table_definition::models::column_behavior;
 
@@ -98,7 +99,9 @@ pub async fn get_profile_details(
                     )
                 })
                 .collect();
-            if rec.table_kind == "system" {
+            // A user-maintained system table is filled in by the profile itself, so its
+            // columns stay writable even though its structure is backend-owned.
+            if rec.table_kind == "system" && !is_user_maintained_system_table(&table_name) {
                 for behavior in column_behaviors.values_mut() {
                     behavior.read_only = true;
                 }

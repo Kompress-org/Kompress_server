@@ -1,3 +1,5 @@
+mod custom_rate_test;
+
 use chrono::NaiveDate;
 use common::proto::komp_ac::ecb::{
     EcbConversionContext as ProtoConversionContext, ListEcbConversionEvidenceRequest,
@@ -5,9 +7,10 @@ use common::proto::komp_ac::ecb::{
 };
 use rust_decimal_macros::dec;
 use server::ecb::{
-    ECB_DATA_ENDPOINT, EcbConversionContext, EcbCurrency, EcbError, PostedValueReference,
-    convert_to_eur, parse_ecb_csv, preview_ecb_conversion, rate_before, rate_on_or_before,
-    save_conversion_evidence_in_transaction, sha256_hex,
+    ECB_DATA_ENDPOINT, EcbConversionContext, EcbCurrency, EcbError, EcbRateObservation,
+    PostedValueReference, convert_to_eur, ecb_observation_on, parse_ecb_csv,
+    preview_ecb_conversion, required_publication_date, save_conversion_evidence_in_transaction,
+    sha256_hex,
 };
 use server::tables_data::handlers::list_ecb_conversion_evidence;
 use sqlx::{PgPool, Row};
@@ -16,6 +19,38 @@ use crate::common::{setup_isolated_db, test_profile_name};
 
 fn currency(code: &str) -> EcbCurrency {
     EcbCurrency::from_user_input(code).unwrap()
+}
+
+/// The ECB observation an ordinary transaction on `transaction_date` is entitled to.
+async fn ordinary_rate(
+    pool: &PgPool,
+    transaction_date: NaiveDate,
+    currency: EcbCurrency,
+) -> Result<EcbRateObservation, EcbError> {
+    let context = EcbConversionContext::OrdinaryTransaction { transaction_date };
+    ecb_observation_on(
+        pool,
+        required_publication_date(context)?,
+        currency,
+        transaction_date,
+    )
+    .await
+}
+
+/// The ECB observation a statement drawn up on `statement_date` is entitled to.
+async fn statement_rate(
+    pool: &PgPool,
+    statement_date: NaiveDate,
+    currency: EcbCurrency,
+) -> Result<EcbRateObservation, EcbError> {
+    let context = EcbConversionContext::FinancialStatement { statement_date };
+    ecb_observation_on(
+        pool,
+        required_publication_date(context)?,
+        currency,
+        statement_date,
+    )
+    .await
 }
 
 fn assert_ecb_immutability_error(error: sqlx::Error) {
@@ -342,21 +377,21 @@ async fn ordinary_and_statement_lookups_use_different_date_boundaries() {
     .await;
 
     assert_eq!(
-        rate_before(&pool, monday, currency("USD"))
+        ordinary_rate(&pool, monday, currency("USD"))
             .await
             .unwrap()
             .rate_date,
         friday
     );
     assert_eq!(
-        rate_before(&pool, tuesday, currency("USD"))
+        ordinary_rate(&pool, tuesday, currency("USD"))
             .await
             .unwrap()
             .rate_date,
         monday
     );
     assert_eq!(
-        rate_on_or_before(&pool, monday, currency("USD"))
+        statement_rate(&pool, monday, currency("USD"))
             .await
             .unwrap()
             .rate_date,
@@ -379,7 +414,7 @@ async fn currency_missing_from_expected_fixture_does_not_fall_back() {
     )
     .await;
 
-    let error = rate_before(&pool, transaction_date, currency("HRK"))
+    let error = ordinary_rate(&pool, transaction_date, currency("HRK"))
         .await
         .unwrap_err();
     assert!(matches!(error, EcbError::UnsupportedCurrencyForDate { .. }));
@@ -406,7 +441,7 @@ async fn coverage_gap_from_manual_import_fails_instead_of_serving_stale_rate() {
     // Transaction on Thursday 7/9 needs Wednesday 7/8's rate, which is in the
     // hole. A later disjoint batch must not count as coverage for that date.
     let transaction_date = NaiveDate::from_ymd_opt(2026, 7, 9).unwrap();
-    let error = rate_before(&pool, transaction_date, currency("USD"))
+    let error = ordinary_rate(&pool, transaction_date, currency("USD"))
         .await
         .unwrap_err();
     assert!(matches!(error, EcbError::CoverageIncomplete { .. }));
@@ -429,7 +464,7 @@ async fn new_year_holiday_falls_back_to_last_december_business_day() {
     // Transaction on Jan 2: the preceding day (Jan 1) is a TARGET holiday, so
     // the applicable rate is Dec 31's.
     assert_eq!(
-        rate_before(&pool, january_2, currency("CZK"))
+        ordinary_rate(&pool, january_2, currency("CZK"))
             .await
             .unwrap()
             .rate_date,
@@ -445,7 +480,7 @@ async fn sunday_statement_date_uses_friday_rate() {
     import_observations(&pool, friday, friday, '2', &[(friday, "USD", dec!(1.17))]).await;
 
     assert_eq!(
-        rate_on_or_before(&pool, sunday, currency("USD"))
+        statement_rate(&pool, sunday, currency("USD"))
             .await
             .unwrap()
             .rate_date,
@@ -459,6 +494,7 @@ async fn eur_amounts_pass_through_untouched_without_coverage() {
     // No imports at all: EUR must not require rate coverage.
     let conversion = convert_to_eur(
         &pool,
+        &test_profile_name(&pool).await,
         rusty_money::Money::from_decimal(dec!(123.456), rusty_money::iso::EUR),
         EcbConversionContext::OrdinaryTransaction {
             transaction_date: NaiveDate::from_ymd_opt(2026, 7, 6).unwrap(),
@@ -476,6 +512,7 @@ async fn missing_coverage_is_reported_before_any_rate_is_used() {
     let pool = setup_isolated_db().await;
     let error = convert_to_eur(
         &pool,
+        &test_profile_name(&pool).await,
         rusty_money::Money::from_decimal(dec!(100), rusty_money::iso::USD),
         EcbConversionContext::OrdinaryTransaction {
             transaction_date: NaiveDate::from_ymd_opt(2026, 7, 6).unwrap(),
@@ -489,9 +526,11 @@ async fn missing_coverage_is_reported_before_any_rate_is_used() {
 #[tokio::test]
 async fn preview_rejects_malformed_amounts_and_dates() {
     let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
     let bad_amount = preview_ecb_conversion(
         &pool,
         PreviewEcbConversionRequest {
+            profile_name: profile_name.clone(),
             original_amount: "not-a-number".to_string(),
             original_currency: "USD".to_string(),
             conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
@@ -505,6 +544,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
     let bad_date = preview_ecb_conversion(
         &pool,
         PreviewEcbConversionRequest {
+            profile_name: profile_name.clone(),
             original_amount: "100".to_string(),
             original_currency: "USD".to_string(),
             conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
@@ -519,6 +559,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
         let error = preview_ecb_conversion(
             &pool,
             PreviewEcbConversionRequest {
+                profile_name: profile_name.clone(),
                 original_amount: original_amount.to_string(),
                 original_currency: "USD".to_string(),
                 conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
@@ -534,6 +575,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
         let error = preview_ecb_conversion(
             &pool,
             PreviewEcbConversionRequest {
+                profile_name: profile_name.clone(),
                 original_amount: "100".to_string(),
                 original_currency: original_currency.to_string(),
                 conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
@@ -549,6 +591,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
         let error = preview_ecb_conversion(
             &pool,
             PreviewEcbConversionRequest {
+                profile_name: profile_name.clone(),
                 original_amount: "100".to_string(),
                 original_currency: "USD".to_string(),
                 conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
@@ -564,6 +607,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
 #[tokio::test]
 async fn preview_returns_exact_conversion_without_persisting_evidence() {
     let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
     let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
     let monday = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
     import_observations(&pool, friday, friday, 'd', &[(friday, "USD", dec!(2))]).await;
@@ -571,6 +615,7 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
     let response = preview_ecb_conversion(
         &pool,
         PreviewEcbConversionRequest {
+            profile_name: profile_name.clone(),
             original_amount: "100".to_string(),
             original_currency: "USD".to_string(),
             conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
@@ -644,6 +689,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
 
     let conversion = convert_to_eur(
         &pool,
+        &test_profile_name(&pool).await,
         rusty_money::Money::from_decimal(dec!(100), rusty_money::iso::USD),
         EcbConversionContext::OrdinaryTransaction {
             transaction_date: monday,

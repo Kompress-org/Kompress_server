@@ -102,6 +102,7 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
         vec![
             "accounts",
             "customers",
+            "custom_exchange_rates",
             "general_ledger",
             "journal_lines",
             "quantity_ledger"
@@ -115,10 +116,23 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
     assert!(managed_tables
         .iter()
         .all(|table| table.table_kind == "system"));
-    assert!(managed_tables.iter().all(|table| table
+    // Every managed table is backend-owned except the custom rate table, whose rows are
+    // the profile's own bookkeeping decision and must stay writable.
+    assert!(managed_tables
+        .iter()
+        .filter(|table| table.name != "custom_exchange_rates")
+        .all(|table| table
+            .column_behaviors
+            .values()
+            .all(|behavior| behavior.read_only)));
+    let custom_rates = managed_tables
+        .iter()
+        .find(|table| table.name == "custom_exchange_rates")
+        .expect("the custom rate table belongs to the accounting bundle");
+    assert!(custom_rates
         .column_behaviors
         .values()
-        .all(|behavior| behavior.read_only)));
+        .all(|behavior| !behavior.read_only));
 
     let physical_tables = sqlx::query_as::<_, (String, String)>(
         r#"SELECT relation.relname, relation.relkind::TEXT
@@ -126,7 +140,8 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
            WHERE namespace.nspname = $1
              AND relation.relname IN (
-                 'accounts', 'general_ledger', 'journal_lines', 'quantity_ledger'
+                 'accounts', 'custom_exchange_rates', 'general_ledger',
+                 'journal_lines', 'quantity_ledger'
              )
            ORDER BY relation.relname"#,
     )
@@ -138,6 +153,7 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
         physical_tables,
         vec![
             ("accounts".to_string(), "r".to_string()),
+            ("custom_exchange_rates".to_string(), "r".to_string()),
             ("general_ledger".to_string(), "r".to_string()),
             ("journal_lines".to_string(), "r".to_string()),
             ("quantity_ledger".to_string(), "r".to_string()),
@@ -153,6 +169,7 @@ async fn managed_accounting_table_names_are_reserved() {
 
     for table_name in [
         "accounts",
+        "custom_exchange_rates",
         "general_ledger",
         "journal_lines",
         "quantity_ledger",
@@ -209,7 +226,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
     .into_inner();
 
     assert_eq!(response.profile_name, profile_name);
-    assert_eq!(response.tables.len(), 5);
+    assert_eq!(response.tables.len(), 6);
 
     let table = response
         .tables
@@ -229,6 +246,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
 
     for managed_name in [
         "accounts",
+        "custom_exchange_rates",
         "general_ledger",
         "journal_lines",
         "quantity_ledger",

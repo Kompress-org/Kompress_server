@@ -18,4 +18,6 @@ pub use periods::{
 };
 pub use posting::{post_after_insert, repost_after_update};
 pub use provisioning::{SUPPORTED_ACCOUNTING_CURRENCY, provision_journal_system_table};
-pub use relations::{GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME};
+pub use relations::{
+    CUSTOM_EXCHANGE_RATES_TABLE_NAME, GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME,
+};
