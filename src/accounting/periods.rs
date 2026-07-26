@@ -1,6 +1,6 @@
-use chrono::NaiveDate;
+use chrono::{Datelike, Days, Months, NaiveDate};
 use common::proto::komp_ac::accounting::{
-    AccountingPeriod, AccountingPeriodStatus, ApproveAccountingPeriodRequest,
+    AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType, ApproveAccountingPeriodRequest,
     CloseAccountingPeriodRequest, ConfigureAccountingPeriodRequest, GetAccountingPeriodRequest,
     ListAccountingPeriodsRequest, ListAccountingPeriodsResponse, ListPeriodBalancesRequest,
     ListPeriodBalancesResponse, PeriodBalance, ReopenAccountingPeriodRequest,
@@ -11,8 +11,8 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::relations::{
-    AccountingRelations, accounting_base_currency, resolve_accounting_relations,
-    resolve_accounting_relations_in_transaction,
+    AccountingRelations, accounting_base_currency, fiscal_year_start_month,
+    resolve_accounting_relations, resolve_accounting_relations_in_transaction,
 };
 
 pub async fn configure_accounting_period(
@@ -20,17 +20,16 @@ pub async fn configure_accounting_period(
     request: ConfigureAccountingPeriodRequest,
 ) -> Result<AccountingPeriod, Status> {
     let period_start = parse_accounting_date(&request.period_start, "period_start")?;
-    let period_end = parse_accounting_date(&request.period_end, "period_end")?;
-    if period_end < period_start {
-        return Err(Status::invalid_argument(
-            "period_end must be on or after period_start",
-        ));
-    }
+    let period_type = resolve_period_type(request.period_type)?;
+    let period_end = period_span_end(period_start, period_type, &request.period_end)?;
 
     let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
     let mut tx = db_pool.begin().await.map_err(|error| {
         Status::internal(format!("Failed to start period configuration: {error}"))
     })?;
+
+    let fiscal_year_start = fiscal_year_start_month(&mut tx, &relations).await?;
+    ensure_within_one_fiscal_year(period_start, period_end, fiscal_year_start)?;
 
     lock_schema_periods_exclusive(&mut tx, relations.schema_id()).await?;
 
@@ -110,14 +109,15 @@ pub async fn configure_accounting_period(
 
     let period_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO accounting_periods (
-               schema_id, period_start, period_end, previous_period_id
-           ) VALUES ($1, $2, $3, $4)
+               schema_id, period_start, period_end, previous_period_id, period_type
+           ) VALUES ($1, $2, $3, $4, $5)
            RETURNING id"#,
     )
     .bind(relations.schema_id())
     .bind(period_start)
     .bind(period_end)
     .bind(request.previous_period_id)
+    .bind(period_type_code(period_type))
     .fetch_one(&mut *tx)
     .await
     .map_err(configure_period_error)?;
@@ -506,6 +506,7 @@ pub async fn list_accounting_periods(
                   period.period_start::TEXT AS period_start,
                   period.period_end::TEXT AS period_end,
                   period.status,
+                  period.period_type,
                   COALESCE(period.previous_period_id, 0) AS previous_period_id,
                   COALESCE(period.closed_at::TEXT, '') AS closed_at,
                   COALESCE(period.closed_by_user_id::TEXT, '') AS closed_by_user_id,
@@ -625,6 +626,98 @@ pub(crate) async fn ensure_journal_period_mutable(
     Ok(accounting_date)
 }
 
+fn resolve_period_type(period_type: i32) -> Result<AccountingPeriodType, Status> {
+    match AccountingPeriodType::try_from(period_type) {
+        Ok(AccountingPeriodType::Unspecified) | Err(_) => Err(Status::invalid_argument(
+            "period_type is required and must be MONTH, YEAR or PARTIAL",
+        )),
+        Ok(known) => Ok(known),
+    }
+}
+
+fn period_type_code(period_type: AccountingPeriodType) -> &'static str {
+    match period_type {
+        AccountingPeriodType::Year => "year",
+        AccountingPeriodType::Partial => "partial",
+        _ => "month",
+    }
+}
+
+/// MONTH and YEAR span whole months, so they are fully described by their first
+/// day: stating the end as well would let two chained periods leave a stray day
+/// between them or double-count one. PARTIAL exists for spans real life cut
+/// short — formation or termination part-way through a month — and is the only
+/// type whose end the caller supplies.
+fn period_span_end(
+    period_start: NaiveDate,
+    period_type: AccountingPeriodType,
+    requested_end: &str,
+) -> Result<NaiveDate, Status> {
+    if period_type == AccountingPeriodType::Partial {
+        let period_end = parse_accounting_date(requested_end, "period_end")?;
+        if period_end < period_start {
+            return Err(Status::invalid_argument(
+                "period_end must be on or after period_start",
+            ));
+        }
+        return Ok(period_end);
+    }
+
+    if !requested_end.trim().is_empty() {
+        return Err(Status::invalid_argument(
+            "period_end may only be supplied for a PARTIAL period; other types end when \
+             their span does",
+        ));
+    }
+    if period_start.day() != 1 {
+        return Err(Status::invalid_argument(
+            "period_start must be the first day of a month",
+        ));
+    }
+    let months = match period_type {
+        AccountingPeriodType::Year => 12,
+        _ => 1,
+    };
+    period_start
+        .checked_add_months(Months::new(months))
+        .and_then(|next_start| next_start.checked_sub_days(Days::new(1)))
+        .ok_or_else(|| Status::invalid_argument("period_start is too far in the future"))
+}
+
+/// First day of the fiscal year that contains `date`, given the month the
+/// entity's fiscal year begins.
+fn fiscal_year_start_for(date: NaiveDate, fiscal_year_start: u32) -> Result<NaiveDate, Status> {
+    let year = if date.month() >= fiscal_year_start {
+        date.year()
+    } else {
+        date.year() - 1
+    };
+    NaiveDate::from_ymd_opt(year, fiscal_year_start, 1)
+        .ok_or_else(|| Status::internal("Profile fiscal year is not a valid month"))
+}
+
+/// A period may not straddle two fiscal years. This is what lets the yearly
+/// figures be the sum of the periods inside the year: every period belongs to
+/// exactly one of them, and none is counted twice or split.
+fn ensure_within_one_fiscal_year(
+    period_start: NaiveDate,
+    period_end: NaiveDate,
+    fiscal_year_start: u32,
+) -> Result<(), Status> {
+    let year_start = fiscal_year_start_for(period_start, fiscal_year_start)?;
+    let year_end = year_start
+        .checked_add_months(Months::new(12))
+        .and_then(|next_year| next_year.checked_sub_days(Days::new(1)))
+        .ok_or_else(|| Status::invalid_argument("period_start is too far in the future"))?;
+    if period_end > year_end {
+        return Err(Status::failed_precondition(format!(
+            "Period {period_start}..{period_end} crosses the end of the fiscal year \
+             {year_start}..{year_end}"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn parse_accounting_date(value: &str, field_name: &str) -> Result<NaiveDate, Status> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -704,6 +797,7 @@ async fn load_period(db_pool: &PgPool, period_id: i64) -> Result<AccountingPerio
                   period.period_start::TEXT AS period_start,
                   period.period_end::TEXT AS period_end,
                   period.status,
+                  period.period_type,
                   COALESCE(period.previous_period_id, 0) AS previous_period_id,
                   COALESCE(period.closed_at::TEXT, '') AS closed_at,
                   COALESCE(period.closed_by_user_id::TEXT, '') AS closed_by_user_id,
@@ -722,6 +816,17 @@ async fn load_period(db_pool: &PgPool, period_id: i64) -> Result<AccountingPerio
 }
 
 fn period_from_row(row: sqlx::postgres::PgRow) -> Result<AccountingPeriod, Status> {
+    let period_type: String = row.try_get("period_type").map_err(period_row_error)?;
+    let period_type = match period_type.as_str() {
+        "month" => AccountingPeriodType::Month,
+        "year" => AccountingPeriodType::Year,
+        "partial" => AccountingPeriodType::Partial,
+        _ => {
+            return Err(Status::internal(format!(
+                "Unknown accounting period type '{period_type}'"
+            )));
+        }
+    };
     let status: String = row.try_get("status").map_err(period_row_error)?;
     let status = match status.as_str() {
         "open" => AccountingPeriodStatus::Open,
@@ -746,6 +851,7 @@ fn period_from_row(row: sqlx::postgres::PgRow) -> Result<AccountingPeriod, Statu
         approved_by_user_id: row
             .try_get("approved_by_user_id")
             .map_err(period_row_error)?,
+        period_type: period_type.into(),
     })
 }
 
@@ -813,5 +919,99 @@ mod tests {
         );
         assert!(parse_accounting_date("", "period_start").is_err());
         assert!(parse_accounting_date("31-01-2027", "period_start").is_err());
+    }
+
+    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    }
+
+    #[test]
+    fn a_monthly_period_ends_on_the_last_day_of_its_own_month() {
+        assert_eq!(
+            period_span_end(date(2027, 1, 1), AccountingPeriodType::Month, "").unwrap(),
+            date(2027, 1, 31)
+        );
+        assert_eq!(
+            period_span_end(date(2028, 2, 1), AccountingPeriodType::Month, "").unwrap(),
+            date(2028, 2, 29)
+        );
+    }
+
+    #[test]
+    fn a_yearly_period_spans_twelve_months_from_any_start_month() {
+        assert_eq!(
+            period_span_end(date(2027, 1, 1), AccountingPeriodType::Year, "").unwrap(),
+            date(2027, 12, 31)
+        );
+        // Business year (hospodársky rok) starting in April.
+        assert_eq!(
+            period_span_end(date(2027, 4, 1), AccountingPeriodType::Year, "").unwrap(),
+            date(2028, 3, 31)
+        );
+    }
+
+    #[test]
+    fn whole_month_periods_cannot_start_mid_month() {
+        assert!(period_span_end(date(2027, 1, 15), AccountingPeriodType::Month, "").is_err());
+        assert!(period_span_end(date(2027, 1, 31), AccountingPeriodType::Year, "").is_err());
+    }
+
+    #[test]
+    fn only_a_partial_period_carries_an_explicit_end() {
+        assert!(period_span_end(date(2027, 1, 1), AccountingPeriodType::Month, "2027-01-20").is_err());
+        // A company formed on the 14th books its first stub period to month end.
+        assert_eq!(
+            period_span_end(date(2027, 3, 14), AccountingPeriodType::Partial, "2027-03-31").unwrap(),
+            date(2027, 3, 31)
+        );
+        // Liquidation part-way through a month.
+        assert_eq!(
+            period_span_end(date(2029, 8, 1), AccountingPeriodType::Partial, "2029-08-12").unwrap(),
+            date(2029, 8, 12)
+        );
+    }
+
+    #[test]
+    fn a_partial_period_needs_an_end_that_is_not_before_its_start() {
+        assert!(period_span_end(date(2027, 3, 14), AccountingPeriodType::Partial, "").is_err());
+        assert!(
+            period_span_end(date(2027, 3, 14), AccountingPeriodType::Partial, "2027-03-13")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn the_period_type_has_to_be_stated() {
+        assert!(resolve_period_type(AccountingPeriodType::Unspecified as i32).is_err());
+        assert!(resolve_period_type(7).is_err());
+        assert_eq!(
+            resolve_period_type(AccountingPeriodType::Year as i32).unwrap(),
+            AccountingPeriodType::Year
+        );
+    }
+
+    #[test]
+    fn a_calendar_year_profile_places_dates_in_the_year_they_fall_in() {
+        assert_eq!(fiscal_year_start_for(date(2027, 3, 14), 1).unwrap(), date(2027, 1, 1));
+        assert_eq!(fiscal_year_start_for(date(2027, 12, 31), 1).unwrap(), date(2027, 1, 1));
+    }
+
+    #[test]
+    fn a_business_year_profile_places_early_months_in_the_previous_year() {
+        // Fiscal year runs April..March.
+        assert_eq!(fiscal_year_start_for(date(2027, 4, 1), 4).unwrap(), date(2027, 4, 1));
+        assert_eq!(fiscal_year_start_for(date(2027, 3, 31), 4).unwrap(), date(2026, 4, 1));
+    }
+
+    #[test]
+    fn periods_may_not_straddle_two_fiscal_years() {
+        // December belongs to the calendar year that is about to end.
+        assert!(ensure_within_one_fiscal_year(date(2027, 12, 1), date(2027, 12, 31), 1).is_ok());
+        // A twelve-month span starting in June crosses a January year-end.
+        assert!(ensure_within_one_fiscal_year(date(2027, 6, 1), date(2028, 5, 31), 1).is_err());
+        // The same span is fine for a profile whose year opens in June.
+        assert!(ensure_within_one_fiscal_year(date(2027, 6, 1), date(2028, 5, 31), 6).is_ok());
+        // A formation stub sits inside its year.
+        assert!(ensure_within_one_fiscal_year(date(2027, 3, 14), date(2027, 3, 31), 1).is_ok());
     }
 }

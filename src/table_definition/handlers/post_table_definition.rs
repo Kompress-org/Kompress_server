@@ -1,8 +1,6 @@
 // src/table_definition/handlers/post_table_definition.rs
 
-use crate::accounting::{
-    SUPPORTED_ACCOUNTING_CURRENCY, JOURNAL_LINES_TABLE_NAME, provision_journal_system_table,
-};
+use crate::accounting::{JOURNAL_LINES_TABLE_NAME, provision_journal_system_table};
 use crate::accounting::definition::{AccountSource, validate_accounting_columns};
 use crate::account_tracking::{ACCOUNTS_TABLE_NAME, provision_accounts_system_table};
 use crate::quantity_ledger::{
@@ -40,6 +38,9 @@ pub(crate) struct PreparedTableDefinition {
     /// describes this table's own MONEY columns: tables may hold money in any
     /// currency, and amounts convert to this one when they reach the ledger.
     accounting_currency: Option<String>,
+    /// Month the profile's fiscal year opens. Like `accounting_currency` it describes
+    /// the entity, not this table, and only matters when the profile is created.
+    fiscal_year_start_month: Option<u32>,
     row_display_column: String,
     accounting: bool,
     accounting_account_physical_column: Option<String>,
@@ -161,6 +162,7 @@ pub(crate) fn prepare_table_definition(
 ) -> Result<PreparedTableDefinition, Status> {
     let base_currency = request.base_currency.clone();
     let accounting_currency = request.accounting_currency.clone();
+    let fiscal_year_start_month = request.fiscal_year_start_month;
     let mut row_display_column = request.row_display_column.clone();
     let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
 
@@ -273,6 +275,15 @@ pub(crate) fn prepare_table_definition(
     } else {
         Some(normalize_currency_code(&accounting_currency)?)
     };
+    let fiscal_year_start_month = match fiscal_year_start_month {
+        0 => None,
+        month if (1..=12).contains(&month) => Some(month),
+        month => {
+            return Err(Status::invalid_argument(format!(
+                "fiscal_year_start_month must be between 1 and 12, got {month}"
+            )));
+        }
+    };
 
     let mut seen_indexes = HashSet::new();
     let mut indexes = Vec::new();
@@ -360,6 +371,7 @@ pub(crate) fn prepare_table_definition(
         links,
         base_currency,
         accounting_currency,
+        fiscal_year_start_month,
         row_display_column,
         accounting,
         accounting_account_physical_column,
@@ -412,6 +424,7 @@ pub(crate) async fn execute_table_definition(
         links,
         base_currency,
         accounting_currency,
+        fiscal_year_start_month,
         row_display_column,
         accounting,
         accounting_account_physical_column,
@@ -483,8 +496,20 @@ pub(crate) async fn execute_table_definition(
              its books are kept in"
         )));
     }
-    provision_journal_system_table(tx, schema_id, &profile_name, accounting_currency.as_deref())
-        .await?;
+    if profile_is_new && fiscal_year_start_month.is_none() {
+        return Err(Status::invalid_argument(format!(
+            "Creating profile '{profile_name}' requires fiscal_year_start_month, the month \
+             its fiscal year begins"
+        )));
+    }
+    provision_journal_system_table(
+        tx,
+        schema_id,
+        &profile_name,
+        accounting_currency.as_deref(),
+        fiscal_year_start_month,
+    )
+    .await?;
     provision_quantity_ledger_system_table(tx, schema_id, &profile_name).await?;
     provision_accounts_system_table(tx, schema_id, &profile_name).await?;
 
@@ -617,6 +642,7 @@ mod tests {
         let prepared = prepare_table_definition(PostTableDefinitionRequest {
             base_currency: "USD".into(),
             accounting_currency: "EUR".into(),
+            fiscal_year_start_month: 1,
             ..money_request()
         })
         .unwrap();
@@ -629,6 +655,7 @@ mod tests {
     fn a_table_without_money_columns_still_states_the_accounting_currency() {
         let prepared = prepare_table_definition(PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
+            fiscal_year_start_month: 1,
             columns: vec![ColumnDefinition {
                 name: "label".into(),
                 field_type: "TEXT".into(),
@@ -649,6 +676,7 @@ mod tests {
             assert!(
                 prepare_table_definition(PostTableDefinitionRequest {
                     accounting_currency: currency.into(),
+                    fiscal_year_start_month: 1,
                     ..money_request()
                 })
                 .is_err(),

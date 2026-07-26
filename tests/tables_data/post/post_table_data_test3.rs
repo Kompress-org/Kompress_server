@@ -49,6 +49,7 @@ struct ForeignKeyTestContext {
 async fn create_data_type_test_table(pool: &PgPool, table_name: &str, profile_name: &str) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
@@ -75,6 +76,7 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
     // Create category table first (no dependencies)
     let category_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: category_table.into(),
@@ -91,6 +93,7 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
     // Create product table with required link to category
     let product_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: product_table.into(),
@@ -109,6 +112,7 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
     // Create order table with required link to product and optional link to category
     let order_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: order_table.into(),

@@ -77,6 +77,7 @@ struct LargeDataContext {
 async fn create_comprehensive_data_table(pool: &PgPool, table_name: &str, schema_name: &str) -> Result<i64, tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: schema_name.into(),
         table_name: table_name.into(),
@@ -179,6 +180,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
     // Create category table
     let category_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: schema_name.into(),
         table_name: category_table.clone(),
@@ -195,6 +197,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
     // Create product table with FK to category
     let product_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: schema_name.into(),
         table_name: product_table.clone(),
@@ -213,6 +216,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
     // Create order table with FKs to both category and product
     let order_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: schema_name.into(),
         table_name: order_table.clone(),
@@ -294,6 +298,7 @@ async fn create_large_data_context(pool: &PgPool, schema_name: &str) -> Result<L
     // Create table with text fields
     let table_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: schema_name.into(),
         table_name: table_name.clone(),
@@ -896,6 +901,7 @@ async fn test_retrieve_deleted_record() {
     // Create a simple table
     let table_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: schema_name.clone(),
         table_name: table_name.clone(),

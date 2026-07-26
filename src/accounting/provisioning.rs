@@ -66,14 +66,38 @@ fn require_supported_accounting_currency(
     Ok(accounting_currency)
 }
 
+/// The entity states which month its fiscal year opens. January is the calendar
+/// year; anything else is a business year, which is lawful but has to be chosen
+/// deliberately, so there is nothing sensible to default to.
+fn require_fiscal_year_start_month(
+    fiscal_year_start_month: Option<u32>,
+    profile_name: &str,
+) -> Result<i16, Status> {
+    let month = fiscal_year_start_month.ok_or_else(|| {
+        Status::invalid_argument(format!(
+            "Profile '{profile_name}' must state the month its fiscal year begins before \
+             accounting can be provisioned"
+        ))
+    })?;
+    if !(1..=12).contains(&month) {
+        return Err(Status::invalid_argument(format!(
+            "fiscal_year_start_month must be between 1 and 12, got {month}"
+        )));
+    }
+    Ok(month as i16)
+}
+
 pub async fn provision_journal_system_table(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     profile_name: &str,
     accounting_currency: Option<&str>,
+    fiscal_year_start_month: Option<u32>,
 ) -> Result<(), Status> {
     let accounting_currency =
         require_supported_accounting_currency(accounting_currency, profile_name)?;
+    let fiscal_year_start_month =
+        require_fiscal_year_start_month(fiscal_year_start_month, profile_name)?;
     let profile = sqlx::query_as::<_, (String, String)>(
         r#"SELECT profile.name, namespace.nspname
            FROM schemas profile
@@ -121,6 +145,16 @@ pub async fn provision_journal_system_table(
     let control_schema = quote_identifier(&profile.1);
     let ledger = format!("{profile_schema}.{}", quote_identifier(GENERAL_LEDGER_TABLE_NAME));
     let lines = format!("{profile_schema}.{}", quote_identifier(JOURNAL_LINES_TABLE_NAME));
+
+    sqlx::query(
+        r#"INSERT INTO accounting_settings (schema_id, fiscal_year_start_month)
+           VALUES ($1, $2)"#,
+    )
+    .bind(schema_id)
+    .bind(fiscal_year_start_month)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to record fiscal year: {error}")))?;
 
     create_managed_table(
         tx,

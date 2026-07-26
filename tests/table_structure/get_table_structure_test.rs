@@ -28,6 +28,7 @@ async fn create_table(
         pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
+            fiscal_year_start_month: 1,
             base_currency: String::new(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),

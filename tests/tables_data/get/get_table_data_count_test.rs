@@ -36,6 +36,7 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
     // Use the table definition handler to create the table properly
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
@@ -238,6 +239,7 @@ async fn test_empty_table_count(#[future] pool: PgPool) {
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: "adresar".to_string(),

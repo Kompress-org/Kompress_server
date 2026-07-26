@@ -40,6 +40,7 @@ async fn setup_validation_table() -> ValidationTestContext {
         &pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
+            fiscal_year_start_month: 1,
             base_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),

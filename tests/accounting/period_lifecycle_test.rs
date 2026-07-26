@@ -1,9 +1,9 @@
 use crate::common::{setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
-    AccountingPeriodStatus, ApproveAccountingPeriodRequest, CloseAccountingPeriodRequest,
-    CloseJournalRequest, ConfigureAccountingPeriodRequest, JournalLineInput, JournalSide,
-    ListPeriodBalancesRequest, PostJournalRequest, ReopenAccountingPeriodRequest,
-    ReopenJournalRequest,
+    AccountingPeriodStatus, AccountingPeriodType, ApproveAccountingPeriodRequest,
+    CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
+    JournalLineInput, JournalSide, ListPeriodBalancesRequest, PostJournalRequest,
+    ReopenAccountingPeriodRequest, ReopenJournalRequest,
 };
 use server::accounting::{
     SUPPORTED_ACCOUNTING_CURRENCY, approve_accounting_period, close_accounting_period,
@@ -35,9 +35,15 @@ async fn setup_accounting_db() -> (PgPool, String) {
     .fetch_one(&mut *tx)
     .await
     .expect("accounting test profile must exist");
-    provision_journal_system_table(&mut tx, schema_id, &profile_name, Some(SUPPORTED_ACCOUNTING_CURRENCY))
-        .await
-        .expect("accounting bundle must be provisioned");
+    provision_journal_system_table(
+        &mut tx,
+        schema_id,
+        &profile_name,
+        Some(SUPPORTED_ACCOUNTING_CURRENCY),
+        Some(1),
+    )
+    .await
+    .expect("accounting bundle must be provisioned");
     provision_quantity_ledger_system_table(&mut tx, schema_id, &profile_name)
         .await
         .expect("quantity ledger must be provisioned");
@@ -112,7 +118,8 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
         ConfigureAccountingPeriodRequest {
             profile_name: profile_name.clone(),
             period_start: "2027-01-01".to_string(),
-            period_end: "2027-01-31".to_string(),
+            period_type: AccountingPeriodType::Month as i32,
+            period_end: String::new(),
             previous_period_id: None,
         },
     )
@@ -226,7 +233,8 @@ async fn closed_period_can_reopen_but_approved_period_is_final() {
         ConfigureAccountingPeriodRequest {
             profile_name: profile_name.clone(),
             period_start: "2027-01-01".to_string(),
-            period_end: "2027-01-31".to_string(),
+            period_type: AccountingPeriodType::Month as i32,
+            period_end: String::new(),
             previous_period_id: None,
         },
     )
@@ -379,7 +387,8 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
         ConfigureAccountingPeriodRequest {
             profile_name: profile_name.clone(),
             period_start: "2027-01-01".to_string(),
-            period_end: "2027-01-31".to_string(),
+            period_type: AccountingPeriodType::Month as i32,
+            period_end: String::new(),
             previous_period_id: None,
         },
     )
@@ -390,7 +399,8 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
         ConfigureAccountingPeriodRequest {
             profile_name: profile_name.clone(),
             period_start: "2027-02-01".to_string(),
-            period_end: "2027-02-28".to_string(),
+            period_type: AccountingPeriodType::Month as i32,
+            period_end: String::new(),
             previous_period_id: Some(january.id),
         },
     )
@@ -544,7 +554,8 @@ async fn posting_waits_for_concurrent_period_close_and_observes_closed_state() {
         ConfigureAccountingPeriodRequest {
             profile_name: profile_name.clone(),
             period_start: "2027-01-01".to_string(),
-            period_end: "2027-01-31".to_string(),
+            period_type: AccountingPeriodType::Month as i32,
+            period_end: String::new(),
             previous_period_id: None,
         },
     )

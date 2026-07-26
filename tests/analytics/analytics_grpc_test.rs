@@ -388,6 +388,7 @@ async fn create_runtime_table(pool: &PgPool, profile_name: &str, table_name: &st
         pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
+            fiscal_year_start_month: 1,
             table_name: table_name.to_string(),
             links: Vec::new(),
             columns: vec![

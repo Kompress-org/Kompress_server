@@ -49,9 +49,15 @@ async fn provision_test_accounting(pool: &PgPool, profile_name: &str) {
     .fetch_one(&mut *tx)
     .await
     .expect("accounting test profile must exist");
-    provision_journal_system_table(&mut tx, schema_id, profile_name, Some(SUPPORTED_ACCOUNTING_CURRENCY))
-        .await
-        .expect("accounting bundle must be provisioned");
+    provision_journal_system_table(
+        &mut tx,
+        schema_id,
+        profile_name,
+        Some(SUPPORTED_ACCOUNTING_CURRENCY),
+        Some(1),
+    )
+    .await
+    .expect("accounting bundle must be provisioned");
     provision_quantity_ledger_system_table(&mut tx, schema_id, profile_name)
         .await
         .expect("quantity ledger must be provisioned");
@@ -74,6 +80,7 @@ async fn create_accounting_table(pool: &PgPool, profile_name: &str, table_name: 
         pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
+            fiscal_year_start_month: 1,
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![
@@ -1140,12 +1147,24 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
         .await
         .expect("isolated profile must exist");
     let mut tx = pool.begin().await.expect("provisioning transaction must start");
-    provision_journal_system_table(&mut tx, schema_id, &profile_name, Some(SUPPORTED_ACCOUNTING_CURRENCY))
-        .await
-        .expect("first repeated provisioning must succeed");
-    provision_journal_system_table(&mut tx, schema_id, &profile_name, Some(SUPPORTED_ACCOUNTING_CURRENCY))
-        .await
-        .expect("second repeated provisioning must succeed");
+    provision_journal_system_table(
+        &mut tx,
+        schema_id,
+        &profile_name,
+        Some(SUPPORTED_ACCOUNTING_CURRENCY),
+        Some(1),
+    )
+    .await
+    .expect("first repeated provisioning must succeed");
+    provision_journal_system_table(
+        &mut tx,
+        schema_id,
+        &profile_name,
+        Some(SUPPORTED_ACCOUNTING_CURRENCY),
+        Some(1),
+    )
+    .await
+    .expect("second repeated provisioning must succeed");
     tx.commit().await.expect("provisioning must commit");
 
     let definition_count = sqlx::query_scalar::<_, i64>(

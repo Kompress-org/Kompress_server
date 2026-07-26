@@ -21,6 +21,7 @@ async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) 
     // Create table definition
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
@@ -451,6 +452,7 @@ async fn test_put_division_with_precision(pool: PgPool) {
 async fn test_put_advanced_math_functions(pool: PgPool) {
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: "test_put_advanced_math".to_string(),
         table_name: "calculations".to_string(),
@@ -581,6 +583,7 @@ async fn test_put_advanced_math_functions(pool: PgPool) {
 async fn test_put_financial_calculations(pool: PgPool) {
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: "test_put_financial".to_string(),
         table_name: "finance".to_string(),
@@ -936,6 +939,7 @@ async fn test_decimal_precision_behavior(pool: PgPool) {
     // Create table with high precision decimal
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: "test_precision".to_string(),
         table_name: "precision_test".to_string(),
@@ -1075,6 +1079,7 @@ async fn setup_test_schema_via_handler(
 
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
+        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
