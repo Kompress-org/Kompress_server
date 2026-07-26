@@ -115,9 +115,13 @@ fn conversion_error_to_status(error: EcbError) -> Status {
         EcbError::InvalidCurrency(_) | EcbError::InvalidDateRange { .. } => {
             Status::invalid_argument(error.to_string())
         }
+        EcbError::UnknownProfile { .. } => Status::not_found(error.to_string()),
         EcbError::CoverageIncomplete { .. }
         | EcbError::UnsupportedCurrencyForDate { .. }
-        | EcbError::InvalidCustomRate { .. } => Status::failed_precondition(error.to_string()),
+        | EcbError::InvalidCustomRate { .. }
+        | EcbError::CustomRateTableMissing { .. } => {
+            Status::failed_precondition(error.to_string())
+        }
         EcbError::ArithmeticOverflow => Status::out_of_range(error.to_string()),
         _ => Status::internal(error.to_string()),
     }

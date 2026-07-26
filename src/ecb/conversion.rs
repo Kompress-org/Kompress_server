@@ -26,6 +26,9 @@ pub async fn convert_to_eur(
     context: EcbConversionContext,
 ) -> Result<EurConversion, EcbError> {
     let currency = EcbCurrency::from_iso(original_money.currency());
+    // Euro input is not converted at all, so it needs neither a profile's rates nor ECB
+    // coverage. Checking either would make a euro posting fail over configuration that
+    // could not have affected its outcome.
     if currency.is_eur() {
         return Ok(EurConversion {
             original_money,

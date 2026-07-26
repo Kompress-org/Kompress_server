@@ -15,7 +15,7 @@ use server::ecb::{
 use server::tables_data::handlers::list_ecb_conversion_evidence;
 use sqlx::{PgPool, Row};
 
-use crate::common::{setup_isolated_db, test_profile_name};
+use crate::common::{provision_accounting, setup_isolated_db, test_profile_name};
 
 fn currency(code: &str) -> EcbCurrency {
     EcbCurrency::from_user_input(code).unwrap()
@@ -510,9 +510,11 @@ async fn eur_amounts_pass_through_untouched_without_coverage() {
 #[tokio::test]
 async fn missing_coverage_is_reported_before_any_rate_is_used() {
     let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    provision_accounting(&pool, &profile_name).await;
     let error = convert_to_eur(
         &pool,
-        &test_profile_name(&pool).await,
+        &profile_name,
         rusty_money::Money::from_decimal(dec!(100), rusty_money::iso::USD),
         EcbConversionContext::OrdinaryTransaction {
             transaction_date: NaiveDate::from_ymd_opt(2026, 7, 6).unwrap(),
@@ -608,6 +610,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
 async fn preview_returns_exact_conversion_without_persisting_evidence() {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
+    provision_accounting(&pool, &profile_name).await;
     let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
     let monday = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
     import_observations(&pool, friday, friday, 'd', &[(friday, "USD", dec!(2))]).await;
@@ -644,6 +647,7 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
 async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
+    provision_accounting(&pool, &profile_name).await;
     let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
     let monday = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
     import_observations(&pool, friday, friday, 'c', &[(friday, "USD", dec!(2))]).await;
@@ -689,7 +693,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
 
     let conversion = convert_to_eur(
         &pool,
-        &test_profile_name(&pool).await,
+        &profile_name,
         rusty_money::Money::from_decimal(dec!(100), rusty_money::iso::USD),
         EcbConversionContext::OrdinaryTransaction {
             transaction_date: monday,

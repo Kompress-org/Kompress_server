@@ -96,10 +96,23 @@ entitled to Monday's publication, so it does not reach back to that Friday row;
 a profile that wants Tuesday converted by hand enters a Monday row. A rate
 entered for a day that is not a TARGET publication date is never selected at all.
 
-Where a custom row exists for the required date and currency, it wins. Where
-none exists, the ECB observation is used, with its coverage requirement intact.
+Resolution has exactly three outcomes:
+
+- a custom row exists for the required date and currency, and is used without
+  consulting ECB at all;
+- the profile holds rates but has none for that date and currency, so the ECB
+  observation applies with its coverage requirement intact;
+- the profile does not exist, or exists without a rate table, which is reported
+  as a configuration fault.
+
+The third case is deliberately not a fallback. Converting at the official rate
+because the rate table was missing would hide the fact that the profile's own
+rates were never consulted, and would produce a posting nobody can distinguish
+from a correctly configured one.
+
 A custom rate does not require ECB coverage of that date, because the user
-supplied the figure themselves.
+supplied the figure themselves. Euro amounts are exempt from all of this: they
+are not converted, so they need neither a configured profile nor coverage.
 
 At most one active row may exist per date and currency. Soft-deleting a row
 returns subsequent conversions to the ECB observation; it does not disturb

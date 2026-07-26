@@ -9,19 +9,15 @@ use common::proto::komp_ac::ecb::{
 };
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
-use server::accounting::{
-    SUPPORTED_ACCOUNTING_CURRENCY, post_journal, provision_journal_system_table,
-};
-use server::account_tracking::provision_accounts_system_table;
+use server::accounting::post_journal;
 use server::ecb::{
-    EcbConversionContext, PostedValueReference, convert_to_eur,
+    EcbConversionContext, EcbError, PostedValueReference, convert_to_eur,
     preview_ecb_conversion, save_conversion_evidence_in_transaction,
 };
-use server::quantity_ledger::provision_quantity_ledger_system_table;
 use server::tables_data::handlers::list_ecb_conversion_evidence;
 use sqlx::{PgPool, Row};
 
-use crate::common::{setup_isolated_db, test_profile_name};
+use crate::common::{provision_accounting, setup_isolated_db, test_profile_name};
 
 const FRIDAY: (i32, u32, u32) = (2026, 7, 3);
 const MONDAY: (i32, u32, u32) = (2026, 7, 6);
@@ -43,32 +39,7 @@ fn ordinary(transaction_date: NaiveDate) -> EcbConversionContext {
 async fn setup_profile_with_custom_rates() -> (PgPool, String) {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
-    let mut tx = pool.begin().await.unwrap();
-    let schema_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO schemas (name)
-           VALUES ($1)
-           ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-           RETURNING id"#,
-    )
-    .bind(&profile_name)
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-    provision_journal_system_table(
-        &mut tx,
-        schema_id,
-        &profile_name,
-        Some(SUPPORTED_ACCOUNTING_CURRENCY),
-    )
-    .await
-    .unwrap();
-    provision_quantity_ledger_system_table(&mut tx, schema_id, &profile_name)
-        .await
-        .unwrap();
-    provision_accounts_system_table(&mut tx, schema_id, &profile_name)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    provision_accounting(&pool, &profile_name).await;
     (pool, profile_name)
 }
 
@@ -241,19 +212,69 @@ async fn a_profile_only_sees_its_own_custom_rates() {
     import_ecb_rate(&pool, date(FRIDAY), "USD", dec!(2), 'd').await;
     enter_custom_rate(&pool, &profile_name, date(FRIDAY), "USD", dec!(4), "").await;
 
-    // A profile with no custom rate table at all falls straight through to ECB rather
-    // than borrowing the neighbouring profile's rate.
+    // A second, equally well configured profile has entered nothing, so it converts at
+    // the official rate rather than borrowing its neighbour's.
+    let other_profile = format!("{profile_name}_second");
+    provision_accounting(&pool, &other_profile).await;
+
+    let conversion = convert_to_eur(&pool, &other_profile, usd(dec!(100)), ordinary(date(MONDAY)))
+        .await
+        .unwrap();
+
+    assert_eq!(conversion.determination_method(), "ecb_reference_rate");
+    assert_eq!(*conversion.eur_money().amount(), dec!(50));
+}
+
+#[tokio::test]
+async fn an_unknown_profile_is_a_configuration_error_not_a_fallback() {
+    let (pool, _profile_name) = setup_profile_with_custom_rates().await;
+    import_ecb_rate(&pool, date(FRIDAY), "USD", dec!(2), '8').await;
+
+    // Converting at the official rate here would hide the fact that nobody ever looked
+    // for the profile's own rates.
+    let error = convert_to_eur(
+        &pool,
+        "no_such_profile",
+        usd(dec!(100)),
+        ordinary(date(MONDAY)),
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(error, EcbError::UnknownProfile { .. }));
+}
+
+#[tokio::test]
+async fn a_profile_without_the_rate_table_is_reported_rather_than_converted() {
+    let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    // The profile exists but was never given the accounting bundle.
+    import_ecb_rate(&pool, date(FRIDAY), "USD", dec!(2), '7').await;
+
+    let error = convert_to_eur(&pool, &profile_name, usd(dec!(100)), ordinary(date(MONDAY)))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, EcbError::CustomRateTableMissing { .. }));
+}
+
+#[tokio::test]
+async fn euro_needs_no_profile_configuration_at_all() {
+    let pool = setup_isolated_db().await;
+
+    // Euro is not converted, so it must not fail over rate configuration that could not
+    // have changed its outcome.
     let conversion = convert_to_eur(
         &pool,
-        "profile_without_accounting",
-        usd(dec!(100)),
+        "no_such_profile",
+        rusty_money::Money::from_decimal(dec!(100), rusty_money::iso::EUR),
         ordinary(date(MONDAY)),
     )
     .await
     .unwrap();
 
-    assert_eq!(conversion.determination_method(), "ecb_reference_rate");
-    assert_eq!(*conversion.eur_money().amount(), dec!(50));
+    assert_eq!(conversion.determination_method(), "already_eur");
+    assert_eq!(*conversion.eur_money().amount(), dec!(100));
 }
 
 #[tokio::test]

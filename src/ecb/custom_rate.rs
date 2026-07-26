@@ -30,20 +30,18 @@ pub struct CustomRateObservation {
 /// to, not because it is the nearest one. A profile that wants Tuesday's cases converted
 /// by hand enters a Monday row.
 ///
-/// A profile without the table at all simply has no custom rates, which is why a missing
-/// definition is `Ok(None)` rather than an error.
+/// `Ok(None)` means one thing only: the profile is configured to hold custom rates and
+/// has not entered one for this date and currency, so the ECB observation applies. An
+/// unknown profile or a missing rate table is a configuration fault and is reported as
+/// such, because silently converting at the official rate would hide the fact that the
+/// profile's own rates were never consulted.
 pub async fn custom_rate_on(
     pool: &PgPool,
     profile_name: &str,
     currency: EcbCurrency,
     rate_date: NaiveDate,
 ) -> Result<Option<CustomRateObservation>, EcbError> {
-    if currency.is_eur() {
-        return Ok(None);
-    }
-    let Some(table_definition_id) = custom_rate_definition_id(pool, profile_name).await? else {
-        return Ok(None);
-    };
+    let table_definition_id = custom_rate_definition_id(pool, profile_name).await?;
 
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT id, row_revision, units_per_eur, note
@@ -78,24 +76,32 @@ pub async fn custom_rate_on(
     }))
 }
 
-async fn custom_rate_definition_id(
-    pool: &PgPool,
-    profile_name: &str,
-) -> Result<Option<i64>, EcbError> {
+/// Resolve the profile's rate table, distinguishing "no such profile" from "profile is
+/// not set up to hold rates" so the caller can say which one went wrong.
+async fn custom_rate_definition_id(pool: &PgPool, profile_name: &str) -> Result<i64, EcbError> {
+    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+        .bind(profile_name)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| EcbError::UnknownProfile {
+            profile: profile_name.to_string(),
+        })?;
+
     sqlx::query_scalar::<_, i64>(
-        r#"SELECT definition.id
-           FROM table_definitions definition
-           JOIN schemas profile ON profile.id = definition.schema_id
-           WHERE profile.name = $1
-             AND definition.table_name = $2
-             AND definition.table_kind = 'system'
-             AND definition.deleted = FALSE"#,
+        r#"SELECT id
+           FROM table_definitions
+           WHERE schema_id = $1
+             AND table_name = $2
+             AND table_kind = 'system'
+             AND deleted = FALSE"#,
     )
-    .bind(profile_name)
+    .bind(schema_id)
     .bind(CUSTOM_EXCHANGE_RATES_TABLE_NAME)
     .fetch_optional(pool)
-    .await
-    .map_err(EcbError::from)
+    .await?
+    .ok_or_else(|| EcbError::CustomRateTableMissing {
+        profile: profile_name.to_string(),
+    })
 }
 
 fn quote_identifier(identifier: &str) -> String {

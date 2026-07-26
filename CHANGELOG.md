@@ -22,7 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     back to a nearer date.
   - **Fallback** — where no custom row exists for the required date and currency, the ECB
     observation is used with its coverage requirement intact. A custom rate does not
-    require ECB coverage of that date.
+    require ECB coverage of that date. An unknown profile, or one without a rate table,
+    is reported as a configuration fault rather than quietly converted at the official
+    rate. Euro amounts are exempt, needing neither configuration nor coverage.
   - **Evidence** — conversions record `determination_method = custom_rate` with the
     applied figures plus the row's definition id, record id, revision, and note. The rate
     row remains editable, so editing it never rewrites an existing posting.

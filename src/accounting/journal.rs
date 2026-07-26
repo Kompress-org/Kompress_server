@@ -1216,7 +1216,11 @@ async fn reserve_journal_line_id(
 
 fn conversion_evidence_error(error: EcbError) -> Status {
     match error {
-        EcbError::CoverageIncomplete { .. } | EcbError::UnsupportedCurrencyForDate { .. } => {
+        EcbError::CoverageIncomplete { .. }
+        | EcbError::UnsupportedCurrencyForDate { .. }
+        | EcbError::InvalidCustomRate { .. }
+        | EcbError::UnknownProfile { .. }
+        | EcbError::CustomRateTableMissing { .. } => {
             Status::failed_precondition(error.to_string())
         }
         EcbError::InvalidCurrency(_) => Status::invalid_argument(error.to_string()),

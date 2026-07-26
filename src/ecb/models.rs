@@ -209,6 +209,12 @@ pub enum EcbError {
         date: NaiveDate,
         reason: String,
     },
+    #[error("Profile '{profile}' does not exist")]
+    UnknownProfile { profile: String },
+    #[error(
+        "Profile '{profile}' has no custom exchange rate table, so its rates cannot be consulted"
+    )]
+    CustomRateTableMissing { profile: String },
     #[error("Invalid currency code: {0}")]
     InvalidCurrency(String),
     #[error("ECB conversion arithmetic overflowed")]

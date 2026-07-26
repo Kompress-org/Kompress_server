@@ -190,3 +190,44 @@ pub async fn resolve_db_column_names(
         })
         .collect()
 }
+
+/// Provision the accounting bundle for `profile_name`, which is what gives a profile its
+/// `custom_exchange_rates` table. Conversion of a foreign amount requires it, so any test
+/// that converts must set the profile up the way a real one is.
+pub async fn provision_accounting(pool: &PgPool, profile_name: &str) {
+    use server::account_tracking::provision_accounts_system_table;
+    use server::accounting::{SUPPORTED_ACCOUNTING_CURRENCY, provision_journal_system_table};
+    use server::quantity_ledger::provision_quantity_ledger_system_table;
+
+    let mut tx = pool
+        .begin()
+        .await
+        .expect("accounting provisioning transaction must start");
+    let schema_id = sqlx::query_scalar::<_, i64>(
+        r#"INSERT INTO schemas (name)
+           VALUES ($1)
+           ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+           RETURNING id"#,
+    )
+    .bind(profile_name)
+    .fetch_one(&mut *tx)
+    .await
+    .expect("accounting test profile must exist");
+    provision_journal_system_table(
+        &mut tx,
+        schema_id,
+        profile_name,
+        Some(SUPPORTED_ACCOUNTING_CURRENCY),
+    )
+    .await
+    .expect("accounting bundle must be provisioned");
+    provision_quantity_ledger_system_table(&mut tx, schema_id, profile_name)
+        .await
+        .expect("quantity ledger must be provisioned");
+    provision_accounts_system_table(&mut tx, schema_id, profile_name)
+        .await
+        .expect("account tracking must be provisioned");
+    tx.commit()
+        .await
+        .expect("accounting provisioning must commit");
+}
