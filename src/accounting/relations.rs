@@ -70,32 +70,6 @@ pub(crate) async fn accounting_base_currency(
     })
 }
 
-/// Month the profile's fiscal year begins, 1-12. Recorded once when accounting is
-/// provisioned, because a profile is one accounting entity and keeps one fiscal year.
-pub(crate) async fn fiscal_year_start_month(
-    tx: &mut Transaction<'_, Postgres>,
-    relations: &AccountingRelations,
-) -> Result<u32, Status> {
-    let month = sqlx::query_scalar::<_, i16>(
-        r#"SELECT fiscal_year_start_month
-           FROM accounting_settings
-           WHERE schema_id = $1"#,
-    )
-    .bind(relations.schema_id())
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to resolve fiscal year: {error}")))?
-    .ok_or_else(|| {
-        Status::failed_precondition(format!(
-            "Profile '{}' has no fiscal year recorded",
-            relations.profile_name()
-        ))
-    })?;
-    u32::try_from(month).map_err(|_| {
-        Status::internal(format!("Profile '{}' has an invalid fiscal year", relations.profile_name()))
-    })
-}
-
 /// Identifier of the managed `journal_lines` definition, used to anchor ECB
 /// conversion evidence to the amount column of a posted line.
 pub(crate) async fn journal_lines_definition_id(

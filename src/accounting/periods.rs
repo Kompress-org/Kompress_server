@@ -11,8 +11,8 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::relations::{
-    AccountingRelations, accounting_base_currency, fiscal_year_start_month,
-    resolve_accounting_relations, resolve_accounting_relations_in_transaction,
+    AccountingRelations, accounting_base_currency, resolve_accounting_relations,
+    resolve_accounting_relations_in_transaction,
 };
 
 pub async fn configure_accounting_period(
@@ -27,9 +27,6 @@ pub async fn configure_accounting_period(
     let mut tx = db_pool.begin().await.map_err(|error| {
         Status::internal(format!("Failed to start period configuration: {error}"))
     })?;
-
-    let fiscal_year_start = fiscal_year_start_month(&mut tx, &relations).await?;
-    ensure_within_one_fiscal_year(period_start, period_end, fiscal_year_start)?;
 
     lock_schema_periods_exclusive(&mut tx, relations.schema_id()).await?;
 
@@ -684,40 +681,6 @@ fn period_span_end(
         .ok_or_else(|| Status::invalid_argument("period_start is too far in the future"))
 }
 
-/// First day of the fiscal year that contains `date`, given the month the
-/// entity's fiscal year begins.
-fn fiscal_year_start_for(date: NaiveDate, fiscal_year_start: u32) -> Result<NaiveDate, Status> {
-    let year = if date.month() >= fiscal_year_start {
-        date.year()
-    } else {
-        date.year() - 1
-    };
-    NaiveDate::from_ymd_opt(year, fiscal_year_start, 1)
-        .ok_or_else(|| Status::internal("Profile fiscal year is not a valid month"))
-}
-
-/// A period may not straddle two fiscal years. This is what lets the yearly
-/// figures be the sum of the periods inside the year: every period belongs to
-/// exactly one of them, and none is counted twice or split.
-fn ensure_within_one_fiscal_year(
-    period_start: NaiveDate,
-    period_end: NaiveDate,
-    fiscal_year_start: u32,
-) -> Result<(), Status> {
-    let year_start = fiscal_year_start_for(period_start, fiscal_year_start)?;
-    let year_end = year_start
-        .checked_add_months(Months::new(12))
-        .and_then(|next_year| next_year.checked_sub_days(Days::new(1)))
-        .ok_or_else(|| Status::invalid_argument("period_start is too far in the future"))?;
-    if period_end > year_end {
-        return Err(Status::failed_precondition(format!(
-            "Period {period_start}..{period_end} crosses the end of the fiscal year \
-             {year_start}..{year_end}"
-        )));
-    }
-    Ok(())
-}
-
 pub(crate) fn parse_accounting_date(value: &str, field_name: &str) -> Result<NaiveDate, Status> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -990,28 +953,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_calendar_year_profile_places_dates_in_the_year_they_fall_in() {
-        assert_eq!(fiscal_year_start_for(date(2027, 3, 14), 1).unwrap(), date(2027, 1, 1));
-        assert_eq!(fiscal_year_start_for(date(2027, 12, 31), 1).unwrap(), date(2027, 1, 1));
-    }
-
-    #[test]
-    fn a_business_year_profile_places_early_months_in_the_previous_year() {
-        // Fiscal year runs April..March.
-        assert_eq!(fiscal_year_start_for(date(2027, 4, 1), 4).unwrap(), date(2027, 4, 1));
-        assert_eq!(fiscal_year_start_for(date(2027, 3, 31), 4).unwrap(), date(2026, 4, 1));
-    }
-
-    #[test]
-    fn periods_may_not_straddle_two_fiscal_years() {
-        // December belongs to the calendar year that is about to end.
-        assert!(ensure_within_one_fiscal_year(date(2027, 12, 1), date(2027, 12, 31), 1).is_ok());
-        // A twelve-month span starting in June crosses a January year-end.
-        assert!(ensure_within_one_fiscal_year(date(2027, 6, 1), date(2028, 5, 31), 1).is_err());
-        // The same span is fine for a profile whose year opens in June.
-        assert!(ensure_within_one_fiscal_year(date(2027, 6, 1), date(2028, 5, 31), 6).is_ok());
-        // A formation stub sits inside its year.
-        assert!(ensure_within_one_fiscal_year(date(2027, 3, 14), date(2027, 3, 31), 1).is_ok());
-    }
 }

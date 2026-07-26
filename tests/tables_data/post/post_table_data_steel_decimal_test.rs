@@ -72,7 +72,6 @@ async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) 
     // Create table definition
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
@@ -454,7 +453,6 @@ async fn test_advanced_math_functions(pool: PgPool) {
     // Create a table with advanced math requirements
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: "test_advanced_math".to_string(),
         table_name: "calculations".to_string(),
@@ -563,7 +561,6 @@ async fn test_financial_calculations(pool: PgPool) {
     // Create financial calculation table
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: "test_financial".to_string(),
         table_name: "finance".to_string(),

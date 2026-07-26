@@ -54,7 +54,6 @@ async fn provision_test_accounting(pool: &PgPool, profile_name: &str) {
         schema_id,
         profile_name,
         Some(SUPPORTED_ACCOUNTING_CURRENCY),
-        Some(1),
     )
     .await
     .expect("accounting bundle must be provisioned");
@@ -80,7 +79,6 @@ async fn create_accounting_table(pool: &PgPool, profile_name: &str, table_name: 
         pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            fiscal_year_start_month: 1,
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![
@@ -1152,7 +1150,6 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
         schema_id,
         &profile_name,
         Some(SUPPORTED_ACCOUNTING_CURRENCY),
-        Some(1),
     )
     .await
     .expect("first repeated provisioning must succeed");
@@ -1161,7 +1158,6 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
         schema_id,
         &profile_name,
         Some(SUPPORTED_ACCOUNTING_CURRENCY),
-        Some(1),
     )
     .await
     .expect("second repeated provisioning must succeed");

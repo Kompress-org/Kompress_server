@@ -62,7 +62,6 @@ async fn create_adresar_table(
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),

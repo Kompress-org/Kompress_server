@@ -8,7 +8,6 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
 
     let req1 = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "team1_users".into(),
@@ -19,7 +18,6 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
 
     let req2 = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "team2_users".into(),
@@ -30,7 +28,6 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
 
     let linking_req = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "tasks".into(),
@@ -86,7 +83,6 @@ async fn test_sql_reserved_keywords_as_identifiers_are_allowed(#[future] pool: P
         let table_name = format!("keyword_test_{}", i);
         let request = PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            fiscal_year_start_month: 1,
             base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: table_name.clone(),
@@ -121,7 +117,6 @@ async fn test_sanitization_of_unicode_and_special_chars(#[future] pool: PgPool) 
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "produits_😂".into(), // Invalid unicode
@@ -148,7 +143,6 @@ async fn test_fail_gracefully_if_schema_is_missing(#[future] pool: PgPool) {
 
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: "invalid-schema-name!@#".into(),
         table_name: "this_will_fail".into(),
@@ -173,7 +167,6 @@ async fn test_column_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "orders".into(),
@@ -202,7 +195,6 @@ async fn test_table_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
 
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "orders_id".into(),

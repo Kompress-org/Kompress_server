@@ -75,7 +75,6 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
         &pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            fiscal_year_start_month: 1,
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
             columns: vec![ColumnDefinition {
@@ -97,7 +96,6 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
         &pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            fiscal_year_start_month: 1,
             profile_name: profile.to_string(),
             table_name: "invoice_line".to_string(),
             columns: vec![
@@ -230,7 +228,6 @@ async fn post_rejects_deleted_row_when_derived_recomputation_is_required(pool: P
         &pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            fiscal_year_start_month: 1,
             profile_name: profile.to_string(),
             table_name: "line".to_string(),
             columns: vec![

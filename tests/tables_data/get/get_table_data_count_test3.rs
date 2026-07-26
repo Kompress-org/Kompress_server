@@ -12,7 +12,6 @@ async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
     // Create parent table first
     let parent_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: parent_table.to_string(),
@@ -32,7 +31,6 @@ async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
     // Create child table with link to parent
     let child_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: child_table.to_string(),
@@ -123,7 +121,6 @@ async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
     for table_name in ["users", "categories", "tags"] {
         let request = PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            fiscal_year_start_month: 1,
             base_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
@@ -143,7 +140,6 @@ async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
     // Create child table with links to all three parents
     let child_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: "posts".to_string(),
@@ -235,7 +231,6 @@ async fn test_required_vs_optional_foreign_keys(#[future] pool: PgPool) {
     // Create parent table
     let parent_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: "companies".to_string(),
@@ -254,7 +249,6 @@ async fn test_required_vs_optional_foreign_keys(#[future] pool: PgPool) {
     // Create child table with required and optional links
     let child_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: "employees".to_string(),
@@ -330,7 +324,6 @@ async fn test_performance_stress_large_dataset(#[future] pool: PgPool) {
     // Create table
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
@@ -410,7 +403,6 @@ async fn test_maximum_identifier_lengths(#[future] pool: PgPool) {
 
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: max_profile_name.clone(),
         table_name: max_table_name.clone(),
@@ -467,7 +459,6 @@ async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
     // Create first table (no dependencies)
     let request_a = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: tables[0].to_string(),
@@ -487,7 +478,6 @@ async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
     for i in 1..tables.len() {
         let request = PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            fiscal_year_start_month: 1,
             base_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: tables[i].to_string(),
@@ -567,7 +557,6 @@ async fn test_concurrent_insert_and_count(#[future] pool: PgPool) {
     // Create table
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
@@ -674,7 +663,6 @@ async fn test_edge_case_all_records_deleted(#[future] pool: PgPool) {
     // Create table
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
@@ -737,7 +725,6 @@ async fn test_cross_schema_isolation(#[future] pool: PgPool) {
     for profile_name in [&profile1, &profile2] {
         let request = PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            fiscal_year_start_month: 1,
             base_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),

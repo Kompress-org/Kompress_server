@@ -40,7 +40,6 @@ async fn setup_accounting_db() -> (PgPool, String) {
         schema_id,
         &profile_name,
         Some(SUPPORTED_ACCOUNTING_CURRENCY),
-        Some(1),
     )
     .await
     .expect("accounting bundle must be provisioned");

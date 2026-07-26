@@ -36,7 +36,6 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
 
     let customers_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: customers_table.clone(),
@@ -55,7 +54,6 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
     let fk_column_name = format!("{}_id", customers_table);
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: orders_table,
@@ -98,7 +96,6 @@ async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: PgPool) 
     let table_name = "duplicate_cols";
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: table_name.into(),
@@ -134,7 +131,6 @@ async fn test_fail_on_duplicate_indexes_in_request(#[future] pool: PgPool) {
     let table_name = "duplicate_indexes";
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: table_name.into(),
@@ -167,7 +163,6 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
 
     let create_req = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: table_name.into(),
@@ -187,7 +182,6 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
 
     let link_req_success = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "payments".into(),
@@ -213,7 +207,6 @@ async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "employees".into(),
@@ -239,7 +232,6 @@ async fn test_behavior_on_empty_profile_name(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: "".into(),
         table_name: "table_in_empty_profile".into(),
@@ -273,7 +265,6 @@ async fn test_race_condition_on_table_creation(#[future] pool: PgPool) {
 
     let request1 = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: format!("concurrent_profile_{}", unique_id),
         table_name: "racy_table".into(),

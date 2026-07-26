@@ -372,22 +372,11 @@ async fn get_or_create_target_schema(
         Status::internal(format!("Failed to read source accounting currency: {error}"))
     })?
     .flatten();
-    let source_fiscal_year_start_month = sqlx::query_scalar::<_, i16>(
-        r#"SELECT fiscal_year_start_month
-           FROM accounting_settings
-           WHERE schema_id = $1"#,
-    )
-    .bind(source_schema_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to read source fiscal year: {error}")))?
-    .map(|month| month as u32);
     provision_journal_system_table(
         tx,
         target_schema_id,
         target_profile_name,
         source_accounting_currency.as_deref(),
-        source_fiscal_year_start_month,
     )
     .await?;
     provision_quantity_ledger_system_table(tx, target_schema_id, target_profile_name).await?;

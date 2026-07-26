@@ -15,7 +15,6 @@ async fn test_decimal_negative_values_rejected(#[future] pool: PgPool) {
     for negative_type in negative_cases {
         let request = PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            fiscal_year_start_month: 1,
             base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("table_neg_{}", negative_type.replace(['(', ')', ',', '-'], "_")),
@@ -42,7 +41,6 @@ async fn test_decimal_postgresql_limits(#[future] pool: PgPool) {
     // Test maximum valid PostgreSQL precision (1000)
     let max_valid_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "max_precision_test".into(),
@@ -62,7 +60,6 @@ async fn test_decimal_postgresql_limits(#[future] pool: PgPool) {
     // Test over PostgreSQL limit
     let over_limit_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        fiscal_year_start_month: 1,
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "over_precision_test".into(),
@@ -98,7 +95,6 @@ async fn test_decimal_leading_zeros_and_signs(#[future] pool: PgPool) {
     for (i, (field_type, should_succeed)) in cases.into_iter().enumerate() {
         let request = PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            fiscal_year_start_month: 1,
             base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             // Use completely independent, valid table names
@@ -143,7 +139,6 @@ async fn test_decimal_extra_parameters_rejected(#[future] pool: PgPool) {
     for invalid_case in invalid_cases {
         let request = PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            fiscal_year_start_month: 1,
             base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("table_{}", invalid_case.replace(['(', ')', ','], "_")),
@@ -176,7 +171,6 @@ async fn test_decimal_floating_point_inputs_rejected(#[future] pool: PgPool) {
     for floating_case in floating_cases {
         let request = PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            fiscal_year_start_month: 1,
             base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("table_{}", floating_case.replace(['(', ')', ',', '.'], "_")),
@@ -210,7 +204,6 @@ async fn test_decimal_whitespace_variations(#[future] pool: PgPool) {
     for (i, (case, should_succeed)) in whitespace_cases.into_iter().enumerate() {
         let request = PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            fiscal_year_start_month: 1,
             base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("whitespace_test_{}", i),
@@ -246,7 +239,6 @@ async fn test_decimal_boundary_scale_values(#[future] pool: PgPool) {
     for (i, (case, should_succeed)) in boundary_cases.into_iter().enumerate() {
         let request = PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            fiscal_year_start_month: 1,
             base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("boundary_test_{}", i),
@@ -282,7 +274,6 @@ async fn test_decimal_case_insensitive_variations(#[future] pool: PgPool) {
     for (i, case_variant) in case_variations.into_iter().enumerate() {
         let request = PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            fiscal_year_start_month: 1,
             base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("case_test_{}", i),
@@ -320,7 +311,6 @@ async fn test_decimal_u32_overflow_protection(#[future] pool: PgPool) {
     for overflow_case in overflow_cases {
         let request = PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            fiscal_year_start_month: 1,
             base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("overflow_test_{}", overflow_case.len()),
