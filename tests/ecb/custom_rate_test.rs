@@ -8,6 +8,10 @@ use common::proto::komp_ac::ecb::{
     EcbConversionContext as ProtoConversionContext, ListEcbConversionEvidenceRequest,
     PreviewEcbConversionRequest,
 };
+use common::proto::komp_ac::tables_data::{
+    DeleteTableDataRequest, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
+};
+use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::accounting::post_journal;
@@ -16,8 +20,13 @@ use server::ecb::{
     convert_to_eur_with_custom_rate, preview_ecb_conversion,
     save_conversion_evidence_in_transaction,
 };
-use server::tables_data::handlers::list_ecb_conversion_evidence;
+use server::indexer::IndexCommand;
+use server::tables_data::handlers::{
+    delete_table_data, list_ecb_conversion_evidence, post_table_data, put_table_data,
+};
 use sqlx::{PgPool, Row};
+use std::collections::HashMap;
+use tonic::Status;
 
 use crate::common::{provision_accounting, setup_isolated_db, test_profile_name};
 
@@ -45,6 +54,44 @@ async fn setup_profile_with_custom_rates() -> (PgPool, String) {
     (pool, profile_name)
 }
 
+fn string_value(value: impl Into<String>) -> Value {
+    Value {
+        kind: Some(Kind::StringValue(value.into())),
+    }
+}
+
+async fn post_custom_rate(
+    pool: &PgPool,
+    profile_name: &str,
+    rate_date: NaiveDate,
+    currency: &str,
+    units_per_eur: Decimal,
+    note: &str,
+) -> Result<PostTableDataResponse, Status> {
+    let mut data = HashMap::from([
+        ("rate_date".to_string(), string_value(rate_date.to_string())),
+        ("currency".to_string(), string_value(currency)),
+        (
+            "units_per_eur".to_string(),
+            string_value(units_per_eur.to_string()),
+        ),
+    ]);
+    if !note.is_empty() {
+        data.insert("note".to_string(), string_value(note));
+    }
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    post_table_data(
+        pool,
+        PostTableDataRequest {
+            profile_name: profile_name.to_string(),
+            table_name: "custom_exchange_rates".to_string(),
+            data,
+        },
+        &indexer_tx,
+    )
+    .await
+}
+
 async fn enter_custom_rate(
     pool: &PgPool,
     profile_name: &str,
@@ -52,20 +99,70 @@ async fn enter_custom_rate(
     currency: &str,
     units_per_eur: Decimal,
     note: &str,
-) -> i64 {
-    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{profile_name}".custom_exchange_rates
-               (rate_date, currency, units_per_eur, note)
-           VALUES ($1, $2, $3, $4)
-           RETURNING id"#
-    )))
-    .bind(rate_date)
-    .bind(currency)
-    .bind(units_per_eur)
-    .bind(note)
-    .fetch_one(pool)
+) -> PostTableDataResponse {
+    post_custom_rate(
+        pool,
+        profile_name,
+        rate_date,
+        currency,
+        units_per_eur,
+        note,
+    )
     .await
     .unwrap()
+}
+
+async fn update_custom_rate(
+    pool: &PgPool,
+    profile_name: &str,
+    rate_id: i64,
+    expected_revision: i64,
+    units_per_eur: Decimal,
+    note: &str,
+) -> i64 {
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    put_table_data(
+        pool,
+        PutTableDataRequest {
+            profile_name: profile_name.to_string(),
+            table_name: "custom_exchange_rates".to_string(),
+            id: rate_id,
+            data: HashMap::from([
+                (
+                    "units_per_eur".to_string(),
+                    string_value(units_per_eur.to_string()),
+                ),
+                ("note".to_string(), string_value(note)),
+            ]),
+            expected_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap()
+    .row_revision
+}
+
+async fn delete_custom_rate(
+    pool: &PgPool,
+    profile_name: &str,
+    rate_id: i64,
+    expected_revision: i64,
+) {
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    let response = delete_table_data(
+        pool,
+        DeleteTableDataRequest {
+            profile_name: profile_name.to_string(),
+            table_name: "custom_exchange_rates".to_string(),
+            record_id: rate_id,
+            expected_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    assert!(response.success);
 }
 
 /// One succeeded ECB batch covering `rate_date`, so the official path has something to
@@ -175,7 +272,7 @@ async fn an_entered_rate_never_takes_effect_on_its_own() {
 #[tokio::test]
 async fn friday_custom_rate_serves_monday_without_any_ecb_data() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
-    let rate_id = enter_custom_rate(
+    let rate = enter_custom_rate(
         &pool,
         &profile_name,
         date(FRIDAY),
@@ -201,7 +298,7 @@ async fn friday_custom_rate_serves_monday_without_any_ecb_data() {
     assert_eq!(conversion.units_per_eur(), Some(dec!(1.10)));
     assert_eq!(*conversion.eur_money().amount(), dec!(100));
     let custom = conversion.custom_rate().unwrap();
-    assert_eq!(custom.record_id, rate_id);
+    assert_eq!(custom.record_id, rate.inserted_id);
     assert_eq!(custom.note, "contract rate");
 }
 
@@ -257,14 +354,14 @@ async fn asking_for_a_rate_that_was_never_entered_is_refused() {
 #[tokio::test]
 async fn a_soft_deleted_rate_is_no_longer_available_to_ask_for() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
-    let rate_id = enter_custom_rate(&pool, &profile_name, date(FRIDAY), "USD", dec!(4), "").await;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"UPDATE "{profile_name}".custom_exchange_rates SET deleted = TRUE WHERE id = $1"#
-    )))
-    .bind(rate_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    let rate = enter_custom_rate(&pool, &profile_name, date(FRIDAY), "USD", dec!(4), "").await;
+    delete_custom_rate(
+        &pool,
+        &profile_name,
+        rate.inserted_id,
+        rate.row_revision,
+    )
+    .await;
 
     let error = convert_to_eur_with_custom_rate(
         &pool,
@@ -439,21 +536,21 @@ async fn two_active_rates_for_one_day_and_currency_are_refused() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
     enter_custom_rate(&pool, &profile_name, date(FRIDAY), "USD", dec!(1.10), "").await;
 
-    let duplicate = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{profile_name}".custom_exchange_rates
-               (rate_date, currency, units_per_eur, note)
-           VALUES ($1, 'USD', 1.20, '')"#
-    )))
-    .bind(date(FRIDAY))
-    .execute(&pool)
+    let duplicate = post_custom_rate(
+        &pool,
+        &profile_name,
+        date(FRIDAY),
+        "USD",
+        dec!(1.20),
+        "",
+    )
     .await
     .unwrap_err();
 
-    assert_eq!(
+    assert!(
         duplicate
-            .as_database_error()
-            .and_then(|error| error.constraint()),
-        Some("custom_exchange_rates_active_rate")
+            .message()
+            .contains("custom_exchange_rates_active_rate")
     );
 }
 
@@ -461,21 +558,15 @@ async fn two_active_rates_for_one_day_and_currency_are_refused() {
 async fn a_euro_rate_cannot_be_entered() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
 
-    let rejected = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{profile_name}".custom_exchange_rates
-               (rate_date, currency, units_per_eur, note)
-           VALUES ($1, 'EUR', 1, '')"#
-    )))
-    .bind(date(FRIDAY))
-    .execute(&pool)
-    .await
-    .unwrap_err();
+    let rejected =
+        post_custom_rate(&pool, &profile_name, date(FRIDAY), "EUR", dec!(1), "")
+            .await
+            .unwrap_err();
 
-    assert_eq!(
+    assert!(
         rejected
-            .as_database_error()
-            .and_then(|error| error.constraint()),
-        Some("custom_exchange_rates_currency_not_eur")
+            .message()
+            .contains("custom_exchange_rates_currency_not_eur")
     );
 }
 
@@ -534,7 +625,7 @@ async fn official_preview_does_not_require_custom_rate_configuration() {
 #[tokio::test]
 async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
-    let rate_id =
+    let rate =
         enter_custom_rate(&pool, &profile_name, date(FRIDAY), "USD", dec!(4), "as agreed").await;
 
     let table_definition_id = sqlx::query_scalar::<_, i64>(
@@ -583,15 +674,16 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
 
     // The rate row is ordinary user data and stays editable. What was posted must not
     // move with it.
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"UPDATE "{profile_name}".custom_exchange_rates
-           SET units_per_eur = 999, note = 'rewritten'
-           WHERE id = $1"#
-    )))
-    .bind(rate_id)
-    .execute(&pool)
-    .await
-    .unwrap();
+    let updated_revision = update_custom_rate(
+        &pool,
+        &profile_name,
+        rate.inserted_id,
+        rate.row_revision,
+        dec!(999),
+        "rewritten",
+    )
+    .await;
+    assert_eq!(updated_revision, rate.row_revision + 1);
 
     let response = list_ecb_conversion_evidence(
         &pool,
@@ -614,7 +706,7 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
     assert_eq!(evidence.units_per_eur.as_deref(), Some("4"));
     assert_eq!(evidence.eur_amount, "25");
     assert_eq!(evidence.rate_date.as_deref(), Some("2026-07-03"));
-    assert_eq!(evidence.custom_rate_record_id, Some(rate_id));
+    assert_eq!(evidence.custom_rate_record_id, Some(rate.inserted_id));
     assert_eq!(evidence.custom_rate_row_revision, Some(1));
     assert_eq!(evidence.custom_rate_note.as_deref(), Some("as agreed"));
     assert!(evidence.rate_observation_id.is_none());

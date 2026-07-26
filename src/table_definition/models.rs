@@ -6,7 +6,6 @@ use crate::shared::temporal::{TemporalKind, TemporalType};
 use common::proto::komp_ac::table_definition::{ColumnBehavior, ColumnDefinition, MoneyRounding};
 
 /// Predefined static field mappings
-// TODO CRITICAL add decimal with optional precision"
 pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("text", "TEXT"),
     ("boolean", "BOOLEAN"),
@@ -30,6 +29,7 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("gtin_13", "TEXT"),
     ("gtin_14", "TEXT"),
     ("money", "NUMERIC"),
+    ("numeric", "NUMERIC"),
     ("int", "INTEGER"),
     ("bigint", "BIGINT"),
     ("date", "DATE"),
@@ -351,6 +351,12 @@ mod tests {
     #[test]
     fn email_address_maps_to_text() {
         assert_eq!(map_field_type("email_address").unwrap(), "TEXT");
+    }
+
+    #[test]
+    fn numeric_maps_to_unconstrained_numeric() {
+        assert_eq!(map_field_type("numeric").unwrap(), "NUMERIC");
+        assert_eq!(map_field_type("NUMERIC").unwrap(), "NUMERIC");
     }
 
     #[test]
