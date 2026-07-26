@@ -169,11 +169,11 @@ komp_ac.ecb.EcbService/PreviewEcbConversion
 
 It accepts an exact decimal amount, a three-letter currency code, accounting
 context, anchor date, the profile whose rates apply, and which rate to use. It
-calls the authoritative `convert_to_eur` function that posting and script
-integrations must also call, including its strict coverage and expected-fixture
-checks. It performs no rounding and writes no conversion evidence. Preview with
-the same `use_custom_rate` the posting will send, or it describes a conversion
-that will not happen.
+calls the ECB-only `convert_to_eur` path by default and the separate
+`convert_to_eur_with_custom_rate` path only when requested. It performs no
+rounding and writes no conversion evidence. Preview with the same
+`use_custom_rate` the posting will send, or it describes a conversion that will
+not happen.
 
 Example ordinary-transaction preview:
 

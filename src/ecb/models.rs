@@ -72,9 +72,8 @@ impl EcbConversionContext {
     }
 }
 
-/// Where the rate that produced a euro figure came from. Euro input needs no rate at
-/// all; otherwise the profile's own entry wins over the ECB observation for the same
-/// publication date.
+/// Where the rate that produced a euro figure came from. Euro input needs no rate; a
+/// foreign amount records whichever conversion path the caller explicitly selected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConversionRate {
     AlreadyEur,

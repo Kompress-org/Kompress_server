@@ -39,11 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **`convert_to_eur` is profile-scoped and takes an explicit rate request** — the single
-  conversion entry point now takes the profile whose rates apply plus a `RequestedRate`
-  (`EcbReference` by default, or `CustomEntry`), and `rate_before` / `rate_on_or_before`
-  were replaced by `required_publication_date` plus `ecb_observation_on` so both rate
-  sources share one date rule.
+- **Custom conversion is a separate path** — `convert_to_eur` remains ECB-only and
+  profile-independent. Callers explicitly selecting a profile rate use
+  `convert_to_eur_with_custom_rate`; both paths share the same publication-date rule.
+  `rate_before` / `rate_on_or_before` were replaced by `required_publication_date` plus
+  `ecb_observation_on`.
 - **System tables may be user-maintained** — the row-level data API distinguishes
   backend-owned system tables from ones the profile fills in itself. Only
   `custom_exchange_rates` is in the second group, and its columns are no longer reported

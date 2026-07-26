@@ -1,9 +1,7 @@
--- A profile may override the ECB reference rate with a hand-entered one. The override
--- lives in a per-profile `custom_exchange_rates` system table the user writes into
--- through the ordinary data API, and it is selected by exactly the same TARGET
--- publication date the ECB observation would have been selected by. A rate entered for
--- Friday therefore serves Monday's accounting cases; Tuesday's cases need a Monday row
--- and otherwise fall back to ECB.
+-- A profile may explicitly request a hand-entered rate instead of the ECB reference
+-- rate. The rate lives in a per-profile `custom_exchange_rates` system table the user
+-- writes through the ordinary data API. Merely entering a row never changes an ECB
+-- conversion, and a custom request never falls back to ECB.
 
 -- Evidence must be able to name a hand-entered row as the source of a conversion.
 -- rate_date and units_per_eur already carry the applied figures for both sources, so a

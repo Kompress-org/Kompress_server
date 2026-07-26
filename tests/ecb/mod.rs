@@ -8,7 +8,7 @@ use common::proto::komp_ac::ecb::{
 use rust_decimal_macros::dec;
 use server::ecb::{
     ECB_DATA_ENDPOINT, EcbConversionContext, EcbCurrency, EcbError, EcbRateObservation,
-    PostedValueReference, RequestedRate, convert_to_eur, ecb_observation_on, parse_ecb_csv,
+    PostedValueReference, convert_to_eur, ecb_observation_on, parse_ecb_csv,
     preview_ecb_conversion, required_publication_date, save_conversion_evidence_in_transaction,
     sha256_hex,
 };
@@ -494,12 +494,10 @@ async fn eur_amounts_pass_through_untouched_without_coverage() {
     // No imports at all: EUR must not require rate coverage.
     let conversion = convert_to_eur(
         &pool,
-        &test_profile_name(&pool).await,
         rusty_money::Money::from_decimal(dec!(123.456), rusty_money::iso::EUR),
         EcbConversionContext::OrdinaryTransaction {
             transaction_date: NaiveDate::from_ymd_opt(2026, 7, 6).unwrap(),
         },
-        RequestedRate::EcbReference,
     )
     .await
     .unwrap();
@@ -511,16 +509,12 @@ async fn eur_amounts_pass_through_untouched_without_coverage() {
 #[tokio::test]
 async fn missing_coverage_is_reported_before_any_rate_is_used() {
     let pool = setup_isolated_db().await;
-    let profile_name = test_profile_name(&pool).await;
-    provision_accounting(&pool, &profile_name).await;
     let error = convert_to_eur(
         &pool,
-        &profile_name,
         rusty_money::Money::from_decimal(dec!(100), rusty_money::iso::USD),
         EcbConversionContext::OrdinaryTransaction {
             transaction_date: NaiveDate::from_ymd_opt(2026, 7, 6).unwrap(),
         },
-        RequestedRate::EcbReference,
     )
     .await
     .unwrap_err();
@@ -701,12 +695,10 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
 
     let conversion = convert_to_eur(
         &pool,
-        &profile_name,
         rusty_money::Money::from_decimal(dec!(100), rusty_money::iso::USD),
         EcbConversionContext::OrdinaryTransaction {
             transaction_date: monday,
         },
-        RequestedRate::EcbReference,
     )
     .await
     .unwrap();

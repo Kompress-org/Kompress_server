@@ -15,8 +15,8 @@ use uuid::Uuid;
 
 use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
 use crate::ecb::{
-    EcbConversionContext, EcbError, EurConversion, PostedValueReference, RequestedRate,
-    convert_to_eur, save_conversion_evidence_in_transaction,
+    EcbConversionContext, EcbError, EurConversion, PostedValueReference, convert_to_eur,
+    convert_to_eur_with_custom_rate, save_conversion_evidence_in_transaction,
 };
 use crate::shared::money::{
     IsoMoney, add_money, money_from_decimal, money_from_strings, require_iso_currency_code,
@@ -149,7 +149,7 @@ pub async fn post_journal(
             &line.money(),
             &base_currency,
             transaction_date,
-            RequestedRate::from_use_custom_rate(use_custom_rate),
+            use_custom_rate,
         )
         .await?;
         let line_id = reserve_journal_line_id(&mut tx, &relations).await?;
@@ -1180,7 +1180,7 @@ async fn convert_posting_line_to_base(
     money: &IsoMoney,
     base_currency: &str,
     transaction_date: NaiveDate,
-    requested: RequestedRate,
+    use_custom_rate: bool,
 ) -> Result<Option<EurConversion>, Status> {
     if money.currency().iso_alpha_code == base_currency {
         return Ok(None);
@@ -1192,14 +1192,12 @@ async fn convert_posting_line_to_base(
             money.currency().iso_alpha_code
         )));
     }
-    let conversion = convert_to_eur(
-        db_pool,
-        profile_name,
-        *money,
-        EcbConversionContext::OrdinaryTransaction { transaction_date },
-        requested,
-    )
-    .await
+    let context = EcbConversionContext::OrdinaryTransaction { transaction_date };
+    let conversion = if use_custom_rate {
+        convert_to_eur_with_custom_rate(db_pool, profile_name, *money, context).await
+    } else {
+        convert_to_eur(db_pool, *money, context).await
+    }
     .map_err(conversion_evidence_error)?;
     Ok(Some(conversion))
 }

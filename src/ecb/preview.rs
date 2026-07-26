@@ -7,7 +7,9 @@ use sqlx::PgPool;
 use tonic::Status;
 
 use crate::shared::money::{money_from_decimal, parse_decimal_exact};
-use super::{EcbConversionContext, EcbError, RequestedRate, convert_to_eur};
+use super::{
+    EcbConversionContext, EcbError, convert_to_eur, convert_to_eur_with_custom_rate,
+};
 
 pub async fn preview_ecb_conversion(
     pool: &PgPool,
@@ -47,21 +49,18 @@ pub async fn preview_ecb_conversion(
         }
     };
 
-    if request.profile_name.trim().is_empty() {
+    if request.use_custom_rate && request.profile_name.trim().is_empty() {
         return Err(Status::invalid_argument(
             "profile_name is required so the profile's custom rates are consulted",
         ));
     }
     let original_money = money_from_decimal(amount, &request.original_currency)
         .map_err(Status::invalid_argument)?;
-    let conversion = convert_to_eur(
-        pool,
-        &request.profile_name,
-        original_money,
-        context,
-        RequestedRate::from_use_custom_rate(request.use_custom_rate),
-    )
-    .await
+    let conversion = if request.use_custom_rate {
+        convert_to_eur_with_custom_rate(pool, &request.profile_name, original_money, context).await
+    } else {
+        convert_to_eur(pool, original_money, context).await
+    }
     .map_err(conversion_error_to_status)?;
     // rate_date and units_per_eur describe whichever rate was applied. The blocks below
     // add only the provenance particular to one source or the other.

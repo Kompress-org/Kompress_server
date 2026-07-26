@@ -4,7 +4,12 @@ use sqlx::{PgPool, Row};
 
 use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
 
-use super::{EcbCurrency, EcbError};
+use super::{
+    ConversionRate, EcbConversionContext, EcbCurrency, EcbError, EurConversion,
+    convert_foreign_money_to_eur, required_publication_date,
+};
+
+pub const CUSTOM_DETERMINATION_METHOD: &str = "custom_rate";
 
 /// A rate a user entered by hand for one publication date, standing in for the ECB
 /// observation of that same date.
@@ -23,6 +28,43 @@ pub struct CustomRateObservation {
     pub note: String,
 }
 
+/// Convert with a custom rate explicitly entered for the profile.
+///
+/// This path never consults ECB coverage. It also never falls back to ECB: callers that
+/// request a custom rate must have entered one for the required publication date.
+pub async fn convert_to_eur_with_custom_rate(
+    pool: &PgPool,
+    profile_name: &str,
+    original_money: crate::shared::money::IsoMoney,
+    context: EcbConversionContext,
+) -> Result<EurConversion, EcbError> {
+    let currency = EcbCurrency::from_iso(original_money.currency());
+    if currency.is_eur() {
+        return Ok(EurConversion {
+            original_money,
+            eur_money: original_money,
+            context,
+            rate: ConversionRate::AlreadyEur,
+        });
+    }
+
+    let rate_date = required_publication_date(context)?;
+    let custom = custom_rate_on(pool, profile_name, currency, rate_date)
+        .await?
+        .ok_or_else(|| EcbError::CustomRateNotEntered {
+            currency: currency.code().to_string(),
+            date: rate_date,
+        })?;
+    let eur_money = convert_foreign_money_to_eur(original_money, custom.units_per_eur)?;
+
+    Ok(EurConversion {
+        original_money,
+        eur_money,
+        context,
+        rate: ConversionRate::Custom(custom),
+    })
+}
+
 /// The profile's hand-entered rate for exactly `rate_date`, if it has one.
 ///
 /// There is deliberately no search backwards: a rate entered for Friday is found by
@@ -30,11 +72,9 @@ pub struct CustomRateObservation {
 /// to, not because it is the nearest one. A profile that wants Tuesday's cases converted
 /// by hand enters a Monday row.
 ///
-/// `Ok(None)` means one thing only: the profile is configured to hold custom rates and
-/// has not entered one for this date and currency, so the ECB observation applies. An
-/// unknown profile or a missing rate table is a configuration fault and is reported as
-/// such, because silently converting at the official rate would hide the fact that the
-/// profile's own rates were never consulted.
+/// `Ok(None)` means the profile is configured to hold custom rates but has not entered
+/// one for this date and currency. An unknown profile or a missing rate table is a
+/// configuration fault.
 pub async fn custom_rate_on(
     pool: &PgPool,
     profile_name: &str,
