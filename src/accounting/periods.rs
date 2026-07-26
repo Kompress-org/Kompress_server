@@ -1,9 +1,10 @@
 use chrono::{Datelike, Days, Months, NaiveDate};
 use common::proto::komp_ac::accounting::{
-    AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType, ApproveAccountingPeriodRequest,
+    AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
     CloseAccountingPeriodRequest, ConfigureAccountingPeriodRequest, GetAccountingPeriodRequest,
-    ListAccountingPeriodsRequest, ListAccountingPeriodsResponse, ListPeriodBalancesRequest,
-    ListPeriodBalancesResponse, PeriodBalance, ReopenAccountingPeriodRequest,
+    GetProfileApprovalRequest, ListAccountingPeriodsRequest, ListAccountingPeriodsResponse,
+    ListPeriodBalancesRequest, ListPeriodBalancesResponse, PeriodBalance, ProfileApproval,
+    ReopenAccountingPeriodRequest,
 };
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -29,6 +30,7 @@ pub async fn configure_accounting_period(
     })?;
 
     lock_schema_periods_exclusive(&mut tx, relations.schema_id()).await?;
+    ensure_profile_unapproved(&mut tx, relations.schema_id(), "extended with a new period").await?;
 
     if let Some(previous_period_id) = request.previous_period_id {
         if previous_period_id <= 0 {
@@ -155,12 +157,6 @@ pub async fn close_accounting_period(
             Status::internal(format!("Failed to commit period close: {error}"))
         })?;
         return load_period(db_pool, request.period_id).await;
-    }
-    if status == "approved" {
-        return Err(Status::failed_precondition(format!(
-            "Period {} is approved and cannot be closed again",
-            request.period_id
-        )));
     }
 
     let schema_id: i64 = period.try_get("schema_id").map_err(period_row_error)?;
@@ -348,12 +344,7 @@ pub async fn reopen_accounting_period(
         })?;
         return load_period(db_pool, request.period_id).await;
     }
-    if period.0 == "approved" {
-        return Err(Status::failed_precondition(format!(
-            "Period {} is approved and cannot be reopened",
-            request.period_id
-        )));
-    }
+    ensure_profile_unapproved(&mut tx, schema_id, "reopened").await?;
 
     let later_non_open = sqlx::query_as::<_, (i64, String)>(
         r#"WITH RECURSIVE successors AS (
@@ -407,81 +398,130 @@ pub async fn reopen_accounting_period(
     load_period(db_pool, request.period_id).await
 }
 
-pub async fn approve_accounting_period(
+/// Approves the profile's financial statement. A profile is one accounting
+/// period, so this happens once for the whole profile rather than once per
+/// period inside it, and it is what makes those periods final.
+pub async fn approve_profile(
     db_pool: &PgPool,
-    request: ApproveAccountingPeriodRequest,
+    request: ApproveProfileRequest,
     approved_by_user_id: Uuid,
-) -> Result<AccountingPeriod, Status> {
-    validate_period_id(request.period_id)?;
+) -> Result<ProfileApproval, Status> {
+    let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to start period approval transaction: {error}"))
+        Status::internal(format!("Failed to start profile approval transaction: {error}"))
     })?;
-    let schema_id = period_schema_id(&mut tx, request.period_id).await?;
-    lock_schema_periods_exclusive(&mut tx, schema_id).await?;
-    let period = sqlx::query_as::<_, (String, Option<i64>)>(
-        r#"SELECT status, previous_period_id
+    lock_schema_periods_exclusive(&mut tx, relations.schema_id()).await?;
+
+    if load_profile_approval(&mut tx, relations.schema_id()).await?.is_some() {
+        tx.commit().await.map_err(|error| {
+            Status::internal(format!("Failed to commit profile approval: {error}"))
+        })?;
+        return profile_approval(db_pool, &request.profile_name).await;
+    }
+
+    let periods = sqlx::query_as::<_, (i64, String)>(
+        r#"SELECT id, status
            FROM accounting_periods
-           WHERE id = $1
+           WHERE schema_id = $1
+           ORDER BY period_start, id
            FOR UPDATE"#,
     )
-    .bind(request.period_id)
-    .fetch_optional(&mut *tx)
+    .bind(relations.schema_id())
+    .fetch_all(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load accounting period: {error}")))?
-    .ok_or_else(|| Status::not_found(format!("Period {} was not found", request.period_id)))?;
-
-    if period.0 == "approved" {
-        tx.commit().await.map_err(|error| {
-            Status::internal(format!("Failed to commit period approval: {error}"))
-        })?;
-        return load_period(db_pool, request.period_id).await;
-    }
-    if period.0 != "closed" {
+    .map_err(|error| Status::internal(format!("Failed to inspect profile periods: {error}")))?;
+    if periods.is_empty() {
         return Err(Status::failed_precondition(format!(
-            "Period {} must be closed before it can be approved",
-            request.period_id
+            "Profile '{}' has no accounting periods to approve",
+            request.profile_name
         )));
     }
-    if let Some(previous_period_id) = period.1 {
-        let previous_status = sqlx::query_scalar::<_, String>(
-            r#"SELECT status
-               FROM accounting_periods
-               WHERE id = $1
-               FOR SHARE"#,
-        )
-        .bind(previous_period_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|error| Status::internal(format!("Failed to load previous period: {error}")))?
-        .ok_or_else(|| {
-            Status::failed_precondition(format!(
-                "Previous period {previous_period_id} was not found"
-            ))
-        })?;
-        if previous_status != "approved" {
-            return Err(Status::failed_precondition(format!(
-                "Previous period {previous_period_id} must be approved first"
-            )));
-        }
+    if let Some((open_period_id, _)) = periods.iter().find(|(_, status)| status != "closed") {
+        return Err(Status::failed_precondition(format!(
+            "Period {open_period_id} is still open and must be closed before the profile is approved"
+        )));
     }
 
     sqlx::query(
-        r#"UPDATE accounting_periods
-           SET status = 'approved',
-               approved_at = CURRENT_TIMESTAMP,
-               approved_by_user_id = $2,
-               updated_at = CURRENT_TIMESTAMP
-           WHERE id = $1"#,
+        r#"INSERT INTO accounting_profile_approvals (schema_id, approved_by_user_id)
+           VALUES ($1, $2)"#,
     )
-    .bind(request.period_id)
+    .bind(relations.schema_id())
     .bind(approved_by_user_id)
     .execute(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to approve accounting period: {error}")))?;
-    tx.commit()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to commit period approval: {error}")))?;
-    load_period(db_pool, request.period_id).await
+    .map_err(|error| Status::internal(format!("Failed to approve profile: {error}")))?;
+
+    tx.commit().await.map_err(|error| {
+        Status::internal(format!("Failed to commit profile approval: {error}"))
+    })?;
+    profile_approval(db_pool, &request.profile_name).await
+}
+
+pub async fn get_profile_approval(
+    db_pool: &PgPool,
+    request: GetProfileApprovalRequest,
+) -> Result<ProfileApproval, Status> {
+    profile_approval(db_pool, &request.profile_name).await
+}
+
+async fn profile_approval(
+    db_pool: &PgPool,
+    profile_name: &str,
+) -> Result<ProfileApproval, Status> {
+    let relations = resolve_accounting_relations(db_pool, profile_name).await?;
+    let mut tx = db_pool.begin().await.map_err(|error| {
+        Status::internal(format!("Failed to read profile approval: {error}"))
+    })?;
+    let approval = load_profile_approval(&mut tx, relations.schema_id()).await?;
+    tx.commit().await.map_err(|error| {
+        Status::internal(format!("Failed to read profile approval: {error}"))
+    })?;
+    Ok(match approval {
+        None => ProfileApproval {
+            profile_name: profile_name.to_string(),
+            approved: false,
+            approved_at: String::new(),
+            approved_by_user_id: String::new(),
+        },
+        Some((approved_at, approved_by_user_id)) => ProfileApproval {
+            profile_name: profile_name.to_string(),
+            approved: true,
+            approved_at,
+            approved_by_user_id,
+        },
+    })
+}
+
+async fn load_profile_approval(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<Option<(String, String)>, Status> {
+    sqlx::query_as::<_, (String, String)>(
+        r#"SELECT approved_at::TEXT, approved_by_user_id::TEXT
+           FROM accounting_profile_approvals
+           WHERE schema_id = $1"#,
+    )
+    .bind(schema_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load profile approval: {error}")))
+}
+
+/// Once the financial statement is approved the books behind it are final: an
+/// error found later belongs to the period in which it was discovered.
+pub(crate) async fn ensure_profile_unapproved(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    attempted_action: &str,
+) -> Result<(), Status> {
+    if load_profile_approval(tx, schema_id).await?.is_some() {
+        return Err(Status::failed_precondition(format!(
+            "The profile's financial statement is approved, so its books cannot be \
+             {attempted_action}"
+        )));
+    }
+    Ok(())
 }
 
 pub async fn get_accounting_period(
@@ -506,9 +546,7 @@ pub async fn list_accounting_periods(
                   period.period_type,
                   COALESCE(period.previous_period_id, 0) AS previous_period_id,
                   COALESCE(period.closed_at::TEXT, '') AS closed_at,
-                  COALESCE(period.closed_by_user_id::TEXT, '') AS closed_by_user_id,
-                  COALESCE(period.approved_at::TEXT, '') AS approved_at,
-                  COALESCE(period.approved_by_user_id::TEXT, '') AS approved_by_user_id
+                  COALESCE(period.closed_by_user_id::TEXT, '') AS closed_by_user_id
            FROM accounting_periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.schema_id = $1
@@ -585,7 +623,7 @@ pub(crate) async fn ensure_accounting_date_mutable(
         r#"SELECT id
            FROM accounting_periods
            WHERE schema_id = $1
-             AND status IN ('closed', 'approved')
+             AND status = 'closed'
              AND $2 <= period_end
            ORDER BY period_end DESC
            LIMIT 1"#,
@@ -763,9 +801,7 @@ async fn load_period(db_pool: &PgPool, period_id: i64) -> Result<AccountingPerio
                   period.period_type,
                   COALESCE(period.previous_period_id, 0) AS previous_period_id,
                   COALESCE(period.closed_at::TEXT, '') AS closed_at,
-                  COALESCE(period.closed_by_user_id::TEXT, '') AS closed_by_user_id,
-                  COALESCE(period.approved_at::TEXT, '') AS approved_at,
-                  COALESCE(period.approved_by_user_id::TEXT, '') AS approved_by_user_id
+                  COALESCE(period.closed_by_user_id::TEXT, '') AS closed_by_user_id
            FROM accounting_periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.id = $1"#,
@@ -794,7 +830,6 @@ fn period_from_row(row: sqlx::postgres::PgRow) -> Result<AccountingPeriod, Statu
     let status = match status.as_str() {
         "open" => AccountingPeriodStatus::Open,
         "closed" => AccountingPeriodStatus::Closed,
-        "approved" => AccountingPeriodStatus::Approved,
         _ => {
             return Err(Status::internal(format!(
                 "Unknown accounting period status '{status}'"
@@ -810,10 +845,6 @@ fn period_from_row(row: sqlx::postgres::PgRow) -> Result<AccountingPeriod, Statu
         previous_period_id: row.try_get("previous_period_id").map_err(period_row_error)?,
         closed_at: row.try_get("closed_at").map_err(period_row_error)?,
         closed_by_user_id: row.try_get("closed_by_user_id").map_err(period_row_error)?,
-        approved_at: row.try_get("approved_at").map_err(period_row_error)?,
-        approved_by_user_id: row
-            .try_get("approved_by_user_id")
-            .map_err(period_row_error)?,
         period_type: period_type.into(),
     })
 }

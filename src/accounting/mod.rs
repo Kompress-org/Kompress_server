@@ -12,8 +12,8 @@ pub use journal::{
 };
 pub use kernel::{AccountSide, PostingLine, PostingPlan, ValidatedPosting};
 pub use periods::{
-    approve_accounting_period, close_accounting_period, configure_accounting_period,
-    get_accounting_period, list_accounting_periods, list_period_balances,
+    approve_profile, close_accounting_period, configure_accounting_period,
+    get_accounting_period, get_profile_approval, list_accounting_periods, list_period_balances,
     reopen_accounting_period,
 };
 pub use posting::{post_after_insert, repost_after_update};

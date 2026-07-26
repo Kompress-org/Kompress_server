@@ -1,11 +1,11 @@
 use common::proto::komp_ac::accounting::accounting_server::Accounting;
 use common::proto::komp_ac::accounting::{
-    AccountingPeriod, AccountingStatus, ApproveAccountingPeriodRequest,
+    AccountingPeriod, AccountingStatus, ApproveProfileRequest,
     CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
-    GetAccountingPeriodRequest, GetAccountingStatusRequest, GetJournalRequest, Journal,
-    ListAccountingPeriodsRequest, ListAccountingPeriodsResponse, ListPeriodBalancesRequest,
+    GetAccountingPeriodRequest, GetAccountingStatusRequest, GetJournalRequest,
+    GetProfileApprovalRequest, Journal, ListAccountingPeriodsRequest, ListAccountingPeriodsResponse, ListPeriodBalancesRequest,
     ListPeriodBalancesResponse, ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse,
-    PostJournalRequest, ReopenAccountingPeriodRequest, ReopenJournalRequest,
+    PostJournalRequest, ProfileApproval, ReopenAccountingPeriodRequest, ReopenJournalRequest,
     SearchJournalsRequest, SearchJournalsResponse, SoftDeleteJournalLineRequest,
 };
 use sqlx::PgPool;
@@ -13,8 +13,9 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
 use crate::accounting::{
-    approve_accounting_period, close_accounting_period, close_journal,
+    approve_profile, close_accounting_period, close_journal,
     configure_accounting_period, get_accounting_period, get_accounting_status, get_journal,
+    get_profile_approval,
     list_accounting_periods, list_period_balances, list_unbalanced_journals, post_journal,
     reopen_accounting_period, reopen_journal, search_journals, soft_delete_journal_line,
 };
@@ -167,18 +168,22 @@ impl Accounting for AccountingServiceImpl {
         Ok(Response::new(period))
     }
 
-    async fn approve_accounting_period(
+    async fn approve_profile(
         &self,
-        request: Request<ApproveAccountingPeriodRequest>,
-    ) -> Result<Response<AccountingPeriod>, Status> {
+        request: Request<ApproveProfileRequest>,
+    ) -> Result<Response<ProfileApproval>, Status> {
         let approved_by_user_id = authorize_accountant(&request)?;
-        let period = approve_accounting_period(
-            &self.db_pool,
-            request.into_inner(),
-            approved_by_user_id,
-        )
-        .await?;
-        Ok(Response::new(period))
+        let approval =
+            approve_profile(&self.db_pool, request.into_inner(), approved_by_user_id).await?;
+        Ok(Response::new(approval))
+    }
+
+    async fn get_profile_approval(
+        &self,
+        request: Request<GetProfileApprovalRequest>,
+    ) -> Result<Response<ProfileApproval>, Status> {
+        let approval = get_profile_approval(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(approval))
     }
 
     async fn get_accounting_period(

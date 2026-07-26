@@ -1,12 +1,12 @@
 use crate::common::{setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
-    AccountingPeriodStatus, AccountingPeriodType, ApproveAccountingPeriodRequest,
+    AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
     CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
     JournalLineInput, JournalSide, ListPeriodBalancesRequest, PostJournalRequest,
     ReopenAccountingPeriodRequest, ReopenJournalRequest,
 };
 use server::accounting::{
-    SUPPORTED_ACCOUNTING_CURRENCY, approve_accounting_period, close_accounting_period,
+    SUPPORTED_ACCOUNTING_CURRENCY, approve_profile, close_accounting_period,
     close_journal, configure_accounting_period, list_period_balances, post_journal,
     provision_journal_system_table, reopen_accounting_period, reopen_journal,
 };
@@ -308,16 +308,16 @@ async fn closed_period_can_reopen_but_approved_period_is_final() {
     )
     .await
     .expect("period must close again");
-    let approved = approve_accounting_period(
+    let approved = approve_profile(
         &pool,
-        ApproveAccountingPeriodRequest {
-            period_id: period.id,
+        ApproveProfileRequest {
+            profile_name: profile_name.clone(),
         },
         accountant_id,
     )
     .await
-    .expect("closed period must approve");
-    assert_eq!(approved.status, AccountingPeriodStatus::Approved as i32);
+    .expect("profile with every period closed must approve");
+    assert!(approved.approved);
     assert!(!approved.approved_at.is_empty());
     assert_eq!(approved.approved_by_user_id, accountant_id.to_string());
 
@@ -328,7 +328,7 @@ async fn closed_period_can_reopen_but_approved_period_is_final() {
         },
     )
     .await
-    .expect_err("approved period must never reopen");
+    .expect_err("a period of an approved profile must never reopen");
     assert_eq!(period_rejected.code(), Code::FailedPrecondition);
     let journal_rejected = reopen_journal(
         &pool,
@@ -460,7 +460,7 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
     close_journal(
         &pool,
         CloseJournalRequest {
-            profile_name,
+            profile_name: profile_name.clone(),
             journal_id: february_journal.id,
         },
         accountant_id,
@@ -505,34 +505,27 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
     .expect_err("an earlier period must not reopen while a later period is closed");
     assert_eq!(reopen_earlier.code(), Code::FailedPrecondition);
 
-    let approve_later = approve_accounting_period(
+    // Approval belongs to the profile, so it lands once both months are closed
+    // and it is what makes them final.
+    approve_profile(
         &pool,
-        ApproveAccountingPeriodRequest {
+        ApproveProfileRequest {
+            profile_name: profile_name.clone(),
+        },
+        accountant_id,
+    )
+    .await
+    .expect("a profile whose every period is closed must approve");
+
+    let reopen_after_approval = reopen_accounting_period(
+        &pool,
+        ReopenAccountingPeriodRequest {
             period_id: february.id,
         },
-        accountant_id,
     )
     .await
-    .expect_err("a later period must not approve before its predecessor");
-    assert_eq!(approve_later.code(), Code::FailedPrecondition);
-    approve_accounting_period(
-        &pool,
-        ApproveAccountingPeriodRequest {
-            period_id: january.id,
-        },
-        accountant_id,
-    )
-    .await
-    .expect("January must approve first");
-    approve_accounting_period(
-        &pool,
-        ApproveAccountingPeriodRequest {
-            period_id: february.id,
-        },
-        accountant_id,
-    )
-    .await
-    .expect("February must approve after January");
+    .expect_err("no period may reopen once the profile is approved");
+    assert_eq!(reopen_after_approval.code(), Code::FailedPrecondition);
 }
 
 #[tokio::test]
