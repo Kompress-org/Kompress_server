@@ -12,7 +12,7 @@ use sqlx::PgPool;
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
-use crate::accounting::standard::{
+use crate::accounting::{
     approve_profile, close_accounting_period, close_journal, configure_accounting_period,
     get_accounting_period, get_accounting_status, get_journal, get_profile_approval,
     list_accounting_periods, list_period_balances, list_unbalanced_journals, post_journal,

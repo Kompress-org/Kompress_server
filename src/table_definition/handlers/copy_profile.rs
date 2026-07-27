@@ -1,4 +1,4 @@
-use crate::accounting::standard::{
+use crate::accounting::{
     clone_accounting_definitions, provision_accounts_system_table, provision_journal_system_table,
 };
 use crate::quantity_ledger::provision_quantity_ledger_system_table;

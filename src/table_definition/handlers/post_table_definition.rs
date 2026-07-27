@@ -1,7 +1,6 @@
 // src/table_definition/handlers/post_table_definition.rs
 
-use crate::accounting::core::AccountingTableSpec;
-use crate::accounting::standard::{
+use crate::accounting::{
     ACCOUNTS_TABLE_NAME, CUSTOM_EXCHANGE_RATES_TABLE_NAME, JOURNAL_LINES_TABLE_NAME,
     provision_accounts_system_table, provision_journal_system_table,
     register_accounting_definition,
@@ -526,16 +525,14 @@ pub(crate) async fn execute_table_definition(
 
         register_accounting_definition(
             tx,
-            AccountingTableSpec {
-                table_definition_id: created_table.table_definition_id,
-                name_physical_column: physical_column(ACCOUNTING_NAME_COLUMN)?,
-                account_physical_column: accounting_account_physical_column
-                    .as_deref()
-                    .ok_or_else(|| Status::internal("Accounting account source is missing"))?,
-                debit_physical_column: physical_column(ACCOUNTING_DEBIT_COLUMN)?,
-                credit_physical_column: physical_column(ACCOUNTING_CREDIT_COLUMN)?,
-                account_reference,
-            },
+            created_table.table_definition_id,
+            physical_column(ACCOUNTING_NAME_COLUMN)?,
+            accounting_account_physical_column
+                .as_deref()
+                .ok_or_else(|| Status::internal("Accounting account source is missing"))?,
+            physical_column(ACCOUNTING_DEBIT_COLUMN)?,
+            physical_column(ACCOUNTING_CREDIT_COLUMN)?,
+            account_reference,
         )
         .await?;
     }

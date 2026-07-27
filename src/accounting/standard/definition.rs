@@ -1,15 +1,12 @@
 //! Standard-accounting source table definitions.
 //!
-//! `table_accounting_definitions` is owned here: the table-definition layer describes a new
-//! ACCOUNTING column with [`AccountingTableSpec`] and this module decides what that means on
-//! disk.
+//! `table_accounting_definitions` is owned here: the table-definition layer names the physical
+//! columns it created and this module decides what that means on disk.
 
 use std::collections::{HashMap, HashSet};
 
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
-
-use crate::accounting::core::AccountingTableSpec;
 
 const DIRECT_ACCOUNT_SOURCE: &str = "direct";
 const REFERENCE_ACCOUNT_SOURCE: &str = "reference";
@@ -81,21 +78,29 @@ pub(super) fn validate_accounting_columns(
 }
 
 /// Persists the accounting definition of a newly created source table.
+///
+/// `account_reference` is `Some(id)` when the `account` column is a link to an account table
+/// and `None` when it is a plain column on the source table itself.
 pub async fn register_accounting_definition(
     tx: &mut Transaction<'_, Postgres>,
-    spec: AccountingTableSpec<'_>,
+    table_definition_id: i64,
+    name_physical_column: &str,
+    account_physical_column: &str,
+    debit_physical_column: &str,
+    credit_physical_column: &str,
+    account_reference: Option<i64>,
 ) -> Result<(), Status> {
-    let account_source = match spec.account_reference {
+    let account_source = match account_reference {
         Some(table_definition_id) => AccountSource::Reference {
             table_definition_id,
         },
         None => AccountSource::Direct,
     };
     validate_accounting_columns(
-        spec.name_physical_column,
-        spec.account_physical_column,
-        spec.debit_physical_column,
-        spec.credit_physical_column,
+        name_physical_column,
+        account_physical_column,
+        debit_physical_column,
+        credit_physical_column,
     )
     .map_err(Status::internal)?;
 
@@ -106,11 +111,11 @@ pub async fn register_accounting_definition(
                account_source_kind, account_table_definition_id
            ) VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
     )
-    .bind(spec.table_definition_id)
-    .bind(spec.name_physical_column)
-    .bind(spec.account_physical_column)
-    .bind(spec.debit_physical_column)
-    .bind(spec.credit_physical_column)
+    .bind(table_definition_id)
+    .bind(name_physical_column)
+    .bind(account_physical_column)
+    .bind(debit_physical_column)
+    .bind(credit_physical_column)
     .bind(account_source.kind())
     .bind(account_source.table_definition_id())
     .execute(&mut **tx)

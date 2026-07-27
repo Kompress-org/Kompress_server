@@ -13,7 +13,7 @@ use prost_types::Value;
 use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
-use server::accounting::standard::{
+use server::accounting::{
     SUPPORTED_ACCOUNTING_CURRENCY, close_journal, get_accounting_status, list_unbalanced_journals,
     post_journal, provision_accounts_system_table, provision_journal_system_table, reopen_journal,
     search_journals, soft_delete_journal_line,
