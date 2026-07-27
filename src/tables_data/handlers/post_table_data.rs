@@ -806,7 +806,7 @@ async fn post_table_data_attempt(
         .map_err(|error| {
             Status::internal(format!("Failed to read inserted row revision: {}", error))
         })?;
-    crate::accounting::post_after_insert(
+    crate::accounting::standard::post_after_insert(
         &mut tx,
         schema_id,
         table_def.id,

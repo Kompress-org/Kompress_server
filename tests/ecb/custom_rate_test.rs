@@ -14,7 +14,7 @@ use common::proto::komp_ac::tables_data::{
 use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
-use server::accounting::post_journal;
+use server::accounting::standard::post_journal;
 use server::ecb::{
     EcbConversionContext, EcbError, PostedValueReference, convert_to_eur,
     convert_to_eur_with_custom_rate, preview_ecb_conversion,

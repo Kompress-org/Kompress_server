@@ -2,7 +2,7 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
 
-use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
+use crate::accounting::standard::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
 
 use super::{
     ConversionRate, EcbConversionContext, EcbCurrency, EcbError, EurConversion,

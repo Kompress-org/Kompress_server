@@ -8,7 +8,7 @@ mod relations;
 
 use super::core::{PostingLine, PostingPlan, ValidatedPosting};
 
-pub(crate) use definition::{AccountSource, validate_accounting_columns};
+pub use definition::{clone_accounting_definitions, register_accounting_definition};
 pub use journal::{
     close_journal, get_accounting_status, get_journal, list_unbalanced_journals, post_journal,
     reopen_journal, search_journals, soft_delete_journal_line, soft_delete_source_lines,

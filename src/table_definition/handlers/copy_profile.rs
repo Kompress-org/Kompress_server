@@ -1,6 +1,5 @@
-use crate::accounting::{
-    AccountSource, provision_accounts_system_table, provision_journal_system_table,
-    validate_accounting_columns,
+use crate::accounting::standard::{
+    clone_accounting_definitions, provision_accounts_system_table, provision_journal_system_table,
 };
 use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::table_definition::handlers::post_table_definition::{
@@ -209,7 +208,7 @@ async fn execute_copy_profile(
     }
 
     copy_validation_rules(tx, &table_id_map).await?;
-    copy_accounting_definitions(tx, &table_id_map).await?;
+    clone_accounting_definitions(tx, &table_id_map).await?;
     let scripts_copied =
         copy_scripts(tx, source_schema_id, target_schema_id, &table_id_map).await?;
 
@@ -826,99 +825,6 @@ async fn copy_scripts(
     }
 
     Ok(copied)
-}
-
-async fn copy_accounting_definitions(
-    tx: &mut Transaction<'_, Postgres>,
-    table_id_map: &HashMap<i64, i64>,
-) -> Result<(), Status> {
-    for (source_id, target_id) in table_id_map {
-        let definition = sqlx::query(
-            r#"SELECT name_physical_column, account_physical_column,
-                      debit_physical_column, credit_physical_column,
-                      account_source_kind, account_table_definition_id
-               FROM table_accounting_definitions
-               WHERE table_definition_id = $1"#,
-        )
-        .bind(*source_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|error| {
-            Status::internal(format!("Failed to load accounting definition: {error}"))
-        })?;
-        let Some(definition) = definition else {
-            continue;
-        };
-        let source_account_table_id =
-            definition.get::<Option<i64>, _>("account_table_definition_id");
-        let target_account_table_id = if source_account_table_id.is_some() {
-            Some(
-                sqlx::query_scalar::<_, i64>(
-                    r#"SELECT link.linked_table_id
-                       FROM table_definition_links link
-                       JOIN table_definitions linked ON linked.id = link.linked_table_id
-                       WHERE link.source_table_id = $1
-                         AND linked.table_name = 'account'"#,
-                )
-                .bind(*target_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(|error| {
-                    Status::internal(format!(
-                        "Failed to resolve copied accounting account link: {error}"
-                    ))
-                })?
-                .ok_or_else(|| {
-                    Status::internal("Copied accounting table is missing its account link")
-                })?,
-            )
-        } else {
-            None
-        };
-        let name_physical_column = definition.get::<String, _>("name_physical_column");
-        let account_physical_column = definition.get::<String, _>("account_physical_column");
-        let debit_physical_column = definition.get::<String, _>("debit_physical_column");
-        let credit_physical_column = definition.get::<String, _>("credit_physical_column");
-        let account_source_kind = definition.get::<String, _>("account_source_kind");
-        validate_accounting_columns(
-            &name_physical_column,
-            &account_physical_column,
-            &debit_physical_column,
-            &credit_physical_column,
-        )
-        .map_err(|error| {
-            Status::internal(format!("Copied accounting definition is invalid: {error}"))
-        })?;
-        let account_source = AccountSource::from_stored(
-            &account_source_kind,
-            target_account_table_id,
-        )
-        .map_err(|error| {
-            Status::internal(format!("Copied accounting definition is invalid: {error}"))
-        })?;
-
-        sqlx::query(
-            r#"INSERT INTO table_accounting_definitions (
-                   table_definition_id, name_physical_column, account_physical_column,
-                   debit_physical_column, credit_physical_column,
-                   account_source_kind, account_table_definition_id
-               )
-               VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
-        )
-        .bind(*target_id)
-        .bind(name_physical_column)
-        .bind(account_physical_column)
-        .bind(debit_physical_column)
-        .bind(credit_physical_column)
-        .bind(account_source.kind())
-        .bind(account_source.table_definition_id())
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            Status::internal(format!("Failed to copy accounting definition: {error}"))
-        })?;
-    }
-    Ok(())
 }
 
 fn mapped_table_id(table_id_map: &HashMap<i64, i64>, source_table_id: i64) -> Result<i64, Status> {

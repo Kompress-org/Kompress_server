@@ -1,7 +1,7 @@
 use sqlx::PgPool;
 use tonic::Status;
 
-use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
+use crate::accounting::standard::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
 
 const SYSTEM_TABLE_KIND: &str = "system";
 

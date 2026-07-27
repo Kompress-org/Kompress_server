@@ -976,7 +976,7 @@ async fn put_table_data_attempt(
         .map_err(|error| {
             Status::internal(format!("Failed to read updated row revision: {}", error))
         })?;
-    crate::accounting::repost_after_update(
+    crate::accounting::standard::repost_after_update(
         &mut tx,
         schema_id,
         table_def.id,

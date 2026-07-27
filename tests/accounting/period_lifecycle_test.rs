@@ -5,12 +5,12 @@ use common::proto::komp_ac::accounting::{
     JournalLineInput, JournalSide, ListPeriodBalancesRequest, PostJournalRequest,
     ReopenAccountingPeriodRequest, ReopenJournalRequest,
 };
-use server::accounting::{
+use server::accounting::standard::{
     SUPPORTED_ACCOUNTING_CURRENCY, approve_profile, close_accounting_period,
     close_journal, configure_accounting_period, list_period_balances, post_journal,
-    provision_journal_system_table, reopen_accounting_period, reopen_journal,
+    provision_accounts_system_table, provision_journal_system_table, reopen_accounting_period,
+    reopen_journal,
 };
-use server::accounting::provision_accounts_system_table;
 use server::quantity_ledger::provision_quantity_ledger_system_table;
 use sqlx::PgPool;
 use std::time::Duration;
