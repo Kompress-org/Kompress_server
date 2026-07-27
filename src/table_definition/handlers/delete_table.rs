@@ -48,9 +48,9 @@ pub async fn delete_table(
 
     let table_def_id: i64 = match table_def {
         Some(t) => {
-            let table_kind: String = t.try_get("table_kind").map_err(|e| {
-                Status::internal(format!("Failed to read table kind: {}", e))
-            })?;
+            let table_kind: String = t
+                .try_get("table_kind")
+                .map_err(|e| Status::internal(format!("Failed to read table kind: {}", e)))?;
             if table_kind == "system" {
                 return Err(Status::failed_precondition(
                     "System tables can only be modified through their dedicated backend APIs",

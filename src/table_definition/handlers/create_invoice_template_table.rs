@@ -26,12 +26,7 @@ pub async fn create_invoice_template_table(
                 request,
             } = table;
             let definition = prepare_table_definition(request)?;
-            Ok((
-                table_name,
-                collection_path,
-                parent_table_name,
-                definition,
-            ))
+            Ok((table_name, collection_path, parent_table_name, definition))
         })
         .collect::<Result<Vec<_>, Status>>()?;
     let mut tx = db_pool
@@ -120,9 +115,7 @@ fn table_requests_from_template(
     Ok(result)
 }
 
-fn group_fields_by_scope(
-    fields: Vec<(String, ContractValue)>,
-) -> Result<Vec<TableScope>, Status> {
+fn group_fields_by_scope(fields: Vec<(String, ContractValue)>) -> Result<Vec<TableScope>, Status> {
     let mut scopes = vec![TableScope {
         collection_path: None,
         parent_collection_path: None,
@@ -244,8 +237,8 @@ fn table_request_for_scope(
                         "More than one local invoice field generates column '{column}'"
                     )));
                 }
-                let write = optional_text(&spec, "write", &path)?
-                    .unwrap_or_else(|| "user".to_string());
+                let write =
+                    optional_text(&spec, "write", &path)?.unwrap_or_else(|| "user".to_string());
                 let recompute_on_dependency_change = match write.as_str() {
                     "user" => false,
                     "script" => true,
@@ -315,7 +308,8 @@ fn table_request_for_scope(
         // Invoice templates are added to a profile that already keeps books, so the
         // accounting currency is not restated here.
         accounting_currency: String::new(),
-        row_display_column: if parent_table_name.is_some() || request.row_display_column.is_empty() {
+        row_display_column: if parent_table_name.is_some() || request.row_display_column.is_empty()
+        {
             "id".to_string()
         } else {
             request.row_display_column.clone()
@@ -351,7 +345,10 @@ fn parse_contract(source: &str) -> Result<Vec<(String, ContractValue)>, Status> 
 }
 
 fn default_column_name(path: &str) -> &str {
-    path.rsplit('.').next().unwrap_or(path).trim_end_matches("[]")
+    path.rsplit('.')
+        .next()
+        .unwrap_or(path)
+        .trim_end_matches("[]")
 }
 
 fn reject_unknown_keys(
@@ -464,7 +461,12 @@ impl<'a> ContractParser<'a> {
             }
             let key = match self.next()? {
                 Some(Token::Text(key)) | Some(Token::Ident(key)) => key,
-                token => return Err(contract_syntax_error("expected a field or setting name", token)),
+                token => {
+                    return Err(contract_syntax_error(
+                        "expected a field or setting name",
+                        token,
+                    ));
+                }
             };
             self.expect(Token::Colon)?;
             entries.push((key, self.parse_value()?));
@@ -587,7 +589,10 @@ impl<'a> ContractLexer<'a> {
                 .unwrap_or(0);
             self.offset += whitespace;
             if self.remaining().starts_with("//") {
-                self.offset += self.remaining().find('\n').unwrap_or(self.remaining().len());
+                self.offset += self
+                    .remaining()
+                    .find('\n')
+                    .unwrap_or(self.remaining().len());
                 continue;
             }
             if self.remaining().starts_with("/*") {
@@ -690,13 +695,19 @@ mod tests {
 
         assert_eq!(result[1].table_name, "retail_invoice_items");
         assert_eq!(result[1].collection_path.as_deref(), Some("items[]"));
-        assert_eq!(result[1].parent_table_name.as_deref(), Some("retail_invoice"));
+        assert_eq!(
+            result[1].parent_table_name.as_deref(),
+            Some("retail_invoice")
+        );
         assert_eq!(result[1].request.row_display_column, "id");
         assert_eq!(result[1].request.columns[0].name, "quantity");
         assert!(result[1].request.columns[1].recompute_on_dependency_change);
         assert_eq!(result[1].request.base_currency, "EUR");
         assert_eq!(result[1].request.links.len(), 2);
-        assert_eq!(result[1].request.links[0].linked_table_name, "retail_invoice");
+        assert_eq!(
+            result[1].request.links[0].linked_table_name,
+            "retail_invoice"
+        );
         assert_eq!(result[1].request.links[1].linked_table_name, "stock");
     }
 
@@ -733,8 +744,14 @@ mod tests {
         assert_eq!(result.len(), 3);
         assert_eq!(result[1].table_name, "retail_invoice_items");
         assert_eq!(result[2].table_name, "retail_invoice_payments");
-        assert_eq!(result[1].parent_table_name.as_deref(), Some("retail_invoice"));
-        assert_eq!(result[2].parent_table_name.as_deref(), Some("retail_invoice"));
+        assert_eq!(
+            result[1].parent_table_name.as_deref(),
+            Some("retail_invoice")
+        );
+        assert_eq!(
+            result[2].parent_table_name.as_deref(),
+            Some("retail_invoice")
+        );
     }
 
     #[test]

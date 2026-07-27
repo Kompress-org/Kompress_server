@@ -342,7 +342,9 @@ async fn test_update_field_to_null_with_empty_string(#[future] test_context: Tes
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_update_text_named_telefon_has_no_legacy_length_limit(#[future] test_context: TestContext) {
+async fn test_update_text_named_telefon_has_no_legacy_length_limit(
+    #[future] test_context: TestContext,
+) {
     // Arrange
     let context = test_context.await;
     let record_id = create_initial_record(

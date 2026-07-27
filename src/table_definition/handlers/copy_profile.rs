@@ -330,12 +330,7 @@ async fn get_or_create_target_schema(
 ) -> Result<i64, Status> {
     if let Some(target_schema_id) = get_schema_id(tx, target_profile_name).await? {
         ensure_physical_schema(tx, target_profile_name).await?;
-        provision_quantity_ledger_system_table(
-            tx,
-            target_schema_id,
-            target_profile_name,
-        )
-        .await?;
+        provision_quantity_ledger_system_table(tx, target_schema_id, target_profile_name).await?;
         provision_accounts_system_table(tx, target_schema_id, target_profile_name).await?;
         return Ok(target_schema_id);
     }
@@ -369,7 +364,9 @@ async fn get_or_create_target_schema(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to read source accounting currency: {error}"))
+        Status::internal(format!(
+            "Failed to read source accounting currency: {error}"
+        ))
     })?
     .flatten();
     provision_journal_system_table(

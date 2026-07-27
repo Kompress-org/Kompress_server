@@ -26,13 +26,11 @@ use crate::shared::credit_card::validate_credit_card_values;
 use crate::shared::email_address::validate_email_address_values;
 use crate::shared::gtin::validate_gtin_values;
 use crate::shared::iban::enrich_iban_values;
-use crate::shared::money::{
-    money_from_decimal, parse_decimal_exact, round_money, stored_rounding,
-};
+use crate::shared::money::{money_from_decimal, parse_decimal_exact, round_money, stored_rounding};
 use crate::shared::phone_number::enrich_phone_values;
 use crate::shared::system_table::reject_system_table_rows_by_name;
 use crate::shared::temporal::{
-    add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx, TemporalType,
+    TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx,
 };
 use crate::tables_data::handlers::derived_recompute::{
     FieldChange, propagate_derived_changes, recomputed_row_responses,
@@ -129,7 +127,14 @@ pub async fn post_table_data_for_timezone(
     phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
     post_table_data_with_script_engine(
-        db_pool, request, indexer_tx, None, None, true, user_timezone, phone_country,
+        db_pool,
+        request,
+        indexer_tx,
+        None,
+        None,
+        true,
+        user_timezone,
+        phone_country,
     )
     .await
 }
@@ -558,9 +563,13 @@ async fn post_table_data_attempt(
                         Status::invalid_argument(format!("Missing type for column {}", col))
                     })?;
                     let temporal_type = TemporalType::parse(field_type)?;
-                    let normalized = parse_for_sqlx(value, temporal_type, user_timezone)
-                        .map_err(|error| {
-                            Status::invalid_argument(format!("Invalid temporal value for {}: {}", col, error.message()))
+                    let normalized =
+                        parse_for_sqlx(value, temporal_type, user_timezone).map_err(|error| {
+                            Status::invalid_argument(format!(
+                                "Invalid temporal value for {}: {}",
+                                col,
+                                error.message()
+                            ))
                         })?;
                     raw_temporal_values.push((
                         sql_column_name.to_string(),
@@ -781,7 +790,9 @@ async fn post_table_data_attempt(
         .bind(source_timezone)
         .execute(&mut *tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to store raw temporal value: {}", error)))?;
+        .map_err(|error| {
+            Status::internal(format!("Failed to store raw temporal value: {}", error))
+        })?;
     }
 
     let derived_rows = propagate_derived_changes(
@@ -836,7 +847,9 @@ async fn post_table_data_attempt(
         )
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to persist derived-row indexing job: {error}"))
+            Status::internal(format!(
+                "Failed to persist derived-row indexing job: {error}"
+            ))
         })?;
     }
     tx.commit().await.map_err(|error| {

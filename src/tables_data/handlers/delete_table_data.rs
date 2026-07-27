@@ -1,11 +1,10 @@
 // src/tables_data/handlers/delete_table_data.rs
 use crate::indexer::{
-    IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job,
-    notify_indexer,
+    IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
-use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::shared::column_mapping::load_table_column_mappings;
 use crate::shared::money::money_from_decimal;
+use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::shared::system_table::reject_system_table_rows_by_id;
 use crate::tables_data::handlers::derived_recompute::{
     FieldChange, propagate_derived_changes, recomputed_row_responses,
@@ -107,22 +106,21 @@ async fn delete_table_data_attempt(
         "SELECT row_data.*, to_jsonb(row_data) AS __komp_ac_row_json FROM {} row_data WHERE id = $1 FOR UPDATE",
         qualified_table
     );
-    let previous_row =
-        sqlx::query(sqlx::AssertSqlSafe(context_query))
-            .bind(request.record_id)
-            .fetch_optional(&mut *tx)
-            .await
-            .map_err(|error| {
-                if error.as_database_error().is_some_and(|db_error| {
-                    db_error.code() == Some(std::borrow::Cow::Borrowed("42P01"))
-                }) {
-                    return Status::internal(format!(
-                        "Table '{}' is defined but does not physically exist in the database as {}",
-                        request.table_name, qualified_table
-                    ));
-                }
-                Status::internal(format!("Failed to load deleted row context: {}", error))
-            })?;
+    let previous_row = sqlx::query(sqlx::AssertSqlSafe(context_query))
+        .bind(request.record_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| {
+            if error.as_database_error().is_some_and(|db_error| {
+                db_error.code() == Some(std::borrow::Cow::Borrowed("42P01"))
+            }) {
+                return Status::internal(format!(
+                    "Table '{}' is defined but does not physically exist in the database as {}",
+                    request.table_name, qualified_table
+                ));
+            }
+            Status::internal(format!("Failed to load deleted row context: {}", error))
+        })?;
 
     let Some(previous_row) = previous_row else {
         return Err(Status::not_found(format!(
@@ -203,9 +201,10 @@ async fn delete_table_data_attempt(
                         mapping.physical_name == *key
                             && mapping.field_type.eq_ignore_ascii_case("money")
                     }) {
-                        let currency = table_definition.base_currency.as_deref().ok_or_else(|| {
-                            Status::internal("MONEY table is missing its base currency")
-                        })?;
+                        let currency =
+                            table_definition.base_currency.as_deref().ok_or_else(|| {
+                                Status::internal("MONEY table is missing its base currency")
+                            })?;
                         previous_row
                             .try_get::<Option<Decimal>, _>(mapping.physical_name.as_str())
                             .map_err(|error| {
@@ -263,7 +262,9 @@ async fn delete_table_data_attempt(
         )
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to persist search-index delete job: {error}"))
+            Status::internal(format!(
+                "Failed to persist search-index delete job: {error}"
+            ))
         })?;
         for row in &derived_rows {
             enqueue_search_index_job(
@@ -275,7 +276,9 @@ async fn delete_table_data_attempt(
             )
             .await
             .map_err(|error| {
-                Status::internal(format!("Failed to persist derived-row indexing job: {error}"))
+                Status::internal(format!(
+                    "Failed to persist derived-row indexing job: {error}"
+                ))
             })?;
         }
     }

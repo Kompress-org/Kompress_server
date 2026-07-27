@@ -4,8 +4,7 @@ use tonic::Status;
 
 use super::super::relations::{AccountingRelations, accounting_base_currency};
 use crate::quantity_ledger::{
-    PostQuantityEntry, QuantityChange, QuantityType,
-    ledger::post_quantity_entry_in_transaction,
+    PostQuantityEntry, QuantityChange, QuantityType, ledger::post_quantity_entry_in_transaction,
 };
 
 use super::relations::resolve_account_tracking_relation;
@@ -103,7 +102,9 @@ async fn refresh_account(
             Status::internal(format!("Failed to read account {column}: {error}"))
         })?;
         let desired_balance: Decimal = desired.try_get(*column).map_err(|error| {
-            Status::internal(format!("Failed to read calculated account {column}: {error}"))
+            Status::internal(format!(
+                "Failed to read calculated account {column}: {error}"
+            ))
         })?;
         let difference = desired_balance - current_balance;
         balances[index] = if difference.is_zero() {

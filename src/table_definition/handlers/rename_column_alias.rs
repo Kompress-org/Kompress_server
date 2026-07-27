@@ -117,9 +117,7 @@ async fn execute_rename_column_alias(
     .bind(&old_column_name)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| {
-        Status::internal(format!("Failed to inspect accounting columns: {error}"))
-    })?;
+    .map_err(|error| Status::internal(format!("Failed to inspect accounting columns: {error}")))?;
     if generated_accounting_column {
         return Err(Status::failed_precondition(
             "Generated accounting columns cannot be renamed",

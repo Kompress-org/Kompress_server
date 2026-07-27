@@ -1,9 +1,9 @@
 use common::proto::komp_ac::accounting::accounting_server::Accounting;
 use common::proto::komp_ac::accounting::{
-    AccountingPeriod, AccountingStatus, ApproveProfileRequest,
-    CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
-    GetAccountingPeriodRequest, GetAccountingStatusRequest, GetJournalRequest,
-    GetProfileApprovalRequest, Journal, ListAccountingPeriodsRequest, ListAccountingPeriodsResponse, ListPeriodBalancesRequest,
+    AccountingPeriod, AccountingStatus, ApproveProfileRequest, CloseAccountingPeriodRequest,
+    CloseJournalRequest, ConfigureAccountingPeriodRequest, GetAccountingPeriodRequest,
+    GetAccountingStatusRequest, GetJournalRequest, GetProfileApprovalRequest, Journal,
+    ListAccountingPeriodsRequest, ListAccountingPeriodsResponse, ListPeriodBalancesRequest,
     ListPeriodBalancesResponse, ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse,
     PostJournalRequest, ProfileApproval, ReopenAccountingPeriodRequest, ReopenJournalRequest,
     SearchJournalsRequest, SearchJournalsResponse, SoftDeleteJournalLineRequest,
@@ -13,9 +13,8 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
 use crate::accounting::standard::{
-    approve_profile, close_accounting_period, close_journal,
-    configure_accounting_period, get_accounting_period, get_accounting_status, get_journal,
-    get_profile_approval,
+    approve_profile, close_accounting_period, close_journal, configure_accounting_period,
+    get_accounting_period, get_accounting_status, get_journal, get_profile_approval,
     list_accounting_periods, list_period_balances, list_unbalanced_journals, post_journal,
     reopen_accounting_period, reopen_journal, search_journals, soft_delete_journal_line,
 };
@@ -79,8 +78,7 @@ impl Accounting for AccountingServiceImpl {
         request: Request<CloseJournalRequest>,
     ) -> Result<Response<Journal>, Status> {
         let closed_by_user_id = authorize_accountant(&request)?;
-        let journal =
-            close_journal(&self.db_pool, request.into_inner(), closed_by_user_id).await?;
+        let journal = close_journal(&self.db_pool, request.into_inner(), closed_by_user_id).await?;
         notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
     }
@@ -214,8 +212,8 @@ impl Accounting for AccountingServiceImpl {
 #[cfg(test)]
 mod tests {
     use super::{authorize_accountant, authorize_deleted_journal_read};
-    use common::proto::komp_ac::accounting::GetJournalRequest;
     use crate::auth::logic::jwt::Claims;
+    use common::proto::komp_ac::accounting::GetJournalRequest;
     use time::OffsetDateTime;
     use tonic::{Code, Request};
     use uuid::Uuid;

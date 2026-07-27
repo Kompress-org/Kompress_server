@@ -65,9 +65,7 @@ pub(crate) async fn accounting_base_currency(
     .bind(GENERAL_LEDGER_TABLE_NAME)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| {
-        Status::internal(format!("Failed to resolve accounting currency: {error}"))
-    })?
+    .map_err(|error| Status::internal(format!("Failed to resolve accounting currency: {error}")))?
     .flatten()
     .ok_or_else(|| {
         Status::failed_precondition(format!(

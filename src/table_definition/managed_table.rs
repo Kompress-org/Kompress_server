@@ -77,12 +77,9 @@ pub(crate) async fn create_managed_table(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
-        if error
-            .as_database_error()
-            .is_some_and(|database_error| {
-                database_error.constraint() == Some("idx_table_definitions_schema_table")
-            })
-        {
+        if error.as_database_error().is_some_and(|database_error| {
+            database_error.constraint() == Some("idx_table_definitions_schema_table")
+        }) {
             return Status::already_exists("Table already exists in this profile");
         }
         Status::internal(format!("Database error: {error}"))
@@ -106,9 +103,7 @@ pub(crate) async fn create_managed_table(
         })
         .execute(&mut **tx)
         .await
-        .map_err(|error| {
-            Status::internal(format!("Failed to save column mapping: {error}"))
-        })?;
+        .map_err(|error| Status::internal(format!("Failed to save column mapping: {error}")))?;
     }
 
     for column in &definition.columns {
@@ -167,9 +162,7 @@ pub(crate) async fn create_managed_table(
     sqlx::query(sqlx::AssertSqlSafe(revision_trigger_sql))
         .execute(&mut **tx)
         .await
-        .map_err(|error| {
-            Status::internal(format!("Revision trigger creation failed: {error}"))
-        })?;
+        .map_err(|error| Status::internal(format!("Revision trigger creation failed: {error}")))?;
 
     for sql in &index_sql {
         sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
@@ -226,9 +219,7 @@ async fn generate_table_sql(
                 .find(|column| &column.display_name == display_name)
                 .map(|column| (display_name, column.physical_name.as_str()))
                 .ok_or_else(|| {
-                    Status::invalid_argument(format!(
-                        "Index column '{display_name}' not found"
-                    ))
+                    Status::invalid_argument(format!("Index column '{display_name}' not found"))
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -271,10 +262,7 @@ async fn generate_table_sql(
     for (display_name, physical_name) in index_columns {
         all_indexes.push(format!(
             "CREATE INDEX {} ON {} ({})",
-            quote_identifier(&format!(
-                "idx_{}_{}",
-                definition.table_name, display_name
-            )),
+            quote_identifier(&format!("idx_{}_{}", definition.table_name, display_name)),
             qualified_table,
             quote_identifier(physical_name)
         ));

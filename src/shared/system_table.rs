@@ -46,14 +46,13 @@ pub async fn reject_system_table_by_id(
     db_pool: &PgPool,
     table_definition_id: i64,
 ) -> Result<(), Status> {
-    let table_kind = sqlx::query_scalar::<_, String>(
-        "SELECT table_kind FROM table_definitions WHERE id = $1",
-    )
-    .bind(table_definition_id)
-    .fetch_optional(db_pool)
-    .await
-    .map_err(|error| Status::internal(format!("Table kind lookup failed: {}", error)))?
-    .ok_or_else(|| Status::not_found("Table definition not found"))?;
+    let table_kind =
+        sqlx::query_scalar::<_, String>("SELECT table_kind FROM table_definitions WHERE id = $1")
+            .bind(table_definition_id)
+            .fetch_optional(db_pool)
+            .await
+            .map_err(|error| Status::internal(format!("Table kind lookup failed: {}", error)))?
+            .ok_or_else(|| Status::not_found("Table definition not found"))?;
 
     if table_kind == SYSTEM_TABLE_KIND {
         return Err(system_table_write_error());

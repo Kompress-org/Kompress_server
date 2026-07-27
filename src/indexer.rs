@@ -3,9 +3,9 @@ use std::time::Instant;
 
 use crate::search_schema::{self, SchemaFields};
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
-use common::search::normalize_column_name;
 #[cfg(test)]
 use common::search::JOURNAL_TABLE_NAME;
+use common::search::normalize_column_name;
 use serde_json::{Map, Value};
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use tantivy::schema::{OwnedValue, Schema, Term};
@@ -123,11 +123,10 @@ pub async fn indexer_task(pool: PgPool, mut receiver: Receiver<IndexCommand>) {
 async fn drain_search_index_outbox(pool: &PgPool) -> anyhow::Result<()> {
     loop {
         let mut tx = pool.begin().await?;
-        let owns_worker_lock: bool =
-            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-                .bind(OUTBOX_WORKER_LOCK_ID)
-                .fetch_one(&mut *tx)
-                .await?;
+        let owns_worker_lock: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+            .bind(OUTBOX_WORKER_LOCK_ID)
+            .fetch_one(&mut *tx)
+            .await?;
         if !owns_worker_lock {
             return Ok(());
         }
@@ -275,9 +274,7 @@ async fn process_outbox_jobs(
             )
             .await
         }
-        "delete" => {
-            handle_bulk_delete(&first.profile_name, &first.table_name, &row_ids).await
-        }
+        "delete" => handle_bulk_delete(&first.profile_name, &first.table_name, &row_ids).await,
         operation => Err(anyhow::anyhow!(
             "Unknown search-index operation '{operation}'"
         )),
@@ -320,12 +317,8 @@ async fn handle_add_or_update(
     connection: &mut PgConnection,
     data: IndexCommandData,
 ) -> anyhow::Result<()> {
-    let qualified_table = qualify_table_name_for_data(
-        &mut *connection,
-        &data.profile_name,
-        &data.table_name,
-    )
-    .await?;
+    let qualified_table =
+        qualify_table_name_for_data(&mut *connection, &data.profile_name, &data.table_name).await?;
     let query_str = format!(
         "SELECT to_jsonb(t) AS data FROM {} t WHERE id = $1",
         qualified_table
@@ -374,12 +367,8 @@ async fn handle_bulk_add_or_update(
 
     let start = Instant::now();
     let requested_rows = data.row_ids.len();
-    let qualified_table = qualify_table_name_for_data(
-        &mut *connection,
-        &data.profile_name,
-        &data.table_name,
-    )
-    .await?;
+    let qualified_table =
+        qualify_table_name_for_data(&mut *connection, &data.profile_name, &data.table_name).await?;
     let query_str = format!(
         "SELECT id, to_jsonb(t) AS data FROM {} t WHERE id = ANY($1)",
         qualified_table
@@ -754,7 +743,9 @@ mod tests {
             &json!({"journal_name": "Sales 2026", "currency": "EUR"}),
         )
         .expect("journal should index");
-        writer.commit().expect("journal index commit should succeed");
+        writer
+            .commit()
+            .expect("journal index commit should succeed");
 
         assert_eq!(
             doc_freq(

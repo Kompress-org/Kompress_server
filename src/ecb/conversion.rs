@@ -1,11 +1,11 @@
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 
-use crate::shared::money::IsoMoney;
 use super::{
-    ConversionRate, EcbConversionContext, EcbCurrency, EcbError, EurConversion,
-    ecb_observation_on, required_publication_date,
+    ConversionRate, EcbConversionContext, EcbCurrency, EcbError, EurConversion, ecb_observation_on,
+    required_publication_date,
 };
+use crate::shared::money::IsoMoney;
 
 pub const ECB_DETERMINATION_METHOD: &str = "ecb_reference_rate";
 pub const EUR_DETERMINATION_METHOD: &str = "already_eur";
@@ -28,8 +28,7 @@ pub async fn convert_to_eur(
     }
 
     let rate_date = required_publication_date(context)?;
-    let observation =
-        ecb_observation_on(pool, rate_date, currency, context.anchor_date()).await?;
+    let observation = ecb_observation_on(pool, rate_date, currency, context.anchor_date()).await?;
     let eur_money = convert_foreign_money_to_eur(original_money, observation.units_per_eur)?;
     Ok(EurConversion {
         original_money,

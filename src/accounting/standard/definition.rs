@@ -27,16 +27,18 @@ impl AccountSource {
     ) -> Result<Self, String> {
         match (kind, table_definition_id) {
             (DIRECT_ACCOUNT_SOURCE, None) => Ok(Self::Direct),
-            (REFERENCE_ACCOUNT_SOURCE, Some(table_definition_id)) => {
-                Ok(Self::Reference { table_definition_id })
-            }
+            (REFERENCE_ACCOUNT_SOURCE, Some(table_definition_id)) => Ok(Self::Reference {
+                table_definition_id,
+            }),
             (DIRECT_ACCOUNT_SOURCE, Some(_)) => {
                 Err("A direct accounting account cannot reference an account table".to_string())
             }
             (REFERENCE_ACCOUNT_SOURCE, None) => {
                 Err("A referenced accounting account requires an account table".to_string())
             }
-            _ => Err(format!("Unsupported accounting account source kind '{kind}'")),
+            _ => Err(format!(
+                "Unsupported accounting account source kind '{kind}'"
+            )),
         }
     }
 
@@ -233,11 +235,7 @@ mod tests {
     #[test]
     fn rejects_duplicate_columns_and_inconsistent_account_sources() {
         assert!(validate_accounting_columns("1", "1", "3", "4").is_err());
-        assert!(
-            AccountSource::from_stored(DIRECT_ACCOUNT_SOURCE, Some(42)).is_err()
-        );
-        assert!(
-            AccountSource::from_stored(REFERENCE_ACCOUNT_SOURCE, None).is_err()
-        );
+        assert!(AccountSource::from_stored(DIRECT_ACCOUNT_SOURCE, Some(42)).is_err());
+        assert!(AccountSource::from_stored(REFERENCE_ACCOUNT_SOURCE, None).is_err());
     }
 }

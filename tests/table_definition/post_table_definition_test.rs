@@ -234,14 +234,10 @@ async fn test_create_table_success(#[future] pool: PgPool) {
 
     // Assert
     assert!(response.success);
-    assert!(
-        response
-            .sql
-            .contains(&format!(
-                "CREATE TABLE \"{}\".\"invoices\"",
-                test_profile_name(&pool).await
-            ))
-    );
+    assert!(response.sql.contains(&format!(
+        "CREATE TABLE \"{}\".\"invoices\"",
+        test_profile_name(&pool).await
+    )));
     assert!(response.sql.contains("\"1\" TEXT"));
     assert!(response.sql.contains("\"2\" NUMERIC(10, 2)"));
     assert!(
@@ -340,14 +336,10 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPo
 
     // Assert
     assert!(response.success);
-    assert!(
-        response
-            .sql
-            .contains(&format!(
-                "\"customers_id\" BIGINT NOT NULL REFERENCES \"{}\".\"customers\"(id)",
-                test_profile_name(&pool).await
-            ))
-    );
+    assert!(response.sql.contains(&format!(
+        "\"customers_id\" BIGINT NOT NULL REFERENCES \"{}\".\"customers\"(id)",
+        test_profile_name(&pool).await
+    )));
     assert!(
         response
             .sql

@@ -14,10 +14,10 @@ async fn create_test_table(
     columns: Vec<ColumnDefinition>,
 ) -> i64 {
     let schema_name: String = sqlx::query_scalar("SELECT name FROM schemas WHERE id = $1")
-    .bind(schema_id)
-    .fetch_one(pool)
-    .await
-    .expect("Failed to resolve test profile");
+        .bind(schema_id)
+        .fetch_one(pool)
+        .await
+        .expect("Failed to resolve test profile");
 
     let columns_json = serde_json::to_value(&columns).unwrap();
     let indexes_json = serde_json::json!([]);

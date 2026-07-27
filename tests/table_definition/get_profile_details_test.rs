@@ -113,26 +113,32 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
         .iter()
         .filter(|table| table.name != "customers")
         .collect::<Vec<_>>();
-    assert!(managed_tables
-        .iter()
-        .all(|table| table.table_kind == "system"));
+    assert!(
+        managed_tables
+            .iter()
+            .all(|table| table.table_kind == "system")
+    );
     // Every managed table is backend-owned except the custom rate table, whose rows are
     // the profile's own bookkeeping decision and must stay writable.
-    assert!(managed_tables
-        .iter()
-        .filter(|table| table.name != "custom_exchange_rates")
-        .all(|table| table
-            .column_behaviors
-            .values()
-            .all(|behavior| behavior.read_only)));
+    assert!(
+        managed_tables
+            .iter()
+            .filter(|table| table.name != "custom_exchange_rates")
+            .all(|table| table
+                .column_behaviors
+                .values()
+                .all(|behavior| behavior.read_only))
+    );
     let custom_rates = managed_tables
         .iter()
         .find(|table| table.name == "custom_exchange_rates")
         .expect("the custom rate table belongs to the accounting bundle");
-    assert!(custom_rates
-        .column_behaviors
-        .values()
-        .all(|behavior| !behavior.read_only));
+    assert!(
+        custom_rates
+            .column_behaviors
+            .values()
+            .all(|behavior| !behavior.read_only)
+    );
 
     let physical_tables = sqlx::query_as::<_, (String, String)>(
         r#"SELECT relation.relname, relation.relkind::TEXT
@@ -258,7 +264,6 @@ async fn get_profile_details_returns_tables_and_scripts() {
             .expect("managed accounting table must be present");
         assert_eq!(managed.table_kind, "system");
     }
-
 }
 
 #[tokio::test]

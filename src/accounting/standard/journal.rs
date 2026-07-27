@@ -1,5 +1,6 @@
 //! Standard journal lifecycle and operations.
 
+use chrono::NaiveDate;
 use common::proto::komp_ac::accounting::{
     AccountingStatus, CloseJournalRequest, GetAccountingStatusRequest, GetJournalRequest, Journal,
     JournalLine, JournalLineInput, JournalSide, JournalSummary, ListUnbalancedJournalsRequest,
@@ -9,32 +10,31 @@ use common::proto::komp_ac::accounting::{
 };
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use common::search::JOURNAL_TABLE_NAME;
-use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
-use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
 use crate::ecb::{
     EcbConversionContext, EcbError, EurConversion, PostedValueReference, convert_to_eur,
     convert_to_eur_with_custom_rate, save_conversion_evidence_in_transaction,
 };
+use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
 use crate::shared::money::{
     IsoMoney, add_money, money_from_decimal, money_from_strings, require_iso_currency_code,
     round_money,
 };
 
-use super::provisioning::SUPPORTED_ACCOUNTING_CURRENCY;
-use super::{PostingLine, PostingPlan, ValidatedPosting};
 use super::periods::{
     ensure_accounting_date_mutable, ensure_journal_period_mutable, resolve_create_accounting_date,
     utc_accounting_date,
 };
+use super::provisioning::SUPPORTED_ACCOUNTING_CURRENCY;
 use super::relations::{
     AccountingRelations, accounting_base_currency, journal_lines_definition_id,
     resolve_accounting_relations, resolve_accounting_relations_in_transaction,
 };
+use super::{PostingLine, PostingPlan, ValidatedPosting};
 
 /// Physical column the ECB conversion evidence of a journal line points at.
 const JOURNAL_LINE_AMOUNT_COLUMN: &str = "amount";
@@ -91,18 +91,13 @@ pub async fn post_journal(
         }
     };
 
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to start journal transaction: {}", error)))?;
+    let mut tx = db_pool.begin().await.map_err(|error| {
+        Status::internal(format!("Failed to start journal transaction: {}", error))
+    })?;
     let (journal_id, journal_currency, transaction_date) = match journal_id {
         None => {
-            ensure_accounting_date_mutable(
-                &mut tx,
-                relations.schema_id(),
-                create_accounting_date,
-            )
-            .await?;
+            ensure_accounting_date_mutable(&mut tx, relations.schema_id(), create_accounting_date)
+                .await?;
             let journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO {} (journal_name, currency, description, accounting_date)
                    VALUES ($1, $2, $3, $4)
@@ -136,8 +131,8 @@ pub async fn post_journal(
     let lines_definition_id = journal_lines_definition_id(&mut tx, &relations).await?;
     let base_currency = accounting_base_currency(&mut tx, &relations).await?;
     for (index, line) in posting.lines().iter().enumerate() {
-        let line_offset = i32::try_from(index)
-            .map_err(|_| Status::out_of_range("Journal has too many lines"))?;
+        let line_offset =
+            i32::try_from(index).map_err(|_| Status::out_of_range("Journal has too many lines"))?;
         let line_number = first_line_number
             .checked_add(line_offset)
             .ok_or_else(|| Status::out_of_range("Journal line number overflow"))?;
@@ -217,9 +212,9 @@ pub async fn post_journal(
         Status::internal(format!("Failed to persist journal indexing job: {}", error))
     })?;
 
-    tx.commit()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to commit journal posting: {}", error)))?;
+    tx.commit().await.map_err(|error| {
+        Status::internal(format!("Failed to commit journal posting: {}", error))
+    })?;
     load_journal(db_pool, &profile_name, journal_id, false).await
 }
 
@@ -232,7 +227,10 @@ pub async fn close_journal(
     let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
 
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to start journal close transaction: {}", error))
+        Status::internal(format!(
+            "Failed to start journal close transaction: {}",
+            error
+        ))
     })?;
     let state = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT closed_at IS NOT NULL AS closed
@@ -245,9 +243,7 @@ pub async fn close_journal(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to load journal close state: {}", error)))?
-    .ok_or_else(|| {
-        Status::not_found(format!("Journal {} was not found", request.journal_id))
-    })?;
+    .ok_or_else(|| Status::not_found(format!("Journal {} was not found", request.journal_id)))?;
     let closed: bool = state.try_get("closed").map_err(row_error)?;
     if !closed {
         ensure_journal_period_mutable(&mut tx, &relations, request.journal_id).await?;
@@ -259,9 +255,7 @@ pub async fn close_journal(
         .bind(request.journal_id)
         .fetch_one(&mut *tx)
         .await
-        .map_err(|error| {
-            Status::internal(format!("Failed to verify journal balance: {error}"))
-        })?;
+        .map_err(|error| Status::internal(format!("Failed to verify journal balance: {error}")))?;
         if !balanced {
             return Err(Status::failed_precondition(format!(
                 "Journal {} must be balanced before it can be closed",
@@ -281,12 +275,8 @@ pub async fn close_journal(
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("close journal", error))?;
-        super::account_tracking::refresh_journal_accounts(
-            &mut tx,
-            &relations,
-            request.journal_id,
-        )
-        .await?;
+        super::account_tracking::refresh_journal_accounts(&mut tx, &relations, request.journal_id)
+            .await?;
     }
 
     enqueue_search_index_job(
@@ -304,13 +294,7 @@ pub async fn close_journal(
     tx.commit()
         .await
         .map_err(|error| Status::internal(format!("Failed to commit journal close: {}", error)))?;
-    load_journal(
-        db_pool,
-        &request.profile_name,
-        request.journal_id,
-        false,
-    )
-    .await
+    load_journal(db_pool, &request.profile_name, request.journal_id, false).await
 }
 
 pub async fn reopen_journal(
@@ -320,7 +304,9 @@ pub async fn reopen_journal(
     validate_journal_id(request.journal_id)?;
     let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to start journal reopen transaction: {error}"))
+        Status::internal(format!(
+            "Failed to start journal reopen transaction: {error}"
+        ))
     })?;
     let closed = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
         r#"SELECT closed_at IS NOT NULL
@@ -348,12 +334,8 @@ pub async fn reopen_journal(
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("reopen journal", error))?;
-        super::account_tracking::refresh_journal_accounts(
-            &mut tx,
-            &relations,
-            request.journal_id,
-        )
-        .await?;
+        super::account_tracking::refresh_journal_accounts(&mut tx, &relations, request.journal_id)
+            .await?;
     }
 
     enqueue_search_index_job(
@@ -370,19 +352,10 @@ pub async fn reopen_journal(
     tx.commit()
         .await
         .map_err(|error| Status::internal(format!("Failed to commit journal reopen: {error}")))?;
-    load_journal(
-        db_pool,
-        &request.profile_name,
-        request.journal_id,
-        false,
-    )
-    .await
+    load_journal(db_pool, &request.profile_name, request.journal_id, false).await
 }
 
-pub async fn get_journal(
-    db_pool: &PgPool,
-    request: GetJournalRequest,
-) -> Result<Journal, Status> {
+pub async fn get_journal(db_pool: &PgPool, request: GetJournalRequest) -> Result<Journal, Status> {
     validate_journal_id(request.journal_id)?;
     load_journal(
         db_pool,
@@ -477,7 +450,9 @@ pub async fn get_accounting_status(
     )))
     .fetch_one(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Failed to calculate accounting status: {}", error)))?;
+    .map_err(|error| {
+        Status::internal(format!("Failed to calculate accounting status: {}", error))
+    })?;
 
     let unbalanced_journal_count: i64 = row
         .try_get("unbalanced_journal_count")
@@ -521,12 +496,7 @@ pub async fn list_unbalanced_journals(
     .bind(currency.as_deref())
     .fetch_one(db_pool)
     .await
-    .map_err(|error| {
-        Status::internal(format!(
-            "Failed to count unbalanced journals: {}",
-            error
-        ))
-    })?;
+    .map_err(|error| Status::internal(format!("Failed to count unbalanced journals: {}", error)))?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT id AS journal_id,
                   journal_name,
@@ -553,12 +523,7 @@ pub async fn list_unbalanced_journals(
     .bind(fetch_limit)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| {
-        Status::internal(format!(
-            "Failed to list unbalanced journals: {}",
-            error
-        ))
-    })?;
+    .map_err(|error| Status::internal(format!("Failed to list unbalanced journals: {}", error)))?;
 
     let mut journals = rows
         .into_iter()
@@ -588,16 +553,14 @@ pub async fn soft_delete_journal_line(
 ) -> Result<Journal, Status> {
     validate_journal_id(request.journal_id)?;
     if request.journal_line_id <= 0 {
-        return Err(Status::invalid_argument(
-            "Journal line ID must be positive",
-        ));
+        return Err(Status::invalid_argument("Journal line ID must be positive"));
     }
 
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to start journal transaction: {}", error)))?;
-    let relations = resolve_accounting_relations_in_transaction(&mut tx, &request.profile_name).await?;
+    let mut tx = db_pool.begin().await.map_err(|error| {
+        Status::internal(format!("Failed to start journal transaction: {}", error))
+    })?;
+    let relations =
+        resolve_accounting_relations_in_transaction(&mut tx, &request.profile_name).await?;
     lock_mutable_journal(&mut tx, &relations, request.journal_id).await?;
     ensure_journal_period_mutable(&mut tx, &relations, request.journal_id).await?;
     let deleted_line = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
@@ -620,12 +583,8 @@ pub async fn soft_delete_journal_line(
         )));
     }
     refresh_journal_totals(&mut tx, &relations, request.journal_id).await?;
-    super::account_tracking::refresh_journal_accounts(
-        &mut tx,
-        &relations,
-        request.journal_id,
-    )
-    .await?;
+    super::account_tracking::refresh_journal_accounts(&mut tx, &relations, request.journal_id)
+        .await?;
 
     enqueue_search_index_job(
         &mut tx,
@@ -639,9 +598,9 @@ pub async fn soft_delete_journal_line(
         Status::internal(format!("Failed to persist journal indexing job: {}", error))
     })?;
 
-    tx.commit()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to commit journal deletion: {}", error)))?;
+    tx.commit().await.map_err(|error| {
+        Status::internal(format!("Failed to commit journal deletion: {}", error))
+    })?;
     load_journal(db_pool, &request.profile_name, request.journal_id, false).await
 }
 
@@ -683,9 +642,7 @@ pub async fn soft_delete_source_lines(
     .bind(source_record_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| {
-        Status::internal(format!("Failed to load affected journals: {}", error))
-    })?;
+    .map_err(|error| Status::internal(format!("Failed to load affected journals: {}", error)))?;
 
     for journal in &affected_journals {
         let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
@@ -843,14 +800,10 @@ fn validate_manual_posting(
                     line_number
                 ))
             })?;
-            let money = money_from_strings(currency.to_string(), input.amount).map_err(
-                |error| {
-                    Status::invalid_argument(format!(
-                        "Journal line {}: {}",
-                        line_number, error
-                    ))
-                },
-            )?;
+            let money =
+                money_from_strings(currency.to_string(), input.amount).map_err(|error| {
+                    Status::invalid_argument(format!("Journal line {}: {}", line_number, error))
+                })?;
             let line = match side {
                 JournalSide::Debit => {
                     PostingLine::debit(input.account_code, money, input.description)
@@ -995,9 +948,9 @@ async fn load_journal(
             &currency,
         )
         .map_err(Status::internal)?;
-        let deleted: bool = row
-            .try_get("deleted")
-            .map_err(|error| Status::internal(format!("Failed to read journal deletion: {}", error)))?;
+        let deleted: bool = row.try_get("deleted").map_err(|error| {
+            Status::internal(format!("Failed to read journal deletion: {}", error))
+        })?;
 
         lines.push(JournalLine {
             id: row.try_get("id").map_err(row_error)?,
@@ -1074,7 +1027,11 @@ fn unbalanced_journal_from_row(
     let missing_side = match missing_side.as_str() {
         "debit" => JournalSide::Debit,
         "credit" => JournalSide::Credit,
-        _ => return Err(Status::internal("Calculated missing journal side is invalid")),
+        _ => {
+            return Err(Status::internal(
+                "Calculated missing journal side is invalid",
+            ));
+        }
     };
     let currency: String = row
         .try_get("currency")
@@ -1101,12 +1058,7 @@ fn unbalanced_journal_from_row(
             &currency,
             unbalanced_journal_row_error,
         )?,
-        balance: journal_money_text(
-            &row,
-            "balance",
-            &currency,
-            unbalanced_journal_row_error,
-        )?,
+        balance: journal_money_text(&row, "balance", &currency, unbalanced_journal_row_error)?,
         missing_side: missing_side.into(),
         missing_amount: journal_money_text(
             &row,
@@ -1129,7 +1081,9 @@ fn unbalanced_journal_from_row(
 fn journal_summary_from_row(row: sqlx::postgres::PgRow) -> Result<JournalSummary, Status> {
     let currency: String = row.try_get("currency").map_err(journal_search_row_error)?;
     Ok(JournalSummary {
-        journal_id: row.try_get("journal_id").map_err(journal_search_row_error)?,
+        journal_id: row
+            .try_get("journal_id")
+            .map_err(journal_search_row_error)?,
         journal_name: row
             .try_get("journal_name")
             .map_err(journal_search_row_error)?,
@@ -1137,24 +1091,14 @@ fn journal_summary_from_row(row: sqlx::postgres::PgRow) -> Result<JournalSummary
         description: row
             .try_get("description")
             .map_err(journal_search_row_error)?,
-        total_debit: journal_money_text(
-            &row,
-            "total_debit",
-            &currency,
-            journal_search_row_error,
-        )?,
+        total_debit: journal_money_text(&row, "total_debit", &currency, journal_search_row_error)?,
         total_credit: journal_money_text(
             &row,
             "total_credit",
             &currency,
             journal_search_row_error,
         )?,
-        balance: journal_money_text(
-            &row,
-            "balance",
-            &currency,
-            journal_search_row_error,
-        )?,
+        balance: journal_money_text(&row, "balance", &currency, journal_search_row_error)?,
         active_line_count: row
             .try_get("active_line_count")
             .map_err(journal_search_row_error)?,
@@ -1226,9 +1170,7 @@ fn conversion_evidence_error(error: EcbError) -> Status {
         | EcbError::InvalidCustomRate { .. }
         | EcbError::CustomRateNotEntered { .. }
         | EcbError::UnknownProfile { .. }
-        | EcbError::CustomRateTableMissing { .. } => {
-            Status::failed_precondition(error.to_string())
-        }
+        | EcbError::CustomRateTableMissing { .. } => Status::failed_precondition(error.to_string()),
         EcbError::InvalidCurrency(_) => Status::invalid_argument(error.to_string()),
         other => Status::internal(format!("Failed to convert journal line: {other}")),
     }
@@ -1320,7 +1262,10 @@ mod tests {
 
     #[test]
     fn journal_name_is_required_and_trimmed() {
-        assert_eq!(validate_journal_name("  Sales 2026  ").unwrap(), "Sales 2026");
+        assert_eq!(
+            validate_journal_name("  Sales 2026  ").unwrap(),
+            "Sales 2026"
+        );
         assert!(validate_journal_name("").is_err());
         assert!(validate_journal_name("   ").is_err());
         assert!(validate_journal_name("12345678901").is_err());

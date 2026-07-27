@@ -122,7 +122,9 @@ pub async fn provision_journal_system_table(
     .map_err(|error| Status::internal(format!("Failed to inspect accounting metadata: {error}")))?;
     if !existing.is_empty() {
         let complete = existing.len() == 3
-            && existing.iter().all(|(_, table_kind)| table_kind == "system");
+            && existing
+                .iter()
+                .all(|(_, table_kind)| table_kind == "system");
         if complete {
             return Ok(());
         }
@@ -133,8 +135,14 @@ pub async fn provision_journal_system_table(
 
     let profile_schema = quote_identifier(profile_name);
     let control_schema = quote_identifier(&profile.1);
-    let ledger = format!("{profile_schema}.{}", quote_identifier(GENERAL_LEDGER_TABLE_NAME));
-    let lines = format!("{profile_schema}.{}", quote_identifier(JOURNAL_LINES_TABLE_NAME));
+    let ledger = format!(
+        "{profile_schema}.{}",
+        quote_identifier(GENERAL_LEDGER_TABLE_NAME)
+    );
+    let lines = format!(
+        "{profile_schema}.{}",
+        quote_identifier(JOURNAL_LINES_TABLE_NAME)
+    );
     let custom_rates = format!(
         "{profile_schema}.{}",
         quote_identifier(CUSTOM_EXCHANGE_RATES_TABLE_NAME)

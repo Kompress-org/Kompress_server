@@ -5,9 +5,9 @@ use rusty_money::Round;
 #[cfg(test)]
 use rusty_money::iso;
 
-use crate::shared::money::{IsoMoney, add_money, subtract_money};
 #[cfg(test)]
 use crate::shared::money::money_from_strings;
+use crate::shared::money::{IsoMoney, add_money, subtract_money};
 
 const MAX_ACCOUNT_CODE_LENGTH: usize = 128;
 const MAX_LINE_DESCRIPTION_LENGTH: usize = 1_000;
@@ -198,8 +198,7 @@ mod tests {
     use super::*;
 
     fn eur(amount: &str) -> IsoMoney {
-        money_from_strings("EUR".to_string(), amount.to_string())
-            .expect("test money must be valid")
+        money_from_strings("EUR".to_string(), amount.to_string()).expect("test money must be valid")
     }
 
     #[test]
@@ -252,12 +251,8 @@ mod tests {
 
     #[test]
     fn posting_amount_must_already_match_currency_precision() {
-        assert!(
-            PostingLine::debit("311".to_string(), eur("10.001"), String::new()).is_err()
-        );
-        assert!(
-            PostingLine::debit("311".to_string(), eur("10.000"), String::new()).is_ok()
-        );
+        assert!(PostingLine::debit("311".to_string(), eur("10.001"), String::new()).is_err());
+        assert!(PostingLine::debit("311".to_string(), eur("10.000"), String::new()).is_ok());
 
         let jpy = IsoMoney::from_decimal(Decimal::new(101, 1), iso::JPY);
         assert!(PostingLine::debit("311".to_string(), jpy, String::new()).is_err());

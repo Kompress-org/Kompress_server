@@ -3,11 +3,10 @@
 use crate::accounting::core::AccountingTableSpec;
 use crate::accounting::standard::{
     ACCOUNTS_TABLE_NAME, CUSTOM_EXCHANGE_RATES_TABLE_NAME, JOURNAL_LINES_TABLE_NAME,
-    provision_accounts_system_table, provision_journal_system_table, register_accounting_definition,
+    provision_accounts_system_table, provision_journal_system_table,
+    register_accounting_definition,
 };
-use crate::quantity_ledger::{
-    QUANTITY_LEDGER_TABLE_NAME, provision_quantity_ledger_system_table,
-};
+use crate::quantity_ledger::{QUANTITY_LEDGER_TABLE_NAME, provision_quantity_ledger_system_table};
 use crate::shared::money::normalize_currency_code;
 use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
@@ -201,8 +200,8 @@ pub(crate) fn prepare_table_definition(
                 ACCOUNTING_DEBIT_COLUMN,
                 ACCOUNTING_CREDIT_COLUMN,
             ]
-                .into_iter()
-                .map(str::to_string),
+            .into_iter()
+            .map(str::to_string),
         );
     }
     let columns = expand_generated_columns(request.columns)?;

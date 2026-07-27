@@ -6,8 +6,8 @@ use common::proto::komp_ac::accounting::{
     ReopenAccountingPeriodRequest, ReopenJournalRequest,
 };
 use server::accounting::standard::{
-    SUPPORTED_ACCOUNTING_CURRENCY, approve_profile, close_accounting_period,
-    close_journal, configure_accounting_period, list_period_balances, post_journal,
+    SUPPORTED_ACCOUNTING_CURRENCY, approve_profile, close_accounting_period, close_journal,
+    configure_accounting_period, list_period_balances, post_journal,
     provision_accounts_system_table, provision_journal_system_table, reopen_accounting_period,
     reopen_journal,
 };
@@ -560,13 +560,11 @@ async fn posting_waits_for_concurrent_period_close_and_observes_closed_state() {
     )
     .await
     .expect("period must configure");
-    let schema_id = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM schemas WHERE name = $1",
-    )
-    .bind(&profile_name)
-    .fetch_one(&pool)
-    .await
-    .expect("profile schema must exist");
+    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+        .bind(&profile_name)
+        .fetch_one(&pool)
+        .await
+        .expect("profile schema must exist");
 
     let mut period_tx = pool.begin().await.expect("period transaction must start");
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")

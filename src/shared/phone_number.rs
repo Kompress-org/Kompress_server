@@ -18,9 +18,9 @@ pub fn validate_phone_country(value: &str) -> Result<country::Id, Status> {
             "Phone country must be a two-letter ISO country code such as SK",
         ));
     }
-    normalized.parse::<country::Id>().map_err(|_| {
-        Status::invalid_argument(format!("Unsupported phone country: {}", value))
-    })
+    normalized
+        .parse::<country::Id>()
+        .map_err(|_| Status::invalid_argument(format!("Unsupported phone country: {}", value)))
 }
 
 pub fn normalize_phone_number(
@@ -39,7 +39,10 @@ pub fn normalize_phone_number(
                 .get(Type::Unknown)
                 .map(|descriptor| descriptor.possible_length())
                 .unwrap_or_default();
-            if let Some(minimum) = lengths.first().filter(|minimum| national_length < **minimum) {
+            if let Some(minimum) = lengths
+                .first()
+                .filter(|minimum| national_length < **minimum)
+            {
                 return Err(Status::invalid_argument(format!(
                     "Phone number is too short for {} (minimum {} digits)",
                     country.as_deref().unwrap_or("its country"),
@@ -94,7 +97,10 @@ pub fn normalize_phone_extension(value: &str) -> Result<String, Status> {
             "Phone extension cannot exceed 20 digits",
         ));
     }
-    if !extension.chars().all(|character| character.is_ascii_digit()) {
+    if !extension
+        .chars()
+        .all(|character| character.is_ascii_digit())
+    {
         return Err(Status::invalid_argument(
             "Phone extension must contain digits only",
         ));
@@ -311,10 +317,7 @@ mod tests {
         ]);
         let logical_types = HashMap::from([
             ("work_phone".to_string(), "phone".to_string()),
-            (
-                "work_phone_ext".to_string(),
-                "phone_extension".to_string(),
-            ),
+            ("work_phone_ext".to_string(), "phone_extension".to_string()),
             ("work_phone_type".to_string(), "phone_type".to_string()),
             (
                 "work_phone_country".to_string(),

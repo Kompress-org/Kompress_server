@@ -176,13 +176,12 @@ async fn robust_database_enforces_ecb_append_only_records() {
     .await
     .unwrap();
 
-    let batch_update = sqlx::query(
-        "UPDATE ecb_import_batches SET endpoint = 'tampered' WHERE id = $1",
-    )
-    .bind(batch_id)
-    .execute(&pool)
-    .await
-    .unwrap_err();
+    let batch_update =
+        sqlx::query("UPDATE ecb_import_batches SET endpoint = 'tampered' WHERE id = $1")
+            .bind(batch_id)
+            .execute(&pool)
+            .await
+            .unwrap_err();
     assert_ecb_immutability_error(batch_update);
     let batch_delete = sqlx::query("DELETE FROM ecb_import_batches WHERE id = $1")
         .bind(batch_id)
@@ -191,13 +190,12 @@ async fn robust_database_enforces_ecb_append_only_records() {
         .unwrap_err();
     assert_ecb_immutability_error(batch_delete);
 
-    let observation_update = sqlx::query(
-        "UPDATE ecb_reference_rate_observations SET units_per_eur = 3 WHERE id = $1",
-    )
-    .bind(observation_id)
-    .execute(&pool)
-    .await
-    .unwrap_err();
+    let observation_update =
+        sqlx::query("UPDATE ecb_reference_rate_observations SET units_per_eur = 3 WHERE id = $1")
+            .bind(observation_id)
+            .execute(&pool)
+            .await
+            .unwrap_err();
     assert_ecb_immutability_error(observation_update);
     let observation_delete =
         sqlx::query("DELETE FROM ecb_reference_rate_observations WHERE id = $1")
@@ -207,13 +205,11 @@ async fn robust_database_enforces_ecb_append_only_records() {
             .unwrap_err();
     assert_ecb_immutability_error(observation_delete);
 
-    let schema_id = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM schemas WHERE name = $1",
-    )
-    .bind(test_profile_name(&pool).await)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+        .bind(test_profile_name(&pool).await)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let table_definition_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO table_definitions (schema_id, table_name, columns, indexes)
            VALUES ($1, 'ecb_evidence_fixture', '[]', '[]')
@@ -267,13 +263,12 @@ async fn robust_database_allows_only_running_batch_completion() {
     .await
     .unwrap();
 
-    let running_update = sqlx::query(
-        "UPDATE ecb_import_batches SET endpoint = endpoint WHERE id = $1",
-    )
-    .bind(batch_id)
-    .execute(&pool)
-    .await
-    .unwrap_err();
+    let running_update =
+        sqlx::query("UPDATE ecb_import_batches SET endpoint = endpoint WHERE id = $1")
+            .bind(batch_id)
+            .execute(&pool)
+            .await
+            .unwrap_err();
     assert_ecb_immutability_error(running_update);
 
     let running_delete = sqlx::query("DELETE FROM ecb_import_batches WHERE id = $1")
@@ -305,13 +300,12 @@ async fn robust_database_allows_only_running_batch_completion() {
     .await
     .unwrap();
 
-    let terminal_update = sqlx::query(
-        "UPDATE ecb_import_batches SET error_message = 'tampered' WHERE id = $1",
-    )
-    .bind(batch_id)
-    .execute(&pool)
-    .await
-    .unwrap_err();
+    let terminal_update =
+        sqlx::query("UPDATE ecb_import_batches SET error_message = 'tampered' WHERE id = $1")
+            .bind(batch_id)
+            .execute(&pool)
+            .await
+            .unwrap_err();
     assert_ecb_immutability_error(terminal_update);
 }
 
@@ -428,7 +422,14 @@ async fn coverage_gap_from_manual_import_fails_instead_of_serving_stale_rate() {
     // First batch covers through Monday 7/6; second manual batch covers only
     // Friday 7/10, so 7/7–7/9 were never imported even though
     // MAX(verified_through_date) now claims coverage through 7/10.
-    import_observations(&pool, old_date, old_date, 'e', &[(old_date, "USD", dec!(1.10))]).await;
+    import_observations(
+        &pool,
+        old_date,
+        old_date,
+        'e',
+        &[(old_date, "USD", dec!(1.10))],
+    )
+    .await;
     import_observations(
         &pool,
         later_date,

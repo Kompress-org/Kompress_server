@@ -73,7 +73,9 @@ async fn save_conversion_evidence_on_connection(
 
     validate_conversion(connection, conversion).await?;
 
-    let rate_observation_id = conversion.rate_observation().map(|observation| observation.id);
+    let rate_observation_id = conversion
+        .rate_observation()
+        .map(|observation| observation.id);
     // The custom row stays editable after posting, so the figures that were actually
     // applied are copied into evidence and the identifiers below only say where to find
     // what the user typed.
@@ -215,20 +217,15 @@ async fn validate_conversion(
     .fetch_optional(&mut *connection)
     .await?
     .ok_or_else(|| {
-        EcbError::InvalidEvidence(format!(
-            "ECB observation {} does not exist",
-            observation.id
-        ))
+        EcbError::InvalidEvidence(format!("ECB observation {} does not exist", observation.id))
     })?;
     let stored_currency = stored.try_get::<String, _>("currency")?;
     if stored.try_get::<chrono::NaiveDate, _>("rate_date")? != observation.rate_date
         || stored_currency != observation.currency.code()
-        || stored.try_get::<rust_decimal::Decimal, _>("units_per_eur")?
-            != observation.units_per_eur
+        || stored.try_get::<rust_decimal::Decimal, _>("units_per_eur")? != observation.units_per_eur
         || stored.try_get::<chrono::DateTime<chrono::Utc>, _>("fetched_at")?
             != observation.fetched_at
-        || stored.try_get::<String, _>("source_payload_hash")?
-            != observation.source_payload_hash
+        || stored.try_get::<String, _>("source_payload_hash")? != observation.source_payload_hash
         || stored.try_get::<String, _>("observation_hash")? != observation.observation_hash
         || stored.try_get::<i64, _>("import_batch_id")? != observation.import_batch_id
     {
@@ -239,9 +236,7 @@ async fn validate_conversion(
     let batch_completed_at = stored
         .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("completed_at")?
         .ok_or_else(|| {
-            EcbError::InvalidEvidence(
-                "ECB observation import batch is not completed".to_string(),
-            )
+            EcbError::InvalidEvidence("ECB observation import batch is not completed".to_string())
         })?;
     if stored.try_get::<String, _>("batch_status")? != "succeeded"
         || stored.try_get::<Option<String>, _>("batch_payload_hash")?

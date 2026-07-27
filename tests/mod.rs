@@ -4,8 +4,8 @@
 #[macro_use]
 extern crate serial_test;
 
-pub mod analytics;
 pub mod accounting;
+pub mod analytics;
 pub mod common;
 pub mod ecb;
 pub mod quantity_ledger;

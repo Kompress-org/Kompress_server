@@ -69,9 +69,7 @@ pub struct QuantityLedgerEntry {
     pub created_at: String,
 }
 
-pub(crate) fn validate_entry(
-    entry: PostQuantityEntry,
-) -> Result<PostQuantityEntry, Status> {
+pub(crate) fn validate_entry(entry: PostQuantityEntry) -> Result<PostQuantityEntry, Status> {
     if entry.profile_name.is_empty() {
         return Err(Status::invalid_argument("Profile name cannot be empty"));
     }

@@ -1,8 +1,8 @@
 // src/auth/handlers/register.rs
 use crate::auth::models::AuthError;
 use crate::db::PgPool;
-use crate::shared::temporal::validate_timezone;
 use crate::shared::phone_number::validate_phone_country;
+use crate::shared::temporal::validate_timezone;
 use bcrypt::{DEFAULT_COST, hash};
 use common::proto::komp_ac::auth::{AuthResponse, RegisterRequest};
 use tonic::{Response, Status};

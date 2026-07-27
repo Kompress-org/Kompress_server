@@ -6,10 +6,8 @@ use common::proto::komp_ac::ecb::{
 use sqlx::PgPool;
 use tonic::Status;
 
+use super::{EcbConversionContext, EcbError, convert_to_eur, convert_to_eur_with_custom_rate};
 use crate::shared::money::{money_from_decimal, parse_decimal_exact};
-use super::{
-    EcbConversionContext, EcbError, convert_to_eur, convert_to_eur_with_custom_rate,
-};
 
 pub async fn preview_ecb_conversion(
     pool: &PgPool,
@@ -54,8 +52,8 @@ pub async fn preview_ecb_conversion(
             "profile_name is required so the profile's custom rates are consulted",
         ));
     }
-    let original_money = money_from_decimal(amount, &request.original_currency)
-        .map_err(Status::invalid_argument)?;
+    let original_money =
+        money_from_decimal(amount, &request.original_currency).map_err(Status::invalid_argument)?;
     let conversion = if request.use_custom_rate {
         convert_to_eur_with_custom_rate(pool, &request.profile_name, original_money, context).await
     } else {
@@ -125,9 +123,7 @@ fn conversion_error_to_status(error: EcbError) -> Status {
         | EcbError::UnsupportedCurrencyForDate { .. }
         | EcbError::InvalidCustomRate { .. }
         | EcbError::CustomRateNotEntered { .. }
-        | EcbError::CustomRateTableMissing { .. } => {
-            Status::failed_precondition(error.to_string())
-        }
+        | EcbError::CustomRateTableMissing { .. } => Status::failed_precondition(error.to_string()),
         EcbError::ArithmeticOverflow => Status::out_of_range(error.to_string()),
         _ => Status::internal(error.to_string()),
     }

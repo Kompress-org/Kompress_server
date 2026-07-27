@@ -156,11 +156,12 @@ fn parse_row(
             observation: None,
         });
     }
-    let units_per_eur =
-        parse_exact_observation_decimal(&row.observation_value).map_err(|_| EcbError::InvalidPayloadRow {
+    let units_per_eur = parse_exact_observation_decimal(&row.observation_value).map_err(|_| {
+        EcbError::InvalidPayloadRow {
             row: row_number,
             reason: "OBS_VALUE must be an exact decimal".to_string(),
-        })?;
+        }
+    })?;
     if units_per_eur <= Decimal::ZERO {
         return invalid_row(row_number, "OBS_VALUE must be greater than zero");
     }
@@ -256,8 +257,8 @@ mod tests {
 
     fn fixture(date: &str, currencies: usize) -> Vec<u8> {
         const CURRENCIES: [&str; 20] = [
-            "JPY", "BGN", "CZK", "DKK", "GBP", "HUF", "PLN", "RON", "SEK", "CHF", "ISK",
-            "NOK", "TRY", "AUD", "BRL", "CAD", "CNY", "HKD", "IDR", "ILS",
+            "JPY", "BGN", "CZK", "DKK", "GBP", "HUF", "PLN", "RON", "SEK", "CHF", "ISK", "NOK",
+            "TRY", "AUD", "BRL", "CAD", "CNY", "HKD", "IDR", "ILS",
         ];
         let mut csv = String::from(
             "KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n",
@@ -338,9 +339,7 @@ mod tests {
     fn unsupported_currency_is_not_imported() {
         let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
         let mut csv = fixture("2026-07-17", 20);
-        csv.extend_from_slice(
-            b"EXR.D.SIT.EUR.SP00.A,D,SIT,EUR,SP00,A,2026-07-17,239.64\n",
-        );
+        csv.extend_from_slice(b"EXR.D.SIT.EUR.SP00.A,D,SIT,EUR,SP00,A,2026-07-17,239.64\n");
         let parsed = parse_ecb_csv(&csv, date, date).unwrap();
         assert_eq!(parsed.observations.len(), 20);
         assert!(

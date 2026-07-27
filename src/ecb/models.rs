@@ -2,8 +2,8 @@ use chrono::{DateTime, NaiveDate, Utc};
 use rust_decimal::Decimal;
 use thiserror::Error;
 
-use crate::shared::money::IsoMoney;
 use super::{CustomRateObservation, EcbCurrency};
+use crate::shared::money::IsoMoney;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedEcbObservation {
@@ -208,9 +208,7 @@ pub enum EcbError {
         date: NaiveDate,
         reason: String,
     },
-    #[error(
-        "No custom {currency} rate was entered for {date}, which this posting asked to use"
-    )]
+    #[error("No custom {currency} rate was entered for {date}, which this posting asked to use")]
     CustomRateNotEntered { currency: String, date: NaiveDate },
     #[error("Profile '{profile}' does not exist")]
     UnknownProfile { profile: String },

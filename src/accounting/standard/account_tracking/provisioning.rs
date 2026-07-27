@@ -23,14 +23,13 @@ pub async fn provision_accounts_system_table(
     schema_id: i64,
     profile_name: &str,
 ) -> Result<(), Status> {
-    let stored_profile_name = sqlx::query_scalar::<_, String>(
-        "SELECT name FROM schemas WHERE id = $1 FOR UPDATE",
-    )
-    .bind(schema_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to lock profile metadata: {error}")))?
-    .ok_or_else(|| Status::not_found(format!("Profile ID {schema_id} was not found")))?;
+    let stored_profile_name =
+        sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1 FOR UPDATE")
+            .bind(schema_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|error| Status::internal(format!("Failed to lock profile metadata: {error}")))?
+            .ok_or_else(|| Status::not_found(format!("Profile ID {schema_id} was not found")))?;
     if stored_profile_name != profile_name {
         return Err(Status::failed_precondition(format!(
             "Profile ID {schema_id} is named '{stored_profile_name}', not '{profile_name}'"
@@ -100,11 +99,9 @@ async fn backfill_accounts(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
 ) -> Result<(), Status> {
-    let accounting = super::super::relations::resolve_accounting_relations_in_transaction(
-        tx,
-        profile_name,
-    )
-    .await?;
+    let accounting =
+        super::super::relations::resolve_accounting_relations_in_transaction(tx, profile_name)
+            .await?;
     let journal_ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM {} ORDER BY id",
         accounting.general_ledger()

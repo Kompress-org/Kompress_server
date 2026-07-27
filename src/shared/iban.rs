@@ -164,10 +164,7 @@ mod tests {
                 "bank_account_country".to_string(),
                 "iban_country".to_string(),
             ),
-            (
-                "bank_account_bban".to_string(),
-                "iban_bban".to_string(),
-            ),
+            ("bank_account_bban".to_string(), "iban_bban".to_string()),
             (
                 "bank_account_bank_identifier".to_string(),
                 "iban_bank_identifier".to_string(),

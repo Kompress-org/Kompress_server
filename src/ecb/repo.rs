@@ -100,10 +100,10 @@ async fn load_observation(
            ORDER BY fetched_at DESC, id DESC
            LIMIT 1"#,
     )
-        .bind(currency.code())
-        .bind(rate_date)
-        .fetch_optional(pool)
-        .await?;
+    .bind(currency.code())
+    .bind(rate_date)
+    .fetch_optional(pool)
+    .await?;
     row.map(row_to_observation).transpose()
 }
 

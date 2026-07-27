@@ -11,21 +11,18 @@ use rust_decimal::Decimal;
 use std::collections::HashMap;
 
 use crate::indexer::{
-    IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job,
-    notify_indexer,
+    IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::credit_card::validate_credit_card_values;
 use crate::shared::email_address::validate_email_address_values;
 use crate::shared::gtin::validate_gtin_values;
 use crate::shared::iban::enrich_iban_values;
-use crate::shared::money::{
-    money_from_decimal, parse_decimal_exact, round_money, stored_rounding,
-};
+use crate::shared::money::{money_from_decimal, parse_decimal_exact, round_money, stored_rounding};
 use crate::shared::phone_number::enrich_phone_values;
 use crate::shared::system_table::reject_system_table_rows_by_name;
 use crate::shared::temporal::{
-    add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx, TemporalType,
+    TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx,
 };
 use crate::steel::server::execution::{self, Value};
 use crate::table_definition::models::map_field_type;
@@ -309,9 +306,10 @@ async fn put_table_data_attempt(
             .get(col_name)
             .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
         {
-            let currency = table_def.base_currency.as_deref().ok_or_else(|| {
-                Status::internal("MONEY table is missing its base currency")
-            })?;
+            let currency = table_def
+                .base_currency
+                .as_deref()
+                .ok_or_else(|| Status::internal("MONEY table is missing its base currency"))?;
             current_row
                 .try_get::<Option<Decimal>, _>(col_name.as_str())
                 .map_err(|e| {
@@ -545,12 +543,13 @@ async fn put_table_data_attempt(
             } else {
                 match target_sql_type {
                     s if s.starts_with("NUMERIC") => {
-                        let current_decimal = parse_decimal_exact(&current_value).map_err(|_| {
-                            Status::internal(format!(
-                                "Current value for '{}' is not a valid decimal",
-                                target_column
-                            ))
-                        })?;
+                        let current_decimal =
+                            parse_decimal_exact(&current_value).map_err(|_| {
+                                Status::internal(format!(
+                                    "Current value for '{}' is not a valid decimal",
+                                    target_column
+                                ))
+                            })?;
                         let script_decimal = parse_decimal_exact(&script_output).map_err(|_| {
                             Status::internal(format!(
                                 "Script for '{}' produced invalid decimal",
@@ -730,9 +729,13 @@ async fn put_table_data_attempt(
                         Status::invalid_argument(format!("Missing type for column {}", col))
                     })?;
                     let temporal_type = TemporalType::parse(field_type)?;
-                    let normalized = parse_for_sqlx(value, temporal_type, user_timezone)
-                        .map_err(|error| {
-                            Status::invalid_argument(format!("Invalid temporal value for {}: {}", col, error.message()))
+                    let normalized =
+                        parse_for_sqlx(value, temporal_type, user_timezone).map_err(|error| {
+                            Status::invalid_argument(format!(
+                                "Invalid temporal value for {}: {}",
+                                col,
+                                error.message()
+                            ))
                         })?;
                     raw_temporal_updates.push((
                         sql_column_name.to_string(),
@@ -940,7 +943,9 @@ async fn put_table_data_attempt(
             .bind(source_timezone)
             .execute(&mut *tx)
             .await
-            .map_err(|error| Status::internal(format!("Failed to store raw temporal value: {}", error)))?;
+            .map_err(|error| {
+                Status::internal(format!("Failed to store raw temporal value: {}", error))
+            })?;
         } else {
             sqlx::query(
                 "DELETE FROM table_temporal_raw_values WHERE table_definition_id = $1 AND row_id = $2 AND physical_column = $3",
@@ -1006,7 +1011,9 @@ async fn put_table_data_attempt(
         )
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to persist derived-row indexing job: {error}"))
+            Status::internal(format!(
+                "Failed to persist derived-row indexing job: {error}"
+            ))
         })?;
     }
     tx.commit().await.map_err(|error| {

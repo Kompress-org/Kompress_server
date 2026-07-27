@@ -1,6 +1,6 @@
 // src/table_definition/models.rs
-use tonic::Status;
 use std::collections::HashSet;
+use tonic::Status;
 
 use crate::shared::temporal::{TemporalKind, TemporalType};
 use common::proto::komp_ac::table_definition::{ColumnBehavior, ColumnDefinition, MoneyRounding};
@@ -45,9 +45,11 @@ pub const ACCOUNTING_DEBIT_COLUMN: &str = "debit";
 pub const ACCOUNTING_CREDIT_COLUMN: &str = "credit";
 
 pub fn has_accounting_column(columns: &[ColumnDefinition]) -> bool {
-    columns
-        .iter()
-        .any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNTING_FIELD_TYPE))
+    columns.iter().any(|column| {
+        column
+            .field_type
+            .eq_ignore_ascii_case(ACCOUNTING_FIELD_TYPE)
+    })
 }
 
 pub fn is_generated_phone_field_type(field_type: &str) -> bool {
@@ -66,8 +68,8 @@ pub fn is_generated_iban_field_type(field_type: &str) -> bool {
 
 pub fn column_behavior(column_name: &str, field_type: &str) -> ColumnBehavior {
     let normalized = field_type.to_ascii_lowercase();
-    let generated = is_generated_phone_field_type(&normalized)
-        || is_generated_iban_field_type(&normalized);
+    let generated =
+        is_generated_phone_field_type(&normalized) || is_generated_iban_field_type(&normalized);
     let read_only = matches!(
         normalized.as_str(),
         "phone_type"
@@ -94,7 +96,12 @@ pub fn column_behavior(column_name: &str, field_type: &str) -> ColumnBehavior {
         generated,
         read_only,
         generated_from: generated
-            .then(|| column_name.strip_suffix(suffix).unwrap_or_default().to_string())
+            .then(|| {
+                column_name
+                    .strip_suffix(suffix)
+                    .unwrap_or_default()
+                    .to_string()
+            })
             .unwrap_or_default(),
     }
 }
@@ -104,10 +111,7 @@ pub fn phone_companion_fields(phone_name: &str) -> [(String, &'static str); 4] {
         (format!("{}_ext", phone_name), "phone_extension"),
         (format!("{}_type", phone_name), "phone_type"),
         (format!("{}_country", phone_name), "phone_country"),
-        (
-            format!("{}_calling_code", phone_name),
-            "phone_calling_code",
-        ),
+        (format!("{}_calling_code", phone_name), "phone_calling_code"),
     ]
 }
 
@@ -182,7 +186,9 @@ pub fn expand_generated_columns(
             "iban" => Some(iban_companion_fields(&source_name)),
             _ => None,
         };
-        let Some(companions) = companions else { continue };
+        let Some(companions) = companions else {
+            continue;
+        };
 
         for (name, companion_type) in companions {
             if requested_names.contains(name.as_str()) || !generated_names.insert(name.clone()) {
@@ -324,11 +330,7 @@ mod tests {
 
         assert_eq!(
             fields,
-            vec![
-                ("name", "text"),
-                ("debit", "money"),
-                ("credit", "money"),
-            ]
+            vec![("name", "text"), ("debit", "money"), ("credit", "money"),]
         );
     }
 

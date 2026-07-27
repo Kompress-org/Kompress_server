@@ -60,10 +60,14 @@ pub async fn post_after_insert(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to load table accounting definition: {error}"))
+        Status::internal(format!(
+            "Failed to load table accounting definition: {error}"
+        ))
     })?;
 
-    let Some(definition) = definition else { return Ok(None) };
+    let Some(definition) = definition else {
+        return Ok(None);
+    };
     validate_accounting_columns(
         &definition.name_physical_column,
         &definition.account_physical_column,
@@ -129,7 +133,9 @@ pub async fn repost_after_update(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to inspect table accounting definition: {error}"))
+        Status::internal(format!(
+            "Failed to inspect table accounting definition: {error}"
+        ))
     })?;
     if !accounting_enabled {
         return Ok(None);
@@ -203,14 +209,22 @@ async fn load_source_posting(
            WHERE source.id = $1 AND source.deleted = FALSE"#,
         name = quote_identifier(&definition.name_physical_column),
         account = account_expression,
-        debit = format!("source.{}", quote_identifier(&definition.debit_physical_column)),
-        credit = format!("source.{}", quote_identifier(&definition.credit_physical_column)),
+        debit = format!(
+            "source.{}",
+            quote_identifier(&definition.debit_physical_column)
+        ),
+        credit = format!(
+            "source.{}",
+            quote_identifier(&definition.credit_physical_column)
+        ),
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(source_record_id)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to load accounting source row: {error}")))?
+        .map_err(|error| {
+            Status::internal(format!("Failed to load accounting source row: {error}"))
+        })?
         .ok_or_else(|| Status::failed_precondition("Inserted accounting row is unavailable"))?;
 
     let journal_name = row

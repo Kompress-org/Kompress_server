@@ -490,7 +490,9 @@ mod tests {
         ));
 
         let mut duplicate = payload();
-        duplicate.observations.push(duplicate.observations[0].clone());
+        duplicate
+            .observations
+            .push(duplicate.observations[0].clone());
         assert!(matches!(
             validate_import_payload(date(1), date(5), &duplicate),
             Err(EcbError::DuplicateObservation { .. })

@@ -13,10 +13,9 @@ pub async fn post_quantity_entry(
     pool: &PgPool,
     entry: PostQuantityEntry,
 ) -> Result<QuantityLedgerEntry, Status> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|error| Status::internal(format!("Failed to start quantity transaction: {error}")))?;
+    let mut tx = pool.begin().await.map_err(|error| {
+        Status::internal(format!("Failed to start quantity transaction: {error}"))
+    })?;
     let posted = post_quantity_entry_in_transaction(&mut tx, entry).await?;
 
     tx.commit()
@@ -30,8 +29,7 @@ pub(crate) async fn post_quantity_entry_in_transaction(
     entry: PostQuantityEntry,
 ) -> Result<QuantityLedgerEntry, Status> {
     let entry = validate_entry(entry)?;
-    let relation =
-        resolve_quantity_ledger_relation_in_transaction(tx, &entry.profile_name).await?;
+    let relation = resolve_quantity_ledger_relation_in_transaction(tx, &entry.profile_name).await?;
 
     let lock_name = format!("{}\u{1f}{}", relation.profile_name(), entry.name);
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
@@ -67,9 +65,9 @@ pub(crate) async fn post_quantity_entry_in_transaction(
                 entry.name, previous_type, previous_unit
             )));
         }
-        previous
-            .try_get("balance")
-            .map_err(|error| Status::internal(format!("Failed to read quantity balance: {error}")))?
+        previous.try_get("balance").map_err(|error| {
+            Status::internal(format!("Failed to read quantity balance: {error}"))
+        })?
     } else {
         Decimal::ZERO
     };
@@ -78,16 +76,16 @@ pub(crate) async fn post_quantity_entry_in_transaction(
         QuantityChange::Add(amount) => (
             None,
             Some(amount),
-            previous_balance.checked_add(amount).ok_or_else(|| {
-                Status::invalid_argument("Quantity balance overflow")
-            })?,
+            previous_balance
+                .checked_add(amount)
+                .ok_or_else(|| Status::invalid_argument("Quantity balance overflow"))?,
         ),
         QuantityChange::Subtract(amount) => (
             Some(amount),
             None,
-            previous_balance.checked_sub(amount).ok_or_else(|| {
-                Status::invalid_argument("Quantity balance overflow")
-            })?,
+            previous_balance
+                .checked_sub(amount)
+                .ok_or_else(|| Status::invalid_argument("Quantity balance overflow"))?,
         ),
     };
 
@@ -155,17 +153,17 @@ fn entry_from_row(
         unit: row
             .try_get("unit")
             .map_err(|error| Status::internal(format!("Failed to read quantity unit: {error}")))?,
-        subtract: row
-            .try_get("sub")
-            .map_err(|error| Status::internal(format!("Failed to read quantity subtraction: {error}")))?,
-        add: row
-            .try_get("add")
-            .map_err(|error| Status::internal(format!("Failed to read quantity addition: {error}")))?,
-        balance: row
-            .try_get("balance")
-            .map_err(|error| Status::internal(format!("Failed to read quantity balance: {error}")))?,
-        created_at: row
-            .try_get("created_at")
-            .map_err(|error| Status::internal(format!("Failed to read quantity creation time: {error}")))?,
+        subtract: row.try_get("sub").map_err(|error| {
+            Status::internal(format!("Failed to read quantity subtraction: {error}"))
+        })?,
+        add: row.try_get("add").map_err(|error| {
+            Status::internal(format!("Failed to read quantity addition: {error}"))
+        })?,
+        balance: row.try_get("balance").map_err(|error| {
+            Status::internal(format!("Failed to read quantity balance: {error}"))
+        })?,
+        created_at: row.try_get("created_at").map_err(|error| {
+            Status::internal(format!("Failed to read quantity creation time: {error}"))
+        })?,
     })
 }

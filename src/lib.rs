@@ -4,8 +4,8 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 #![allow(clippy::uninlined_format_args)]
 
-pub mod analytics;
 pub mod accounting;
+pub mod analytics;
 pub mod auth;
 pub mod db;
 pub mod document_data;

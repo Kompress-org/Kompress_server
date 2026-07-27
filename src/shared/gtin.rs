@@ -23,7 +23,8 @@ pub fn validate_gtin_values(
             Some(Kind::StringValue(_)) => {
                 return Err(Status::invalid_argument(format!(
                     "Invalid {} for '{}'",
-                    gtin_format.name(), column_name
+                    gtin_format.name(),
+                    column_name
                 )));
             }
             Some(Kind::NullValue(_)) | None => {}
@@ -120,20 +121,14 @@ mod tests {
 
     #[test]
     fn rejects_an_invalid_gtin() {
-        let mut data = HashMap::from([(
-            "product_code".to_string(),
-            string_value("1498279802124"),
-        )]);
+        let mut data = HashMap::from([("product_code".to_string(), string_value("1498279802124"))]);
 
         assert!(validate_gtin_values(&mut data, &logical_types("gtin_13")).is_err());
     }
 
     #[test]
     fn rejects_a_valid_gtin_of_the_wrong_declared_format() {
-        let mut data = HashMap::from([(
-            "product_code".to_string(),
-            string_value("14567810"),
-        )]);
+        let mut data = HashMap::from([("product_code".to_string(), string_value("14567810"))]);
 
         assert!(validate_gtin_values(&mut data, &logical_types("gtin_13")).is_err());
     }

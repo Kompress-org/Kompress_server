@@ -3,7 +3,7 @@
 use crate::shared::column_mapping::{load_table_column_mappings, ordered_display_names};
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::shared::temporal::{
-    format_interval_for_kind, format_timestamp_for_user, TemporalKind, TemporalType,
+    TemporalKind, TemporalType, format_interval_for_kind, format_timestamp_for_user,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, GetTableDataResponse};
@@ -172,9 +172,9 @@ pub async fn get_table_data_for_timezone(
         let value = if mapping
             .is_some_and(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
         {
-            let currency = base_currency.as_deref().ok_or_else(|| {
-                Status::internal("MONEY table is missing its base currency")
-            })?;
+            let currency = base_currency
+                .as_deref()
+                .ok_or_else(|| Status::internal("MONEY table is missing its base currency"))?;
             row.try_get::<Option<Decimal>, _>(column_name.as_str())
                 .map_err(|e| {
                     Status::internal(format!("Failed to get money column {}: {}", column_name, e))
@@ -197,45 +197,31 @@ pub async fn get_table_data_for_timezone(
                     let stored = row
                         .try_get::<Option<SqlxTimestamp>, _>(mapping.display_name.as_str())
                         .map_err(|e| {
-                            Status::internal(format!(
-                                "Failed to get column {}: {}",
-                                column_name, e
-                            ))
+                            Status::internal(format!("Failed to get column {}: {}", column_name, e))
                         })?;
                     match stored {
-                        Some(value) => {
-                            format_timestamp_for_user(value.to_jiff(), user_timezone)?
-                        }
+                        Some(value) => format_timestamp_for_user(value.to_jiff(), user_timezone)?,
                         None => String::new(),
                     }
                 }
                 TemporalKind::RawDateTime => row
                     .try_get::<Option<SqlxDateTime>, _>(mapping.display_name.as_str())
                     .map_err(|e| {
-                        Status::internal(format!(
-                            "Failed to get column {}: {}",
-                            column_name, e
-                        ))
+                        Status::internal(format!("Failed to get column {}: {}", column_name, e))
                     })?
                     .map(|value| value.to_jiff().to_string())
                     .unwrap_or_default(),
                 TemporalKind::Date => row
                     .try_get::<Option<SqlxDate>, _>(mapping.display_name.as_str())
                     .map_err(|e| {
-                        Status::internal(format!(
-                            "Failed to get column {}: {}",
-                            column_name, e
-                        ))
+                        Status::internal(format!("Failed to get column {}: {}", column_name, e))
                     })?
                     .map(|value| value.to_jiff().to_string())
                     .unwrap_or_default(),
                 TemporalKind::Time => row
                     .try_get::<Option<SqlxTime>, _>(mapping.display_name.as_str())
                     .map_err(|e| {
-                        Status::internal(format!(
-                            "Failed to get column {}: {}",
-                            column_name, e
-                        ))
+                        Status::internal(format!("Failed to get column {}: {}", column_name, e))
                     })?
                     .map(|value| value.to_jiff().to_string())
                     .unwrap_or_default(),
@@ -243,10 +229,7 @@ pub async fn get_table_data_for_timezone(
                     let stored = row
                         .try_get::<Option<SqlxSpan>, _>(mapping.display_name.as_str())
                         .map_err(|e| {
-                            Status::internal(format!(
-                                "Failed to get column {}: {}",
-                                column_name, e
-                            ))
+                            Status::internal(format!("Failed to get column {}: {}", column_name, e))
                         })?;
                     match stored {
                         Some(value) => format_interval_for_kind(value, kind)?,
@@ -255,9 +238,10 @@ pub async fn get_table_data_for_timezone(
                 }
             }
         } else {
-            row.try_get::<String, _>(column_name.as_str()).map_err(|e| {
-                Status::internal(format!("Failed to get column {}: {}", column_name, e))
-            })?
+            row.try_get::<String, _>(column_name.as_str())
+                .map_err(|e| {
+                    Status::internal(format!("Failed to get column {}: {}", column_name, e))
+                })?
         };
         data.insert(column_name.clone(), value);
     }

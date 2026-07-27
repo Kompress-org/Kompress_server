@@ -59,14 +59,10 @@ mod tests {
 
     #[test]
     fn accepts_a_valid_credit_card_number() {
-        let mut data = HashMap::from([(
-            "payment_card".to_string(),
-            string_value("4539571147647251"),
-        )]);
-        let logical_types = HashMap::from([(
-            "payment_card".to_string(),
-            "credit_card".to_string(),
-        )]);
+        let mut data =
+            HashMap::from([("payment_card".to_string(), string_value("4539571147647251"))]);
+        let logical_types =
+            HashMap::from([("payment_card".to_string(), "credit_card".to_string())]);
 
         validate_credit_card_values(&mut data, &logical_types).unwrap();
 
@@ -78,14 +74,10 @@ mod tests {
 
     #[test]
     fn rejects_an_invalid_credit_card_number() {
-        let mut data = HashMap::from([(
-            "payment_card".to_string(),
-            string_value("4539571147647252"),
-        )]);
-        let logical_types = HashMap::from([(
-            "payment_card".to_string(),
-            "credit_card".to_string(),
-        )]);
+        let mut data =
+            HashMap::from([("payment_card".to_string(), string_value("4539571147647252"))]);
+        let logical_types =
+            HashMap::from([("payment_card".to_string(), "credit_card".to_string())]);
 
         assert!(validate_credit_card_values(&mut data, &logical_types).is_err());
     }
@@ -93,16 +85,11 @@ mod tests {
     #[test]
     fn converts_a_blank_credit_card_number_to_null() {
         let mut data = HashMap::from([("payment_card".to_string(), string_value("  "))]);
-        let logical_types = HashMap::from([(
-            "payment_card".to_string(),
-            "credit_card".to_string(),
-        )]);
+        let logical_types =
+            HashMap::from([("payment_card".to_string(), "credit_card".to_string())]);
 
         validate_credit_card_values(&mut data, &logical_types).unwrap();
 
-        assert_eq!(
-            data["payment_card"].kind,
-            Some(Kind::NullValue(0))
-        );
+        assert_eq!(data["payment_card"].kind, Some(Kind::NullValue(0)));
     }
 }

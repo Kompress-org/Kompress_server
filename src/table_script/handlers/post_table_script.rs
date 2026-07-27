@@ -11,8 +11,8 @@ use std::collections::HashSet;
 use steel_decimal::SteelDecimal;
 use tonic::Status;
 
-use crate::shared::table_data_state::table_column_has_data_in_tx;
 use crate::shared::money::require_iso_currency_code;
+use crate::shared::table_data_state::table_column_has_data_in_tx;
 use crate::steel::server::script_safety::validate_script_is_read_only;
 use crate::table_script::handlers::dependency_analyzer::DependencyAnalyzer;
 
@@ -1041,11 +1041,8 @@ pub async fn post_table_script(
     db_pool: &PgPool,
     request: PostTableScriptRequest,
 ) -> Result<TableScriptResponse, Status> {
-    crate::shared::system_table::reject_system_table_by_id(
-        db_pool,
-        request.table_definition_id,
-    )
-    .await?;
+    crate::shared::system_table::reject_system_table_by_id(db_pool, request.table_definition_id)
+        .await?;
 
     // Basic script validation first
     validate_script_basic_syntax(&request.script)?;

@@ -8,8 +8,8 @@ use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
         AddTableColumnsRequest, CopyProfileRequest, CopyProfileResponse,
-        CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse,
-        DeleteTableRequest, DeleteTableResponse, GetColumnAliasRenameHistoryRequest,
+        CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse, DeleteTableRequest,
+        DeleteTableResponse, GetColumnAliasRenameHistoryRequest,
         GetColumnAliasRenameHistoryResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
         PostTableDefinitionRequest, ProfileTreeResponse, RenameColumnAliasRequest,
         RenameColumnAliasResponse, TableDefinitionResponse,
@@ -52,8 +52,7 @@ impl TableDefinition for TableDefinitionService {
         &self,
         request: Request<CreateInvoiceTemplateTableRequest>,
     ) -> Result<Response<CreateInvoiceTemplateTableResponse>, Status> {
-        let response =
-            create_invoice_template_table(&self.db_pool, request.into_inner()).await?;
+        let response = create_invoice_template_table(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

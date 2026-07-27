@@ -151,24 +151,23 @@ pub async fn prepare_script_context(
                                 "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE",
                                 physical_column, schema_name, table
                             );
-                            let amount = sqlx::query_scalar::<_, Option<Decimal>>(
-                                sqlx::AssertSqlSafe(sql),
-                            )
-                            .bind(row_id)
-                            .fetch_optional(&mut **tx)
-                            .await
-                            .map_err(|error| {
-                                Status::internal(format!(
-                                    "Failed to load declared script input '{}.{}': {}",
-                                    table, column, error
-                                ))
-                            })?
-                            .ok_or_else(|| {
-                                Status::failed_precondition(format!(
-                                    "Required row '{}.{}' is deleted or does not exist",
-                                    table, row_id
-                                ))
-                            })?;
+                            let amount =
+                                sqlx::query_scalar::<_, Option<Decimal>>(sqlx::AssertSqlSafe(sql))
+                                    .bind(row_id)
+                                    .fetch_optional(&mut **tx)
+                                    .await
+                                    .map_err(|error| {
+                                        Status::internal(format!(
+                                            "Failed to load declared script input '{}.{}': {}",
+                                            table, column, error
+                                        ))
+                                    })?
+                                    .ok_or_else(|| {
+                                        Status::failed_precondition(format!(
+                                            "Required row '{}.{}' is deleted or does not exist",
+                                            table, row_id
+                                        ))
+                                    })?;
                             match amount {
                                 Some(amount) => ScriptValue::Money(
                                     money_from_decimal(amount, currency)
@@ -197,11 +196,7 @@ pub async fn prepare_script_context(
                                         table, row_id
                                     ))
                                 })?;
-                            script_value(
-                                &value,
-                                field_type.as_deref(),
-                                base_currency.as_deref(),
-                            )?
+                            script_value(&value, field_type.as_deref(), base_currency.as_deref())?
                         }
                     }
                 };
@@ -748,5 +743,4 @@ mod tests {
         assert_eq!(*sum.amount(), Decimal::ZERO);
         assert_eq!(sum.currency().iso_alpha_code, "EUR");
     }
-
 }

@@ -63,10 +63,8 @@ mod tests {
             "contact_email".to_string(),
             string_value("user.name+tag@example.com"),
         )]);
-        let logical_types = HashMap::from([(
-            "contact_email".to_string(),
-            "email_address".to_string(),
-        )]);
+        let logical_types =
+            HashMap::from([("contact_email".to_string(), "email_address".to_string())]);
 
         validate_email_address_values(&mut data, &logical_types).unwrap();
 
@@ -82,10 +80,8 @@ mod tests {
             "contact_email".to_string(),
             string_value("not-an-email-address"),
         )]);
-        let logical_types = HashMap::from([(
-            "contact_email".to_string(),
-            "email_address".to_string(),
-        )]);
+        let logical_types =
+            HashMap::from([("contact_email".to_string(), "email_address".to_string())]);
 
         assert!(validate_email_address_values(&mut data, &logical_types).is_err());
     }
@@ -93,10 +89,8 @@ mod tests {
     #[test]
     fn converts_a_blank_email_address_to_null() {
         let mut data = HashMap::from([("contact_email".to_string(), string_value("  "))]);
-        let logical_types = HashMap::from([(
-            "contact_email".to_string(),
-            "email_address".to_string(),
-        )]);
+        let logical_types =
+            HashMap::from([("contact_email".to_string(), "email_address".to_string())]);
 
         validate_email_address_values(&mut data, &logical_types).unwrap();
 

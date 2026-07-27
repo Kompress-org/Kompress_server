@@ -28,9 +28,7 @@ pub fn parse_decimal_exact(value: &str) -> Result<Decimal, String> {
     Decimal::from_str_exact(value).map_err(|error| error.to_string())
 }
 
-pub fn require_iso_currency_code(
-    currency_code: &str,
-) -> Result<&'static iso::Currency, String> {
+pub fn require_iso_currency_code(currency_code: &str) -> Result<&'static iso::Currency, String> {
     if currency_code.len() != 3
         || !currency_code
             .chars()
@@ -39,8 +37,7 @@ pub fn require_iso_currency_code(
         return Err("Currency must be a canonical uppercase ISO-4217 code".to_string());
     }
 
-    iso::find(currency_code)
-        .ok_or_else(|| format!("Unknown ISO-4217 currency: {}", currency_code))
+    iso::find(currency_code).ok_or_else(|| format!("Unknown ISO-4217 currency: {}", currency_code))
 }
 
 pub fn money_from_decimal(amount: Decimal, currency_code: &str) -> Result<IsoMoney, String> {
@@ -52,24 +49,20 @@ pub fn money_from_decimal(amount: Decimal, currency_code: &str) -> Result<IsoMon
 
 pub fn money_from_strings(currency_code: String, amount: String) -> Result<IsoMoney, String> {
     let currency = require_iso_currency_code(&currency_code)?;
-    let amount = parse_decimal_exact(&amount)
-        .map_err(|_| format!("Invalid money amount: {}", amount))?;
+    let amount =
+        parse_decimal_exact(&amount).map_err(|_| format!("Invalid money amount: {}", amount))?;
     Ok(Money::from_decimal(amount, currency))
 }
 
 pub fn add_money(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, String> {
-    if left.currency() == right.currency()
-        && left.amount().checked_add(*right.amount()).is_none()
-    {
+    if left.currency() == right.currency() && left.amount().checked_add(*right.amount()).is_none() {
         return Err("Money addition overflow".to_string());
     }
     left.add(right).map_err(|error| error.to_string())
 }
 
 pub fn subtract_money(left: IsoMoney, right: IsoMoney) -> Result<IsoMoney, String> {
-    if left.currency() == right.currency()
-        && left.amount().checked_sub(*right.amount()).is_none()
-    {
+    if left.currency() == right.currency() && left.amount().checked_sub(*right.amount()).is_none() {
         return Err("Money subtraction overflow".to_string());
     }
     left.sub(right).map_err(|error| error.to_string())
@@ -108,10 +101,7 @@ pub fn normalize_currency_code(currency_code: &str) -> Result<String, Status> {
     Ok(currency_code.to_string())
 }
 
-pub fn round_money(
-    money: IsoMoney,
-    rounding: MoneyRounding,
-) -> IsoMoney {
+pub fn round_money(money: IsoMoney, rounding: MoneyRounding) -> IsoMoney {
     match rounding {
         MoneyRounding::None => money,
         MoneyRounding::HalfUp => money.round(money.currency().exponent, Round::HalfUp),
@@ -275,10 +265,7 @@ mod tests {
         let ten = Money::from_decimal(dec!(10), iso::EUR);
         let result = divide_money(ten, dec!(3)).unwrap();
 
-        assert_eq!(
-            *result.amount(),
-            dec!(3.3333333333333333333333333333)
-        );
+        assert_eq!(*result.amount(), dec!(3.3333333333333333333333333333));
     }
 
     #[test]

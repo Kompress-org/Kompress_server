@@ -155,9 +155,9 @@ pub async fn close_accounting_period(
 
     let status: String = period.try_get("status").map_err(period_row_error)?;
     if status == "closed" {
-        tx.commit().await.map_err(|error| {
-            Status::internal(format!("Failed to commit period close: {error}"))
-        })?;
+        tx.commit()
+            .await
+            .map_err(|error| Status::internal(format!("Failed to commit period close: {error}")))?;
         return load_period(db_pool, request.period_id).await;
     }
 
@@ -207,9 +207,7 @@ pub async fn close_accounting_period(
     .bind(period_end)
     .fetch_one(&mut *tx)
     .await
-    .map_err(|error| {
-        Status::internal(format!("Failed to inspect open journals: {error}"))
-    })?;
+    .map_err(|error| Status::internal(format!("Failed to inspect open journals: {error}")))?;
     if open_journals > 0 {
         return Err(Status::failed_precondition(format!(
             "Period {} still has {open_journals} open journal(s) through its end date",
@@ -324,7 +322,9 @@ pub async fn reopen_accounting_period(
 ) -> Result<AccountingPeriod, Status> {
     validate_period_id(request.period_id)?;
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to start period reopen transaction: {error}"))
+        Status::internal(format!(
+            "Failed to start period reopen transaction: {error}"
+        ))
     })?;
     let schema_id = period_schema_id(&mut tx, request.period_id).await?;
     lock_schema_periods_exclusive(&mut tx, schema_id).await?;
@@ -410,11 +410,16 @@ pub async fn approve_profile(
 ) -> Result<ProfileApproval, Status> {
     let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to start profile approval transaction: {error}"))
+        Status::internal(format!(
+            "Failed to start profile approval transaction: {error}"
+        ))
     })?;
     lock_schema_periods_exclusive(&mut tx, relations.schema_id()).await?;
 
-    if load_profile_approval(&mut tx, relations.schema_id()).await?.is_some() {
+    if load_profile_approval(&mut tx, relations.schema_id())
+        .await?
+        .is_some()
+    {
         tx.commit().await.map_err(|error| {
             Status::internal(format!("Failed to commit profile approval: {error}"))
         })?;
@@ -454,9 +459,9 @@ pub async fn approve_profile(
     .await
     .map_err(|error| Status::internal(format!("Failed to approve profile: {error}")))?;
 
-    tx.commit().await.map_err(|error| {
-        Status::internal(format!("Failed to commit profile approval: {error}"))
-    })?;
+    tx.commit()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to commit profile approval: {error}")))?;
     profile_approval(db_pool, &request.profile_name).await
 }
 
@@ -467,18 +472,16 @@ pub async fn get_profile_approval(
     profile_approval(db_pool, &request.profile_name).await
 }
 
-async fn profile_approval(
-    db_pool: &PgPool,
-    profile_name: &str,
-) -> Result<ProfileApproval, Status> {
+async fn profile_approval(db_pool: &PgPool, profile_name: &str) -> Result<ProfileApproval, Status> {
     let relations = resolve_accounting_relations(db_pool, profile_name).await?;
-    let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to read profile approval: {error}"))
-    })?;
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to read profile approval: {error}")))?;
     let approval = load_profile_approval(&mut tx, relations.schema_id()).await?;
-    tx.commit().await.map_err(|error| {
-        Status::internal(format!("Failed to read profile approval: {error}"))
-    })?;
+    tx.commit()
+        .await
+        .map_err(|error| Status::internal(format!("Failed to read profile approval: {error}")))?;
     Ok(match approval {
         None => ProfileApproval {
             profile_name: profile_name.to_string(),
@@ -776,7 +779,9 @@ async fn lock_schema_periods_shared(
         .bind(lock_name)
         .execute(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to coordinate period posting: {error}")))?;
+        .map_err(|error| {
+            Status::internal(format!("Failed to coordinate period posting: {error}"))
+        })?;
     Ok(())
 }
 
@@ -844,7 +849,9 @@ fn period_from_row(row: sqlx::postgres::PgRow) -> Result<AccountingPeriod, Statu
         period_start: row.try_get("period_start").map_err(period_row_error)?,
         period_end: row.try_get("period_end").map_err(period_row_error)?,
         status: status.into(),
-        previous_period_id: row.try_get("previous_period_id").map_err(period_row_error)?,
+        previous_period_id: row
+            .try_get("previous_period_id")
+            .map_err(period_row_error)?,
         closed_at: row.try_get("closed_at").map_err(period_row_error)?,
         closed_by_user_id: row.try_get("closed_by_user_id").map_err(period_row_error)?,
         period_type: period_type.into(),
@@ -855,14 +862,12 @@ async fn resolve_accounting_relations_for_schema(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<AccountingRelations, Status> {
-    let profile_name = sqlx::query_scalar::<_, String>(
-        r#"SELECT name FROM schemas WHERE id = $1"#,
-    )
-    .bind(schema_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to resolve period profile: {error}")))?
-    .ok_or_else(|| Status::not_found(format!("Schema {schema_id} was not found")))?;
+    let profile_name = sqlx::query_scalar::<_, String>(r#"SELECT name FROM schemas WHERE id = $1"#)
+        .bind(schema_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to resolve period profile: {error}")))?
+        .ok_or_else(|| Status::not_found(format!("Schema {schema_id} was not found")))?;
     resolve_accounting_relations_in_transaction(tx, &profile_name).await
 }
 
@@ -879,8 +884,7 @@ fn configure_period_error(error: sqlx::Error) -> Status {
         error
             .as_database_error()
             .and_then(|database_error| database_error.constraint()),
-        Some("accounting_periods_one_root_per_schema")
-            | Some("accounting_periods_one_successor")
+        Some("accounting_periods_one_root_per_schema") | Some("accounting_periods_one_successor")
     ) {
         Status::failed_precondition("Accounting period chain already has that root or successor")
     } else if error
@@ -954,15 +958,27 @@ mod tests {
 
     #[test]
     fn only_a_partial_period_carries_an_explicit_end() {
-        assert!(period_span_end(date(2027, 1, 1), AccountingPeriodType::Month, "2027-01-20").is_err());
+        assert!(
+            period_span_end(date(2027, 1, 1), AccountingPeriodType::Month, "2027-01-20").is_err()
+        );
         // A company formed on the 14th books its first stub period to month end.
         assert_eq!(
-            period_span_end(date(2027, 3, 14), AccountingPeriodType::Partial, "2027-03-31").unwrap(),
+            period_span_end(
+                date(2027, 3, 14),
+                AccountingPeriodType::Partial,
+                "2027-03-31"
+            )
+            .unwrap(),
             date(2027, 3, 31)
         );
         // Liquidation part-way through a month.
         assert_eq!(
-            period_span_end(date(2029, 8, 1), AccountingPeriodType::Partial, "2029-08-12").unwrap(),
+            period_span_end(
+                date(2029, 8, 1),
+                AccountingPeriodType::Partial,
+                "2029-08-12"
+            )
+            .unwrap(),
             date(2029, 8, 12)
         );
     }
@@ -971,8 +987,12 @@ mod tests {
     fn a_partial_period_needs_an_end_that_is_not_before_its_start() {
         assert!(period_span_end(date(2027, 3, 14), AccountingPeriodType::Partial, "").is_err());
         assert!(
-            period_span_end(date(2027, 3, 14), AccountingPeriodType::Partial, "2027-03-13")
-                .is_err()
+            period_span_end(
+                date(2027, 3, 14),
+                AccountingPeriodType::Partial,
+                "2027-03-13"
+            )
+            .is_err()
         );
     }
 
@@ -985,5 +1005,4 @@ mod tests {
             AccountingPeriodType::Year
         );
     }
-
 }

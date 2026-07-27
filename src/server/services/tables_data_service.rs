@@ -8,9 +8,9 @@ use crate::auth::logic::jwt::Claims;
 use crate::shared::phone_number::validate_phone_country;
 use crate::shared::temporal::validate_timezone;
 use crate::tables_data::handlers::{
-    delete_table_data, get_table_data_count,
-    post_table_data_for_timezone, post_table_data_bulk_for_timezone, put_table_data_for_timezone,
-    get_table_data_for_timezone, get_table_data_by_position_for_timezone,
+    delete_table_data, get_table_data_by_position_for_timezone, get_table_data_count,
+    get_table_data_for_timezone, post_table_data_bulk_for_timezone, post_table_data_for_timezone,
+    put_table_data_for_timezone,
 };
 use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
@@ -75,13 +75,16 @@ async fn load_user_table_preferences(
     let preferences = sqlx::query_as::<_, (String, String)>(
         "SELECT timezone, phone_country FROM users WHERE id = $1",
     )
-        .bind(claims.sub)
-        .fetch_optional(db_pool)
-        .await
-        .map_err(|error| Status::internal(format!("Failed to load user preferences: {}", error)))?
-        .ok_or_else(|| Status::unauthenticated("Authenticated user not found"))?;
+    .bind(claims.sub)
+    .fetch_optional(db_pool)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load user preferences: {}", error)))?
+    .ok_or_else(|| Status::unauthenticated("Authenticated user not found"))?;
     validate_timezone(&preferences.0).map_err(|error| {
-        Status::internal(format!("Stored user timezone is invalid: {}", error.message()))
+        Status::internal(format!(
+            "Stored user timezone is invalid: {}",
+            error.message()
+        ))
     })?;
     validate_phone_country(&preferences.1).map_err(|error| {
         Status::internal(format!(
@@ -110,7 +113,8 @@ impl TablesData for TablesDataService {
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),
-        ).await?;
+        )
+        .await?;
         Ok(Response::new(response))
     }
 
@@ -128,7 +132,8 @@ impl TablesData for TablesDataService {
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),
-        ).await?;
+        )
+        .await?;
         Ok(Response::new(response))
     }
 
@@ -145,7 +150,8 @@ impl TablesData for TablesDataService {
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),
-        ).await?;
+        )
+        .await?;
         Ok(Response::new(response))
     }
 
@@ -165,7 +171,8 @@ impl TablesData for TablesDataService {
     ) -> Result<Response<GetTableDataResponse>, Status> {
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let response = get_table_data_for_timezone(&self.db_pool, request, &preferences.timezone).await?;
+        let response =
+            get_table_data_for_timezone(&self.db_pool, request, &preferences.timezone).await?;
         Ok(Response::new(response))
     }
 
@@ -184,10 +191,11 @@ impl TablesData for TablesDataService {
     ) -> Result<Response<GetTableDataResponse>, Status> {
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let response = get_table_data_by_position_for_timezone(&self.db_pool, request, &preferences.timezone).await?;
+        let response =
+            get_table_data_by_position_for_timezone(&self.db_pool, request, &preferences.timezone)
+                .await?;
         Ok(Response::new(response))
     }
-
 }
 
 #[cfg(test)]

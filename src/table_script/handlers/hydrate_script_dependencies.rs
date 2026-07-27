@@ -299,9 +299,10 @@ async fn hydrate_column_values(
                     .transpose()?
                     .unwrap_or_default()
             } else {
-                row.try_get::<String, _>(value_name.as_str()).map_err(|error| {
-                    Status::internal(format!("Invalid hydrated value: {}", error))
-                })?
+                row.try_get::<String, _>(value_name.as_str())
+                    .map_err(|error| {
+                        Status::internal(format!("Invalid hydrated value: {}", error))
+                    })?
             };
             hydrated.push(HydratedColumnValue {
                 target_table: column.target_table,

@@ -164,9 +164,7 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
         .map_err(row_read_error)?
         .to_rfc3339();
 
-    let original_currency: String = row
-        .try_get("original_currency")
-        .map_err(row_read_error)?;
+    let original_currency: String = row.try_get("original_currency").map_err(row_read_error)?;
     let original_money = money_from_decimal(
         row.try_get::<Decimal, _>("original_amount")
             .map_err(row_read_error)?,

@@ -1,28 +1,27 @@
 use crate::common::{setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
     CloseJournalRequest, GetAccountingStatusRequest, JournalLineInput, JournalSide,
-    ListUnbalancedJournalsRequest, PostJournalRequest, ReopenJournalRequest,
-    SearchJournalsRequest, SoftDeleteJournalLineRequest,
+    ListUnbalancedJournalsRequest, PostJournalRequest, ReopenJournalRequest, SearchJournalsRequest,
+    SoftDeleteJournalLineRequest,
 };
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
 use common::search::JOURNAL_TABLE_NAME;
-use rust_decimal::Decimal;
-use rust_decimal_macros::dec;
 use prost_types::Value;
 use prost_types::value::Kind;
+use rust_decimal::Decimal;
+use rust_decimal_macros::dec;
 use server::accounting::standard::{
-    SUPPORTED_ACCOUNTING_CURRENCY, close_journal, get_accounting_status,
-    list_unbalanced_journals, post_journal,
-    provision_accounts_system_table, provision_journal_system_table, reopen_journal,
+    SUPPORTED_ACCOUNTING_CURRENCY, close_journal, get_accounting_status, list_unbalanced_journals,
+    post_journal, provision_accounts_system_table, provision_journal_system_table, reopen_journal,
     search_journals, soft_delete_journal_line,
 };
 use server::indexer::IndexCommand;
 use server::quantity_ledger::provision_quantity_ledger_system_table;
-use server::tables_data::handlers::{get_table_data, post_table_data};
 use server::table_definition::handlers::post_table_definition;
+use server::tables_data::handlers::{get_table_data, post_table_data};
 use sqlx::{PgPool, Row};
 use tonic::Code;
 use uuid::Uuid;
@@ -421,10 +420,7 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
     assert_eq!(first_results.journals.len(), 1);
     assert_eq!(first_results.journals[0].journal_name, "FIRST00001");
     assert_eq!(second_results.journals.len(), 1);
-    assert_eq!(
-        second_results.journals[0].journal_name,
-        "SECOND0001"
-    );
+    assert_eq!(second_results.journals[0].journal_name, "SECOND0001");
 }
 
 async fn assert_journal_totals(
@@ -563,7 +559,10 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
     assert_eq!(summary.total_debit, "120");
     assert_eq!(summary.total_credit, "100");
     assert_eq!(summary.balance, "-20");
-    assert_eq!(JournalSide::try_from(summary.missing_side).unwrap(), JournalSide::Credit);
+    assert_eq!(
+        JournalSide::try_from(summary.missing_side).unwrap(),
+        JournalSide::Credit
+    );
     assert_eq!(summary.missing_amount, "20");
     assert_eq!(summary.active_line_count, 2);
 
@@ -844,7 +843,10 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
     .await
     .expect("journal must be balanceable while open");
     assert_eq!(balanced.balance, "0");
-    assert!(!balanced.closed, "becoming balanced must never close automatically");
+    assert!(
+        !balanced.closed,
+        "becoming balanced must never close automatically"
+    );
 
     let closed = close_journal(
         &pool,
@@ -1159,7 +1161,10 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
         .fetch_one(&pool)
         .await
         .expect("isolated profile must exist");
-    let mut tx = pool.begin().await.expect("provisioning transaction must start");
+    let mut tx = pool
+        .begin()
+        .await
+        .expect("provisioning transaction must start");
     provision_journal_system_table(
         &mut tx,
         schema_id,

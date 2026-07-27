@@ -22,14 +22,13 @@ pub async fn provision_quantity_ledger_system_table(
     schema_id: i64,
     profile_name: &str,
 ) -> Result<(), Status> {
-    let stored_profile_name = sqlx::query_scalar::<_, String>(
-        "SELECT name FROM schemas WHERE id = $1 FOR UPDATE",
-    )
-    .bind(schema_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to lock profile metadata: {error}")))?
-    .ok_or_else(|| Status::not_found(format!("Profile ID {schema_id} was not found")))?;
+    let stored_profile_name =
+        sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1 FOR UPDATE")
+            .bind(schema_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|error| Status::internal(format!("Failed to lock profile metadata: {error}")))?
+            .ok_or_else(|| Status::not_found(format!("Profile ID {schema_id} was not found")))?;
     if stored_profile_name != profile_name {
         return Err(Status::failed_precondition(format!(
             "Profile ID {schema_id} is named '{stored_profile_name}', not '{profile_name}'"
@@ -46,7 +45,9 @@ pub async fn provision_quantity_ledger_system_table(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to inspect quantity ledger metadata: {error}"))
+        Status::internal(format!(
+            "Failed to inspect quantity ledger metadata: {error}"
+        ))
     })?;
     if let Some(existing_kind) = existing_kind {
         if existing_kind == "system" {
@@ -57,11 +58,7 @@ pub async fn provision_quantity_ledger_system_table(
         )));
     }
 
-    create_managed_table(
-        tx,
-        &managed_quantity_ledger_table(schema_id, profile_name)?,
-    )
-    .await?;
+    create_managed_table(tx, &managed_quantity_ledger_table(schema_id, profile_name)?).await?;
 
     let table = format!(
         "{}.{}",
@@ -92,9 +89,7 @@ pub async fn provision_quantity_ledger_system_table(
     .await?;
     execute_ddl(
         tx,
-        format!(
-            "CREATE INDEX quantity_ledger_name_latest ON {table} (name, id DESC)"
-        ),
+        format!("CREATE INDEX quantity_ledger_name_latest ON {table} (name, id DESC)"),
         "index current quantity balances",
     )
     .await?;

@@ -100,16 +100,9 @@ async fn enter_custom_rate(
     units_per_eur: Decimal,
     note: &str,
 ) -> PostTableDataResponse {
-    post_custom_rate(
-        pool,
-        profile_name,
-        rate_date,
-        currency,
-        units_per_eur,
-        note,
-    )
-    .await
-    .unwrap()
+    post_custom_rate(pool, profile_name, rate_date, currency, units_per_eur, note)
+        .await
+        .unwrap()
 }
 
 async fn update_custom_rate(
@@ -227,13 +220,9 @@ async fn a_custom_rate_applies_only_where_the_posting_asks_for_it() {
 
     // Same profile, same day, same amount. The rate exists either way; only the request
     // differs, so several accounting cases on one day can each choose.
-    let official = convert_to_eur(
-        &pool,
-        usd(dec!(100)),
-        ordinary(date(MONDAY)),
-    )
-    .await
-    .unwrap();
+    let official = convert_to_eur(&pool, usd(dec!(100)), ordinary(date(MONDAY)))
+        .await
+        .unwrap();
     let chosen = convert_to_eur_with_custom_rate(
         &pool,
         &profile_name,
@@ -257,13 +246,9 @@ async fn an_entered_rate_never_takes_effect_on_its_own() {
 
     // The default is the official rate. Entering a rate must never quietly re-price
     // postings that did not ask for it.
-    let conversion = convert_to_eur(
-        &pool,
-        usd(dec!(100)),
-        ordinary(date(MONDAY)),
-    )
-    .await
-    .unwrap();
+    let conversion = convert_to_eur(&pool, usd(dec!(100)), ordinary(date(MONDAY)))
+        .await
+        .unwrap();
 
     assert_eq!(conversion.determination_method(), "ecb_reference_rate");
     assert_eq!(*conversion.eur_money().amount(), dec!(50));
@@ -322,13 +307,9 @@ async fn friday_rate_is_not_reached_back_for_from_tuesday() {
     assert!(matches!(error, EcbError::CustomRateNotEntered { .. }));
 
     // The official rate for that same Tuesday is Monday's, and remains available.
-    let official = convert_to_eur(
-        &pool,
-        usd(dec!(100)),
-        ordinary(date(TUESDAY)),
-    )
-    .await
-    .unwrap();
+    let official = convert_to_eur(&pool, usd(dec!(100)), ordinary(date(TUESDAY)))
+        .await
+        .unwrap();
     assert_eq!(official.rate_date(), Some(date(MONDAY)));
     assert_eq!(*official.eur_money().amount(), dec!(50));
 }
@@ -355,13 +336,7 @@ async fn asking_for_a_rate_that_was_never_entered_is_refused() {
 async fn a_soft_deleted_rate_is_no_longer_available_to_ask_for() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
     let rate = enter_custom_rate(&pool, &profile_name, date(FRIDAY), "USD", dec!(4), "").await;
-    delete_custom_rate(
-        &pool,
-        &profile_name,
-        rate.inserted_id,
-        rate.row_revision,
-    )
-    .await;
+    delete_custom_rate(&pool, &profile_name, rate.inserted_id, rate.row_revision).await;
 
     let error = convert_to_eur_with_custom_rate(
         &pool,
@@ -477,13 +452,9 @@ async fn an_ecb_conversion_needs_no_rate_table_at_all() {
     import_ecb_rate(&pool, date(FRIDAY), "USD", dec!(2), '6').await;
 
     // A profile that never uses custom rates is never asked to be configured for them.
-    let conversion = convert_to_eur(
-        &pool,
-        usd(dec!(100)),
-        ordinary(date(MONDAY)),
-    )
-    .await
-    .unwrap();
+    let conversion = convert_to_eur(&pool, usd(dec!(100)), ordinary(date(MONDAY)))
+        .await
+        .unwrap();
 
     assert_eq!(conversion.determination_method(), "ecb_reference_rate");
     assert_eq!(*conversion.eur_money().amount(), dec!(50));
@@ -536,16 +507,9 @@ async fn two_active_rates_for_one_day_and_currency_are_refused() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
     enter_custom_rate(&pool, &profile_name, date(FRIDAY), "USD", dec!(1.10), "").await;
 
-    let duplicate = post_custom_rate(
-        &pool,
-        &profile_name,
-        date(FRIDAY),
-        "USD",
-        dec!(1.20),
-        "",
-    )
-    .await
-    .unwrap_err();
+    let duplicate = post_custom_rate(&pool, &profile_name, date(FRIDAY), "USD", dec!(1.20), "")
+        .await
+        .unwrap_err();
 
     assert!(
         duplicate
@@ -558,10 +522,9 @@ async fn two_active_rates_for_one_day_and_currency_are_refused() {
 async fn a_euro_rate_cannot_be_entered() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
 
-    let rejected =
-        post_custom_rate(&pool, &profile_name, date(FRIDAY), "EUR", dec!(1), "")
-            .await
-            .unwrap_err();
+    let rejected = post_custom_rate(&pool, &profile_name, date(FRIDAY), "EUR", dec!(1), "")
+        .await
+        .unwrap_err();
 
     assert!(
         rejected
@@ -574,7 +537,15 @@ async fn a_euro_rate_cannot_be_entered() {
 async fn preview_answers_for_whichever_rate_the_posting_will_ask_for() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
     import_ecb_rate(&pool, date(FRIDAY), "USD", dec!(2), 'e').await;
-    enter_custom_rate(&pool, &profile_name, date(FRIDAY), "USD", dec!(4), "board minute 12").await;
+    enter_custom_rate(
+        &pool,
+        &profile_name,
+        date(FRIDAY),
+        "USD",
+        dec!(4),
+        "board minute 12",
+    )
+    .await;
 
     let request = |use_custom_rate| PreviewEcbConversionRequest {
         profile_name: profile_name.clone(),
@@ -625,8 +596,15 @@ async fn official_preview_does_not_require_custom_rate_configuration() {
 #[tokio::test]
 async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
-    let rate =
-        enter_custom_rate(&pool, &profile_name, date(FRIDAY), "USD", dec!(4), "as agreed").await;
+    let rate = enter_custom_rate(
+        &pool,
+        &profile_name,
+        date(FRIDAY),
+        "USD",
+        dec!(4),
+        "as agreed",
+    )
+    .await;
 
     let table_definition_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO table_definitions (schema_id, table_name, columns, indexes, base_currency)
@@ -761,7 +739,15 @@ async fn posted_line(pool: &PgPool, profile_name: &str, journal_id: i64) -> (Dec
 async fn two_postings_on_one_day_can_use_different_rates() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
     import_ecb_rate(&pool, date(FRIDAY), "USD", dec!(2), 'f').await;
-    enter_custom_rate(&pool, &profile_name, date(FRIDAY), "USD", dec!(4), "invoice rate").await;
+    enter_custom_rate(
+        &pool,
+        &profile_name,
+        date(FRIDAY),
+        "USD",
+        dec!(4),
+        "invoice rate",
+    )
+    .await;
 
     let official = post_journal(&pool, foreign_posting(&profile_name, "FX1", false))
         .await

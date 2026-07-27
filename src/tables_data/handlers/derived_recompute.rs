@@ -639,9 +639,10 @@ async fn load_row_context(
     let mut context = HashMap::new();
     for column in &table.columns {
         let value = if column.field_type.eq_ignore_ascii_case("money") {
-            let currency = table.base_currency.as_deref().ok_or_else(|| {
-                Status::internal("MONEY table is missing its base currency")
-            })?;
+            let currency = table
+                .base_currency
+                .as_deref()
+                .ok_or_else(|| Status::internal("MONEY table is missing its base currency"))?;
             row.try_get::<Option<Decimal>, _>(column.display_name.as_str())
                 .map_err(internal_row_error)?
                 .map(|amount| {
@@ -655,10 +656,7 @@ async fn load_row_context(
             row.try_get(column.display_name.as_str())
                 .map_err(internal_row_error)?
         };
-        context.insert(
-            column.display_name.clone(),
-            value,
-        );
+        context.insert(column.display_name.clone(), value);
     }
     for linked_table in &table.linked_tables {
         let column = format!("{}_id", linked_table);

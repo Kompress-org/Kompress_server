@@ -120,7 +120,11 @@ mod tests {
     #[test]
     fn money_operations_preserve_currency() {
         let result = money_mul(
-            money_add(script_money(dec!(10), "EUR"), script_money(dec!(2.5), "EUR")).unwrap(),
+            money_add(
+                script_money(dec!(10), "EUR"),
+                script_money(dec!(2.5), "EUR"),
+            )
+            .unwrap(),
             "2".to_string(),
         )
         .unwrap();
@@ -131,8 +135,8 @@ mod tests {
 
     #[test]
     fn money_operations_reject_currency_mismatch() {
-        let error = money_add(script_money(dec!(10), "EUR"), script_money(dec!(10), "USD"))
-            .unwrap_err();
+        let error =
+            money_add(script_money(dec!(10), "EUR"), script_money(dec!(10), "USD")).unwrap_err();
 
         assert!(error.contains("Currency mismatch"));
     }
@@ -153,12 +157,8 @@ mod tests {
             )
             .is_err()
         );
-        assert!(
-            money_mul(script_money(Decimal::MAX, "EUR"), "2".to_string()).is_err()
-        );
-        assert!(
-            money_div(script_money(Decimal::MAX, "EUR"), "0.1".to_string()).is_err()
-        );
+        assert!(money_mul(script_money(Decimal::MAX, "EUR"), "2".to_string()).is_err());
+        assert!(money_div(script_money(Decimal::MAX, "EUR"), "0.1".to_string()).is_err());
         assert!(money_div(script_money(dec!(10), "EUR"), "0".to_string()).is_err());
     }
 
