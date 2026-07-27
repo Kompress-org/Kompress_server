@@ -322,7 +322,10 @@ async fn closed_period_can_reopen_but_approved_period_is_final() {
     .await
     .expect("profile with every period closed must approve");
     assert!(approved.approved);
-    assert!(!approved.approved_at.is_empty());
+    approved
+        .approved_at
+        .parse::<jiff::Timestamp>()
+        .expect("approval timestamp must use Jiff's canonical timestamp representation");
     assert_eq!(approved.approved_by_user_id, accountant_id.to_string());
 
     let period_rejected = reopen_accounting_period(

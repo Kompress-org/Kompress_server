@@ -499,8 +499,8 @@ async fn profile_approval(db_pool: &PgPool, profile_name: &str) -> Result<Profil
         Some((approved_at, approved_by_user_id)) => ProfileApproval {
             profile_name: profile_name.to_string(),
             approved: true,
-            approved_at,
-            approved_by_user_id,
+            approved_at: approved_at.to_jiff().to_string(),
+            approved_by_user_id: approved_by_user_id.to_string(),
         },
     })
 }
@@ -508,9 +508,9 @@ async fn profile_approval(db_pool: &PgPool, profile_name: &str) -> Result<Profil
 async fn load_profile_approval(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
-) -> Result<Option<(String, String)>, Status> {
-    sqlx::query_as::<_, (String, String)>(
-        r#"SELECT approved_at::TEXT, approved_by_user_id::TEXT
+) -> Result<Option<(jiff_sqlx::Timestamp, Uuid)>, Status> {
+    sqlx::query_as::<_, (jiff_sqlx::Timestamp, Uuid)>(
+        r#"SELECT approved_at, approved_by_user_id
            FROM accounting_profile_approvals
            WHERE schema_id = $1"#,
     )
