@@ -1,3 +1,5 @@
+//! Policy-neutral double-entry values and calculations.
+
 use rust_decimal::Decimal;
 use rusty_money::Round;
 #[cfg(test)]

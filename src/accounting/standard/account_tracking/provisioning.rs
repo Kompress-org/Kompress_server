@@ -100,12 +100,11 @@ async fn backfill_accounts(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
 ) -> Result<(), Status> {
-    let accounting =
-        crate::accounting::relations::resolve_accounting_relations_in_transaction(
-            tx,
-            profile_name,
-        )
-        .await?;
+    let accounting = super::super::relations::resolve_accounting_relations_in_transaction(
+        tx,
+        profile_name,
+    )
+    .await?;
     let journal_ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM {} ORDER BY id",
         accounting.general_ledger()

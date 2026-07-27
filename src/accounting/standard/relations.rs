@@ -1,3 +1,5 @@
+//! PostgreSQL relations used by standard accounting.
+
 use sqlx::{PgPool, Postgres, Transaction};
 use tonic::Status;
 

@@ -1,6 +1,7 @@
-use crate::accounting::provision_journal_system_table;
-use crate::accounting::definition::{AccountSource, validate_accounting_columns};
-use crate::account_tracking::provision_accounts_system_table;
+use crate::accounting::{
+    AccountSource, provision_accounts_system_table, provision_journal_system_table,
+    validate_accounting_columns,
+};
 use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::table_definition::handlers::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,

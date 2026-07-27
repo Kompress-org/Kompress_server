@@ -1,3 +1,5 @@
+//! PostgreSQL relation for the standard account-balance projection.
+
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 

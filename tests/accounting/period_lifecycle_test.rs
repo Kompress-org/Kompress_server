@@ -10,7 +10,7 @@ use server::accounting::{
     close_journal, configure_accounting_period, list_period_balances, post_journal,
     provision_journal_system_table, reopen_accounting_period, reopen_journal,
 };
-use server::account_tracking::provision_accounts_system_table;
+use server::accounting::provision_accounts_system_table;
 use server::quantity_ledger::provision_quantity_ledger_system_table;
 use sqlx::PgPool;
 use std::time::Duration;

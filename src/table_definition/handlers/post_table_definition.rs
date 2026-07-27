@@ -1,10 +1,10 @@
 // src/table_definition/handlers/post_table_definition.rs
 
 use crate::accounting::{
-    CUSTOM_EXCHANGE_RATES_TABLE_NAME, JOURNAL_LINES_TABLE_NAME, provision_journal_system_table,
+    ACCOUNTS_TABLE_NAME, AccountSource, CUSTOM_EXCHANGE_RATES_TABLE_NAME,
+    JOURNAL_LINES_TABLE_NAME, provision_accounts_system_table, provision_journal_system_table,
+    validate_accounting_columns,
 };
-use crate::accounting::definition::{AccountSource, validate_accounting_columns};
-use crate::account_tracking::{ACCOUNTS_TABLE_NAME, provision_accounts_system_table};
 use crate::quantity_ledger::{
     QUANTITY_LEDGER_TABLE_NAME, provision_quantity_ledger_system_table,
 };

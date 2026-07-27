@@ -18,7 +18,7 @@ use server::accounting::{
     list_unbalanced_journals, post_journal,
     provision_journal_system_table, reopen_journal, search_journals, soft_delete_journal_line,
 };
-use server::account_tracking::provision_accounts_system_table;
+use server::accounting::provision_accounts_system_table;
 use server::indexer::IndexCommand;
 use server::quantity_ledger::provision_quantity_ledger_system_table;
 use server::tables_data::handlers::{get_table_data, post_table_data};

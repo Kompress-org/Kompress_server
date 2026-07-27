@@ -1,3 +1,5 @@
+//! Standard accounting storage provisioning.
+
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;

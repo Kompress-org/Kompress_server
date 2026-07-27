@@ -2,7 +2,7 @@ use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
-use crate::accounting::relations::{AccountingRelations, accounting_base_currency};
+use super::super::relations::{AccountingRelations, accounting_base_currency};
 use crate::quantity_ledger::{
     PostQuantityEntry, QuantityChange, QuantityType,
     ledger::post_quantity_entry_in_transaction,

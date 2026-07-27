@@ -1,3 +1,5 @@
+//! Standard open/closed account-balance projection.
+
 mod projection;
 mod provisioning;
 mod relations;

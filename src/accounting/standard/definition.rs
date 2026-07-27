@@ -1,3 +1,5 @@
+//! Standard-accounting source table definitions.
+
 use std::collections::HashSet;
 
 const DIRECT_ACCOUNT_SOURCE: &str = "direct";

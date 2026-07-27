@@ -1,3 +1,5 @@
+//! Standard journal lifecycle and operations.
+
 use common::proto::komp_ac::accounting::{
     AccountingStatus, CloseJournalRequest, GetAccountingStatusRequest, GetJournalRequest, Journal,
     JournalLine, JournalLineInput, JournalSide, JournalSummary, ListUnbalancedJournalsRequest,
@@ -201,7 +203,7 @@ pub async fn post_journal(
         .map_err(|error| journal_mutation_error("post journal line", error))?;
     }
     refresh_journal_totals(&mut tx, &relations, journal_id).await?;
-    crate::account_tracking::refresh_journal_accounts(&mut tx, &relations, journal_id).await?;
+    super::account_tracking::refresh_journal_accounts(&mut tx, &relations, journal_id).await?;
 
     enqueue_search_index_job(
         &mut tx,
@@ -279,7 +281,7 @@ pub async fn close_journal(
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("close journal", error))?;
-        crate::account_tracking::refresh_journal_accounts(
+        super::account_tracking::refresh_journal_accounts(
             &mut tx,
             &relations,
             request.journal_id,
@@ -346,7 +348,7 @@ pub async fn reopen_journal(
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("reopen journal", error))?;
-        crate::account_tracking::refresh_journal_accounts(
+        super::account_tracking::refresh_journal_accounts(
             &mut tx,
             &relations,
             request.journal_id,
@@ -618,7 +620,7 @@ pub async fn soft_delete_journal_line(
         )));
     }
     refresh_journal_totals(&mut tx, &relations, request.journal_id).await?;
-    crate::account_tracking::refresh_journal_accounts(
+    super::account_tracking::refresh_journal_accounts(
         &mut tx,
         &relations,
         request.journal_id,
@@ -715,7 +717,7 @@ pub async fn soft_delete_source_lines(
     for journal in affected_journals {
         let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
         refresh_journal_totals(tx, &relations, journal_id).await?;
-        crate::account_tracking::refresh_journal_accounts(tx, &relations, journal_id).await?;
+        super::account_tracking::refresh_journal_accounts(tx, &relations, journal_id).await?;
         enqueue_search_index_job(
             tx,
             relations.profile_name(),

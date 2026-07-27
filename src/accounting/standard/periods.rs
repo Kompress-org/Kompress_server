@@ -1,3 +1,5 @@
+//! Standard accounting-period lifecycle and snapshots.
+
 use chrono::{Datelike, Days, Months, NaiveDate};
 use common::proto::komp_ac::accounting::{
     AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,

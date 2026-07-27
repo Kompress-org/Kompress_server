@@ -195,8 +195,10 @@ pub async fn resolve_db_column_names(
 /// `custom_exchange_rates` table. Conversion of a foreign amount requires it, so any test
 /// that converts must set the profile up the way a real one is.
 pub async fn provision_accounting(pool: &PgPool, profile_name: &str) {
-    use server::account_tracking::provision_accounts_system_table;
-    use server::accounting::{SUPPORTED_ACCOUNTING_CURRENCY, provision_journal_system_table};
+    use server::accounting::{
+        SUPPORTED_ACCOUNTING_CURRENCY, provision_accounts_system_table,
+        provision_journal_system_table,
+    };
     use server::quantity_ledger::provision_quantity_ledger_system_table;
 
     let mut tx = pool

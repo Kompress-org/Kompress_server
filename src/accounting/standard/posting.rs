@@ -1,3 +1,5 @@
+//! Automatic posting for the standard accounting workflow.
+
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
@@ -371,7 +373,7 @@ async fn persist_posting(
     .await
     .map_err(|error| journal_mutation_error("create accounting journal line", error))?;
     refresh_journal_totals(tx, relations, journal_id).await?;
-    crate::account_tracking::refresh_journal_accounts(tx, relations, journal_id).await?;
+    super::account_tracking::refresh_journal_accounts(tx, relations, journal_id).await?;
     enqueue_search_index_job(
         tx,
         relations.profile_name(),
