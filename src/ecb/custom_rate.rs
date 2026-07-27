@@ -1,9 +1,13 @@
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
+use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
+use std::collections::HashMap;
+use tonic::Status;
 
 use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
+use crate::shared::money::parse_decimal_exact;
 
 use super::{
     ConversionRate, EcbConversionContext, EcbCurrency, EcbError, EurConversion,
@@ -11,6 +15,71 @@ use super::{
 };
 
 pub const CUSTOM_DETERMINATION_METHOD: &str = "custom_rate";
+
+pub(crate) fn validate_custom_rate_post_input(
+    data: &HashMap<String, Value>,
+) -> Result<(), Status> {
+    validate_rate_date(required_string(data, "rate_date")?)?;
+    validate_currency(required_string(data, "currency")?)?;
+    validate_units_per_eur(required_string(data, "units_per_eur")?)?;
+    Ok(())
+}
+
+pub(crate) fn validate_custom_rate_put_input(
+    data: &HashMap<String, Value>,
+) -> Result<(), Status> {
+    if data.contains_key("rate_date") {
+        validate_rate_date(required_string(data, "rate_date")?)?;
+    }
+    if data.contains_key("currency") {
+        validate_currency(required_string(data, "currency")?)?;
+    }
+    if data.contains_key("units_per_eur") {
+        validate_units_per_eur(required_string(data, "units_per_eur")?)?;
+    }
+    Ok(())
+}
+
+fn required_string<'a>(
+    data: &'a HashMap<String, Value>,
+    field_name: &str,
+) -> Result<&'a str, Status> {
+    match data.get(field_name).and_then(|value| value.kind.as_ref()) {
+        Some(Kind::StringValue(value)) if !value.is_empty() => Ok(value),
+        Some(Kind::StringValue(_)) | Some(Kind::NullValue(_)) | None => {
+            Err(Status::invalid_argument(format!(
+                "Validation failed for column '{field_name}': value is required"
+            )))
+        }
+        _ => Err(Status::invalid_argument(format!(
+            "Expected a string for column '{field_name}'"
+        ))),
+    }
+}
+
+fn validate_rate_date(value: &str) -> Result<(), Status> {
+    Date::strptime("%Y-%m-%d", value)
+        .map(|_| ())
+        .map_err(|_| Status::invalid_argument("rate_date must be a valid date in YYYY-MM-DD format"))
+}
+
+fn validate_currency(value: &str) -> Result<(), Status> {
+    EcbCurrency::from_user_input(value)
+        .map_err(|_| Status::invalid_argument("currency must be a recognized uppercase ISO code"))?;
+    Ok(())
+}
+
+fn validate_units_per_eur(value: &str) -> Result<(), Status> {
+    let rate = parse_decimal_exact(value).map_err(|_| {
+        Status::invalid_argument("units_per_eur must be an exact decimal string")
+    })?;
+    if rate <= Decimal::ZERO {
+        return Err(Status::invalid_argument(
+            "units_per_eur must be greater than zero",
+        ));
+    }
+    Ok(())
+}
 
 /// A rate a user entered by hand for one publication date, standing in for the ECB
 /// observation of that same date.

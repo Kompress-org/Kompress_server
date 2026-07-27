@@ -135,7 +135,7 @@ BEGIN
                     'allowed_values', NULL,
                     'external_validation_enabled', FALSE,
                     'mask', NULL,
-                    'required', FALSE,
+                    'required', column_name <> 'note',
                     'locked', FALSE
                 )
             )
@@ -151,13 +151,7 @@ BEGIN
                  currency TEXT NOT NULL,
                  units_per_eur NUMERIC NOT NULL,
                  note TEXT NOT NULL DEFAULT '''',
-                 created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-                 CONSTRAINT custom_exchange_rates_currency_format
-                     CHECK (currency ~ ''^[A-Z]{3}$''),
-                 CONSTRAINT custom_exchange_rates_currency_not_eur
-                     CHECK (currency <> ''EUR''),
-                 CONSTRAINT custom_exchange_rates_rate_positive
-                     CHECK (units_per_eur > 0)
+                 created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
              )',
             profile.profile_name
         );

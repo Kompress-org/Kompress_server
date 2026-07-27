@@ -198,8 +198,6 @@ pub async fn provision_journal_system_table(
                    ALTER COLUMN currency SET NOT NULL,
                    ALTER COLUMN description SET DEFAULT '',
                    ALTER COLUMN description SET NOT NULL,
-                   ALTER COLUMN accounting_date
-                       SET DEFAULT ((CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::DATE),
                    ALTER COLUMN accounting_date SET NOT NULL,
                    ALTER COLUMN total_debit SET DEFAULT 0,
                    ALTER COLUMN total_debit SET NOT NULL,
@@ -286,10 +284,6 @@ pub async fn provision_journal_system_table(
         "apply journal line accounting behavior",
     )
     .await?;
-    // Users write these rows through the ordinary data API, which knows nothing about
-    // exchange rates, so the shape of a rate is enforced on the table itself. Whether a
-    // row is ever *selected* stays a Rust decision: a date that is not a TARGET
-    // publication day is simply never asked for.
     execute_ddl(
         tx,
         format!(
@@ -299,13 +293,7 @@ pub async fn provision_journal_system_table(
                    ALTER COLUMN units_per_eur SET NOT NULL,
                    ALTER COLUMN note SET DEFAULT '',
                    ALTER COLUMN note SET NOT NULL,
-                   ALTER COLUMN created_at SET NOT NULL,
-                   ADD CONSTRAINT custom_exchange_rates_currency_format
-                       CHECK (currency ~ '^[A-Z]{{3}}$'),
-                   ADD CONSTRAINT custom_exchange_rates_currency_not_eur
-                       CHECK (currency <> 'EUR'),
-                   ADD CONSTRAINT custom_exchange_rates_rate_positive
-                       CHECK (units_per_eur > 0)"#
+                   ALTER COLUMN created_at SET NOT NULL"#
         ),
         "apply custom exchange rate behavior",
     )
@@ -414,6 +402,7 @@ fn managed_accounting_table(
                 physical_name: (*name).to_string(),
                 field_type: (*field_type).to_string(),
                 rounding: MoneyRounding::None,
+                required: table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME && *name != "note",
             })
         })
         .collect::<Result<Vec<_>, Status>>()?;

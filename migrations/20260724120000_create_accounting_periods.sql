@@ -91,8 +91,6 @@ BEGIN
         );
         EXECUTE format(
             'ALTER TABLE %I.general_ledger
-                 ALTER COLUMN accounting_date
-                     SET DEFAULT ((CURRENT_TIMESTAMP AT TIME ZONE ''UTC'')::DATE),
                  ALTER COLUMN accounting_date SET NOT NULL',
             profile.profile_name
         );

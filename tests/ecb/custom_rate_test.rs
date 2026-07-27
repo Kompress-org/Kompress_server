@@ -520,18 +520,14 @@ async fn two_active_rates_for_one_day_and_currency_are_refused() {
 }
 
 #[tokio::test]
-async fn a_euro_rate_cannot_be_entered() {
+async fn a_euro_rate_can_be_entered() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
 
-    let rejected = post_custom_rate(&pool, &profile_name, date(FRIDAY), "EUR", dec!(1), "")
+    let entered = post_custom_rate(&pool, &profile_name, date(FRIDAY), "EUR", dec!(1), "")
         .await
-        .unwrap_err();
+        .unwrap();
 
-    assert!(
-        rejected
-            .message()
-            .contains("custom_exchange_rates_currency_not_eur")
-    );
+    assert!(entered.inserted_id > 0);
 }
 
 #[tokio::test]

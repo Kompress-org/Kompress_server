@@ -235,6 +235,7 @@ pub(crate) fn prepare_table_definition(
             physical_name: (idx + 1).to_string(),
             field_type: col_def.field_type.clone(),
             rounding,
+            required: false,
         });
         stored_columns.push(ColumnDefinition {
             name: col_name,

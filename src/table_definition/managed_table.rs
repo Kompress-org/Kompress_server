@@ -27,6 +27,7 @@ pub(crate) struct ManagedColumnDefinition {
     pub(crate) physical_name: String,
     pub(crate) field_type: String,
     pub(crate) rounding: MoneyRounding,
+    pub(crate) required: bool,
 }
 
 #[derive(Debug)]
@@ -107,8 +108,9 @@ pub(crate) async fn create_managed_table(
     }
 
     for column in &definition.columns {
-        let default_config =
-            serialize_field_validation(&empty_field_validation(column.display_name.clone()))?;
+        let mut validation = empty_field_validation(column.display_name.clone());
+        validation.required = column.required;
+        let default_config = serialize_field_validation(&validation)?;
         sqlx::query(
             r#"INSERT INTO table_validation_rules (table_def_id, data_key, config)
                VALUES ($1, $2, $3)

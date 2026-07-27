@@ -121,6 +121,7 @@ fn managed_quantity_ledger_table(
                 physical_name: (*name).to_string(),
                 field_type: (*field_type).to_string(),
                 rounding: MoneyRounding::None,
+                required: false,
             })
         })
         .collect::<Result<Vec<_>, Status>>()?;

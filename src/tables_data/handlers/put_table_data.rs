@@ -13,6 +13,8 @@ use std::collections::HashMap;
 use crate::indexer::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
+use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
+use crate::ecb::validate_custom_rate_put_input;
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::credit_card::validate_credit_card_values;
 use crate::shared::email_address::validate_email_address_values;
@@ -155,6 +157,9 @@ async fn put_table_data_attempt(
     validate_credit_card_values(&mut request.data, &logical_types)?;
     validate_email_address_values(&mut request.data, &logical_types)?;
     validate_gtin_values(&mut request.data, &logical_types)?;
+    if table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+        validate_custom_rate_put_input(&request.data)?;
+    }
     changed_columns.extend(request.data.keys().cloned());
 
     let fk_columns = sqlx::query!(
