@@ -10,8 +10,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Accounting module reorganized into `core` and `standard`** — the accounting subsystem
+  was split into a trait-based `core` (abstract double-entry model: `AccountSide`,
+  `PostingLine`, `PostingPlan`, `ValidatedPosting`, and `AccountingTableSpec`) and a
+  `standard` engine (PostgreSQL-backed implementation). The core vocabulary lets the
+  table-definition layer describe an ACCOUNTING column without knowing how it is stored or
+  validated, paving the way for future enterprise accounting engines.
+  - All accounting modules (`journal`, `posting`, `provisioning`, `periods`, `relations`,
+    `account_tracking`) moved from `src/accounting/` into `src/accounting/standard/`.
+  - `table_accounting_definitions` persistence and profile-copy logic moved into
+    `standard/definition.rs`, keeping DDL integration cleanly separated from core traits.
+  - Public API re-exports preserved at `accounting::standard` so existing callers are
+    unaffected.
+
+---
+
+## [v0.8.33] — 2026-07-27
+
 ### Added
 
+- **Accounting periods** — a full period lifecycle with gRPC endpoints (`Configure`,
+  `Close`, `Reopen`, `Approve`, `Get`, `List`, `ListPeriodBalances`). Periods gate
+  journal mutations by date and provide auditable balance snapshots.
+  - **Period types** — `MONTH`, `YEAR`, and `PARTIAL` (for stub periods when an entity
+    is formed or terminated mid-month). MONTH and YEAR derive their end automatically
+    from the start; only PARTIAL carries an explicit end.
+  - **Period chains** — periods link via `previous_period_id`, forming a contiguous
+    chain. Overlapping ranges for the same profile are rejected at the database level.
+    A period must start the day after its predecessor ends.
+  - **Closing snapshots balances** — closing a period computes per-account opening,
+    debit, credit, and closing balances from the journals whose `accounting_date` falls
+    within that period, including carry-forward from the previous period's closing
+    balances. The snapshots are stored in `accounting_period_balances`.
+  - **Reopening with cascade check** — a closed period can be reopened, but only if
+    all successor periods are also still open (recursive walk). Reopening drops the
+    snapshot so it is recomputed on the next close.
+  - **Profile approval** — once all periods in a profile are closed, the profile's
+    financial statement can be approved. Approval is final: approved profiles cannot
+    have periods reopened or reconfigured, and an error discovered later belongs to
+    the period in which it is found.
+  - **Posting guard** — journal creation and line mutations are blocked when the
+    `accounting_date` falls within a closed period, enforced via PostgreSQL advisory
+    locks per schema.
+- **Journal line conversion evidence** — every posted journal line now records its
+  original amount, original currency, and the conversion rate that produced the EUR
+  figure. The evidence is immutable and traced back to the specific ECB observation
+  or custom rate row that was consulted, with metadata including `determination_method`,
+  `rounding_method`, `observation_hash`, and `source_payload_hash`.
+- **Default accounting currency** — accounting journals now operate in a single
+  base currency (EUR) with foreign-currency amounts converted at posting time by the
+  ECB or custom-rate pipeline, rather than carrying multiple currencies on journal
+  lines.
 - **Custom exchange rates** — a profile can convert a posting at a rate it entered itself
   instead of the ECB reference rate, from a new per-profile `custom_exchange_rates` system
   table provisioned with the accounting bundle (`rate_date`, `currency`, `units_per_eur`,
@@ -36,6 +87,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     row remains editable, so editing it never rewrites an existing posting.
   - **Preview** — `PreviewEcbConversion` now takes `profile_name` and `use_custom_rate`,
     and reports the rate a posting sending the same request would actually use.
+- **Accounting documentation** — new `docs/slovak_accounting_period_closing_legal_requirements.md`
+  documents Slovak legal requirements for period closing, and `accounting_ledger.md` was
+  significantly expanded with the new period and evidence models.
+- **Comprehensive test suite** — `tests/accounting/period_lifecycle_test.rs` (625 lines)
+  covers the full period lifecycle: creation, overlap rejection, chain validation,
+  close/reopen cascade, approval gating, and period-type span calculation. `tests/ecb/custom_rate_test.rs`
+  (795 lines) exercises custom-rate lookup, missing-rate refusal, and evidence recording
+  with both ECB and custom determination methods.
 
 ### Changed
 
@@ -48,6 +107,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   backend-owned system tables from ones the profile fills in itself. Only
   `custom_exchange_rates` is in the second group, and its columns are no longer reported
   as read-only.
+- **Journal posting pipeline hardened** — journal creation, line insertion, and
+  soft-delete operations now pass through the period-mutability guard and use
+  `accounting_date`-based validation throughout.
+- **Profile copy carries accounting definitions** — `copy_profile` now clones
+  `table_accounting_definitions` rows, re-pointing referenced account tables at
+  their copied counterparts.
+- **Quantity ledger types simplified** — internal quantity-ledger columns no longer
+  use string representations for account codes or side markers.
+
+### Fixed
+
+- **Legacy test compatibility** — several older tests updated to use the current API
+  and table-definition paths.
+- **Missing table definition edge case** — a code path that could fail when an expected
+  accounting table definition was not yet created is now handled explicitly.
 
 ## [v0.8.32] — 2026-07-22
 
