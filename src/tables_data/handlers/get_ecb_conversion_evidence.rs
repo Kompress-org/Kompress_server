@@ -1,4 +1,3 @@
-use chrono::{DateTime, NaiveDate, Utc};
 use common::proto::komp_ac::ecb::{
     EcbConversionEvidence, ListEcbConversionEvidenceRequest, ListEcbConversionEvidenceResponse,
 };
@@ -148,21 +147,22 @@ pub async fn list_ecb_conversion_evidence(
 
 fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, Status> {
     let rate_date = row
-        .try_get::<Option<NaiveDate>, _>("rate_date")
+        .try_get::<Option<jiff_sqlx::Date>, _>("rate_date")
         .map_err(row_read_error)?
-        .map(|date| date.to_string());
+        .map(|date| date.to_jiff().to_string());
     let units_per_eur = row
         .try_get::<Option<Decimal>, _>("units_per_eur")
         .map_err(row_read_error)?
         .map(|rate| rate.to_string());
     let rate_fetched_at = row
-        .try_get::<Option<DateTime<Utc>>, _>("rate_fetched_at")
+        .try_get::<Option<jiff_sqlx::Timestamp>, _>("rate_fetched_at")
         .map_err(row_read_error)?
-        .map(|timestamp| timestamp.to_rfc3339());
+        .map(|timestamp| timestamp.to_jiff().to_string());
     let evidence_created_at = row
-        .try_get::<DateTime<Utc>, _>("evidence_created_at")
+        .try_get::<jiff_sqlx::Timestamp, _>("evidence_created_at")
         .map_err(row_read_error)?
-        .to_rfc3339();
+        .to_jiff()
+        .to_string();
 
     let original_currency: String = row.try_get("original_currency").map_err(row_read_error)?;
     let original_money = money_from_decimal(
@@ -186,8 +186,9 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
         eur_amount: eur_money.amount().to_string(),
         conversion_context: row.try_get("conversion_context").map_err(row_read_error)?,
         anchor_date: row
-            .try_get::<NaiveDate, _>("anchor_date")
+            .try_get::<jiff_sqlx::Date, _>("anchor_date")
             .map_err(row_read_error)?
+            .to_jiff()
             .to_string(),
         determination_method: row
             .try_get("determination_method")

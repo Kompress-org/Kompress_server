@@ -64,7 +64,7 @@ async fn test_schema_with_special_characters(#[future] pool: PgPool) {
 #[parallel(db)]
 async fn test_large_dataset_count(#[future] pool: PgPool) {
     let pool = pool.await;
-    let profile_name = format!("large_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let profile_name = format!("large_test_{}", jiff::Timestamp::now().as_nanosecond());
     let table_name = "large_dataset_table";
 
     // Use table definition handler to create the table
@@ -134,7 +134,7 @@ async fn test_large_dataset_count(#[future] pool: PgPool) {
 #[parallel(db)]
 async fn test_mixed_deleted_states(#[future] pool: PgPool) {
     let pool = pool.await;
-    let profile_name = format!("mixed_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let profile_name = format!("mixed_test_{}", jiff::Timestamp::now().as_nanosecond());
     let table_name = "mixed_states_table";
 
     // Use table definition handler to create the table
@@ -284,7 +284,7 @@ async fn test_case_sensitivity_in_names(#[future] pool: PgPool) {
 #[parallel(db)]
 async fn test_concurrent_count_requests(#[future] pool: PgPool) {
     let pool = pool.await;
-    let profile_name = format!("concurrent_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let profile_name = format!("concurrent_test_{}", jiff::Timestamp::now().as_nanosecond());
     let table_name = "concurrent_table";
 
     // Use table definition handler to create the table
@@ -360,7 +360,7 @@ async fn test_concurrent_count_requests(#[future] pool: PgPool) {
 #[parallel(db)]
 async fn test_table_without_physical_existence(#[future] pool: PgPool) {
     let pool = pool.await;
-    let profile_name = format!("missing_table_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let profile_name = format!("missing_table_test_{}", jiff::Timestamp::now().as_nanosecond());
     let table_name = "missing_physical_table";
 
     // Create table definition but then manually drop the physical table
@@ -419,7 +419,7 @@ async fn test_table_without_physical_existence(#[future] pool: PgPool) {
 #[parallel(db)]
 async fn test_numeric_column_types_count(#[future] pool: PgPool) {
     let pool = pool.await;
-    let profile_name = format!("numeric_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let profile_name = format!("numeric_test_{}", jiff::Timestamp::now().as_nanosecond());
     let table_name = "numeric_types_table";
 
     // Use table definition handler to create the table with various numeric types
@@ -515,7 +515,7 @@ async fn test_numeric_column_types_count(#[future] pool: PgPool) {
 #[parallel(db)]
 async fn test_indexed_columns_count(#[future] pool: PgPool) {
     let pool = pool.await;
-    let profile_name = format!("index_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let profile_name = format!("index_test_{}", jiff::Timestamp::now().as_nanosecond());
     let table_name = "indexed_table";
 
     // Use table definition handler to create the table with indexes

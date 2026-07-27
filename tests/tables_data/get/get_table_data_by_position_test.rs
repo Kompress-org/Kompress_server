@@ -1,6 +1,5 @@
 // tests/tables_data/handlers/get_table_data_by_position_test.rs
 use crate::common::{resolve_db_column_name, setup_test_db};
-use chrono::Utc;
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::GetTableDataByPositionRequest;
 use rstest::{fixture, rstest};
@@ -25,11 +24,11 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
     // Create unique profile and table names
     let profile_name = format!(
         "test_profile_{}",
-        Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        jiff::Timestamp::now().as_nanosecond()
     );
     let table_name = format!(
         "test_table_{}",
-        Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        jiff::Timestamp::now().as_nanosecond()
     );
 
     // Use the table definition handler to create the table properly

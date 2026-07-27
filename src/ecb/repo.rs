@@ -1,4 +1,5 @@
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
 
@@ -15,15 +16,16 @@ use super::{
 /// An ordinary transaction dated D uses the last TARGET publication before D, so
 /// Monday's cases use Friday's rate. A statement or decisive date uses the last
 /// publication on or before D.
-pub fn required_publication_date(context: EcbConversionContext) -> Result<NaiveDate, EcbError> {
+pub fn required_publication_date(context: EcbConversionContext) -> Result<Date, EcbError> {
     match context {
         EcbConversionContext::OrdinaryTransaction { transaction_date } => {
-            let day_before = transaction_date
-                .pred_opt()
-                .ok_or(EcbError::InvalidDateRange {
-                    from: ecb_history_start(),
-                    through: transaction_date,
-                })?;
+            let day_before =
+                transaction_date
+                    .yesterday()
+                    .map_err(|_| EcbError::InvalidDateRange {
+                        from: ecb_history_start(),
+                        through: transaction_date,
+                    })?;
             latest_target_business_day_on_or_before(day_before)
         }
         EcbConversionContext::FinancialStatement { statement_date } => {
@@ -35,14 +37,15 @@ pub fn required_publication_date(context: EcbConversionContext) -> Result<NaiveD
     }
 }
 
-pub async fn latest_verified_coverage(pool: &PgPool) -> Result<Option<NaiveDate>, EcbError> {
-    sqlx::query_scalar::<_, Option<NaiveDate>>(
+pub async fn latest_verified_coverage(pool: &PgPool) -> Result<Option<Date>, EcbError> {
+    sqlx::query_scalar::<_, Option<jiff_sqlx::Date>>(
         r#"SELECT MAX(verified_through_date)
            FROM ecb_import_batches
            WHERE status = 'succeeded'"#,
     )
     .fetch_one(pool)
     .await
+    .map(|date| date.map(|date| date.to_jiff()))
     .map_err(EcbError::from)
 }
 
@@ -51,9 +54,9 @@ pub async fn latest_verified_coverage(pool: &PgPool) -> Result<Option<NaiveDate>
 /// accounting date the user asked about rather than the publication date behind it.
 pub async fn ecb_observation_on(
     pool: &PgPool,
-    rate_date: NaiveDate,
+    rate_date: Date,
     currency: EcbCurrency,
-    anchor_date: NaiveDate,
+    anchor_date: Date,
 ) -> Result<EcbRateObservation, EcbError> {
     require_coverage(pool, rate_date).await?;
     load_observation(pool, currency, rate_date)
@@ -64,7 +67,7 @@ pub async fn ecb_observation_on(
         })
 }
 
-async fn require_coverage(pool: &PgPool, required_date: NaiveDate) -> Result<(), EcbError> {
+async fn require_coverage(pool: &PgPool, required_date: Date) -> Result<(), EcbError> {
     let covered = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1
@@ -74,7 +77,7 @@ async fn require_coverage(pool: &PgPool, required_date: NaiveDate) -> Result<(),
                  AND requested_through >= $1
            )"#,
     )
-    .bind(required_date)
+    .bind(required_date.to_sqlx())
     .fetch_one(pool)
     .await?;
     if !covered {
@@ -90,7 +93,7 @@ async fn require_coverage(pool: &PgPool, required_date: NaiveDate) -> Result<(),
 async fn load_observation(
     pool: &PgPool,
     currency: EcbCurrency,
-    rate_date: NaiveDate,
+    rate_date: Date,
 ) -> Result<Option<EcbRateObservation>, EcbError> {
     let row = sqlx::query(
         r#"SELECT id, rate_date, currency, units_per_eur, fetched_at,
@@ -101,7 +104,7 @@ async fn load_observation(
            LIMIT 1"#,
     )
     .bind(currency.code())
-    .bind(rate_date)
+    .bind(rate_date.to_sqlx())
     .fetch_optional(pool)
     .await?;
     row.map(row_to_observation).transpose()
@@ -111,10 +114,10 @@ fn row_to_observation(row: sqlx::postgres::PgRow) -> Result<EcbRateObservation, 
     let currency_code = row.try_get::<String, _>("currency")?;
     Ok(EcbRateObservation {
         id: row.try_get("id")?,
-        rate_date: row.try_get("rate_date")?,
+        rate_date: row.try_get::<jiff_sqlx::Date, _>("rate_date")?.to_jiff(),
         currency: EcbCurrency::from_stored_code(&currency_code)?,
         units_per_eur: row.try_get::<Decimal, _>("units_per_eur")?,
-        fetched_at: row.try_get::<DateTime<Utc>, _>("fetched_at")?,
+        fetched_at: row.try_get::<jiff_sqlx::Timestamp, _>("fetched_at")?.to_jiff(),
         source_payload_hash: row.try_get("source_payload_hash")?,
         observation_hash: row.try_get("observation_hash")?,
         import_batch_id: row.try_get("import_batch_id")?,

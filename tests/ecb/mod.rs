@@ -1,6 +1,7 @@
 mod custom_rate_test;
 
-use chrono::NaiveDate;
+use jiff::civil::{Date, date};
+use jiff_sqlx::ToSqlx;
 use common::proto::komp_ac::ecb::{
     EcbConversionContext as ProtoConversionContext, ListEcbConversionEvidenceRequest,
     PreviewEcbConversionRequest,
@@ -24,7 +25,7 @@ fn currency(code: &str) -> EcbCurrency {
 /// The ECB observation an ordinary transaction on `transaction_date` is entitled to.
 async fn ordinary_rate(
     pool: &PgPool,
-    transaction_date: NaiveDate,
+    transaction_date: Date,
     currency: EcbCurrency,
 ) -> Result<EcbRateObservation, EcbError> {
     let context = EcbConversionContext::OrdinaryTransaction { transaction_date };
@@ -40,7 +41,7 @@ async fn ordinary_rate(
 /// The ECB observation a statement drawn up on `statement_date` is entitled to.
 async fn statement_rate(
     pool: &PgPool,
-    statement_date: NaiveDate,
+    statement_date: Date,
     currency: EcbCurrency,
 ) -> Result<EcbRateObservation, EcbError> {
     let context = EcbConversionContext::FinancialStatement { statement_date };
@@ -64,7 +65,7 @@ fn assert_ecb_immutability_error(error: sqlx::Error) {
 #[tokio::test]
 #[ignore = "calls the live ECB data API"]
 async fn live_ecb_response_matches_the_import_contract() {
-    let rate_date = NaiveDate::from_ymd_opt(2025, 1, 2).unwrap();
+    let rate_date = date(2025, 1, 2);
     let response = reqwest::Client::new()
         .get(ECB_DATA_ENDPOINT)
         .query(&[
@@ -98,10 +99,10 @@ async fn live_ecb_response_matches_the_import_contract() {
 
 async fn import_observations(
     pool: &PgPool,
-    from: NaiveDate,
-    through: NaiveDate,
+    from: Date,
+    through: Date,
     payload_marker: char,
-    observations: &[(NaiveDate, &str, rust_decimal::Decimal)],
+    observations: &[(Date, &str, rust_decimal::Decimal)],
 ) {
     let payload_hash = payload_marker.to_string().repeat(64);
     let mut transaction = pool.begin().await.unwrap();
@@ -110,8 +111,8 @@ async fn import_observations(
            VALUES ($1, $2, 'test')
            RETURNING id"#,
     )
-    .bind(from)
-    .bind(through)
+    .bind(from.to_sqlx())
+    .bind(through.to_sqlx())
     .fetch_one(&mut *transaction)
     .await
     .unwrap()
@@ -126,7 +127,7 @@ async fn import_observations(
                )
                VALUES ($1, $2, $3, $4, $5, $6)"#,
         )
-        .bind(rate_date)
+        .bind(rate_date.to_sqlx())
         .bind(currency)
         .bind(units_per_eur)
         .bind(&payload_hash)
@@ -159,7 +160,7 @@ async fn import_observations(
 #[tokio::test]
 async fn robust_database_enforces_ecb_append_only_records() {
     let pool = setup_isolated_db().await;
-    let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
+    let friday = date(2026, 7, 3);
     import_observations(&pool, friday, friday, 'a', &[(friday, "USD", dec!(2))]).await;
 
     let batch_id = sqlx::query_scalar::<_, i64>(
@@ -230,7 +231,7 @@ async fn robust_database_enforces_ecb_append_only_records() {
            RETURNING id"#,
     )
     .bind(table_definition_id)
-    .bind(friday)
+    .bind(friday.to_sqlx())
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -252,13 +253,13 @@ async fn robust_database_enforces_ecb_append_only_records() {
 #[tokio::test]
 async fn robust_database_allows_only_running_batch_completion() {
     let pool = setup_isolated_db().await;
-    let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
+    let friday = date(2026, 7, 3);
     let batch_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO ecb_import_batches (requested_from, requested_through, endpoint)
            VALUES ($1, $1, 'test')
            RETURNING id"#,
     )
-    .bind(friday)
+    .bind(friday.to_sqlx())
     .fetch_one(&pool)
     .await
     .unwrap();
@@ -358,9 +359,9 @@ async fn robust_database_rejects_truncating_every_ecb_audit_table() {
 #[tokio::test]
 async fn ordinary_and_statement_lookups_use_different_date_boundaries() {
     let pool = setup_isolated_db().await;
-    let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
-    let monday = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
-    let tuesday = NaiveDate::from_ymd_opt(2026, 7, 7).unwrap();
+    let friday = date(2026, 7, 3);
+    let monday = date(2026, 7, 6);
+    let tuesday = date(2026, 7, 7);
     import_observations(
         &pool,
         friday,
@@ -396,9 +397,9 @@ async fn ordinary_and_statement_lookups_use_different_date_boundaries() {
 #[tokio::test]
 async fn currency_missing_from_expected_fixture_does_not_fall_back() {
     let pool = setup_isolated_db().await;
-    let old_rate_date = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
-    let expected_rate_date = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
-    let transaction_date = NaiveDate::from_ymd_opt(2026, 7, 7).unwrap();
+    let old_rate_date = date(2026, 7, 3);
+    let expected_rate_date = date(2026, 7, 6);
+    let transaction_date = date(2026, 7, 7);
     import_observations(
         &pool,
         old_rate_date,
@@ -417,8 +418,8 @@ async fn currency_missing_from_expected_fixture_does_not_fall_back() {
 #[tokio::test]
 async fn coverage_gap_from_manual_import_fails_instead_of_serving_stale_rate() {
     let pool = setup_isolated_db().await;
-    let old_date = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
-    let later_date = NaiveDate::from_ymd_opt(2026, 7, 10).unwrap();
+    let old_date = date(2026, 7, 6);
+    let later_date = date(2026, 7, 10);
     // First batch covers through Monday 7/6; second manual batch covers only
     // Friday 7/10, so 7/7–7/9 were never imported even though
     // MAX(verified_through_date) now claims coverage through 7/10.
@@ -441,7 +442,7 @@ async fn coverage_gap_from_manual_import_fails_instead_of_serving_stale_rate() {
 
     // Transaction on Thursday 7/9 needs Wednesday 7/8's rate, which is in the
     // hole. A later disjoint batch must not count as coverage for that date.
-    let transaction_date = NaiveDate::from_ymd_opt(2026, 7, 9).unwrap();
+    let transaction_date = date(2026, 7, 9);
     let error = ordinary_rate(&pool, transaction_date, currency("USD"))
         .await
         .unwrap_err();
@@ -451,12 +452,12 @@ async fn coverage_gap_from_manual_import_fails_instead_of_serving_stale_rate() {
 #[tokio::test]
 async fn new_year_holiday_falls_back_to_last_december_business_day() {
     let pool = setup_isolated_db().await;
-    let december_31 = NaiveDate::from_ymd_opt(2025, 12, 31).unwrap();
-    let january_2 = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
+    let december_31 = date(2025, 12, 31);
+    let january_2 = date(2026, 1, 2);
     import_observations(
         &pool,
         december_31,
-        NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+        date(2026, 1, 1),
         '1',
         &[(december_31, "CZK", dec!(25.0))],
     )
@@ -476,8 +477,8 @@ async fn new_year_holiday_falls_back_to_last_december_business_day() {
 #[tokio::test]
 async fn sunday_statement_date_uses_friday_rate() {
     let pool = setup_isolated_db().await;
-    let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
-    let sunday = NaiveDate::from_ymd_opt(2026, 7, 5).unwrap();
+    let friday = date(2026, 7, 3);
+    let sunday = date(2026, 7, 5);
     import_observations(&pool, friday, friday, '2', &[(friday, "USD", dec!(1.17))]).await;
 
     assert_eq!(
@@ -497,7 +498,7 @@ async fn eur_amounts_pass_through_untouched_without_coverage() {
         &pool,
         rusty_money::Money::from_decimal(dec!(123.456), rusty_money::iso::EUR),
         EcbConversionContext::OrdinaryTransaction {
-            transaction_date: NaiveDate::from_ymd_opt(2026, 7, 6).unwrap(),
+            transaction_date: date(2026, 7, 6),
         },
     )
     .await
@@ -514,7 +515,7 @@ async fn missing_coverage_is_reported_before_any_rate_is_used() {
         &pool,
         rusty_money::Money::from_decimal(dec!(100), rusty_money::iso::USD),
         EcbConversionContext::OrdinaryTransaction {
-            transaction_date: NaiveDate::from_ymd_opt(2026, 7, 6).unwrap(),
+            transaction_date: date(2026, 7, 6),
         },
     )
     .await
@@ -613,8 +614,8 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_accounting(&pool, &profile_name).await;
-    let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
-    let monday = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
+    let friday = date(2026, 7, 3);
+    let monday = date(2026, 7, 6);
     import_observations(&pool, friday, friday, 'd', &[(friday, "USD", dec!(2))]).await;
 
     let response = preview_ecb_conversion(
@@ -651,8 +652,8 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_accounting(&pool, &profile_name).await;
-    let friday = NaiveDate::from_ymd_opt(2026, 7, 3).unwrap();
-    let monday = NaiveDate::from_ymd_opt(2026, 7, 6).unwrap();
+    let friday = date(2026, 7, 3);
+    let monday = date(2026, 7, 6);
     import_observations(&pool, friday, friday, 'c', &[(friday, "USD", dec!(2))]).await;
 
     let table_definition_id = sqlx::query(
@@ -686,7 +687,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
            FROM ecb_reference_rate_observations
            WHERE rate_date = $1 AND currency = 'USD'"#,
     )
-    .bind(friday)
+    .bind(friday.to_sqlx())
     .fetch_one(&pool)
     .await
     .unwrap();

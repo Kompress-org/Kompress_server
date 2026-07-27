@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -61,8 +61,8 @@ pub struct DocumentDataRunRow {
     pub id: i64,
     pub schema_id: Option<i64>,
     pub created_by: Option<Uuid>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 #[derive(Debug, Clone)]
@@ -107,9 +107,9 @@ pub struct DocumentDataSnapshotRow {
     pub created_by: Option<Uuid>,
     pub updated_by: Option<Uuid>,
     pub version_number: i32,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-    pub sealed_at: Option<DateTime<Utc>>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+    pub sealed_at: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,13 +186,14 @@ pub async fn save_snapshot_version_with_window(
     let can_update_latest = latest
         .as_ref()
         .map(|row| {
-            let sealed_at: Option<DateTime<Utc>> = row.get("sealed_at");
+            let sealed_at: Option<jiff_sqlx::Timestamp> = row.get("sealed_at");
             let change_kind: String = row.get("change_kind");
-            let updated_at: DateTime<Utc> = row.get("updated_at");
+            let updated_at: jiff_sqlx::Timestamp = row.get("updated_at");
             sealed_at.is_none()
                 && change_kind == DocumentDataChangeKind::UserAdjustment.as_str()
                 && input.change_kind == DocumentDataChangeKind::UserAdjustment
-                && Utc::now() - updated_at <= chrono::Duration::minutes(window_minutes)
+                && Timestamp::now().duration_since(updated_at.to_jiff())
+                    <= SignedDuration::from_mins(window_minutes)
         })
         .unwrap_or(false);
 
@@ -433,8 +434,8 @@ fn row_to_run(row: sqlx::postgres::PgRow) -> DocumentDataRunRow {
         id: row.get("id"),
         schema_id: row.get("schema_id"),
         created_by: row.get("created_by"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
+        created_at: row.get::<jiff_sqlx::Timestamp, _>("created_at").to_jiff(),
+        updated_at: row.get::<jiff_sqlx::Timestamp, _>("updated_at").to_jiff(),
     }
 }
 
@@ -452,8 +453,10 @@ fn row_to_snapshot(row: sqlx::postgres::PgRow) -> DocumentDataSnapshotRow {
         created_by: row.get("created_by"),
         updated_by: row.get("updated_by"),
         version_number: row.get("version_number"),
-        created_at: row.get("created_at"),
-        updated_at: row.get("updated_at"),
-        sealed_at: row.get("sealed_at"),
+        created_at: row.get::<jiff_sqlx::Timestamp, _>("created_at").to_jiff(),
+        updated_at: row.get::<jiff_sqlx::Timestamp, _>("updated_at").to_jiff(),
+        sealed_at: row
+            .get::<Option<jiff_sqlx::Timestamp>, _>("sealed_at")
+            .map(|timestamp| timestamp.to_jiff()),
     }
 }

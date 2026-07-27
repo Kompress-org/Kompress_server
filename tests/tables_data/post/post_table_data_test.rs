@@ -1,6 +1,5 @@
 // tests/tables_data/handlers/post_table_data_test.rs
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
-use chrono::Utc;
 use common::proto::komp_ac::table_definition::TableLink;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
@@ -17,7 +16,6 @@ use server::table_definition::handlers::post_table_definition;
 use server::tables_data::handlers::post_table_data;
 use sqlx::PgPool;
 use sqlx::Row;
-use sqlx::types::chrono::DateTime;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 use tonic;
@@ -370,8 +368,8 @@ async fn assert_table_response(
     );
 
     // Handle timestamp conversion
-    let created_at: Option<chrono::DateTime<Utc>> = row.get("created_at");
-    assert!(created_at.unwrap() <= Utc::now());
+    let created_at: Option<jiff_sqlx::Timestamp> = row.get("created_at");
+    assert!(created_at.unwrap().to_jiff() <= jiff::Timestamp::now());
 }
 
 #[rstest]

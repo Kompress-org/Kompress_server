@@ -1,4 +1,5 @@
-use chrono::NaiveDate;
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
 
@@ -22,7 +23,7 @@ pub struct CustomRateObservation {
     pub table_definition_id: i64,
     pub record_id: i64,
     pub row_revision: i64,
-    pub rate_date: NaiveDate,
+    pub rate_date: Date,
     pub currency: EcbCurrency,
     pub units_per_eur: Decimal,
     pub note: String,
@@ -79,7 +80,7 @@ pub async fn custom_rate_on(
     pool: &PgPool,
     profile_name: &str,
     currency: EcbCurrency,
-    rate_date: NaiveDate,
+    rate_date: Date,
 ) -> Result<Option<CustomRateObservation>, EcbError> {
     let table_definition_id = custom_rate_definition_id(pool, profile_name).await?;
 
@@ -90,7 +91,7 @@ pub async fn custom_rate_on(
         quote_identifier(profile_name),
         quote_identifier(CUSTOM_EXCHANGE_RATES_TABLE_NAME),
     )))
-    .bind(rate_date)
+    .bind(rate_date.to_sqlx())
     .bind(currency.code())
     .fetch_optional(pool)
     .await?;

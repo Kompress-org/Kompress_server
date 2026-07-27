@@ -5,7 +5,7 @@
 #[parallel(db)]
 async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
     let pool = pool.await;
-    let profile_name = format!("fk_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let profile_name = format!("fk_test_{}", jiff::Timestamp::now().as_nanosecond());
     let parent_table = "parent_table";
     let child_table = "child_table";
 
@@ -115,7 +115,7 @@ async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
 #[parallel(db)]
 async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
     let pool = pool.await;
-    let profile_name = format!("multi_fk_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let profile_name = format!("multi_fk_test_{}", jiff::Timestamp::now().as_nanosecond());
 
     // Create three parent tables
     for table_name in ["users", "categories", "tags"] {
@@ -226,7 +226,7 @@ async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
 #[parallel(db)]
 async fn test_required_vs_optional_foreign_keys(#[future] pool: PgPool) {
     let pool = pool.await;
-    let profile_name = format!("req_opt_fk_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let profile_name = format!("req_opt_fk_test_{}", jiff::Timestamp::now().as_nanosecond());
 
     // Create parent table
     let parent_request = PostTableDefinitionRequest {
@@ -318,7 +318,7 @@ async fn test_required_vs_optional_foreign_keys(#[future] pool: PgPool) {
 #[parallel(db)]
 async fn test_performance_stress_large_dataset(#[future] pool: PgPool) {
     let pool = pool.await;
-    let profile_name = format!("stress_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let profile_name = format!("stress_test_{}", jiff::Timestamp::now().as_nanosecond());
     let table_name = "stress_table";
 
     // Create table
@@ -451,7 +451,7 @@ async fn test_maximum_identifier_lengths(#[future] pool: PgPool) {
 #[parallel(db)]
 async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
     let pool = pool.await;
-    let profile_name = format!("hierarchy_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let profile_name = format!("hierarchy_test_{}", jiff::Timestamp::now().as_nanosecond());
 
     // Create A -> B -> C -> D hierarchy
     let tables = ["table_a", "table_b", "table_c", "table_d"];
@@ -551,7 +551,7 @@ async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
 #[parallel(db)]
 async fn test_concurrent_insert_and_count(#[future] pool: PgPool) {
     let pool = pool.await;
-    let profile_name = format!("concurrent_insert_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let profile_name = format!("concurrent_insert_test_{}", jiff::Timestamp::now().as_nanosecond());
     let table_name = "concurrent_ops_table";
 
     // Create table
@@ -657,7 +657,7 @@ async fn test_concurrent_insert_and_count(#[future] pool: PgPool) {
 #[parallel(db)]
 async fn test_edge_case_all_records_deleted(#[future] pool: PgPool) {
     let pool = pool.await;
-    let profile_name = format!("all_deleted_test_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let profile_name = format!("all_deleted_test_{}", jiff::Timestamp::now().as_nanosecond());
     let table_name = "all_deleted_table";
 
     // Create table
@@ -717,8 +717,8 @@ async fn test_edge_case_all_records_deleted(#[future] pool: PgPool) {
 #[parallel(db)]
 async fn test_cross_schema_isolation(#[future] pool: PgPool) {
     let pool = pool.await;
-    let profile1 = format!("schema1_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
-    let profile2 = format!("schema2_{}", Utc::now().timestamp_nanos_opt().unwrap_or(0));
+    let profile1 = format!("schema1_{}", jiff::Timestamp::now().as_nanosecond());
+    let profile2 = format!("schema2_{}", jiff::Timestamp::now().as_nanosecond());
     let table_name = "isolation_test_table";
 
     // Create identical tables in two different schemas

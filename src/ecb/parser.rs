@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -34,15 +34,15 @@ struct CsvObservation {
 
 pub fn parse_ecb_csv(
     payload: &[u8],
-    requested_from: NaiveDate,
-    requested_through: NaiveDate,
+    requested_from: Date,
+    requested_through: Date,
 ) -> Result<ParsedEcbPayload, EcbError> {
     let expected_dates = expected_publication_dates(requested_from, requested_through)?;
     let source_payload_hash = sha256_hex(payload);
     let mut reader = csv::ReaderBuilder::new().from_reader(payload);
     let mut observations = Vec::new();
     let mut seen = HashSet::new();
-    let mut fixture_counts = HashMap::<NaiveDate, usize>::new();
+    let mut fixture_counts = HashMap::<Date, usize>::new();
 
     for (index, result) in reader.deserialize::<CsvObservation>().enumerate() {
         let row_number = index + 2;
@@ -99,7 +99,7 @@ pub fn sha256_hex(value: &[u8]) -> String {
 }
 
 struct ParsedCsvRow {
-    rate_date: NaiveDate,
+    rate_date: Date,
     source_currency: String,
     fixture_present: bool,
     observation: Option<ParsedEcbObservation>,
@@ -108,8 +108,8 @@ struct ParsedCsvRow {
 fn parse_row(
     row: CsvObservation,
     row_number: usize,
-    requested_from: NaiveDate,
-    requested_through: NaiveDate,
+    requested_from: Date,
+    requested_through: Date,
 ) -> Result<ParsedCsvRow, EcbError> {
     if row.frequency != "D"
         || row.denominator != "EUR"
@@ -136,7 +136,7 @@ fn parse_row(
             "series key does not match the observation dimensions",
         );
     }
-    let rate_date = NaiveDate::parse_from_str(&row.time_period, "%Y-%m-%d").map_err(|_| {
+    let rate_date = Date::strptime("%Y-%m-%d", &row.time_period).map_err(|_| {
         EcbError::InvalidPayloadRow {
             row: row_number,
             reason: "TIME_PERIOD must use YYYY-MM-DD".to_string(),
@@ -253,6 +253,8 @@ fn invalid_row<T>(row: usize, reason: &str) -> Result<T, EcbError> {
 
 #[cfg(test)]
 mod tests {
+    use jiff::civil::date;
+
     use super::*;
 
     fn fixture(date: &str, currencies: usize) -> Vec<u8> {
@@ -273,7 +275,7 @@ mod tests {
 
     #[test]
     fn parses_complete_exact_decimal_fixture() {
-        let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
+        let date = date(2026, 7, 17);
         let parsed = parse_ecb_csv(&fixture("2026-07-17", 20), date, date).unwrap();
         assert_eq!(parsed.observations.len(), 20);
         assert_eq!(parsed.source_payload_hash.len(), 64);
@@ -281,14 +283,14 @@ mod tests {
 
     #[test]
     fn rejects_truncated_but_well_formed_fixture() {
-        let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
+        let date = date(2026, 7, 17);
         let error = parse_ecb_csv(&fixture("2026-07-17", 19), date, date).unwrap_err();
         assert!(matches!(error, EcbError::FixtureTooSmall { .. }));
     }
 
     #[test]
     fn accepts_empty_authoritative_target_closing_day() {
-        let date = NaiveDate::from_ymd_opt(2026, 7, 18).unwrap();
+        let date = date(2026, 7, 18);
         let payload =
             b"KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n";
         let parsed = parse_ecb_csv(payload, date, date).unwrap();
@@ -305,7 +307,7 @@ mod tests {
 
     #[test]
     fn scientific_notation_rates_parse_to_the_exact_value() {
-        let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
+        let date = date(2026, 7, 17);
         for (source, expected) in [
             ("1.08e0", rust_decimal_macros::dec!(1.08)),
             ("1.08e2", rust_decimal_macros::dec!(108)),
@@ -323,7 +325,7 @@ mod tests {
 
     #[test]
     fn observation_precision_is_never_silently_rounded() {
-        let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
+        let date = date(2026, 7, 17);
         for value in [
             "0.00000000000000000000000000001",
             "1.00000000000000000000000000001",
@@ -337,7 +339,7 @@ mod tests {
 
     #[test]
     fn unsupported_currency_is_not_imported() {
-        let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
+        let date = date(2026, 7, 17);
         let mut csv = fixture("2026-07-17", 20);
         csv.extend_from_slice(b"EXR.D.SIT.EUR.SP00.A,D,SIT,EUR,SP00,A,2026-07-17,239.64\n");
         let parsed = parse_ecb_csv(&csv, date, date).unwrap();
@@ -352,7 +354,7 @@ mod tests {
 
     #[test]
     fn rejects_zero_and_negative_rates() {
-        let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
+        let date = date(2026, 7, 17);
         for value in ["0", "-1.08"] {
             let error = parse_ecb_csv(&single_row_payload(value), date, date).unwrap_err();
             assert!(matches!(error, EcbError::InvalidPayloadRow { .. }));
@@ -361,7 +363,7 @@ mod tests {
 
     #[test]
     fn rejects_duplicate_currency_on_same_date() {
-        let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
+        let date = date(2026, 7, 17);
         let mut csv = single_row_payload("1.08");
         csv.extend_from_slice(b"EXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-07-17,1.09\n");
         let error = parse_ecb_csv(&csv, date, date).unwrap_err();
@@ -370,14 +372,14 @@ mod tests {
 
     #[test]
     fn rejects_observation_outside_requested_range() {
-        let requested = NaiveDate::from_ymd_opt(2026, 7, 16).unwrap();
+        let requested = date(2026, 7, 16);
         let error = parse_ecb_csv(&fixture("2026-07-17", 20), requested, requested).unwrap_err();
         assert!(matches!(error, EcbError::InvalidPayloadRow { .. }));
     }
 
     #[test]
     fn rejects_missing_target_business_day() {
-        let date = NaiveDate::from_ymd_opt(2026, 7, 17).unwrap();
+        let date = date(2026, 7, 17);
         let payload =
             b"KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n";
         let error = parse_ecb_csv(payload, date, date).unwrap_err();

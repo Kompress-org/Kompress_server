@@ -1,6 +1,5 @@
 // tests/tables_data/handlers/delete_table_data_test.rs
 
-use chrono::Utc;
 use futures::future::join_all;
 use prost_types::{Value, value::Kind};
 use rand::Rng;
@@ -100,7 +99,7 @@ async fn existing_profile(#[future] pool: PgPool) -> (PgPool, String, i64) {
     let pool = pool.await;
     let profile_name = format!(
         "testprofile_{}",
-        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        jiff::Timestamp::now().as_nanosecond()
     );
 
     // FIX: The table is `schemas`, not `profiles`.
@@ -121,7 +120,7 @@ async fn existing_table(
     let (pool, profile_name, schema_id) = existing_profile.await;
     let table_name = format!(
         "test_table_{}",
-        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        jiff::Timestamp::now().as_nanosecond()
     );
 
     // Use post_table_definition instead of manual table creation

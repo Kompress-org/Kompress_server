@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use common::proto::komp_ac::ecb::{
     EcbConversionContext as ProtoConversionContext, PreviewEcbConversionRequest,
     PreviewEcbConversionResponse,
@@ -26,7 +26,7 @@ pub async fn preview_ecb_conversion(
         ));
     }
     let anchor_date_text = request.anchor_date.as_str();
-    let anchor_date = NaiveDate::parse_from_str(anchor_date_text, "%Y-%m-%d")
+    let anchor_date = Date::strptime("%Y-%m-%d", anchor_date_text)
         .ok()
         .filter(|date| date.to_string() == anchor_date_text)
         .ok_or_else(|| Status::invalid_argument("anchor_date must use YYYY-MM-DD"))?;
@@ -81,7 +81,7 @@ pub async fn preview_ecb_conversion(
             Some(observation.id),
             Some(observation.observation_hash.clone()),
             Some(observation.source_payload_hash.clone()),
-            Some(observation.fetched_at.to_rfc3339()),
+            Some(observation.fetched_at.to_string()),
             Some(observation.import_batch_id),
             Some(source_endpoint),
         )

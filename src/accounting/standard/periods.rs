@@ -1,6 +1,7 @@
 //! Standard accounting-period lifecycle and snapshots.
 
-use chrono::{Datelike, Days, Months, NaiveDate};
+use jiff::{Timestamp, ToSpan, civil::Date, tz::TimeZone};
+use jiff_sqlx::ToSqlx;
 use common::proto::komp_ac::accounting::{
     AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
     CloseAccountingPeriodRequest, ConfigureAccountingPeriodRequest, GetAccountingPeriodRequest,
@@ -40,7 +41,7 @@ pub async fn configure_accounting_period(
                 "previous_period_id must be positive when supplied",
             ));
         }
-        let previous = sqlx::query_as::<_, (i64, NaiveDate, bool)>(
+        let previous = sqlx::query_as::<_, (i64, jiff_sqlx::Date, bool)>(
             r#"SELECT schema_id,
                       period_end,
                       EXISTS (
@@ -66,7 +67,7 @@ pub async fn configure_accounting_period(
                 "Previous period {previous_period_id} already has a successor"
             )));
         }
-        if previous_end.succ_opt() != Some(period_start) {
+        if previous_end.to_jiff().tomorrow().ok() != Some(period_start) {
             return Err(Status::failed_precondition(format!(
                 "Period must start on the day after previous period {previous_period_id} ends"
             )));
@@ -115,8 +116,8 @@ pub async fn configure_accounting_period(
            RETURNING id"#,
     )
     .bind(relations.schema_id())
-    .bind(period_start)
-    .bind(period_end)
+    .bind(period_start.to_sqlx())
+    .bind(period_end.to_sqlx())
     .bind(request.previous_period_id)
     .bind(period_type_code(period_type))
     .fetch_one(&mut *tx)
@@ -162,13 +163,19 @@ pub async fn close_accounting_period(
     }
 
     let schema_id: i64 = period.try_get("schema_id").map_err(period_row_error)?;
-    let period_start: NaiveDate = period.try_get("period_start").map_err(period_row_error)?;
-    let period_end: NaiveDate = period.try_get("period_end").map_err(period_row_error)?;
+    let period_start: Date = period
+        .try_get::<jiff_sqlx::Date, _>("period_start")
+        .map_err(period_row_error)?
+        .to_jiff();
+    let period_end: Date = period
+        .try_get::<jiff_sqlx::Date, _>("period_end")
+        .map_err(period_row_error)?
+        .to_jiff();
     let previous_period_id: Option<i64> = period
         .try_get("previous_period_id")
         .map_err(period_row_error)?;
     if let Some(previous_period_id) = previous_period_id {
-        let previous = sqlx::query_as::<_, (NaiveDate, String)>(
+        let previous = sqlx::query_as::<_, (jiff_sqlx::Date, String)>(
             r#"SELECT period_end, status
                FROM accounting_periods
                WHERE id = $1
@@ -188,7 +195,7 @@ pub async fn close_accounting_period(
                 "Previous period {previous_period_id} must be closed first"
             )));
         }
-        if previous.0.succ_opt() != Some(period_start) {
+        if previous.0.to_jiff().tomorrow().ok() != Some(period_start) {
             return Err(Status::failed_precondition(format!(
                 "Period does not immediately follow previous period {previous_period_id}"
             )));
@@ -204,7 +211,7 @@ pub async fn close_accounting_period(
              AND closed_at IS NULL"#,
         relations.general_ledger()
     )))
-    .bind(period_end)
+    .bind(period_end.to_sqlx())
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to inspect open journals: {error}")))?;
@@ -287,8 +294,8 @@ pub async fn close_accounting_period(
         base = base_currency.replace('\'', "''")
     )))
     .bind(request.period_id)
-    .bind(period_start)
-    .bind(period_end)
+    .bind(period_start.to_sqlx())
+    .bind(period_end.to_sqlx())
     .bind(previous_period_id)
     .execute(&mut *tx)
     .await
@@ -621,7 +628,7 @@ pub async fn list_period_balances(
 pub(crate) async fn ensure_accounting_date_mutable(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
-    accounting_date: NaiveDate,
+    accounting_date: Date,
 ) -> Result<(), Status> {
     lock_schema_periods_shared(tx, schema_id).await?;
     let closed_period = sqlx::query_scalar::<_, i64>(
@@ -634,7 +641,7 @@ pub(crate) async fn ensure_accounting_date_mutable(
            LIMIT 1"#,
     )
     .bind(schema_id)
-    .bind(accounting_date)
+    .bind(accounting_date.to_sqlx())
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to inspect closed periods: {error}")))?;
@@ -650,8 +657,8 @@ pub(crate) async fn ensure_journal_period_mutable(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
     journal_id: i64,
-) -> Result<NaiveDate, Status> {
-    let accounting_date = sqlx::query_scalar::<_, NaiveDate>(sqlx::AssertSqlSafe(format!(
+) -> Result<Date, Status> {
+    let accounting_date = sqlx::query_scalar::<_, jiff_sqlx::Date>(sqlx::AssertSqlSafe(format!(
         r#"SELECT accounting_date
            FROM {}
            WHERE id = $1"#,
@@ -661,7 +668,8 @@ pub(crate) async fn ensure_journal_period_mutable(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to load journal accounting date: {error}")))?
-    .ok_or_else(|| Status::not_found(format!("Journal {journal_id} was not found")))?;
+    .ok_or_else(|| Status::not_found(format!("Journal {journal_id} was not found")))?
+    .to_jiff();
     ensure_accounting_date_mutable(tx, relations.schema_id(), accounting_date).await?;
     Ok(accounting_date)
 }
@@ -689,10 +697,10 @@ fn period_type_code(period_type: AccountingPeriodType) -> &'static str {
 /// short — formation or termination part-way through a month — and is the only
 /// type whose end the caller supplies.
 fn period_span_end(
-    period_start: NaiveDate,
+    period_start: Date,
     period_type: AccountingPeriodType,
     requested_end: &str,
-) -> Result<NaiveDate, Status> {
+) -> Result<Date, Status> {
     if period_type == AccountingPeriodType::Partial {
         let period_end = parse_accounting_date(requested_end, "period_end")?;
         if period_end < period_start {
@@ -714,31 +722,31 @@ fn period_span_end(
             "period_start must be the first day of a month",
         ));
     }
-    let months = match period_type {
+    let months: i64 = match period_type {
         AccountingPeriodType::Year => 12,
         _ => 1,
     };
     period_start
-        .checked_add_months(Months::new(months))
-        .and_then(|next_start| next_start.checked_sub_days(Days::new(1)))
-        .ok_or_else(|| Status::invalid_argument("period_start is too far in the future"))
+        .checked_add(months.months())
+        .and_then(|next_start| next_start.checked_sub(1.day()))
+        .map_err(|_| Status::invalid_argument("period_start is too far in the future"))
 }
 
-pub(crate) fn parse_accounting_date(value: &str, field_name: &str) -> Result<NaiveDate, Status> {
+pub(crate) fn parse_accounting_date(value: &str, field_name: &str) -> Result<Date, Status> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return Err(Status::invalid_argument(format!(
             "{field_name} is required"
         )));
     }
-    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").map_err(|_| {
+    Date::strptime("%Y-%m-%d", trimmed).map_err(|_| {
         Status::invalid_argument(format!(
             "{field_name} must be a valid calendar date in YYYY-MM-DD format"
         ))
     })
 }
 
-pub(crate) fn resolve_create_accounting_date(value: &str) -> Result<NaiveDate, Status> {
+pub(crate) fn resolve_create_accounting_date(value: &str) -> Result<Date, Status> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return Ok(utc_accounting_date());
@@ -746,8 +754,8 @@ pub(crate) fn resolve_create_accounting_date(value: &str) -> Result<NaiveDate, S
     parse_accounting_date(trimmed, "accounting_date")
 }
 
-pub(crate) fn utc_accounting_date() -> NaiveDate {
-    chrono::Utc::now().date_naive()
+pub(crate) fn utc_accounting_date() -> Date {
+    Timestamp::now().to_zoned(TimeZone::UTC).date()
 }
 
 fn validate_period_id(period_id: i64) -> Result<(), Status> {
@@ -915,14 +923,14 @@ mod tests {
     fn accounting_dates_require_iso_format() {
         assert_eq!(
             parse_accounting_date("2027-01-31", "period_start").unwrap(),
-            NaiveDate::from_ymd_opt(2027, 1, 31).unwrap()
+            date(2027, 1, 31)
         );
         assert!(parse_accounting_date("", "period_start").is_err());
         assert!(parse_accounting_date("31-01-2027", "period_start").is_err());
     }
 
-    fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(year, month, day).unwrap()
+    fn date(year: i16, month: i8, day: i8) -> Date {
+        jiff::civil::date(year, month, day)
     }
 
     #[test]

@@ -1,7 +1,6 @@
 use std::time::Duration;
 
-use chrono::NaiveDate;
-use jiff::{Timestamp, civil::Date as JiffDate, tz::TimeZone};
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
@@ -11,7 +10,7 @@ const BRATISLAVA_TIME_ZONE: &str = "Europe/Bratislava";
 const IMPORT_HOUR: i8 = 17;
 const RETRY_DELAYS_SECONDS: [u64; 3] = [60, 300, 900];
 
-pub fn latest_verifiable_date() -> Result<NaiveDate, EcbError> {
+pub fn latest_verifiable_date() -> Result<Date, EcbError> {
     latest_verifiable_date_at(Timestamp::now())
 }
 
@@ -33,7 +32,7 @@ pub fn spawn_ecb_importer(pool: PgPool) -> Result<JoinHandle<()>, EcbError> {
     }))
 }
 
-fn latest_verifiable_date_at(now: Timestamp) -> Result<NaiveDate, EcbError> {
+fn latest_verifiable_date_at(now: Timestamp) -> Result<Date, EcbError> {
     let time_zone = TimeZone::get(BRATISLAVA_TIME_ZONE)
         .map_err(|error| EcbError::Scheduling(error.to_string()))?;
     let zoned_now = now.to_zoned(time_zone.clone());
@@ -49,7 +48,7 @@ fn latest_verifiable_date_at(now: Timestamp) -> Result<NaiveDate, EcbError> {
             .yesterday()
             .map_err(|error| EcbError::Scheduling(error.to_string()))?
     };
-    jiff_to_chrono_date(verifiable)
+    Ok(verifiable)
 }
 
 fn duration_until_next_import(now: Timestamp) -> Result<Duration, EcbError> {
@@ -72,14 +71,6 @@ fn duration_until_next_import(now: Timestamp) -> Result<Duration, EcbError> {
             .map_err(|error| EcbError::Scheduling(error.to_string()))?
     };
     Ok(next.timestamp().duration_since(now).unsigned_abs())
-}
-
-fn jiff_to_chrono_date(date: JiffDate) -> Result<NaiveDate, EcbError> {
-    let month =
-        u32::try_from(date.month()).map_err(|error| EcbError::Scheduling(error.to_string()))?;
-    let day = u32::try_from(date.day()).map_err(|error| EcbError::Scheduling(error.to_string()))?;
-    NaiveDate::from_ymd_opt(i32::from(date.year()), month, day)
-        .ok_or_else(|| EcbError::Scheduling(format!("Jiff produced invalid date {date}")))
 }
 
 async fn run_with_retries(importer: &EcbImporter) {
@@ -116,6 +107,8 @@ async fn run_with_retries(importer: &EcbImporter) {
 
 #[cfg(test)]
 mod tests {
+    use jiff::civil::date;
+
     use super::*;
 
     #[test]
@@ -124,11 +117,11 @@ mod tests {
         let after: Timestamp = "2026-07-18T15:00:00Z".parse().unwrap();
         assert_eq!(
             latest_verifiable_date_at(before).unwrap(),
-            NaiveDate::from_ymd_opt(2026, 7, 17).unwrap()
+            date(2026, 7, 17)
         );
         assert_eq!(
             latest_verifiable_date_at(after).unwrap(),
-            NaiveDate::from_ymd_opt(2026, 7, 18).unwrap()
+            date(2026, 7, 18)
         );
     }
 }

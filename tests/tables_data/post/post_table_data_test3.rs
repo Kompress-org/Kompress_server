@@ -479,7 +479,7 @@ async fn test_null_values_for_all_types(#[future] data_type_test_context: DataTy
         .unwrap();
 
     let stored_bool: Option<bool> = row.get("my_bool");
-    let stored_timestamp: Option<chrono::DateTime<Utc>> = row.get("my_timestamp");
+    let stored_timestamp: Option<jiff_sqlx::Timestamp> = row.get("my_timestamp");
     let stored_bigint: Option<i64> = row.get("my_bigint");
 
     assert!(stored_bool.is_none());
@@ -900,7 +900,7 @@ async fn test_mixed_null_and_valid_data(#[future] data_type_test_context: DataTy
 
     let stored_text: String = row.get("my_text");
     let stored_bool: bool = row.get("my_bool");
-    let stored_timestamp: Option<DateTime<Utc>> = row.get("my_timestamp");
+    let stored_timestamp: Option<jiff_sqlx::Timestamp> = row.get("my_timestamp");
     let stored_bigint: i64 = row.get("my_bigint");
     let stored_money: Option<Decimal> = row.get("my_money");
 

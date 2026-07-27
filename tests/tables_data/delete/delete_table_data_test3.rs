@@ -215,7 +215,7 @@ async fn test_delete_preserves_all_other_fields(
     let before_id: i64 = before_row.get("id");
     let before_name: String = before_row.get("name");
     let before_deleted: bool = before_row.get("deleted");
-    let before_created_at: chrono::DateTime<chrono::Utc> = before_row.get("created_at");
+    let before_created_at: jiff_sqlx::Timestamp = before_row.get("created_at");
     
     // Act: Delete the record
     let delete_req = DeleteTableDataRequest {
@@ -241,7 +241,7 @@ async fn test_delete_preserves_all_other_fields(
     let after_id: i64 = after_row.get("id");
     let after_name: String = after_row.get("name");
     let after_deleted: bool = after_row.get("deleted");
-    let after_created_at: chrono::DateTime<chrono::Utc> = after_row.get("created_at");
+    let after_created_at: jiff_sqlx::Timestamp = after_row.get("created_at");
     
     assert_eq!(before_id, after_id, "ID should not change");
     assert_eq!(before_name, after_name, "Name should not change");

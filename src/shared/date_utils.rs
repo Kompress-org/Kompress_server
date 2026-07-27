@@ -1,8 +1,8 @@
 // src/shared/date_utils.rs
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 /// Attempts to parse the date string with multiple commonly used formats in Slovakia
-pub fn parse_date_with_multiple_formats(date_str: &str) -> Option<NaiveDate> {
+pub fn parse_date_with_multiple_formats(date_str: &str) -> Option<Date> {
     // Define common date formats used in Slovakia
     let formats = [
         "%d:%m:%Y", // Original format: 01:01:2023
@@ -19,7 +19,7 @@ pub fn parse_date_with_multiple_formats(date_str: &str) -> Option<NaiveDate> {
 
     // Try each format until one works
     for format in formats {
-        if let Ok(date) = NaiveDate::parse_from_str(date_str, format) {
+        if let Ok(date) = Date::strptime(format, date_str) {
             return Some(date);
         }
     }

@@ -229,7 +229,7 @@ fn snapshot_to_document(snapshot: DocumentDataSnapshotRow) -> Document {
         data_json,
         change_kind: snapshot.change_kind,
         version_number: snapshot.version_number,
-        created_at: snapshot.created_at.to_rfc3339(),
-        updated_at: snapshot.updated_at.to_rfc3339(),
+        created_at: snapshot.created_at.to_string(),
+        updated_at: snapshot.updated_at.to_string(),
     }
 }

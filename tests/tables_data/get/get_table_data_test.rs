@@ -1,6 +1,5 @@
 // tests/tables_data/handlers/get_table_data_test.rs
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
-use chrono::Utc;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest, TableLink,
 };
@@ -38,7 +37,7 @@ async fn schema(#[future] pool: PgPool) -> (PgPool, String, i64) {
     let pool = pool.await;
     let schema_name = format!(
         "testschema_{}",
-        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        jiff::Timestamp::now().as_nanosecond()
     );
 
     // Insert into schemas table instead of profiles
@@ -67,7 +66,7 @@ async fn table_definition(
     let (pool, schema_name, schema_id) = schema.await;
     let table_name = format!(
         "test_table_{}",
-        Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        jiff::Timestamp::now().as_nanosecond()
     );
 
     post_table_definition(

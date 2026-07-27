@@ -2,7 +2,8 @@
 //! only by asking for it, so two accounting cases on the same day can be converted
 //! differently and on purpose. Asking for nothing always means the ECB reference rate.
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use common::proto::komp_ac::accounting::{JournalLineInput, JournalSide, PostJournalRequest};
 use common::proto::komp_ac::ecb::{
     EcbConversionContext as ProtoConversionContext, ListEcbConversionEvidenceRequest,
@@ -30,19 +31,19 @@ use tonic::Status;
 
 use crate::common::{provision_accounting, setup_isolated_db, test_profile_name};
 
-const FRIDAY: (i32, u32, u32) = (2026, 7, 3);
-const MONDAY: (i32, u32, u32) = (2026, 7, 6);
-const TUESDAY: (i32, u32, u32) = (2026, 7, 7);
+const FRIDAY: (i16, i8, i8) = (2026, 7, 3);
+const MONDAY: (i16, i8, i8) = (2026, 7, 6);
+const TUESDAY: (i16, i8, i8) = (2026, 7, 7);
 
-fn date((year, month, day): (i32, u32, u32)) -> NaiveDate {
-    NaiveDate::from_ymd_opt(year, month, day).unwrap()
+fn date((year, month, day): (i16, i8, i8)) -> Date {
+    jiff::civil::date(year, month, day)
 }
 
 fn usd(amount: Decimal) -> rusty_money::Money<'static, rusty_money::iso::Currency> {
     rusty_money::Money::from_decimal(amount, rusty_money::iso::USD)
 }
 
-fn ordinary(transaction_date: NaiveDate) -> EcbConversionContext {
+fn ordinary(transaction_date: Date) -> EcbConversionContext {
     EcbConversionContext::OrdinaryTransaction { transaction_date }
 }
 
@@ -63,7 +64,7 @@ fn string_value(value: impl Into<String>) -> Value {
 async fn post_custom_rate(
     pool: &PgPool,
     profile_name: &str,
-    rate_date: NaiveDate,
+    rate_date: Date,
     currency: &str,
     units_per_eur: Decimal,
     note: &str,
@@ -95,7 +96,7 @@ async fn post_custom_rate(
 async fn enter_custom_rate(
     pool: &PgPool,
     profile_name: &str,
-    rate_date: NaiveDate,
+    rate_date: Date,
     currency: &str,
     units_per_eur: Decimal,
     note: &str,
@@ -163,7 +164,7 @@ async fn delete_custom_rate(
 /// database validates as SHA-256.
 async fn import_ecb_rate(
     pool: &PgPool,
-    rate_date: NaiveDate,
+    rate_date: Date,
     currency: &str,
     units_per_eur: Decimal,
     marker: char,
@@ -175,7 +176,7 @@ async fn import_ecb_rate(
            VALUES ($1, $1, 'test')
            RETURNING id"#,
     )
-    .bind(rate_date)
+    .bind(rate_date.to_sqlx())
     .fetch_one(pool)
     .await
     .unwrap();
@@ -186,7 +187,7 @@ async fn import_ecb_rate(
            )
            VALUES ($1, $2, $3, $4, $5, $6)"#,
     )
-    .bind(rate_date)
+    .bind(rate_date.to_sqlx())
     .bind(currency)
     .bind(units_per_eur)
     .bind(&payload_hash)
@@ -353,7 +354,7 @@ async fn a_soft_deleted_rate_is_no_longer_available_to_ask_for() {
 #[tokio::test]
 async fn a_rate_entered_for_a_non_publication_day_can_never_be_asked_for() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
-    let saturday = NaiveDate::from_ymd_opt(2026, 7, 4).unwrap();
+    let saturday = jiff::civil::date(2026, 7, 4);
     // Saturday is not a TARGET publication day, so no accounting case is entitled to it.
     enter_custom_rate(&pool, &profile_name, saturday, "USD", dec!(4), "").await;
 

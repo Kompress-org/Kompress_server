@@ -1,3 +1,4 @@
+use jiff_sqlx::ToSqlx;
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 
 use super::{
@@ -101,10 +102,10 @@ async fn save_conversion_evidence_on_connection(
     .bind(conversion.original_currency().code())
     .bind(*conversion.eur_money().amount())
     .bind(conversion.context().database_name())
-    .bind(conversion.context().anchor_date())
+    .bind(conversion.context().anchor_date().to_sqlx())
     .bind(conversion.determination_method())
     .bind(conversion.rounding_method())
-    .bind(conversion.rate_date())
+    .bind(conversion.rate_date().map(|date| date.to_sqlx()))
     .bind(conversion.units_per_eur())
     .bind(rate_observation_id)
     .bind(custom.map(|custom| custom.table_definition_id))
@@ -220,10 +221,12 @@ async fn validate_conversion(
         EcbError::InvalidEvidence(format!("ECB observation {} does not exist", observation.id))
     })?;
     let stored_currency = stored.try_get::<String, _>("currency")?;
-    if stored.try_get::<chrono::NaiveDate, _>("rate_date")? != observation.rate_date
+    if stored.try_get::<jiff_sqlx::Date, _>("rate_date")?.to_jiff() != observation.rate_date
         || stored_currency != observation.currency.code()
         || stored.try_get::<rust_decimal::Decimal, _>("units_per_eur")? != observation.units_per_eur
-        || stored.try_get::<chrono::DateTime<chrono::Utc>, _>("fetched_at")?
+        || stored
+            .try_get::<jiff_sqlx::Timestamp, _>("fetched_at")?
+            .to_jiff()
             != observation.fetched_at
         || stored.try_get::<String, _>("source_payload_hash")? != observation.source_payload_hash
         || stored.try_get::<String, _>("observation_hash")? != observation.observation_hash
@@ -234,17 +237,22 @@ async fn validate_conversion(
         ));
     }
     let batch_completed_at = stored
-        .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("completed_at")?
+        .try_get::<Option<jiff_sqlx::Timestamp>, _>("completed_at")?
+        .map(|timestamp| timestamp.to_jiff())
         .ok_or_else(|| {
             EcbError::InvalidEvidence("ECB observation import batch is not completed".to_string())
         })?;
     if stored.try_get::<String, _>("batch_status")? != "succeeded"
         || stored.try_get::<Option<String>, _>("batch_payload_hash")?
             != Some(observation.source_payload_hash.clone())
-        || observation.rate_date < stored.try_get::<chrono::NaiveDate, _>("requested_from")?
-        || observation.rate_date > stored.try_get::<chrono::NaiveDate, _>("requested_through")?
+        || observation.rate_date < stored.try_get::<jiff_sqlx::Date, _>("requested_from")?.to_jiff()
+        || observation.rate_date > stored
+                .try_get::<jiff_sqlx::Date, _>("requested_through")?
+                .to_jiff()
         || observation.fetched_at
-            < stored.try_get::<chrono::DateTime<chrono::Utc>, _>("started_at")?
+            < stored
+                .try_get::<jiff_sqlx::Timestamp, _>("started_at")?
+                .to_jiff()
         || observation.fetched_at > batch_completed_at
     {
         return Err(EcbError::InvalidEvidence(

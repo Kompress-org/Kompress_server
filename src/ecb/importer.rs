@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use chrono::{Days, NaiveDate};
+use jiff::{ToSpan, civil::Date};
+use jiff_sqlx::ToSqlx;
 use reqwest::Client;
 use sqlx::{Acquire, PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 
@@ -15,7 +16,7 @@ pub const ECB_DATA_ENDPOINT: &str = "https://data-api.ecb.europa.eu/service/data
 const ECB_IMPORT_ADVISORY_LOCK: i64 = 4_543_422_023_071_999_001;
 const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
 const INSERT_CHUNK_SIZE: usize = 5_000;
-const CORRECTION_OVERLAP_DAYS: u64 = 90;
+const CORRECTION_OVERLAP_DAYS: i64 = 90;
 
 #[derive(Clone)]
 pub struct EcbImporter {
@@ -48,8 +49,8 @@ impl EcbImporter {
 
     pub async fn import_range(
         &self,
-        from: NaiveDate,
-        through: NaiveDate,
+        from: Date,
+        through: Date,
     ) -> Result<EcbImportOutcome, EcbError> {
         if from > through || from < ecb_history_start() {
             return Err(EcbError::InvalidDateRange { from, through });
@@ -69,15 +70,16 @@ impl EcbImporter {
     async fn sync_catch_up_locked(
         &self,
         connection: &mut PgConnection,
-        through: NaiveDate,
+        through: Date,
     ) -> Result<EcbImportOutcome, EcbError> {
-        let verified_through = sqlx::query_scalar::<_, Option<NaiveDate>>(
+        let verified_through = sqlx::query_scalar::<_, Option<jiff_sqlx::Date>>(
             r#"SELECT MAX(verified_through_date)
                FROM ecb_import_batches
                WHERE status = 'succeeded'"#,
         )
         .fetch_one(&mut *connection)
-        .await?;
+        .await?
+        .map(|date| date.to_jiff());
         if let Some(verified_through) = verified_through {
             if verified_through >= through {
                 return Ok(EcbImportOutcome::UpToDate { verified_through });
@@ -85,17 +87,17 @@ impl EcbImporter {
         }
         let from = verified_through
             .unwrap_or(through)
-            .checked_sub_days(Days::new(CORRECTION_OVERLAP_DAYS))
+            .checked_sub(CORRECTION_OVERLAP_DAYS.days())
             .map(|date| date.max(ecb_history_start()))
-            .unwrap_or_else(ecb_history_start);
+            .unwrap_or_else(|_| ecb_history_start());
         self.import_range_locked(connection, from, through).await
     }
 
     async fn import_range_locked(
         &self,
         connection: &mut PgConnection,
-        from: NaiveDate,
-        through: NaiveDate,
+        from: Date,
+        through: Date,
     ) -> Result<EcbImportOutcome, EcbError> {
         let payload = match self.fetch_range(from, through).await {
             Ok(payload) => payload,
@@ -122,7 +124,7 @@ impl EcbImporter {
         }
     }
 
-    async fn fetch_range(&self, from: NaiveDate, through: NaiveDate) -> Result<Vec<u8>, EcbError> {
+    async fn fetch_range(&self, from: Date, through: Date) -> Result<Vec<u8>, EcbError> {
         let mut response = self
             .client
             .get(ECB_DATA_ENDPOINT)
@@ -178,8 +180,8 @@ async fn release_import_lock(connection: &mut PgConnection) {
 
 async fn persist_successful_batch(
     connection: &mut PgConnection,
-    from: NaiveDate,
-    through: NaiveDate,
+    from: Date,
+    through: Date,
     payload: &ParsedEcbPayload,
 ) -> Result<EcbImportOutcome, EcbError> {
     validate_import_payload(from, through, payload)?;
@@ -199,8 +201,8 @@ async fn persist_successful_batch(
 
 async fn persist_successful_batch_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
-    from: NaiveDate,
-    through: NaiveDate,
+    from: Date,
+    through: Date,
     payload: &ParsedEcbPayload,
 ) -> Result<EcbImportOutcome, EcbError> {
     let batch_id = sqlx::query_scalar::<_, i64>(
@@ -208,8 +210,8 @@ async fn persist_successful_batch_in_transaction(
            VALUES ($1, $2, $3)
            RETURNING id"#,
     )
-    .bind(from)
-    .bind(through)
+    .bind(from.to_sqlx())
+    .bind(through.to_sqlx())
     .bind(ECB_DATA_ENDPOINT)
     .fetch_one(&mut **transaction)
     .await?;
@@ -228,7 +230,7 @@ async fn persist_successful_batch_in_transaction(
         );
         query.push_values(chunk, |mut values, observation| {
             values
-                .push_bind(observation.rate_date)
+                .push_bind(observation.rate_date.to_sqlx())
                 .push_bind(observation.currency.code())
                 .push_bind(observation.units_per_eur)
                 .push_bind(&payload.source_payload_hash)
@@ -296,8 +298,8 @@ async fn persist_successful_batch_in_transaction(
 }
 
 fn validate_import_payload(
-    from: NaiveDate,
-    through: NaiveDate,
+    from: Date,
+    through: Date,
     payload: &ParsedEcbPayload,
 ) -> Result<(), EcbError> {
     if from > through || from < ecb_history_start() {
@@ -380,7 +382,7 @@ async fn log_corrections(
     for row in &rows {
         tracing::warn!(
             batch_id,
-            rate_date = %row.try_get::<NaiveDate, _>("rate_date")?,
+            rate_date = %row.try_get::<jiff_sqlx::Date, _>("rate_date")?.to_jiff(),
             currency = %row.try_get::<String, _>("currency")?,
             previous_observation_id = row.try_get::<i64, _>("previous_id")?,
             new_observation_id = row.try_get::<i64, _>("new_id")?,
@@ -396,8 +398,8 @@ async fn log_corrections(
 
 async fn record_failed_batch(
     connection: &mut PgConnection,
-    from: NaiveDate,
-    through: NaiveDate,
+    from: Date,
+    through: Date,
     payload_hash: Option<&str>,
     error: &EcbError,
 ) -> Result<(), EcbError> {
@@ -418,8 +420,8 @@ async fn record_failed_batch(
            )
            VALUES ($1, $2, $3, 'failed', CURRENT_TIMESTAMP, $4, $5)"#,
     )
-    .bind(from)
-    .bind(through)
+    .bind(from.to_sqlx())
+    .bind(through.to_sqlx())
     .bind(ECB_DATA_ENDPOINT)
     .bind(payload_hash)
     .bind(message)
@@ -435,8 +437,8 @@ mod tests {
     use super::*;
     use crate::ecb::{EcbCurrency, ParsedEcbObservation};
 
-    fn date(day: u32) -> NaiveDate {
-        NaiveDate::from_ymd_opt(2026, 7, day).unwrap()
+    fn date(day: i8) -> Date {
+        jiff::civil::date(2026, 7, day)
     }
 
     fn payload() -> ParsedEcbPayload {

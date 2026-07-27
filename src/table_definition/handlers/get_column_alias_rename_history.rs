@@ -1,4 +1,3 @@
-use chrono::{DateTime, Utc};
 use common::proto::komp_ac::table_definition::{
     ColumnAliasRenameHistoryEntry, GetColumnAliasRenameHistoryRequest,
     GetColumnAliasRenameHistoryResponse,
@@ -16,7 +15,7 @@ struct ColumnAliasRenameHistoryRow {
     table_name: String,
     old_column_name: String,
     new_column_name: String,
-    created_at: DateTime<Utc>,
+    created_at: jiff_sqlx::Timestamp,
 }
 
 pub async fn get_column_alias_rename_history(
@@ -47,7 +46,7 @@ pub async fn get_column_alias_rename_history(
             table_name: record.table_name,
             old_column_name: record.old_column_name,
             new_column_name: record.new_column_name,
-            created_at: record.created_at.to_rfc3339(),
+            created_at: record.created_at.to_jiff().to_string(),
         })
         .collect();
 

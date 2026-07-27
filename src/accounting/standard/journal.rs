@@ -1,6 +1,7 @@
 //! Standard journal lifecycle and operations.
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use common::proto::komp_ac::accounting::{
     AccountingStatus, CloseJournalRequest, GetAccountingStatusRequest, GetJournalRequest, Journal,
     JournalLine, JournalLineInput, JournalSide, JournalSummary, ListUnbalancedJournalsRequest,
@@ -107,7 +108,7 @@ pub async fn post_journal(
             .bind(&journal_name)
             .bind(&currency)
             .bind(&description)
-            .bind(create_accounting_date)
+            .bind(create_accounting_date.to_sqlx())
             .fetch_one(&mut *tx)
             .await
             .map_err(|error| create_journal_error(&journal_name, error))?;
@@ -1125,7 +1126,7 @@ async fn convert_posting_line_to_base(
     profile_name: &str,
     money: &IsoMoney,
     base_currency: &str,
-    transaction_date: NaiveDate,
+    transaction_date: Date,
     use_custom_rate: bool,
 ) -> Result<Option<EurConversion>, Status> {
     if money.currency().iso_alpha_code == base_currency {

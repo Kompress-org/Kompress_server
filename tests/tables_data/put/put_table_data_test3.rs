@@ -1122,7 +1122,7 @@ async fn test_update_mixed_null_and_valid_data_comprehensive(
 
     let stored_text: String = row.get("my_text");
     let stored_bool: bool = row.get("my_bool");
-    let stored_timestamp: Option<chrono::DateTime<chrono::Utc>> = row.get("my_timestamp");
+    let stored_timestamp: Option<jiff_sqlx::Timestamp> = row.get("my_timestamp");
     let stored_bigint: i64 = row.get("my_bigint");
     let stored_money: Option<rust_decimal::Decimal> = row.get("my_money");
     let stored_decimal: rust_decimal::Decimal = row.get("my_decimal");

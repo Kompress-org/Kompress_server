@@ -1,18 +1,21 @@
 use std::collections::HashSet;
 
-use chrono::{Datelike, Days, NaiveDate, Weekday};
+use jiff::{
+    ToSpan,
+    civil::{Date, Weekday},
+};
 
 use super::EcbError;
 
-pub fn ecb_history_start() -> NaiveDate {
-    match NaiveDate::from_ymd_opt(1999, 1, 4) {
-        Some(date) => date,
-        None => NaiveDate::MIN,
+pub fn ecb_history_start() -> Date {
+    match Date::new(1999, 1, 4) {
+        Ok(date) => date,
+        Err(_) => Date::MIN,
     }
 }
 
-pub fn is_target_business_day(date: NaiveDate) -> bool {
-    if date < ecb_history_start() || matches!(date.weekday(), Weekday::Sat | Weekday::Sun) {
+pub fn is_target_business_day(date: Date) -> bool {
+    if date < ecb_history_start() || matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday) {
         return false;
     }
 
@@ -28,8 +31,8 @@ pub fn is_target_business_day(date: NaiveDate) -> bool {
     }
 
     let easter = easter_sunday(date.year());
-    let good_friday = easter.checked_sub_days(Days::new(2));
-    let easter_monday = easter.checked_add_days(Days::new(1));
+    let good_friday = easter.checked_sub(2.days()).ok();
+    let easter_monday = easter.checked_add(1.day()).ok();
     if Some(date) == good_friday || Some(date) == easter_monday {
         return false;
     }
@@ -37,10 +40,7 @@ pub fn is_target_business_day(date: NaiveDate) -> bool {
     !(date.year() == 2001 && date.month() == 12 && date.day() == 31)
 }
 
-pub fn expected_publication_dates(
-    from: NaiveDate,
-    through: NaiveDate,
-) -> Result<HashSet<NaiveDate>, EcbError> {
+pub fn expected_publication_dates(from: Date, through: Date) -> Result<HashSet<Date>, EcbError> {
     if from > through || from < ecb_history_start() {
         return Err(EcbError::InvalidDateRange { from, through });
     }
@@ -55,16 +55,16 @@ pub fn expected_publication_dates(
             break;
         }
         current = current
-            .succ_opt()
-            .ok_or(EcbError::InvalidDateRange { from, through })?;
+            .tomorrow()
+            .map_err(|_| EcbError::InvalidDateRange { from, through })?;
     }
     Ok(dates)
 }
 
-pub fn latest_target_business_day_on_or_before(date: NaiveDate) -> Result<NaiveDate, EcbError> {
+pub fn latest_target_business_day_on_or_before(date: Date) -> Result<Date, EcbError> {
     let mut candidate = date;
     while !is_target_business_day(candidate) {
-        candidate = candidate.pred_opt().ok_or(EcbError::InvalidDateRange {
+        candidate = candidate.yesterday().map_err(|_| EcbError::InvalidDateRange {
             from: ecb_history_start(),
             through: date,
         })?;
@@ -78,10 +78,11 @@ pub fn latest_target_business_day_on_or_before(date: NaiveDate) -> Result<NaiveD
     Ok(candidate)
 }
 
-fn easter_sunday(year: i32) -> NaiveDate {
-    let a = year % 19;
-    let b = year / 100;
-    let c = year % 100;
+fn easter_sunday(year: i16) -> Date {
+    let numeric_year = i32::from(year);
+    let a = numeric_year % 19;
+    let b = numeric_year / 100;
+    let c = numeric_year % 100;
     let d = b / 4;
     let e = b % 4;
     let f = (b + 8) / 25;
@@ -93,36 +94,29 @@ fn easter_sunday(year: i32) -> NaiveDate {
     let m = (a + 11 * h + 22 * l) / 451;
     let month = (h + l - 7 * m + 114) / 31;
     let day = ((h + l - 7 * m + 114) % 31) + 1;
-    NaiveDate::from_ymd_opt(year, month as u32, day as u32).unwrap_or(NaiveDate::MAX)
+    let (Ok(month), Ok(day)) = (i8::try_from(month), i8::try_from(day)) else {
+        return Date::MAX;
+    };
+    Date::new(year, month, day).unwrap_or(Date::MAX)
 }
 
 #[cfg(test)]
 mod tests {
+    use jiff::civil::date;
+
     use super::*;
 
     #[test]
     fn historical_target_exceptions_are_preserved() {
-        assert!(is_target_business_day(
-            NaiveDate::from_ymd_opt(1999, 4, 2).unwrap()
-        ));
-        assert!(!is_target_business_day(
-            NaiveDate::from_ymd_opt(1999, 12, 31).unwrap()
-        ));
-        assert!(!is_target_business_day(
-            NaiveDate::from_ymd_opt(2001, 12, 31).unwrap()
-        ));
+        assert!(is_target_business_day(date(1999, 4, 2)));
+        assert!(!is_target_business_day(date(1999, 12, 31)));
+        assert!(!is_target_business_day(date(2001, 12, 31)));
     }
 
     #[test]
     fn modern_target_closings_are_excluded() {
-        assert!(!is_target_business_day(
-            NaiveDate::from_ymd_opt(2026, 4, 3).unwrap()
-        ));
-        assert!(!is_target_business_day(
-            NaiveDate::from_ymd_opt(2026, 4, 6).unwrap()
-        ));
-        assert!(is_target_business_day(
-            NaiveDate::from_ymd_opt(2026, 4, 7).unwrap()
-        ));
+        assert!(!is_target_business_day(date(2026, 4, 3)));
+        assert!(!is_target_business_day(date(2026, 4, 6)));
+        assert!(is_target_business_day(date(2026, 4, 7)));
     }
 }

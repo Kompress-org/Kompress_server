@@ -1,5 +1,6 @@
 use crate::common::{load_display_to_physical_map, setup_test_db, test_profile_name};
-use chrono::NaiveDate;
+use jiff::civil::date;
+use jiff_sqlx::ToSqlx;
 use common::proto::komp_ac::analytics::analytics_service_client::AnalyticsServiceClient;
 use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsServiceServer;
 use common::proto::komp_ac::analytics::analytics_value::Kind;
@@ -434,25 +435,25 @@ async fn insert_runtime_rows(pool: &PgPool, profile_name: &str, table_name: &str
         (
             "acme",
             Decimal::new(1025, 2),
-            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            date(2026, 1, 1),
             false,
         ),
         (
             "acme",
             Decimal::new(2075, 2),
-            NaiveDate::from_ymd_opt(2026, 1, 2).unwrap(),
+            date(2026, 1, 2),
             false,
         ),
         (
             "beta",
             Decimal::new(550, 2),
-            NaiveDate::from_ymd_opt(2026, 1, 3).unwrap(),
+            date(2026, 1, 3),
             false,
         ),
         (
             "acme",
             Decimal::new(999_999, 2),
-            NaiveDate::from_ymd_opt(2026, 1, 4).unwrap(),
+            date(2026, 1, 4),
             true,
         ),
     ];
@@ -461,7 +462,7 @@ async fn insert_runtime_rows(pool: &PgPool, profile_name: &str, table_name: &str
         sqlx::query(sqlx::AssertSqlSafe(insert_sql.clone()))
             .bind(customer)
             .bind(total)
-            .bind(issued_on)
+            .bind(issued_on.to_sqlx())
             .bind(deleted)
             .execute(pool)
             .await

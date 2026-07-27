@@ -5,7 +5,6 @@
 // ========================================================================
 
 // Additional imports needed for these tests
-use chrono::Utc;
 use rust_decimal::Decimal;
 use std::str::FromStr;
 
@@ -865,7 +864,7 @@ async fn test_update_null_values_for_all_types(
         .unwrap();
 
     let stored_bool: Option<bool> = row.get("my_bool");
-    let stored_timestamp: Option<chrono::DateTime<Utc>> = row.get("my_timestamp");
+    let stored_timestamp: Option<jiff_sqlx::Timestamp> = row.get("my_timestamp");
     let stored_bigint: Option<i64> = row.get("my_bigint");
 
     assert!(stored_bool.is_none());

@@ -297,7 +297,7 @@ async fn resolve_mutable_journal(
     )))
     .bind(journal_name)
     .bind(currency)
-    .bind(utc_accounting_date())
+    .bind(jiff_sqlx::ToSqlx::to_sqlx(utc_accounting_date()))
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to create accounting journal: {error}")))?;

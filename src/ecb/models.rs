@@ -1,4 +1,4 @@
-use chrono::{DateTime, NaiveDate, Utc};
+use jiff::{Timestamp, civil::Date};
 use rust_decimal::Decimal;
 use thiserror::Error;
 
@@ -7,7 +7,7 @@ use crate::shared::money::IsoMoney;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedEcbObservation {
-    pub rate_date: NaiveDate,
+    pub rate_date: Date,
     pub currency: EcbCurrency,
     pub units_per_eur: Decimal,
     pub observation_hash: String,
@@ -22,10 +22,10 @@ pub struct ParsedEcbPayload {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EcbRateObservation {
     pub id: i64,
-    pub rate_date: NaiveDate,
+    pub rate_date: Date,
     pub currency: EcbCurrency,
     pub units_per_eur: Decimal,
-    pub fetched_at: DateTime<Utc>,
+    pub fetched_at: Timestamp,
     pub source_payload_hash: String,
     pub observation_hash: String,
     pub import_batch_id: i64,
@@ -35,27 +35,27 @@ pub struct EcbRateObservation {
 pub enum EcbImportOutcome {
     Imported {
         batch_id: i64,
-        requested_from: NaiveDate,
-        requested_through: NaiveDate,
+        requested_from: Date,
+        requested_through: Date,
         observation_count: usize,
         inserted_observation_count: u64,
         correction_count: usize,
     },
     UpToDate {
-        verified_through: NaiveDate,
+        verified_through: Date,
     },
     SkippedBecauseAnotherImporterIsRunning,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EcbConversionContext {
-    OrdinaryTransaction { transaction_date: NaiveDate },
-    FinancialStatement { statement_date: NaiveDate },
-    DecisiveDate { decisive_date: NaiveDate },
+    OrdinaryTransaction { transaction_date: Date },
+    FinancialStatement { statement_date: Date },
+    DecisiveDate { decisive_date: Date },
 }
 
 impl EcbConversionContext {
-    pub fn anchor_date(self) -> NaiveDate {
+    pub fn anchor_date(self) -> Date {
         match self {
             Self::OrdinaryTransaction { transaction_date } => transaction_date,
             Self::FinancialStatement { statement_date } => statement_date,
@@ -125,7 +125,7 @@ impl EurConversion {
     }
 
     /// Publication date of the rate that was applied, whoever supplied it.
-    pub fn rate_date(&self) -> Option<NaiveDate> {
+    pub fn rate_date(&self) -> Option<Date> {
         match &self.rate {
             ConversionRate::AlreadyEur => None,
             ConversionRate::Ecb(observation) => Some(observation.rate_date),
@@ -166,22 +166,22 @@ pub struct PostedValueReference {
 #[derive(Debug, Error)]
 pub enum EcbError {
     #[error("Invalid ECB date range: {from} through {through}")]
-    InvalidDateRange { from: NaiveDate, through: NaiveDate },
+    InvalidDateRange { from: Date, through: Date },
     #[error("ECB payload is not valid UTF-8 CSV: {0}")]
     InvalidCsv(String),
     #[error("ECB payload row {row} is invalid: {reason}")]
     InvalidPayloadRow { row: usize, reason: String },
     #[error("ECB payload contains duplicate observation {currency} on {date}")]
-    DuplicateObservation { date: NaiveDate, currency: String },
+    DuplicateObservation { date: Date, currency: String },
     #[error("ECB payload contains a fixture for TARGET closing day {0}")]
-    UnexpectedFixtureDate(NaiveDate),
+    UnexpectedFixtureDate(Date),
     #[error("ECB payload is missing the expected fixture for TARGET business day {0}")]
-    MissingFixtureDate(NaiveDate),
+    MissingFixtureDate(Date),
     #[error(
         "ECB fixture for {date} contains only {actual} currencies; at least {minimum} are required"
     )]
     FixtureTooSmall {
-        date: NaiveDate,
+        date: Date,
         actual: usize,
         minimum: usize,
     },
@@ -197,19 +197,19 @@ pub enum EcbError {
         "ECB data are verified only through {verified_through:?}, but {required_through} is required"
     )]
     CoverageIncomplete {
-        verified_through: Option<NaiveDate>,
-        required_through: NaiveDate,
+        verified_through: Option<Date>,
+        required_through: Date,
     },
     #[error("Currency {currency} has no ECB reference rate applicable to {date}")]
-    UnsupportedCurrencyForDate { currency: String, date: NaiveDate },
+    UnsupportedCurrencyForDate { currency: String, date: Date },
     #[error("Custom {currency} rate for {date} is unusable: {reason}")]
     InvalidCustomRate {
         currency: String,
-        date: NaiveDate,
+        date: Date,
         reason: String,
     },
     #[error("No custom {currency} rate was entered for {date}, which this posting asked to use")]
-    CustomRateNotEntered { currency: String, date: NaiveDate },
+    CustomRateNotEntered { currency: String, date: Date },
     #[error("Profile '{profile}' does not exist")]
     UnknownProfile { profile: String },
     #[error(

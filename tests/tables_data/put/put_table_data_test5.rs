@@ -255,7 +255,7 @@ async fn test_update_with_various_valid_timestamp_formats(
                 .await;
 
         // Verify the value was stored correctly
-        let stored_timestamp: chrono::DateTime<chrono::Utc> =
+        let stored_timestamp: jiff_sqlx::Timestamp =
             sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
                 r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
                 my_timestamp_column, context.profile_name, context.table_name
@@ -265,12 +265,11 @@ async fn test_update_with_various_valid_timestamp_formats(
             .await
             .unwrap();
 
-        let expected_timestamp = chrono::NaiveDateTime::parse_from_str(
-            timestamp_str,
-            "%Y-%m-%dT%H:%M:%S%.f",
-        )
-        .unwrap()
-        .and_utc();
-        assert_eq!(stored_timestamp, expected_timestamp);
+        let expected_timestamp = jiff::civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S%.f", timestamp_str)
+            .unwrap()
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .unwrap()
+            .timestamp();
+        assert_eq!(stored_timestamp.to_jiff(), expected_timestamp);
     }
 }
