@@ -1,7 +1,7 @@
 use jiff::{SignedDuration, Span, Timestamp, civil, tz::TimeZone};
 use jiff_sqlx::ToSqlx;
-use sqlx::Arguments;
-use sqlx::postgres::{PgArguments, types::PgInterval};
+use sqlx::{Arguments, Row};
+use sqlx::postgres::{PgArguments, PgRow, types::PgInterval};
 use tonic::Status;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -420,6 +420,59 @@ pub fn format_interval_for_kind(
         _ => Err(Status::internal(
             "Non-interval temporal kind used for INTERVAL value",
         )),
+    }
+}
+
+pub fn read_temporal_text(
+    row: &PgRow,
+    column: &str,
+    temporal_type: TemporalType,
+) -> Result<String, Status> {
+    let read_error = |error| {
+        Status::internal(format!(
+            "Failed to read temporal column '{}': {}",
+            column, error
+        ))
+    };
+    match temporal_type.kind() {
+        TemporalKind::Instant | TemporalKind::UserDateTime => row
+            .try_get::<Option<jiff_sqlx::Timestamp>, _>(column)
+            .map_err(read_error)
+            .map(|value| {
+                value
+                    .map(|value| value.to_jiff().to_string())
+                    .unwrap_or_default()
+            }),
+        TemporalKind::RawDateTime => row
+            .try_get::<Option<jiff_sqlx::DateTime>, _>(column)
+            .map_err(read_error)
+            .map(|value| {
+                value
+                    .map(|value| value.to_jiff().to_string())
+                    .unwrap_or_default()
+            }),
+        TemporalKind::Date => row
+            .try_get::<Option<jiff_sqlx::Date>, _>(column)
+            .map_err(read_error)
+            .map(|value| {
+                value
+                    .map(|value| value.to_jiff().to_string())
+                    .unwrap_or_default()
+            }),
+        TemporalKind::Time => row
+            .try_get::<Option<jiff_sqlx::Time>, _>(column)
+            .map_err(read_error)
+            .map(|value| {
+                value
+                    .map(|value| value.to_jiff().to_string())
+                    .unwrap_or_default()
+            }),
+        TemporalKind::Duration | TemporalKind::Period => row
+            .try_get::<Option<jiff_sqlx::Span>, _>(column)
+            .map_err(read_error)?
+            .map(|value| format_interval_for_kind(value, temporal_type.kind()))
+            .transpose()
+            .map(|value| value.unwrap_or_default()),
     }
 }
 

@@ -4,6 +4,7 @@ use crate::shared::column_mapping::{
     remap_row_json_to_display_names,
 };
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
+use crate::shared::temporal::{TemporalType, read_temporal_text};
 use crate::table_definition::handlers::post_table_definition::validate_identifier_format;
 use common::proto::komp_ac::search2::{
     ColumnFilter, FilterType, Search2Request, Search2Response, search2_response::Hit,
@@ -153,9 +154,26 @@ async fn build_search_query(
 
     let limit_clause = format!("LIMIT {}", request.limit.unwrap_or(100));
 
+    let mut result_columns = vec![
+        "id".to_string(),
+        "to_jsonb(t) AS data".to_string(),
+        "t.created_at AS __system_created_at".to_string(),
+    ];
+    for (index, mapping) in column_mappings.iter().enumerate() {
+        if TemporalType::parse(&mapping.field_type).is_ok() {
+            result_columns.push(format!(
+                "t.\"{}\" AS __temporal_{}",
+                mapping.physical_name, index
+            ));
+        }
+    }
     let sql = format!(
-        "SELECT id, to_jsonb(t) AS data FROM {} t WHERE {} {} {}",
-        qualified_table, where_clause, order_clause, limit_clause
+        "SELECT {} FROM {} t WHERE {} {} {}",
+        result_columns.join(", "),
+        qualified_table,
+        where_clause,
+        order_clause,
+        limit_clause
     );
 
     let count_sql = format!(
@@ -245,19 +263,55 @@ async fn execute_query(
     bind_values: &[String],
     column_mappings: &[TableColumnMapping],
     row_display_column: &str,
-) -> Result<Vec<QueryRow>, sqlx::Error> {
+) -> Result<Vec<QueryRow>, Status> {
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
 
     for value in bind_values {
         query = query.bind(value);
     }
 
-    let rows = query.fetch_all(pool).await?;
+    let rows = query
+        .fetch_all(pool)
+        .await
+        .map_err(|error| Status::internal(format!("Search query failed: {}", error)))?;
 
     let results = rows
         .into_iter()
-        .map(|row| -> Result<QueryRow, sqlx::Error> {
-            let raw_json = row.try_get::<serde_json::Value, _>("data")?;
+        .map(|row| -> Result<QueryRow, Status> {
+            let mut raw_json = row
+                .try_get::<serde_json::Value, _>("data")
+                .map_err(|error| Status::internal(format!("Search row read failed: {}", error)))?;
+            if let Some(object) = raw_json.as_object_mut() {
+                let created_at = row
+                    .try_get::<Option<jiff_sqlx::Timestamp>, _>("__system_created_at")
+                    .map_err(|error| {
+                        Status::internal(format!("Search creation time read failed: {}", error))
+                    })?;
+                object.insert(
+                    "created_at".to_string(),
+                    created_at
+                        .map(|value| serde_json::Value::String(value.to_jiff().to_string()))
+                        .unwrap_or(serde_json::Value::Null),
+                );
+                for (index, mapping) in column_mappings.iter().enumerate() {
+                    let Ok(temporal_type) = TemporalType::parse(&mapping.field_type) else {
+                        continue;
+                    };
+                    if object
+                        .get(&mapping.physical_name)
+                        .is_some_and(|value| !value.is_null())
+                    {
+                        object.insert(
+                            mapping.physical_name.clone(),
+                            serde_json::Value::String(read_temporal_text(
+                                &row,
+                                format!("__temporal_{}", index).as_str(),
+                                temporal_type,
+                            )?),
+                        );
+                    }
+                }
+            }
             let remapped_json = remap_row_json_to_display_names(raw_json, column_mappings);
             let row_display_value = remapped_json
                 .get(row_display_column)
@@ -269,7 +323,9 @@ async fn execute_query(
                 })
                 .unwrap_or_default();
             Ok(QueryRow {
-                id: row.try_get("id")?,
+                id: row
+                    .try_get("id")
+                    .map_err(|error| Status::internal(format!("Search id read failed: {}", error)))?,
                 content_json: remapped_json.to_string(),
                 row_display_value,
                 row_display_column: row_display_column.to_string(),

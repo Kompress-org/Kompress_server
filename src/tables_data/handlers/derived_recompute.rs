@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use tonic::Status;
 
 use crate::shared::money::{money_from_decimal, parse_decimal_exact, round_money, stored_rounding};
+use crate::shared::temporal::{TemporalType, read_temporal_text};
 use crate::steel::server::execution::{self, Value};
 use crate::table_definition::models::map_field_type;
 use crate::table_script::handlers::dependency_analyzer::{
@@ -583,7 +584,9 @@ async fn load_row_context(
         .columns
         .iter()
         .map(|column| {
-            if column.field_type.eq_ignore_ascii_case("money") {
+            if column.field_type.eq_ignore_ascii_case("money")
+                || TemporalType::parse(&column.field_type).is_ok()
+            {
                 format!(
                     "\"{}\" AS \"{}\"",
                     column.physical_name, column.display_name
@@ -652,6 +655,8 @@ async fn load_row_context(
                 })
                 .transpose()?
                 .unwrap_or_default()
+        } else if let Ok(temporal_type) = TemporalType::parse(&column.field_type) {
+            read_temporal_text(&row, column.display_name.as_str(), temporal_type)?
         } else {
             row.try_get(column.display_name.as_str())
                 .map_err(internal_row_error)?

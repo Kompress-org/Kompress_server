@@ -7,6 +7,7 @@ use tonic::Status;
 use crate::table_script::handlers::dependency_analyzer::{
     RelationshipHop, ScriptDependencyContext,
 };
+use crate::shared::temporal::{TemporalType, read_temporal_text};
 
 use super::functions::{ScriptValue, SteelContext};
 use super::money::{money_from_decimal, parse_decimal_exact};
@@ -175,6 +176,35 @@ pub async fn prepare_script_context(
                                 ),
                                 None => ScriptValue::Plain(String::new()),
                             }
+                        } else if let Some(temporal_type) = field_type
+                            .as_deref()
+                            .and_then(|field_type| TemporalType::parse(field_type).ok())
+                        {
+                            let sql = format!(
+                                "SELECT \"{}\" AS value FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE",
+                                physical_column, schema_name, table
+                            );
+                            let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+                                .bind(row_id)
+                                .fetch_optional(&mut **tx)
+                                .await
+                                .map_err(|error| {
+                                    Status::internal(format!(
+                                        "Failed to load declared temporal script input '{}.{}': {}",
+                                        table, column, error
+                                    ))
+                                })?
+                                .ok_or_else(|| {
+                                    Status::failed_precondition(format!(
+                                        "Required row '{}.{}' is deleted or does not exist",
+                                        table, row_id
+                                    ))
+                                })?;
+                            ScriptValue::Plain(read_temporal_text(
+                                &row,
+                                "value",
+                                temporal_type,
+                            )?)
                         } else {
                             let sql = format!(
                                 "SELECT COALESCE(\"{}\"::TEXT, '') FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE",
@@ -332,11 +362,16 @@ pub(crate) async fn aggregate_dependency_value(
     let is_money_aggregate = field_type
         .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
         && matches!(operation, "sum" | "min" | "max");
+    let temporal_aggregate = field_type
+        .and_then(|field_type| TemporalType::parse(field_type).ok())
+        .filter(|_| matches!(operation, "min" | "max"));
     let expression = match (operation, column, physical_column) {
         ("count_rows" | "exists", None, None) => "COUNT(*)::TEXT",
         ("sum", Some(_), Some(_)) if is_money_aggregate => "COALESCE(SUM(value), 0)",
         ("min", Some(_), Some(_)) if is_money_aggregate => "MIN(value)",
         ("max", Some(_), Some(_)) if is_money_aggregate => "MAX(value)",
+        ("min", Some(_), Some(_)) if temporal_aggregate.is_some() => "MIN(value)",
+        ("max", Some(_), Some(_)) if temporal_aggregate.is_some() => "MAX(value)",
         ("sum", Some(_), Some(_)) => "SUM(value)::TEXT",
         ("min", Some(_), Some(_)) => "MIN(value)::TEXT",
         ("max", Some(_), Some(_)) => "MAX(value)::TEXT",
@@ -427,7 +462,7 @@ pub(crate) async fn aggregate_dependency_value(
         physical_column.as_deref(),
     )?;
 
-    let sql = format!("SELECT {} FROM ({}) reachable", expression, reachable);
+    let sql = format!("SELECT {} AS value FROM ({}) reachable", expression, reachable);
     if let Some(currency_code) = money_currency {
         let amount = sqlx::query_scalar::<_, Option<Decimal>>(sqlx::AssertSqlSafe(sql))
             .bind(start_row_id)
@@ -440,6 +475,18 @@ pub(crate) async fn aggregate_dependency_value(
                 .map_err(Status::failed_precondition),
             None => Ok(ScriptValue::Plain(String::new())),
         };
+    }
+    if let Some(temporal_type) = temporal_aggregate {
+        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(start_row_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| Status::internal(format!("Related aggregate failed: {}", error)))?;
+        return Ok(ScriptValue::Plain(read_temporal_text(
+            &row,
+            "value",
+            temporal_type,
+        )?));
     }
 
     let raw_value = sqlx::query_scalar::<_, Option<String>>(sqlx::AssertSqlSafe(sql))

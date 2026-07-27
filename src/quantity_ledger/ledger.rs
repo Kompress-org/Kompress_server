@@ -92,7 +92,7 @@ pub(crate) async fn post_quantity_entry_in_transaction(
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO {} (name, "type", unit, "sub", "add", balance)
            VALUES ($1, $2, $3, $4, $5, $6)
-           RETURNING id, name, "type", unit, "sub", "add", balance, created_at::text"#,
+           RETURNING id, name, "type", unit, "sub", "add", balance, created_at"#,
         relation.table()
     )))
     .bind(&entry.name)
@@ -119,7 +119,7 @@ pub async fn get_current_quantity(
     }
     let relation = resolve_quantity_ledger_relation(pool, profile_name).await?;
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id, name, "type", unit, "sub", "add", balance, created_at::text
+        r#"SELECT id, name, "type", unit, "sub", "add", balance, created_at
            FROM {}
            WHERE name = $1
            ORDER BY id DESC
@@ -162,8 +162,12 @@ fn entry_from_row(
         balance: row.try_get("balance").map_err(|error| {
             Status::internal(format!("Failed to read quantity balance: {error}"))
         })?,
-        created_at: row.try_get("created_at").map_err(|error| {
-            Status::internal(format!("Failed to read quantity creation time: {error}"))
-        })?,
+        created_at: row
+            .try_get::<jiff_sqlx::Timestamp, _>("created_at")
+            .map_err(|error| {
+                Status::internal(format!("Failed to read quantity creation time: {error}"))
+            })?
+            .to_jiff()
+            .to_string(),
     })
 }

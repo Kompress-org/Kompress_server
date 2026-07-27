@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
 use crate::shared::money::money_from_decimal;
+use crate::shared::temporal::{TemporalType, read_temporal_text};
 
 struct RequestedAggregate {
     operation: String,
@@ -239,7 +240,9 @@ async fn hydrate_column_values(
             .iter()
             .enumerate()
             .map(|(index, column)| {
-                if column.field_type.eq_ignore_ascii_case("money") {
+                if column.field_type.eq_ignore_ascii_case("money")
+                    || TemporalType::parse(&column.field_type).is_ok()
+                {
                     format!(
                         "{} AS {}",
                         quote_identifier(&column.physical_name),
@@ -298,6 +301,8 @@ async fn hydrate_column_values(
                     })
                     .transpose()?
                     .unwrap_or_default()
+            } else if let Ok(temporal_type) = TemporalType::parse(&column.field_type) {
+                read_temporal_text(&row, value_name.as_str(), temporal_type)?
             } else {
                 row.try_get::<String, _>(value_name.as_str())
                     .map_err(|error| {

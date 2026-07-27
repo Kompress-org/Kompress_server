@@ -552,13 +552,13 @@ pub async fn list_accounting_periods(
     let rows = sqlx::query(
         r#"SELECT period.id,
                   schema_meta.name AS profile_name,
-                  period.period_start::TEXT AS period_start,
-                  period.period_end::TEXT AS period_end,
+                  period.period_start,
+                  period.period_end,
                   period.status,
                   period.period_type,
                   COALESCE(period.previous_period_id, 0) AS previous_period_id,
-                  COALESCE(period.closed_at::TEXT, '') AS closed_at,
-                  COALESCE(period.closed_by_user_id::TEXT, '') AS closed_by_user_id
+                  period.closed_at,
+                  period.closed_by_user_id
            FROM accounting_periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.schema_id = $1
@@ -810,13 +810,13 @@ async fn load_period(db_pool: &PgPool, period_id: i64) -> Result<AccountingPerio
     let row = sqlx::query(
         r#"SELECT period.id,
                   schema_meta.name AS profile_name,
-                  period.period_start::TEXT AS period_start,
-                  period.period_end::TEXT AS period_end,
+                  period.period_start,
+                  period.period_end,
                   period.status,
                   period.period_type,
                   COALESCE(period.previous_period_id, 0) AS previous_period_id,
-                  COALESCE(period.closed_at::TEXT, '') AS closed_at,
-                  COALESCE(period.closed_by_user_id::TEXT, '') AS closed_by_user_id
+                  period.closed_at,
+                  period.closed_by_user_id
            FROM accounting_periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.id = $1"#,
@@ -854,14 +854,30 @@ fn period_from_row(row: sqlx::postgres::PgRow) -> Result<AccountingPeriod, Statu
     Ok(AccountingPeriod {
         id: row.try_get("id").map_err(period_row_error)?,
         profile_name: row.try_get("profile_name").map_err(period_row_error)?,
-        period_start: row.try_get("period_start").map_err(period_row_error)?,
-        period_end: row.try_get("period_end").map_err(period_row_error)?,
+        period_start: row
+            .try_get::<jiff_sqlx::Date, _>("period_start")
+            .map_err(period_row_error)?
+            .to_jiff()
+            .to_string(),
+        period_end: row
+            .try_get::<jiff_sqlx::Date, _>("period_end")
+            .map_err(period_row_error)?
+            .to_jiff()
+            .to_string(),
         status: status.into(),
         previous_period_id: row
             .try_get("previous_period_id")
             .map_err(period_row_error)?,
-        closed_at: row.try_get("closed_at").map_err(period_row_error)?,
-        closed_by_user_id: row.try_get("closed_by_user_id").map_err(period_row_error)?,
+        closed_at: row
+            .try_get::<Option<jiff_sqlx::Timestamp>, _>("closed_at")
+            .map_err(period_row_error)?
+            .map(|timestamp| timestamp.to_jiff().to_string())
+            .unwrap_or_default(),
+        closed_by_user_id: row
+            .try_get::<Option<Uuid>, _>("closed_by_user_id")
+            .map_err(period_row_error)?
+            .map(|user_id| user_id.to_string())
+            .unwrap_or_default(),
         period_type: period_type.into(),
     })
 }

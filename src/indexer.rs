@@ -3,10 +3,12 @@ use std::time::Instant;
 
 use crate::search_schema::{self, SchemaFields};
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
+use crate::shared::temporal::{TemporalType, read_temporal_text};
 #[cfg(test)]
 use common::search::JOURNAL_TABLE_NAME;
 use common::search::normalize_column_name;
 use serde_json::{Map, Value};
+use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use tantivy::schema::{OwnedValue, Schema, Term};
 use tantivy::{IndexWriter, TantivyDocument};
@@ -41,6 +43,99 @@ pub struct BulkIndexCommandData {
     pub profile_name: String,
     pub table_name: String,
     pub row_ids: Vec<i64>,
+}
+
+#[derive(Debug)]
+struct IndexedTemporalColumn {
+    physical_name: String,
+    temporal_type: TemporalType,
+    result_alias: String,
+}
+
+async fn load_indexed_temporal_columns(
+    connection: &mut PgConnection,
+    profile_name: &str,
+    table_name: &str,
+) -> anyhow::Result<Vec<IndexedTemporalColumn>> {
+    let rows = sqlx::query(
+        r#"
+        SELECT column_definition.physical_name, column_definition.field_type
+        FROM table_definition_columns column_definition
+        JOIN table_definitions table_definition
+          ON table_definition.id = column_definition.table_definition_id
+        JOIN schemas profile
+          ON profile.id = table_definition.schema_id
+        WHERE profile.name = $1
+          AND table_definition.table_name = $2
+        ORDER BY column_definition.ordinal
+        "#,
+    )
+    .bind(profile_name)
+    .bind(table_name)
+    .fetch_all(&mut *connection)
+    .await?;
+
+    let mut temporal_columns = Vec::new();
+    for row in rows {
+        let physical_name: String = row.try_get("physical_name")?;
+        let field_type: String = row.try_get("field_type")?;
+        let Ok(temporal_type) = TemporalType::parse(&field_type) else {
+            continue;
+        };
+        temporal_columns.push(IndexedTemporalColumn {
+            physical_name,
+            temporal_type,
+            result_alias: format!("__temporal_{}", temporal_columns.len()),
+        });
+    }
+    Ok(temporal_columns)
+}
+
+fn index_result_columns(temporal_columns: &[IndexedTemporalColumn], include_id: bool) -> String {
+    let mut result_columns = Vec::with_capacity(temporal_columns.len() + 3);
+    if include_id {
+        result_columns.push("id".to_string());
+    }
+    result_columns.push("to_jsonb(t) AS data".to_string());
+    result_columns.push("t.created_at AS __system_created_at".to_string());
+    for column in temporal_columns {
+        result_columns.push(format!(
+            "t.\"{}\" AS \"{}\"",
+            column.physical_name, column.result_alias
+        ));
+    }
+    result_columns.join(", ")
+}
+
+fn normalize_indexed_temporal_values(
+    row: &PgRow,
+    mut raw_json: Value,
+    temporal_columns: &[IndexedTemporalColumn],
+) -> anyhow::Result<Value> {
+    let Some(object) = raw_json.as_object_mut() else {
+        return Ok(raw_json);
+    };
+
+    let created_at: Option<jiff_sqlx::Timestamp> = row.try_get("__system_created_at")?;
+    object.insert(
+        "created_at".to_string(),
+        created_at
+            .map(|value| Value::String(value.to_jiff().to_string()))
+            .unwrap_or(Value::Null),
+    );
+
+    for column in temporal_columns {
+        if object
+            .get(&column.physical_name)
+            .is_some_and(|value| !value.is_null())
+        {
+            let value = read_temporal_text(row, &column.result_alias, column.temporal_type)
+                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            object.insert(column.physical_name.clone(), Value::String(value));
+        }
+    }
+
+    Ok(raw_json)
 }
 
 pub fn notify_indexer(sender: &tokio::sync::mpsc::Sender<IndexCommand>, command: IndexCommand) {
@@ -319,9 +414,16 @@ async fn handle_add_or_update(
 ) -> anyhow::Result<()> {
     let qualified_table =
         qualify_table_name_for_data(&mut *connection, &data.profile_name, &data.table_name).await?;
+    let temporal_columns = load_indexed_temporal_columns(
+        &mut *connection,
+        &data.profile_name,
+        &data.table_name,
+    )
+    .await?;
     let query_str = format!(
-        "SELECT to_jsonb(t) AS data FROM {} t WHERE id = $1",
-        qualified_table
+        "SELECT {} FROM {} t WHERE id = $1",
+        index_result_columns(&temporal_columns, false),
+        qualified_table,
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(query_str))
         .bind(data.row_id)
@@ -331,6 +433,7 @@ async fn handle_add_or_update(
     let (mut writer, _schema, fields) = get_index_writer(&data.profile_name)?;
     let indexed = if let Some(row) = row {
         let raw_json: Value = row.try_get("data")?;
+        let raw_json = normalize_indexed_temporal_values(&row, raw_json, &temporal_columns)?;
         add_row_to_writer(
             &mut writer,
             &fields,
@@ -369,9 +472,16 @@ async fn handle_bulk_add_or_update(
     let requested_rows = data.row_ids.len();
     let qualified_table =
         qualify_table_name_for_data(&mut *connection, &data.profile_name, &data.table_name).await?;
+    let temporal_columns = load_indexed_temporal_columns(
+        &mut *connection,
+        &data.profile_name,
+        &data.table_name,
+    )
+    .await?;
     let query_str = format!(
-        "SELECT id, to_jsonb(t) AS data FROM {} t WHERE id = ANY($1)",
-        qualified_table
+        "SELECT {} FROM {} t WHERE id = ANY($1)",
+        index_result_columns(&temporal_columns, true),
+        qualified_table,
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(query_str))
         .bind(&data.row_ids)
@@ -390,6 +500,7 @@ async fn handle_bulk_add_or_update(
     for row in rows {
         let row_id: i64 = row.try_get("id")?;
         let raw_json: Value = row.try_get("data")?;
+        let raw_json = normalize_indexed_temporal_values(&row, raw_json, &temporal_columns)?;
         if add_row_to_writer(&mut writer, &fields, &data.table_name, row_id, &raw_json)? {
             indexed_rows += 1;
         } else {

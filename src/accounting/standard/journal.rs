@@ -396,8 +396,8 @@ pub async fn search_journals(
                   balance,
                   active_line_count,
                   closed_at IS NOT NULL AS closed,
-                  created_at::TEXT AS created_at,
-                  accounting_date::TEXT AS accounting_date
+                  created_at,
+                  accounting_date
            FROM {}
            WHERE STRPOS(LOWER(journal_name), LOWER($1)) > 0
              AND id > $2
@@ -445,7 +445,7 @@ pub async fn get_accounting_status(
                       AS balanced_journal_count,
                   COUNT(*) FILTER (WHERE balance <> 0)::BIGINT
                       AS unbalanced_journal_count,
-                  CURRENT_TIMESTAMP::TEXT AS calculated_at
+                  CURRENT_TIMESTAMP AS calculated_at
            FROM {}"#,
         relations.general_ledger()
     )))
@@ -467,9 +467,7 @@ pub async fn get_accounting_status(
             .try_get("balanced_journal_count")
             .map_err(accounting_status_row_error)?,
         unbalanced_journal_count,
-        calculated_at: row
-            .try_get("calculated_at")
-            .map_err(accounting_status_row_error)?,
+        calculated_at: timestamp_text(&row, "calculated_at", accounting_status_row_error)?,
     })
 }
 
@@ -509,8 +507,8 @@ pub async fn list_unbalanced_journals(
                   CASE WHEN balance > 0 THEN 'debit' ELSE 'credit' END AS missing_side,
                   ABS(balance) AS missing_amount,
                   active_line_count,
-                  created_at::TEXT AS created_at,
-                  accounting_date::TEXT AS accounting_date
+                  created_at,
+                  accounting_date
            FROM {}
            WHERE balance <> 0
              AND ($1::TEXT IS NULL OR currency = $1)
@@ -892,13 +890,13 @@ async fn load_journal(
     let relations = resolve_accounting_relations(db_pool, profile_name).await?;
     let header = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.journal_name, journal.currency, journal.description,
-                  journal.created_at::TEXT AS created_at,
-                  journal.accounting_date::TEXT AS accounting_date,
+                  journal.created_at,
+                  journal.accounting_date,
                   journal.total_debit,
                   journal.total_credit,
                   journal.balance,
                   journal.closed_at IS NOT NULL AS closed,
-                  COALESCE(journal.closed_at::TEXT, '') AS closed_at,
+                  journal.closed_at,
                   COALESCE(journal.closed_by_user_id::TEXT, '') AS closed_by_user_id
            FROM {} journal
            WHERE journal.id = $1"#,
@@ -914,8 +912,8 @@ async fn load_journal(
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.id, line.line_number, line.side, line.account_code,
                   line.amount, line.description, line.deleted,
-                  line.created_at::TEXT AS created_at,
-                  COALESCE(line.deleted_at::TEXT, '') AS deleted_at,
+                  line.created_at,
+                  line.deleted_at,
                   COALESCE(source_table.table_name, '') AS source_table_name,
                   line.source_record_id, line.source_row_revision
            FROM {} line
@@ -961,8 +959,8 @@ async fn load_journal(
             amount: amount.amount().to_string(),
             description: row.try_get("description").map_err(row_error)?,
             deleted,
-            created_at: row.try_get("created_at").map_err(row_error)?,
-            deleted_at: row.try_get("deleted_at").map_err(row_error)?,
+            created_at: timestamp_text(&row, "created_at", row_error)?,
+            deleted_at: optional_timestamp_text(&row, "deleted_at", row_error)?,
             source_table_name: row.try_get("source_table_name").map_err(row_error)?,
             source_record_id: row
                 .try_get::<Option<i64>, _>("source_record_id")
@@ -981,15 +979,15 @@ async fn load_journal(
         journal_name: header.try_get("journal_name").map_err(row_error)?,
         currency: currency.clone(),
         description: header.try_get("description").map_err(row_error)?,
-        created_at: header.try_get("created_at").map_err(row_error)?,
+        created_at: timestamp_text(&header, "created_at", row_error)?,
         lines,
         total_debit: journal_money_text(&header, "total_debit", &currency, row_error)?,
         total_credit: journal_money_text(&header, "total_credit", &currency, row_error)?,
         balance: journal_money_text(&header, "balance", &currency, row_error)?,
         closed: header.try_get("closed").map_err(row_error)?,
-        closed_at: header.try_get("closed_at").map_err(row_error)?,
+        closed_at: optional_timestamp_text(&header, "closed_at", row_error)?,
         closed_by_user_id: header.try_get("closed_by_user_id").map_err(row_error)?,
-        accounting_date: header.try_get("accounting_date").map_err(row_error)?,
+        accounting_date: date_text(&header, "accounting_date", row_error)?,
     })
 }
 
@@ -1070,12 +1068,8 @@ fn unbalanced_journal_from_row(
         active_line_count: row
             .try_get("active_line_count")
             .map_err(unbalanced_journal_row_error)?,
-        created_at: row
-            .try_get("created_at")
-            .map_err(unbalanced_journal_row_error)?,
-        accounting_date: row
-            .try_get("accounting_date")
-            .map_err(unbalanced_journal_row_error)?,
+        created_at: timestamp_text(&row, "created_at", unbalanced_journal_row_error)?,
+        accounting_date: date_text(&row, "accounting_date", unbalanced_journal_row_error)?,
     })
 }
 
@@ -1104,13 +1098,43 @@ fn journal_summary_from_row(row: sqlx::postgres::PgRow) -> Result<JournalSummary
             .try_get("active_line_count")
             .map_err(journal_search_row_error)?,
         closed: row.try_get("closed").map_err(journal_search_row_error)?,
-        created_at: row
-            .try_get("created_at")
-            .map_err(journal_search_row_error)?,
-        accounting_date: row
-            .try_get("accounting_date")
-            .map_err(journal_search_row_error)?,
+        created_at: timestamp_text(&row, "created_at", journal_search_row_error)?,
+        accounting_date: date_text(&row, "accounting_date", journal_search_row_error)?,
     })
+}
+
+fn timestamp_text(
+    row: &sqlx::postgres::PgRow,
+    column: &str,
+    map_error: fn(sqlx::Error) -> Status,
+) -> Result<String, Status> {
+    row.try_get::<jiff_sqlx::Timestamp, _>(column)
+        .map(|timestamp| timestamp.to_jiff().to_string())
+        .map_err(map_error)
+}
+
+fn optional_timestamp_text(
+    row: &sqlx::postgres::PgRow,
+    column: &str,
+    map_error: fn(sqlx::Error) -> Status,
+) -> Result<String, Status> {
+    row.try_get::<Option<jiff_sqlx::Timestamp>, _>(column)
+        .map(|timestamp| {
+            timestamp
+                .map(|timestamp| timestamp.to_jiff().to_string())
+                .unwrap_or_default()
+        })
+        .map_err(map_error)
+}
+
+fn date_text(
+    row: &sqlx::postgres::PgRow,
+    column: &str,
+    map_error: fn(sqlx::Error) -> Status,
+) -> Result<String, Status> {
+    row.try_get::<jiff_sqlx::Date, _>(column)
+        .map(|date| date.to_jiff().to_string())
+        .map_err(map_error)
 }
 
 fn row_error(error: sqlx::Error) -> Status {

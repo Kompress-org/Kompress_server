@@ -6,6 +6,7 @@ use crate::shared::column_mapping::load_table_column_mappings;
 use crate::shared::money::money_from_decimal;
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::shared::system_table::reject_system_table_rows_by_id;
+use crate::shared::temporal::{TemporalType, read_temporal_text};
 use crate::tables_data::handlers::derived_recompute::{
     FieldChange, propagate_derived_changes, recomputed_row_responses,
 };
@@ -89,6 +90,16 @@ async fn delete_table_data_attempt(
     let column_mappings = load_table_column_mappings(db_pool, table_definition.id, &columns)
         .await
         .map_err(|error| Status::internal(format!("Column mapping lookup error: {}", error)))?;
+    let linked_tables = sqlx::query_scalar::<_, String>(
+        r#"SELECT linked.table_name
+           FROM table_definition_links link
+           JOIN table_definitions linked ON linked.id = link.linked_table_id
+           WHERE link.source_table_id = $1"#,
+    )
+    .bind(table_definition.id)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|error| Status::internal(format!("Table link lookup error: {}", error)))?;
     // Qualify table name with schema
     let qualified_table =
         qualify_table_name_for_data(db_pool, &request.profile_name, &request.table_name).await?;
@@ -102,8 +113,32 @@ async fn delete_table_data_attempt(
         .map_err(|error| {
             Status::internal(format!("Failed to isolate delete transaction: {}", error))
         })?;
+    let mut context_selections = vec![
+        "id".to_string(),
+        "deleted".to_string(),
+        "row_revision".to_string(),
+    ];
+    context_selections.extend(column_mappings.iter().map(|mapping| {
+        if mapping.field_type.eq_ignore_ascii_case("money")
+            || TemporalType::parse(&mapping.field_type).is_ok()
+        {
+            format!("\"{}\"", mapping.physical_name)
+        } else {
+            format!(
+                "COALESCE(\"{}\"::TEXT, '') AS \"{}\"",
+                mapping.physical_name, mapping.physical_name
+            )
+        }
+    }));
+    context_selections.extend(linked_tables.iter().map(|table_name| {
+        format!(
+            "COALESCE(\"{0}_id\"::TEXT, '') AS \"{0}_id\"",
+            table_name
+        )
+    }));
     let context_query = format!(
-        "SELECT row_data.*, to_jsonb(row_data) AS __komp_ac_row_json FROM {} row_data WHERE id = $1 FOR UPDATE",
+        "SELECT {} FROM {} WHERE id = $1 FOR UPDATE",
+        context_selections.join(", "),
         qualified_table
     );
     let previous_row = sqlx::query(sqlx::AssertSqlSafe(context_query))
@@ -128,9 +163,6 @@ async fn delete_table_data_attempt(
             request.record_id
         )));
     };
-    let previous_json: serde_json::Value = previous_row
-        .try_get("__komp_ac_row_json")
-        .map_err(|error| Status::internal(format!("Failed to decode deleted row: {}", error)))?;
     let current_revision: i64 = previous_row
         .try_get("row_revision")
         .map_err(|error| Status::internal(format!("Failed to decode row revision: {}", error)))?;
@@ -191,45 +223,45 @@ async fn delete_table_data_attempt(
             request.record_id,
         )
         .await?;
-        let previous_context = Some(
-            previous_json
-                .as_object()
-                .into_iter()
-                .flatten()
-                .map(|(key, value)| {
-                    let value = if let Some(mapping) = column_mappings.iter().find(|mapping| {
-                        mapping.physical_name == *key
-                            && mapping.field_type.eq_ignore_ascii_case("money")
-                    }) {
-                        let currency =
-                            table_definition.base_currency.as_deref().ok_or_else(|| {
-                                Status::internal("MONEY table is missing its base currency")
-                            })?;
-                        previous_row
-                            .try_get::<Option<Decimal>, _>(mapping.physical_name.as_str())
-                            .map_err(|error| {
-                                Status::internal(format!(
-                                    "Failed to decode deleted money value: {}",
-                                    error
-                                ))
-                            })?
-                            .map(|amount| {
-                                money_from_decimal(amount, currency)
-                                    .map(|money| money.amount().to_string())
-                                    .map_err(Status::internal)
-                            })
-                            .transpose()?
-                            .unwrap_or_default()
-                    } else {
-                        value
-                            .as_str()
-                            .map(ToString::to_string)
-                            .unwrap_or_else(|| value.to_string())
-                    };
-                    Ok((key.clone(), value))
-                })
-                .collect::<Result<HashMap<_, _>, Status>>()?,
-        );
+        let mut previous_context = HashMap::new();
+        for mapping in &column_mappings {
+            let value = if mapping.field_type.eq_ignore_ascii_case("money") {
+                let currency = table_definition.base_currency.as_deref().ok_or_else(|| {
+                    Status::internal("MONEY table is missing its base currency")
+                })?;
+                previous_row
+                    .try_get::<Option<Decimal>, _>(mapping.physical_name.as_str())
+                    .map_err(|error| {
+                        Status::internal(format!("Failed to decode deleted money value: {}", error))
+                    })?
+                    .map(|amount| {
+                        money_from_decimal(amount, currency)
+                            .map(|money| money.amount().to_string())
+                            .map_err(Status::internal)
+                    })
+                    .transpose()?
+                    .unwrap_or_default()
+            } else if let Ok(temporal_type) = TemporalType::parse(&mapping.field_type) {
+                read_temporal_text(&previous_row, mapping.physical_name.as_str(), temporal_type)?
+            } else {
+                previous_row
+                    .try_get(mapping.physical_name.as_str())
+                    .map_err(|error| {
+                        Status::internal(format!("Failed to decode deleted value: {}", error))
+                    })?
+            };
+            previous_context.insert(mapping.physical_name.clone(), value);
+        }
+        for table_name in &linked_tables {
+            let column = format!("{}_id", table_name);
+            previous_context.insert(
+                column.clone(),
+                previous_row.try_get(column.as_str()).map_err(|error| {
+                    Status::internal(format!("Failed to decode deleted link value: {}", error))
+                })?,
+            );
+        }
+        let previous_context = Some(previous_context);
         let mut changed_columns = columns
             .into_iter()
             .map(|column| column.name)

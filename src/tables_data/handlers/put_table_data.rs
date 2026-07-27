@@ -24,7 +24,7 @@ use crate::shared::money::{money_from_decimal, parse_decimal_exact, round_money,
 use crate::shared::phone_number::enrich_phone_values;
 use crate::shared::system_table::reject_system_table_rows_by_name;
 use crate::shared::temporal::{
-    TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx,
+    TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx, read_temporal_text,
 };
 use crate::steel::server::execution::{self, Value};
 use crate::table_definition::models::map_field_type;
@@ -281,7 +281,11 @@ async fn put_table_data_attempt(
                 .get(name)
                 .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"));
             if let Some(physical_name) = display_to_physical.get(name) {
-                if is_money {
+                let is_temporal = logical_types
+                    .get(name)
+                    .and_then(|field_type| TemporalType::parse(field_type).ok())
+                    .is_some();
+                if is_money || is_temporal {
                     format!("\"{}\" AS \"{}\"", physical_name, name)
                 } else {
                     format!("COALESCE(\"{}\"::TEXT, '') AS \"{}\"", physical_name, name)
@@ -330,6 +334,11 @@ async fn put_table_data_attempt(
                 })
                 .transpose()?
                 .unwrap_or_default()
+        } else if let Some(temporal_type) = logical_types
+            .get(col_name)
+            .and_then(|field_type| TemporalType::parse(field_type).ok())
+        {
+            read_temporal_text(&current_row, col_name, temporal_type)?
         } else {
             current_row.try_get(col_name.as_str()).map_err(|e| {
                 Status::internal(format!(
