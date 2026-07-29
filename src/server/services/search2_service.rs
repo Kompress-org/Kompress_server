@@ -27,7 +27,7 @@ impl Search2 for Search2Service {
     ) -> Result<Response<Search2Response>, Status> {
         let req = request.into_inner();
 
-        let (sql, bind_values, count_sql, column_mappings, row_display_column) =
+        let (sql, bind_values, count_sql, column_mappings, row_display_columns) =
             build_search_query(&self.db_pool, &req)
                 .await
                 .map_err(|e| Status::invalid_argument(format!("Query build error: {}", e)))?;
@@ -37,7 +37,7 @@ impl Search2 for Search2Service {
             &sql,
             &bind_values,
             &column_mappings,
-            &row_display_column,
+            &row_display_columns,
         )
         .await
         .map_err(|e| Status::internal(format!("Database error: {}", e)))?;
@@ -52,8 +52,8 @@ impl Search2 for Search2Service {
                 id: row.id,
                 content_json: row.content_json,
                 match_info: Some(format!("SQL search on table: {}", req.table_name)),
-                row_display_value: row.row_display_value,
-                row_display_column: row.row_display_column,
+                row_display_values: row.row_display_values,
+                row_display_columns: row.row_display_columns,
             })
             .collect();
 
@@ -65,14 +65,14 @@ impl Search2 for Search2Service {
 struct QueryRow {
     id: i64,
     content_json: String,
-    row_display_value: String,
-    row_display_column: String,
+    row_display_values: Vec<String>,
+    row_display_columns: Vec<String>,
 }
 
 async fn build_search_query(
     db_pool: &PgPool,
     request: &Search2Request,
-) -> Result<(String, Vec<String>, String, Vec<TableColumnMapping>, String), String> {
+) -> Result<(String, Vec<String>, String, Vec<TableColumnMapping>, Vec<String>), String> {
     let profile_name = request.profile_name.trim();
     if profile_name.is_empty() {
         return Err("profile_name is required".to_string());
@@ -88,7 +88,7 @@ async fn build_search_query(
         .map_err(|e| format!("Profile lookup error: {}", e))?;
     let table_def = sqlx::query(
         r#"
-        SELECT id, columns, row_display_column
+        SELECT id, columns, row_display_columns
         FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2
         "#,
@@ -102,9 +102,9 @@ async fn build_search_query(
     let table_definition_id: i64 = table_def
         .try_get("id")
         .map_err(|e| format!("Table id read error: {}", e))?;
-    let row_display_column: String = table_def
-        .try_get("row_display_column")
-        .map_err(|e| format!("Row display column read error: {}", e))?;
+    let row_display_columns: Vec<String> = table_def
+        .try_get("row_display_columns")
+        .map_err(|e| format!("Row display columns read error: {}", e))?;
     let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(
         table_def
             .try_get("columns")
@@ -186,7 +186,7 @@ async fn build_search_query(
         bind_values,
         count_sql,
         column_mappings,
-        row_display_column,
+        row_display_columns,
     ))
 }
 
@@ -262,7 +262,7 @@ async fn execute_query(
     sql: &str,
     bind_values: &[String],
     column_mappings: &[TableColumnMapping],
-    row_display_column: &str,
+    row_display_columns: &[String],
 ) -> Result<Vec<QueryRow>, Status> {
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
 
@@ -313,22 +313,29 @@ async fn execute_query(
                 }
             }
             let remapped_json = remap_row_json_to_display_names(raw_json, column_mappings);
-            let row_display_value = remapped_json
-                .get(row_display_column)
-                .map(|v| match v {
-                    serde_json::Value::String(s) => s.clone(),
-                    serde_json::Value::Number(n) => n.to_string(),
-                    serde_json::Value::Bool(b) => b.to_string(),
-                    _ => String::new(),
+            // One value per display column, positionally aligned with them, so a
+            // column that is NULL for this row stays visible as an empty slot.
+            let row_display_values = row_display_columns
+                .iter()
+                .map(|column| {
+                    remapped_json
+                        .get(column)
+                        .map(|v| match v {
+                            serde_json::Value::String(s) => s.clone(),
+                            serde_json::Value::Number(n) => n.to_string(),
+                            serde_json::Value::Bool(b) => b.to_string(),
+                            _ => String::new(),
+                        })
+                        .unwrap_or_default()
                 })
-                .unwrap_or_default();
+                .collect();
             Ok(QueryRow {
                 id: row
                     .try_get("id")
                     .map_err(|error| Status::internal(format!("Search id read failed: {}", error)))?,
                 content_json: remapped_json.to_string(),
-                row_display_value,
-                row_display_column: row_display_column.to_string(),
+                row_display_values,
+                row_display_columns: row_display_columns.to_vec(),
             })
         })
         .collect::<Result<Vec<_>, _>>()?;

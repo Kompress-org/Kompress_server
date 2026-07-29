@@ -308,11 +308,12 @@ fn table_request_for_scope(
         // Invoice templates are added to a profile that already keeps books, so the
         // accounting currency is not restated here.
         accounting_currency: String::new(),
-        row_display_column: if parent_table_name.is_some() || request.row_display_column.is_empty()
-        {
-            "id".to_string()
+        // Collection tables are reached through their parent, never picked on
+        // their own, so they are identified by id alone.
+        row_display_columns: if parent_table_name.is_some() {
+            Vec::new()
         } else {
-            request.row_display_column.clone()
+            request.row_display_columns.clone()
         },
     })
 }
@@ -665,7 +666,7 @@ mod tests {
             table_name: "retail_invoice".to_string(),
             typst_source: typst_source.to_string(),
             base_currency: "EUR".to_string(),
-            row_display_column: "number".to_string(),
+            row_display_columns: vec!["number".to_string()],
         }
     }
 
@@ -699,7 +700,7 @@ mod tests {
             result[1].parent_table_name.as_deref(),
             Some("retail_invoice")
         );
-        assert_eq!(result[1].request.row_display_column, "id");
+        assert!(result[1].request.row_display_columns.is_empty());
         assert_eq!(result[1].request.columns[0].name, "quantity");
         assert!(result[1].request.columns[1].recompute_on_dependency_change);
         assert_eq!(result[1].request.base_currency, "EUR");
@@ -724,7 +725,7 @@ mod tests {
             )"#,
         );
         request.base_currency.clear();
-        request.row_display_column = "invoice_number".to_string();
+        request.row_display_columns = vec!["invoice_number".to_string()];
 
         let result = table_requests_from_template(request).expect("valid contract");
         assert_eq!(result[0].request.columns[0].name, "invoice_number");

@@ -40,7 +40,7 @@ pub(crate) struct ManagedTableDefinition {
     pub(crate) indexes: Vec<String>,
     pub(crate) links: Vec<(i64, bool)>,
     pub(crate) base_currency: Option<String>,
-    pub(crate) row_display_column: String,
+    pub(crate) row_display_columns: Vec<String>,
     pub(crate) table_kind: ManagedTableKind,
 }
 
@@ -64,7 +64,7 @@ pub(crate) async fn create_managed_table(
     let table_definition_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO table_definitions
            (schema_id, table_name, columns, indexes, table_kind, base_currency,
-            row_display_column)
+            row_display_columns)
            VALUES ($1, $2, $3, $4, $5, $6, $7)
            RETURNING id"#,
     )
@@ -74,7 +74,7 @@ pub(crate) async fn create_managed_table(
     .bind(stored_indexes_json)
     .bind(definition.table_kind.as_str())
     .bind(&definition.base_currency)
-    .bind(&definition.row_display_column)
+    .bind(&definition.row_display_columns)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {

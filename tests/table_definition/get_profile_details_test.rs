@@ -53,7 +53,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
             ],
             indexes: vec!["name".to_string()],
             links: vec![],
-            row_display_column: "name".to_string(),
+            row_display_columns: vec!["name".to_string()],
         },
     )
     .await
@@ -191,7 +191,7 @@ async fn managed_accounting_table_names_are_reserved() {
                     field_type: "text".to_string(),
                     ..Default::default()
                 }],
-                row_display_column: "custom".to_string(),
+                row_display_columns: vec!["custom".to_string()],
                 ..Default::default()
             },
         )
@@ -244,7 +244,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
     assert_eq!(table.columns.len(), 2);
     assert_eq!(table.columns[0].name, "name");
     assert_eq!(table.columns[1].name, "computed");
-    assert_eq!(table.row_display_column, "name");
+    assert_eq!(table.row_display_columns, ["name"]);
     assert_eq!(table.scripts.len(), 1);
     assert_eq!(table.scripts[0].target_column, "computed");
     assert_eq!(table.scripts[0].description, "Computed value");
@@ -287,7 +287,7 @@ async fn get_profile_details_describes_generated_phone_columns() {
             }],
             indexes: vec![],
             links: vec![],
-            row_display_column: "work_phone".to_string(),
+            row_display_columns: vec!["work_phone".to_string()],
         },
     )
     .await
@@ -349,7 +349,7 @@ async fn get_profile_details_describes_generated_iban_columns() {
             }],
             indexes: vec![],
             links: vec![],
-            row_display_column: "account".to_string(),
+            row_display_columns: vec!["account".to_string()],
         },
     )
     .await

@@ -184,10 +184,7 @@ async fn execute_rename_column_alias(
         r#"
         UPDATE table_definitions
         SET columns = $1,
-            row_display_column = CASE
-                WHEN row_display_column = $3 THEN $4
-                ELSE row_display_column
-            END
+            row_display_columns = array_replace(row_display_columns, $3, $4)
         WHERE id = $2
         "#,
     )

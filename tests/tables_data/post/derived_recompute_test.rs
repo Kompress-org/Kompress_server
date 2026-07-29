@@ -86,7 +86,7 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
             indexes: vec![],
             links: vec![],
             base_currency: String::new(),
-            row_display_column: "id".to_string(),
+            row_display_columns: Vec::new(),
         },
     )
     .await
@@ -118,7 +118,7 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
                 required: true,
             }],
             base_currency: String::new(),
-            row_display_column: "id".to_string(),
+            row_display_columns: Vec::new(),
         },
     )
     .await
@@ -247,7 +247,7 @@ async fn post_rejects_deleted_row_when_derived_recomputation_is_required(pool: P
             indexes: vec![],
             links: vec![],
             base_currency: String::new(),
-            row_display_column: "id".to_string(),
+            row_display_columns: Vec::new(),
         },
     )
     .await

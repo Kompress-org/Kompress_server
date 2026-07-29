@@ -22,7 +22,7 @@ async fn test_schema_name_validation_reserved_names(#[future] pool: PgPool) {
             columns: vec![],
             indexes: vec![],
             links: vec![],
-            row_display_column: "id".to_string(),
+            row_display_columns: Vec::new(),
         };
         
         let result = post_table_definition(&pool, request).await;
@@ -54,7 +54,7 @@ async fn test_schema_name_validation_sql_injection(#[future] pool: PgPool) {
             columns: vec![],
             indexes: vec![],
             links: vec![],
-            row_display_column: "id".to_string(),
+            row_display_columns: Vec::new(),
         };
         
         let result = post_table_definition(&pool, request).await;
@@ -81,7 +81,7 @@ async fn test_schema_name_length_limits(#[future] pool: PgPool) {
         columns: vec![],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     
     let result = post_table_definition(&pool, request).await;
@@ -113,7 +113,7 @@ async fn test_unicode_in_schema_names_rejected(#[future] pool: PgPool) {
             columns: vec![],
             indexes: vec![],
             links: vec![],
-            row_display_column: "id".to_string(),
+            row_display_columns: Vec::new(),
         };
         
         let result = post_table_definition(&pool, request).await;
@@ -139,7 +139,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
         columns: vec![],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, req1).await.unwrap();
 
@@ -151,7 +151,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
         columns: vec![],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, req2).await.unwrap();
 
@@ -172,7 +172,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
                 required: true,
             },
         ],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
 
     let result = post_table_definition(&pool, request).await;
@@ -201,7 +201,7 @@ async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
         columns: vec![],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, req_a).await.unwrap();
 
@@ -216,7 +216,7 @@ async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
             linked_table_name: "users".into(),
             required: true,
         }],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     
     let result = post_table_definition(&pool, req_b).await;
@@ -246,7 +246,7 @@ async fn test_concurrent_schema_creation(#[future] pool: PgPool) {
                 }],
                 indexes: vec![],
                 links: vec![],
-                row_display_column: "id".to_string(),
+                row_display_columns: Vec::new(),
             };
             post_table_definition(&pool, request).await
         }
@@ -275,7 +275,7 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
             columns: vec![],
             indexes: vec![],
             links: vec![],
-            row_display_column: "id".to_string(),
+            row_display_columns: Vec::new(),
         };
         post_table_definition(&pool, request).await.unwrap();
     }
@@ -293,7 +293,7 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
         columns: vec![],
         indexes: vec![],
         links,
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     
     let result = post_table_definition(&pool, request).await;
@@ -314,7 +314,7 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: PgPool) {
         columns: vec![],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     let result = post_table_definition(&pool, request).await;
     assert!(result.is_err());
@@ -328,7 +328,7 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: PgPool) {
         columns: vec![],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     let result = post_table_definition(&pool, request).await;
     assert!(result.is_err());
@@ -349,7 +349,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
         columns: vec![],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     let result = post_table_definition(&pool, invalid_request).await;
     assert!(result.is_err());
@@ -365,7 +365,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
         columns: vec![],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, request1).await.unwrap();
 
@@ -377,7 +377,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
         columns: vec![],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     let result2 = post_table_definition(&pool, request2).await;
     assert!(result2.is_ok(), "Different schemas should allow same table names");
@@ -390,7 +390,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
         columns: vec![],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     let result3 = post_table_definition(&pool, request3).await;
     assert!(result3.is_err(), "Same schema + table should cause collision");
@@ -412,7 +412,7 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
         columns: vec![],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     let result = post_table_definition(&pool, request).await;
     assert!(result.is_err());
@@ -426,7 +426,7 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
         columns: vec![],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     let result = post_table_definition(&pool, request).await;
     assert!(result.is_err());
@@ -443,7 +443,7 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
         }],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     let result = post_table_definition(&pool, request).await;
     assert!(result.is_err());
@@ -466,7 +466,7 @@ async fn test_leading_or_trailing_whitespace_is_rejected_without_creation(#[futu
         }],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
 
     let err = post_table_definition(&pool, request).await.unwrap_err();

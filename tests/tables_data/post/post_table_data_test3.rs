@@ -63,7 +63,7 @@ async fn create_data_type_test_table(pool: &PgPool, table_name: &str, profile_na
         ],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
 
     post_table_definition(pool, table_def_request).await?;
@@ -84,7 +84,7 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
         ],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     post_table_definition(pool, category_def).await?;
 
@@ -102,7 +102,7 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
         links: vec![
             TableLink { linked_table_name: category_table.into(), required: true },
         ],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     post_table_definition(pool, product_def).await?;
 
@@ -121,7 +121,7 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
             TableLink { linked_table_name: product_table.into(), required: true },
             TableLink { linked_table_name: category_table.into(), required: false }, // Optional link
         ],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     post_table_definition(pool, order_def).await?;
 

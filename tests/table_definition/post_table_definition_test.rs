@@ -106,7 +106,7 @@ async fn pool_with_preexisting_table(#[future] pool: PgPool) -> PgPool {
         }],
         indexes: vec!["customer_name".into()],
         links: vec![],
-        row_display_column: "customer_name".to_string(),
+        row_display_columns: vec!["customer_name".to_string()],
     };
     post_table_definition(&pool, create_customers_req)
         .await
@@ -226,7 +226,7 @@ async fn test_create_table_success(#[future] pool: PgPool) {
         ],
         indexes: vec!["invoice_number".into()],
         links: vec![],
-        row_display_column: "invoice_number".to_string(),
+        row_display_columns: vec!["invoice_number".to_string()],
     };
 
     // Act
@@ -301,7 +301,7 @@ async fn test_fail_on_invalid_decimal_format(#[future] pool: PgPool) {
                 name: "amount".into(),
                 field_type: invalid_type.into(),
             }],
-            row_display_column: "id".to_string(),
+            row_display_columns: Vec::new(),
             ..Default::default()
         };
 
@@ -328,7 +328,7 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPo
             linked_table_name: "customers".into(),
             required: true,
         }],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
 
     // Act
@@ -367,7 +367,7 @@ async fn test_fail_on_duplicate_table_name(#[future] pool: PgPool) {
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "reused_name".into(),
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
     // Create it once
@@ -392,7 +392,7 @@ async fn test_fail_on_invalid_table_name(#[future] pool: PgPool) {
         base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "ends_with_id".into(), // Invalid name
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
 
@@ -421,7 +421,7 @@ async fn test_fail_on_invalid_column_type(#[future] pool: PgPool) {
             name: "some_col".into(),
             field_type: "super_string_9000".into(), // Invalid type
         }],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
 
@@ -452,7 +452,7 @@ async fn test_fail_on_index_for_nonexistent_column(#[future] pool: PgPool) {
             field_type: "text".into(),
         }],
         indexes: vec!["fake_column".into()], // Index on a column not in the list
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
 
@@ -482,7 +482,7 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: PgPool) {
             linked_table_name: "i_do_not_exist".into(),
             required: false,
         }],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
 
@@ -509,7 +509,7 @@ async fn test_database_error_on_closed_pool(#[future] closed_pool: PgPool) {
         base_currency: String::new(),
         profile_name: unique_profile_name(),
         table_name: "wont_be_created".into(),
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
 
@@ -545,7 +545,7 @@ async fn test_valid_decimal_variants(#[future] pool: PgPool) {
                 name: "amount".into(),
                 field_type: typ.into(),
             }],
-            row_display_column: "id".to_string(),
+            row_display_columns: Vec::new(),
             ..Default::default()
         };
         let resp = post_table_definition(&pool, request).await.unwrap();
@@ -585,7 +585,7 @@ async fn test_fail_on_malformed_decimal_inputs(#[future] pool: PgPool) {
                 name: "amt".into(),
                 field_type: typ.into(),
             }],
-            row_display_column: "id".to_string(),
+            row_display_columns: Vec::new(),
             ..Default::default()
         };
         let err = post_table_definition(&pool, request).await.unwrap_err();
@@ -613,7 +613,7 @@ async fn test_fail_on_invalid_column_names(#[future] pool: PgPool) {
                 name: name.into(),
                 field_type: "text".into(),
             }],
-            row_display_column: "id".to_string(),
+            row_display_columns: Vec::new(),
             ..Default::default()
         };
         let err = post_table_definition(&pool, request).await.unwrap_err();
@@ -639,7 +639,7 @@ async fn test_fail_on_column_name_suffix_id(#[future] pool: PgPool) {
             name: "invalid_column_id".into(), // FIXED: Test invalid COLUMN name
             field_type: "text".into(),
         }],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
     let result = post_table_definition(&pool, request).await;
@@ -669,7 +669,7 @@ async fn test_invalid_characters_are_rejected(#[future] pool: PgPool) {
             name: "col".into(),
             field_type: "text".into(),
         }],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
     // CHANGED: Now expects error instead of sanitization
@@ -702,7 +702,7 @@ async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
             name: "col_normal".into(), // Valid name
             field_type: "text".into(),
         }],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
     // CHANGED: Now expects error instead of sanitization
@@ -734,7 +734,7 @@ async fn test_sql_injection_attempts_are_rejected(#[future] pool: PgPool) {
             name: "col_normal".into(), // Valid name
             field_type: "text".into(),
         }],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
     // CHANGED: Now expects error instead of sanitization

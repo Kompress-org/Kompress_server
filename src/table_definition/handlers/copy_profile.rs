@@ -20,7 +20,7 @@ struct SourceTable {
     indexes: Value,
     deleted: bool,
     base_currency: Option<String>,
-    row_display_column: String,
+    row_display_columns: Vec<String>,
 }
 
 struct ColumnMapping {
@@ -132,7 +132,7 @@ async fn execute_copy_profile(
     for table in &source_tables {
         let new_id = sqlx::query(
             r#"
-            INSERT INTO table_definitions (deleted, table_name, columns, indexes, schema_id, base_currency, row_display_column)
+            INSERT INTO table_definitions (deleted, table_name, columns, indexes, schema_id, base_currency, row_display_columns)
             VALUES ($1, $2, $3, $4, $5, $6, $7)
             RETURNING id
             "#,
@@ -143,7 +143,7 @@ async fn execute_copy_profile(
         .bind(table.indexes.clone())
         .bind(target_schema_id)
         .bind(&table.base_currency)
-        .bind(&table.row_display_column)
+        .bind(&table.row_display_columns)
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| Status::internal(format!("Failed to copy table metadata: {}", e)))?
@@ -470,7 +470,7 @@ async fn load_source_tables(
 ) -> Result<Vec<SourceTable>, Status> {
     let rows = sqlx::query(
         r#"
-        SELECT id, table_name, columns, indexes, deleted, base_currency, row_display_column
+        SELECT id, table_name, columns, indexes, deleted, base_currency, row_display_columns
         FROM table_definitions
         WHERE schema_id = $1 AND table_kind = 'dynamic'
         ORDER BY id
@@ -490,7 +490,7 @@ async fn load_source_tables(
             indexes: row.get("indexes"),
             deleted: row.get("deleted"),
             base_currency: row.get("base_currency"),
-            row_display_column: row.get("row_display_column"),
+            row_display_columns: row.get("row_display_columns"),
         })
         .collect())
 }

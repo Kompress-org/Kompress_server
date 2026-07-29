@@ -38,7 +38,7 @@ pub(crate) struct PreparedTableDefinition {
     /// describes this table's own MONEY columns: tables may hold money in any
     /// currency, and amounts convert to this one when they reach the ledger.
     accounting_currency: Option<String>,
-    row_display_column: String,
+    row_display_columns: Vec<String>,
     accounting: bool,
     accounting_account_physical_column: Option<String>,
     accounting_account_is_reference: bool,
@@ -160,7 +160,7 @@ pub(crate) fn prepare_table_definition(
 ) -> Result<PreparedTableDefinition, Status> {
     let base_currency = request.base_currency.clone();
     let accounting_currency = request.accounting_currency.clone();
-    let mut row_display_column = request.row_display_column.clone();
+    let mut row_display_columns = request.row_display_columns.clone();
     let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
 
     if is_reserved_schema(&profile_name) {
@@ -172,8 +172,12 @@ pub(crate) fn prepare_table_definition(
     let table_name = validate_table_identifier(&request.table_name, "Table name")?;
 
     let accounting = has_accounting_column(&request.columns);
-    if accounting && row_display_column == "accounting" {
-        row_display_column = ACCOUNTING_NAME_COLUMN.to_string();
+    if accounting {
+        for column in &mut row_display_columns {
+            if column == "accounting" {
+                *column = ACCOUNTING_NAME_COLUMN.to_string();
+            }
+        }
     }
     if request
         .columns
@@ -245,11 +249,28 @@ pub(crate) fn prepare_table_definition(
         });
     }
 
-    if row_display_column != "id" && !requested_column_names.contains(&row_display_column) {
-        return Err(Status::invalid_argument(format!(
-            "Row display column '{}' does not exist in the table definition",
-            row_display_column
-        )));
+    // "id" is no longer spelled out: an empty list already says a row is
+    // identified by its id alone, so naming it is a contradiction.
+    let mut seen_display_columns = HashSet::new();
+    for column in &row_display_columns {
+        if column == "id" {
+            return Err(Status::invalid_argument(
+                "Row display columns cannot include 'id'; leave them empty to \
+                 identify rows by id alone",
+            ));
+        }
+        if !requested_column_names.contains(column) {
+            return Err(Status::invalid_argument(format!(
+                "Row display column '{}' does not exist in the table definition",
+                column
+            )));
+        }
+        if !seen_display_columns.insert(column.clone()) {
+            return Err(Status::invalid_argument(format!(
+                "Row display column '{}' is listed more than once",
+                column
+            )));
+        }
     }
 
     let base_currency = if has_money {
@@ -360,7 +381,7 @@ pub(crate) fn prepare_table_definition(
         links,
         base_currency,
         accounting_currency,
-        row_display_column,
+        row_display_columns,
         accounting,
         accounting_account_physical_column,
         accounting_account_is_reference,
@@ -412,7 +433,7 @@ pub(crate) async fn execute_table_definition(
         links,
         base_currency,
         accounting_currency,
-        row_display_column,
+        row_display_columns,
         accounting,
         accounting_account_physical_column,
         accounting_account_is_reference,
@@ -497,7 +518,7 @@ pub(crate) async fn execute_table_definition(
         indexes,
         links: resolved_links,
         base_currency,
-        row_display_column,
+        row_display_columns,
         table_kind: ManagedTableKind::Dynamic,
     };
     let created_table = create_managed_table(tx, &managed_table).await?;
@@ -556,7 +577,7 @@ mod tests {
         PostTableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "invoice".into(),
-            row_display_column: "id".into(),
+            row_display_columns: Vec::new(),
             columns: vec![ColumnDefinition {
                 name: "total".into(),
                 field_type: "money".into(),
@@ -648,7 +669,7 @@ mod tests {
         let error = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "journal_rows".into(),
-            row_display_column: "name".into(),
+            row_display_columns: vec!["name".into()],
             base_currency: "EUR".into(),
             columns: vec![ColumnDefinition {
                 name: "accounting".into(),
@@ -671,7 +692,7 @@ mod tests {
         let prepared = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "journal_rows".into(),
-            row_display_column: "name".into(),
+            row_display_columns: vec!["name".into()],
             base_currency: "EUR".into(),
             columns: vec![
                 ColumnDefinition {
@@ -709,7 +730,7 @@ mod tests {
         let prepared = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "journal_rows".into(),
-            row_display_column: "name".into(),
+            row_display_columns: vec!["name".into()],
             base_currency: "EUR".into(),
             columns: vec![ColumnDefinition {
                 name: "accounting".into(),
@@ -737,7 +758,7 @@ mod tests {
         let prepared = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "invoice".into(),
-            row_display_column: "id".into(),
+            row_display_columns: Vec::new(),
             columns: vec![ColumnDefinition {
                 name: "total".into(),
                 field_type: "decimal(12,2)".into(),
@@ -756,7 +777,7 @@ mod tests {
         let prepared = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "customer".into(),
-            row_display_column: "name".into(),
+            row_display_columns: vec!["name".into()],
             columns: vec![ColumnDefinition {
                 name: "name".into(),
                 field_type: "text".into(),
@@ -767,7 +788,73 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(prepared.row_display_column, "name");
+        assert_eq!(prepared.row_display_columns, ["name"]);
+    }
+
+    #[test]
+    fn accepts_several_display_columns_in_the_order_given() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "customer".into(),
+            row_display_columns: vec!["name".into(), "ico".into()],
+            columns: vec![
+                ColumnDefinition {
+                    name: "ico".into(),
+                    field_type: "text".into(),
+                    rounding: MoneyRounding::None.into(),
+                    recompute_on_dependency_change: false,
+                },
+                ColumnDefinition {
+                    name: "name".into(),
+                    field_type: "text".into(),
+                    rounding: MoneyRounding::None.into(),
+                    recompute_on_dependency_change: false,
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+
+        // Selection order, not column order: it is what the label reads as.
+        assert_eq!(prepared.row_display_columns, ["name", "ico"]);
+    }
+
+    #[test]
+    fn rejects_id_among_the_display_columns() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "customer".into(),
+            row_display_columns: vec!["id".into()],
+            columns: vec![ColumnDefinition {
+                name: "name".into(),
+                field_type: "text".into(),
+                rounding: MoneyRounding::None.into(),
+                recompute_on_dependency_change: false,
+            }],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert!(error.message().contains("cannot include 'id'"));
+    }
+
+    #[test]
+    fn rejects_a_display_column_listed_twice() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "customer".into(),
+            row_display_columns: vec!["name".into(), "name".into()],
+            columns: vec![ColumnDefinition {
+                name: "name".into(),
+                field_type: "text".into(),
+                rounding: MoneyRounding::None.into(),
+                recompute_on_dependency_change: false,
+            }],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert!(error.message().contains("listed more than once"));
     }
 
     #[test]
@@ -775,7 +862,7 @@ mod tests {
         let error = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "invoice".into(),
-            row_display_column: "id".into(),
+            row_display_columns: Vec::new(),
             columns: vec![ColumnDefinition {
                 name: "journal_id".into(),
                 field_type: "bigint".into(),
@@ -797,7 +884,7 @@ mod tests {
         let error = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: "default".into(),
             table_name: JOURNAL_TABLE_NAME.into(),
-            row_display_column: "id".into(),
+            row_display_columns: Vec::new(),
             ..Default::default()
         })
         .unwrap_err();
@@ -810,7 +897,7 @@ mod tests {
         let error = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "customer".into(),
-            row_display_column: "missing".into(),
+            row_display_columns: vec!["missing".into()],
             columns: vec![ColumnDefinition {
                 name: "name".into(),
                 field_type: "text".into(),

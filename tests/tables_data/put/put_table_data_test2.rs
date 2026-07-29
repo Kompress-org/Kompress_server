@@ -45,7 +45,7 @@ async fn create_data_type_test_table(
         ],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     post_table_definition(pool, table_def_request).await?;
     Ok(())
@@ -69,7 +69,7 @@ async fn create_financial_table(
         ],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     post_table_definition(pool, table_def_request).await?;
     Ok(())

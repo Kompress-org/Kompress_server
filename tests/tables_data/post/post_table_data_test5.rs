@@ -33,7 +33,7 @@ async fn create_integer_robustness_tables(pool: &PgPool, profile_name: &str) -> 
         ],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     post_table_definition(pool, mixed_def).await?;
 
@@ -50,7 +50,7 @@ async fn create_integer_robustness_tables(pool: &PgPool, profile_name: &str) -> 
         ],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     post_table_definition(pool, bigint_def).await?;
 
@@ -67,7 +67,7 @@ async fn create_integer_robustness_tables(pool: &PgPool, profile_name: &str) -> 
         ],
         indexes: vec![],
         links: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
     post_table_definition(pool, integer_def).await?;
 

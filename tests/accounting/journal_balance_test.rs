@@ -95,7 +95,7 @@ async fn create_accounting_table(pool: &PgPool, profile_name: &str, table_name: 
                 },
             ],
             base_currency: "EUR".to_string(),
-            row_display_column: "name".to_string(),
+            row_display_columns: vec!["name".to_string()],
             ..Default::default()
         },
     )
@@ -319,8 +319,8 @@ async fn journals_are_registered_read_only_system_tables() {
     )
     .await
     .expect("journal must be readable through the generic table API");
-    assert_eq!(row.row_display_column, "journal_name");
-    assert_eq!(row.row_display_value, "SYSTEM0001");
+    assert_eq!(row.row_display_columns, ["journal_name"]);
+    assert_eq!(row.row_display_values, ["SYSTEM0001"]);
 
     let line = get_table_data(
         &pool,
@@ -332,8 +332,8 @@ async fn journals_are_registered_read_only_system_tables() {
     )
     .await
     .expect("journal line must be readable through the generic table API");
-    assert_eq!(line.row_display_column, "account_code");
-    assert_eq!(line.row_display_value, "311");
+    assert_eq!(line.row_display_columns, ["account_code"]);
+    assert_eq!(line.row_display_values, ["311"]);
 
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(1);
     for table_name in ["general_ledger", "journal_lines"] {

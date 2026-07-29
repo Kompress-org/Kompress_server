@@ -399,7 +399,7 @@ async fn create_runtime_table(pool: &PgPool, profile_name: &str, table_name: &st
             indexes: Vec::new(),
             profile_name: profile_name.to_string(),
             base_currency: String::new(),
-            row_display_column: "id".to_string(),
+            row_display_columns: Vec::new(),
         },
     )
     .await

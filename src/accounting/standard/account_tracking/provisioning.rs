@@ -157,7 +157,7 @@ fn managed_accounts_table(
         indexes: vec!["account".to_string(), "currency".to_string()],
         links: Vec::new(),
         base_currency: None,
-        row_display_column: "account".to_string(),
+        row_display_columns: vec!["account".to_string()],
         table_kind: ManagedTableKind::System,
     })
 }

@@ -45,7 +45,7 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
         }],
         links: vec![],
         indexes: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
 
     let customers_result = post_table_definition(&pool, customers_request).await;
@@ -66,7 +66,7 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
             required: true,
         }],
         indexes: vec![],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
     };
 
     let result = post_table_definition(&pool, request).await;
@@ -109,7 +109,7 @@ async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: PgPool) 
                 field_type: "text".into(),
             },
         ],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
 
@@ -139,7 +139,7 @@ async fn test_fail_on_duplicate_indexes_in_request(#[future] pool: PgPool) {
             field_type: "text".into(),
         }],
         indexes: vec!["product_name".into(), "product_name".into()],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
 
@@ -170,7 +170,7 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
             name: "amount".into(),
             field_type: "text".into(),
         }],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
     let resp = post_table_definition(&pool, create_req).await.unwrap();
@@ -193,7 +193,7 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
             linked_table_name: table_name.into(),
             required: true,
         }],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
     let success_resp = post_table_definition(&pool, link_req_success).await.unwrap();
@@ -214,7 +214,7 @@ async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
             linked_table_name: "employees".into(),
             required: false,
         }],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
 
@@ -235,7 +235,7 @@ async fn test_behavior_on_empty_profile_name(#[future] pool: PgPool) {
         base_currency: String::new(),
         profile_name: "".into(),
         table_name: "table_in_empty_profile".into(),
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
     let result = post_table_definition(&pool, request).await;
@@ -272,7 +272,7 @@ async fn test_race_condition_on_table_creation(#[future] pool: PgPool) {
             name: "test_col".into(),
             field_type: "text".into(),
         }],
-        row_display_column: "id".to_string(),
+        row_display_columns: Vec::new(),
         ..Default::default()
     };
     let request2 = request1.clone();

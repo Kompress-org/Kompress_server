@@ -46,7 +46,7 @@ pub async fn get_table_data_for_timezone(
 
     // Lookup table_definition
     let table_def = sqlx::query(
-        r#"SELECT id, columns, row_display_column, base_currency FROM table_definitions
+        r#"SELECT id, columns, row_display_columns, base_currency FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2"#,
     )
     .bind(schema_id)
@@ -62,9 +62,9 @@ pub async fn get_table_data_for_timezone(
     let stored_columns_json: serde_json::Value = table_def
         .try_get("columns")
         .map_err(|e| Status::internal(format!("Column metadata read error: {}", e)))?;
-    let row_display_column: String = table_def
-        .try_get("row_display_column")
-        .map_err(|e| Status::internal(format!("Row display column read error: {}", e)))?;
+    let row_display_columns: Vec<String> = table_def
+        .try_get("row_display_columns")
+        .map_err(|e| Status::internal(format!("Row display columns read error: {}", e)))?;
     let base_currency: Option<String> = table_def
         .try_get("base_currency")
         .map_err(|e| Status::internal(format!("Base currency read error: {}", e)))?;
@@ -246,11 +246,16 @@ pub async fn get_table_data_for_timezone(
         data.insert(column_name.clone(), value);
     }
 
-    let row_display_value = data.get(&row_display_column).cloned().unwrap_or_default();
+    // One value per display column, positionally aligned with them, so a column
+    // that is NULL for this row stays visible as an empty slot.
+    let row_display_values = row_display_columns
+        .iter()
+        .map(|column| data.get(column).cloned().unwrap_or_default())
+        .collect();
 
     Ok(GetTableDataResponse {
         data,
-        row_display_value,
-        row_display_column,
+        row_display_values,
+        row_display_columns,
     })
 }
