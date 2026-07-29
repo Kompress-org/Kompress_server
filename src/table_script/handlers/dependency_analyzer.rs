@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use steel::compiler::passes::VisitorMutUnitRef;
 use steel::parser::ast::{Atom, ExprKind, List, Quote};
 use steel::parser::parser::Parser;
@@ -11,14 +11,6 @@ use tonic::Status;
 pub use common::relationship::{
     RelationshipHop, RelationshipLink, resolve_anchored_relationship_path,
 };
-
-/// Represents the state of a node during dependency graph traversal.
-#[derive(Clone, Copy, PartialEq)]
-enum NodeState {
-    Unvisited,
-    Visiting, // Currently in recursion stack
-    Visited,  // Completely processed
-}
 
 #[cfg(test)]
 mod tests {
@@ -251,10 +243,6 @@ impl DependencyType {
 /// Errors that can occur during dependency analysis.
 #[derive(Debug)]
 pub enum DependencyError {
-    CircularDependency {
-        cycle_path: Vec<String>,
-        involving_script: String,
-    },
     InvalidTableReference {
         table_name: String,
         script_context: String,
@@ -265,22 +253,11 @@ pub enum DependencyError {
     DatabaseError {
         error: String,
     },
-    InternalError {
-        error: String,
-    },
 }
 
 impl From<DependencyError> for Status {
     fn from(error: DependencyError) -> Self {
         match error {
-            DependencyError::CircularDependency {
-                cycle_path,
-                involving_script,
-            } => Status::failed_precondition(format!(
-                "Circular dependency detected in script for '{}': {}",
-                involving_script,
-                cycle_path.join(" -> ")
-            )),
             DependencyError::InvalidTableReference {
                 table_name,
                 script_context,
@@ -294,7 +271,6 @@ impl From<DependencyError> for Status {
             DependencyError::DatabaseError { error } => {
                 Status::internal(format!("Database error: {}", error))
             }
-            DependencyError::InternalError { error } => Status::internal(error),
         }
     }
 }
@@ -302,7 +278,7 @@ impl From<DependencyError> for Status {
 /// Analyzes Steel scripts to extract table dependencies and validate referential integrity.
 ///
 /// This analyzer identifies how tables reference each other through Steel function calls
-/// and ensures that dependency graphs remain acyclic while respecting table link constraints.
+/// and ensures that structured access respects table link constraints.
 pub struct DependencyAnalyzer {
     schema_id: i64,
 }
@@ -601,195 +577,6 @@ impl DependencyAnalyzer {
         Ok(())
     }
 
-    /// Checks for circular dependencies in the dependency graph.
-    ///
-    /// This function validates that adding new dependencies won't create cycles
-    /// that could lead to infinite loops during script execution. Self-references
-    /// are explicitly allowed and filtered out from cycle detection.
-    ///
-    /// # Arguments
-    /// * `tx` - Database transaction for querying existing dependencies
-    /// * `table_id` - ID of the table adding new dependencies
-    /// * `new_dependencies` - Dependencies to be added
-    ///
-    /// # Returns
-    /// * `Ok(())` - No cycles detected, safe to add dependencies
-    /// * `Err(DependencyError)` - Cycle detected or validation failed
-    pub async fn check_for_cycles(
-        &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        table_id: i64,
-        new_dependencies: &[Dependency],
-    ) -> Result<(), DependencyError> {
-        // Validate that structured table access respects link constraints
-        self.validate_link_constraints(tx, table_id, new_dependencies)
-            .await?;
-
-        // Build current dependency graph excluding self-references
-        let current_deps = sqlx::query!(
-            r#"SELECT sd.source_table_id, sd.target_table_id, st.table_name as source_name, tt.table_name as target_name
-               FROM script_dependencies sd
-               JOIN table_definitions st ON sd.source_table_id = st.id
-               JOIN table_definitions tt ON sd.target_table_id = tt.id
-               WHERE st.schema_id = $1"#,
-            self.schema_id
-        )
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(|e| DependencyError::DatabaseError { error: e.to_string() })?;
-
-        let mut graph: HashMap<i64, Vec<i64>> = HashMap::new();
-        let mut table_names: HashMap<i64, String> = HashMap::new();
-
-        // Build adjacency list excluding self-references
-        for dep in current_deps {
-            if dep.source_table_id != dep.target_table_id {
-                graph
-                    .entry(dep.source_table_id)
-                    .or_default()
-                    .push(dep.target_table_id);
-            }
-            table_names.insert(dep.source_table_id, dep.source_name);
-            table_names.insert(dep.target_table_id, dep.target_name);
-        }
-
-        // Add new dependencies to test (excluding self-references)
-        for dep in new_dependencies {
-            let target_id = sqlx::query_scalar!(
-                "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
-                self.schema_id,
-                dep.target_table
-            )
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|e| DependencyError::DatabaseError {
-                error: e.to_string(),
-            })?
-            .ok_or_else(|| DependencyError::InvalidTableReference {
-                table_name: dep.target_table.clone(),
-                script_context: format!("table_id_{}", table_id),
-            })?;
-
-            // Only add to cycle detection if not a self-reference
-            if table_id != target_id {
-                graph.entry(table_id).or_default().push(target_id);
-            }
-
-            // Ensure table names are available for error reporting
-            if let std::collections::hash_map::Entry::Vacant(e) = table_names.entry(table_id) {
-                let source_name = sqlx::query_scalar!(
-                    "SELECT table_name FROM table_definitions WHERE id = $1",
-                    table_id
-                )
-                .fetch_one(&mut **tx)
-                .await
-                .map_err(|e| DependencyError::DatabaseError {
-                    error: e.to_string(),
-                })?;
-
-                e.insert(source_name);
-            }
-        }
-
-        // Detect cycles using DFS algorithm
-        self.detect_cycles_dfs(&graph, &table_names, table_id)?;
-
-        Ok(())
-    }
-
-    /// Performs depth-first search to detect cycles in the dependency graph.
-    fn dfs_visit(
-        node: i64,
-        states: &mut HashMap<i64, NodeState>,
-        graph: &HashMap<i64, Vec<i64>>,
-        path: &mut Vec<i64>,
-        table_names: &HashMap<i64, String>,
-        starting_table: i64,
-    ) -> Result<(), DependencyError> {
-        states.insert(node, NodeState::Visiting);
-        path.push(node);
-
-        if let Some(neighbors) = graph.get(&node) {
-            for &neighbor in neighbors {
-                states.entry(neighbor).or_insert(NodeState::Unvisited);
-
-                match states
-                    .get(&neighbor)
-                    .copied()
-                    .unwrap_or(NodeState::Unvisited)
-                {
-                    NodeState::Visiting => {
-                        // Skip self-references as they're allowed
-                        if neighbor == node {
-                            continue;
-                        }
-
-                        // Found a cycle - build the cycle path
-                        let cycle_start_idx = path.iter().position(|&x| x == neighbor).ok_or_else(|| {
-                            DependencyError::InternalError {
-                                error: format!(
-                                    "Cycle detection invariant violated: visiting node {} was not found in DFS path",
-                                    neighbor
-                                ),
-                            }
-                        })?;
-                        let cycle_path: Vec<String> = path[cycle_start_idx..]
-                            .iter()
-                            .chain(std::iter::once(&neighbor))
-                            .map(|&id| {
-                                table_names.get(&id).cloned().ok_or_else(|| {
-                                    DependencyError::InternalError {
-                                        error: format!(
-                                            "Cycle detection invariant violated: missing table name for node {}",
-                                            id
-                                        ),
-                                    }
-                                })
-                            })
-                            .collect::<Result<Vec<_>, _>>()?;
-
-                        // Only report as error if cycle involves multiple tables
-                        if cycle_path.len() > 2
-                            || (cycle_path.len() == 2 && cycle_path[0] != cycle_path[1])
-                        {
-                            let involving_script = table_names
-                                .get(&starting_table)
-                                .cloned()
-                                .ok_or_else(|| DependencyError::InternalError {
-                                    error: format!(
-                                        "Cycle detection invariant violated: missing table name for starting table {}",
-                                        starting_table
-                                    ),
-                                })?;
-
-                            return Err(DependencyError::CircularDependency {
-                                cycle_path,
-                                involving_script,
-                            });
-                        }
-                    }
-                    NodeState::Unvisited => {
-                        Self::dfs_visit(
-                            neighbor,
-                            states,
-                            graph,
-                            path,
-                            table_names,
-                            starting_table,
-                        )?;
-                    }
-                    NodeState::Visited => {
-                        // Already processed, no cycle through this path
-                    }
-                }
-            }
-        }
-
-        path.pop();
-        states.insert(node, NodeState::Visited);
-        Ok(())
-    }
-
     /// Validates that structured table access respects table link constraints.
     ///
     /// # Access Rules
@@ -800,7 +587,7 @@ impl DependencyAnalyzer {
     /// * `tx` - Database transaction for querying table links
     /// * `source_table_id` - ID of the table with the script
     /// * `dependencies` - Dependencies to validate
-    async fn validate_link_constraints(
+    pub async fn validate_link_constraints(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         source_table_id: i64,
@@ -861,38 +648,6 @@ impl DependencyAnalyzer {
                         dep.target_table, current_table_name, dep.target_table, column
                     ),
                 });
-            }
-        }
-
-        Ok(())
-    }
-
-    /// Runs DFS-based cycle detection on the dependency graph.
-    fn detect_cycles_dfs(
-        &self,
-        graph: &HashMap<i64, Vec<i64>>,
-        table_names: &HashMap<i64, String>,
-        starting_table: i64,
-    ) -> Result<(), DependencyError> {
-        let mut states: HashMap<i64, NodeState> = HashMap::new();
-
-        // Initialize all nodes as unvisited
-        for &node in graph.keys() {
-            states.insert(node, NodeState::Unvisited);
-        }
-
-        // Run DFS from each unvisited node
-        for &node in graph.keys() {
-            if states.get(&node) == Some(&NodeState::Unvisited) {
-                let mut path = Vec::new();
-                Self::dfs_visit(
-                    node,
-                    &mut states,
-                    graph,
-                    &mut path,
-                    table_names,
-                    starting_table,
-                )?
             }
         }
 

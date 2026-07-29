@@ -1,5 +1,10 @@
-// src/table_script/handlers/dependency_utils.rs
-// Utility functions for dependency analysis and debugging
+//! Planned dependency-graph feature.
+//!
+//! `script_dependencies` is active metadata used by script hydration and schema
+//! operations. The analysis helpers in this module are intentionally not part of
+//! script validation: circular graphs are valid while scripts do not recursively
+//! trigger one another. This module keeps graph visualization, cycle inspection,
+//! and processing-order tools available for an explicit future graph workflow.
 
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -217,28 +222,29 @@ pub async fn get_table_processing_order(
     Ok(result)
 }
 
-// TODO was throwing error so im commenting it out
-// #[cfg(test)]
-// mod tests {
-//     use super::*;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-//     #[test]
-//     fn test_cycle_detection_simple() {
-//         // Test the cycle detection logic with a simple case
-//         let mut graph = HashMap::new();
-//         graph.insert(1, vec![2]);
-//         graph.insert(2, vec![1]); // 1 -> 2 -> 1 (cycle)
+    #[test]
+    fn identifies_cycle_for_future_graph_analysis() {
+        let graph = HashMap::from([(1, vec![2]), (2, vec![1])]);
+        let table_names =
+            HashMap::from([(1, "table_a".to_string()), (2, "table_b".to_string())]);
+        let mut visited = std::collections::HashSet::new();
+        let mut recursion_stack = std::collections::HashSet::new();
 
-//         let mut table_names = HashMap::new();
-//         table_names.insert(1, "table_a".to_string());
-//         table_names.insert(2, "table_b".to_string());
+        let cycle = detect_cycle_dfs(
+            1,
+            &graph,
+            &mut visited,
+            &mut recursion_stack,
+            &table_names,
+        )
+        .expect("graph metadata should be internally consistent")
+        .expect("cycle should be identified");
 
-//         let mut visited = std::collections::HashSet::new();
-//         let mut rec_stack = std::collections::HashSet::new();
-
-//         let cycle = detect_cycle_dfs(1, &graph, &mut visited, &mut rec_stack, &table_names);
-//         assert!(cycle.is_some());
-//         let cycle_str = cycle.unwrap();
-//         assert!(cycle_str.contains("table_a") && cycle_str.contains("table_b"));
-//     }
-// }
+        assert!(cycle.contains("table_a"));
+        assert!(cycle.contains("table_b"));
+    }
+}

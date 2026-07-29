@@ -24,7 +24,7 @@ CREATE TABLE script_dependencies (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- Optimized indexes for fast cycle detection
+-- Indexes for dependency hydration and future graph analysis
 CREATE INDEX idx_script_deps_source_target ON script_dependencies (source_table_id, target_table_id);
 CREATE INDEX idx_script_deps_by_script ON script_dependencies (script_id);
 CREATE INDEX idx_script_deps_by_target ON script_dependencies (target_table_id);

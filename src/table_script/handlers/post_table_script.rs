@@ -1259,10 +1259,8 @@ pub async fn post_table_script(
         ));
     }
 
-    // Check for circular dependencies BEFORE making any changes
-    // Pass the transaction to ensure we see any existing dependencies
     analyzer
-        .check_for_cycles(&mut tx, table_def.id, &dependencies)
+        .validate_link_constraints(&mut tx, table_def.id, &dependencies)
         .await
         .map_err(Status::from)?;
     // Transform the script using steel_decimal (this happens AFTER validation)

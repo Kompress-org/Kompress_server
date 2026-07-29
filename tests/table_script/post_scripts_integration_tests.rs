@@ -469,7 +469,7 @@ mod integration_tests {
 
     #[tokio::test]
     #[parallel(db)]
-    async fn test_script_dependencies_and_cycles() {
+    async fn test_script_dependencies_allow_cycles() {
         let helper = TableScriptTestHelper::new().await;
 
         println!("=== DEPENDENCY TEST DEBUG START ===");
@@ -574,31 +574,19 @@ mod integration_tests {
             result_a.err()
         );
 
-        // Try to create circular dependency: table_b.result_b depends on table_a.result_a
+        // Create a circular dependency: table_b.result_b depends on table_a.result_a.
+        // Dependency cycles are retained as metadata and do not block script creation.
         let script_b = r#"(* (steel_get_column "table_a" "result_a") "2")"#;
         println!("Testing circular dependency script: {}", script_b);
 
         let result_b: Result<TableScriptResponse, tonic::Status> =
             helper.create_script(table_b_id, "result_b", script_b).await;
 
-        match &result_b {
-            Ok(response) => {
-                println!(
-                    "⚠ Circular dependency was allowed! Script ID: {}",
-                    response.id
-                );
-                println!("This might indicate cycle detection is not implemented or is lenient");
-            }
-            Err(error) => {
-                println!("✓ Circular dependency was blocked: {}", error.message());
-                let error_str = error.to_string();
-                assert!(
-                    error_str.contains("cycle") || error_str.contains("circular"),
-                    "Circular dependency should be detected with 'cycle' or 'circular' in message, got: {}",
-                    error_str
-                );
-            }
-        }
+        assert!(
+            result_b.is_ok(),
+            "Circular dependency metadata should not reject the script: {:?}",
+            result_b.err()
+        );
 
         println!("=== DEPENDENCY TEST DEBUG END ===");
     }

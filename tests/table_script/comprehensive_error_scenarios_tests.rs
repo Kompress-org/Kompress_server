@@ -333,7 +333,7 @@ async fn create_table_link(pool: &PgPool, source_table_id: i64, linked_table_id:
 
 #[tokio::test]
 #[parallel(db)]
-async fn test_dependency_cycle_detection() {
+async fn test_circular_dependency_is_recorded() {
     let pool = setup_isolated_db().await;
     let schema_id = get_test_schema_id(&pool).await;
 
@@ -371,7 +371,7 @@ async fn test_dependency_cycle_detection() {
     ];
     let table_a_id = create_test_table(&pool, schema_id, "table_a", table_a_columns).await;
 
-    // CREATE BOTH LINKS for circular dependency testing
+    // Create both links so each structured access is valid.
     create_table_link(&pool, table_a_id, table_b_id).await; // table_a -> table_b
     create_table_link(&pool, table_b_id, table_a_id).await; // table_b -> table_a
 
@@ -387,32 +387,23 @@ async fn test_dependency_cycle_detection() {
     let result_a = post_table_script(&pool, request_a).await;
     assert!(result_a.is_ok(), "First dependency should succeed");
 
-    // Try circular dependency - should now work since links exist both ways
+    // The second script closes a dependency cycle. The graph is metadata and
+    // must not block a valid linked-table script.
     let script_b = r#"(* (steel_get_column "table_a" "result_a") "2")"#;
     let request_b = PostTableScriptRequest {
         table_definition_id: table_b_id,
         target_column: "result_b".to_string(),
         script: script_b.to_string(),
-        description: "Circular dependency attempt".to_string(),
+        description: "Circular dependency".to_string(),
     };
 
     let result_b = post_table_script(&pool, request_b).await;
 
-    // This should either succeed or detect the cycle
-    match result_b {
-        Ok(_) => {
-            // Implementation allows this pattern
-        }
-        Err(error) => {
-            // Implementation detects circular dependencies
-            let error_msg = error.to_string().to_lowercase();
-            assert!(
-                error_msg.contains("cycle") || error_msg.contains("circular"),
-                "Circular dependency should be detected properly: {}",
-                error
-            );
-        }
-    }
+    assert!(
+        result_b.is_ok(),
+        "Circular dependency metadata should not reject the script: {:?}",
+        result_b.err()
+    );
 }
 
 #[rstest]
