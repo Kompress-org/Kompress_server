@@ -18,7 +18,8 @@ CREATE TABLE table_definitions (
     indexes JSONB NOT NULL,
     table_kind TEXT NOT NULL DEFAULT 'dynamic' CHECK (table_kind IN ('dynamic', 'system')),
     base_currency TEXT,
-    row_display_column TEXT NOT NULL DEFAULT 'id',
+    row_display_columns TEXT[] NOT NULL DEFAULT '{}'
+        CHECK (NOT ('id' = ANY (row_display_columns))),
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     schema_id BIGINT NOT NULL REFERENCES schemas(id)
 );

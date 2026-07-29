@@ -147,14 +147,50 @@ CREATE TABLE ecb_conversion_evidence (
         )),
     anchor_date DATE NOT NULL,
     determination_method TEXT NOT NULL
-        CHECK (determination_method IN ('ecb_reference_rate', 'already_eur')),
+        CHECK (determination_method IN (
+            'ecb_reference_rate',
+            'custom_rate',
+            'already_eur'
+        )),
     rounding_method TEXT NOT NULL
         CHECK (rounding_method = 'none'),
     rate_date DATE,
     units_per_eur NUMERIC CHECK (units_per_eur > 0),
     rate_observation_id BIGINT
         REFERENCES ecb_reference_rate_observations(id) ON DELETE RESTRICT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    custom_rate_table_definition_id BIGINT
+        REFERENCES table_definitions(id) ON DELETE RESTRICT,
+    custom_rate_record_id BIGINT CHECK (custom_rate_record_id > 0),
+    custom_rate_row_revision BIGINT CHECK (custom_rate_row_revision > 0),
+    custom_rate_note TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ecb_conversion_evidence_rate_source_exclusive CHECK (
+        CASE determination_method
+            WHEN 'ecb_reference_rate' THEN
+                rate_observation_id IS NOT NULL
+                AND rate_date IS NOT NULL
+                AND units_per_eur IS NOT NULL
+                AND custom_rate_table_definition_id IS NULL
+                AND custom_rate_record_id IS NULL
+                AND custom_rate_row_revision IS NULL
+                AND custom_rate_note IS NULL
+            WHEN 'custom_rate' THEN
+                rate_observation_id IS NULL
+                AND rate_date IS NOT NULL
+                AND units_per_eur IS NOT NULL
+                AND custom_rate_table_definition_id IS NOT NULL
+                AND custom_rate_record_id IS NOT NULL
+                AND custom_rate_row_revision IS NOT NULL
+            ELSE
+                rate_observation_id IS NULL
+                AND rate_date IS NULL
+                AND units_per_eur IS NULL
+                AND custom_rate_table_definition_id IS NULL
+                AND custom_rate_record_id IS NULL
+                AND custom_rate_row_revision IS NULL
+                AND custom_rate_note IS NULL
+        END
+    )
 );
 
 CREATE INDEX idx_ecb_conversion_evidence_posted_value
@@ -164,6 +200,13 @@ CREATE INDEX idx_ecb_conversion_evidence_posted_value
 CREATE INDEX idx_ecb_conversion_evidence_observation
     ON ecb_conversion_evidence (rate_observation_id)
     WHERE rate_observation_id IS NOT NULL;
+
+CREATE INDEX idx_ecb_conversion_evidence_custom_rate
+    ON ecb_conversion_evidence (custom_rate_table_definition_id, custom_rate_record_id)
+    WHERE custom_rate_table_definition_id IS NOT NULL;
+
+COMMENT ON COLUMN ecb_conversion_evidence.custom_rate_note IS
+    'Copy of the note on the custom rate row at the moment of posting. The row stays editable, so the explanation is captured here rather than followed by reference.';
 
 CREATE FUNCTION prevent_ecb_conversion_evidence_mutation()
 RETURNS TRIGGER
