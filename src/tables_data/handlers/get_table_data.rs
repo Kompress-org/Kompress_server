@@ -101,6 +101,19 @@ pub async fn get_table_data_for_timezone(
     for fk in fk_columns_query {
         foreign_key_columns.push(format!("{}_id", fk.table_name));
     }
+    let has_account_reference = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM table_accounting_definitions
+               WHERE table_definition_id = $1
+           )"#,
+    )
+    .bind(table_def_id)
+    .fetch_one(db_pool)
+    .await
+    .map_err(|e| Status::internal(format!("Accounting reference lookup error: {e}")))?;
+    if has_account_reference {
+        foreign_key_columns.push("account_id".to_string());
+    }
 
     let mut all_column_names = vec![
         "id".to_string(),

@@ -330,7 +330,7 @@ pub(crate) fn prepare_table_definition(
 
         if linked_table_name == ACCOUNTS_TABLE_NAME {
             return Err(Status::invalid_argument(
-                "The accounts link is managed automatically by ACCOUNTING",
+                "The account relationship is built into ACCOUNTING and cannot be configured as a table link",
             ));
         }
 
@@ -464,23 +464,6 @@ pub(crate) async fn execute_table_definition(
         .await?;
     provision_quantity_ledger_system_table(tx, schema_id, &profile_name).await?;
     provision_accounts_system_table(tx, schema_id, &profile_name).await?;
-    let account_table_definition_id = if accounting {
-        let account_table_definition_id = sqlx::query_scalar::<_, i64>(
-            "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
-        )
-        .bind(schema_id)
-        .bind(ACCOUNTS_TABLE_NAME)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| {
-            Status::internal(format!("Failed to resolve the accounts table: {error}"))
-        })?;
-        resolved_links.push((account_table_definition_id, true));
-        Some(account_table_definition_id)
-    } else {
-        None
-    };
-
     let managed_table = ManagedTableDefinition {
         schema_id,
         profile_name,
@@ -489,6 +472,7 @@ pub(crate) async fn execute_table_definition(
         columns: sql_columns,
         indexes,
         links: resolved_links,
+        account_reference: accounting,
         base_currency,
         row_display_columns,
         table_kind: ManagedTableKind::Dynamic,
@@ -496,21 +480,6 @@ pub(crate) async fn execute_table_definition(
     let created_table = create_managed_table(tx, &managed_table).await?;
 
     if accounting {
-        let account_table_definition_id = account_table_definition_id
-            .ok_or_else(|| Status::internal("Accounts table is missing"))?;
-        let account_value_physical_column = sqlx::query_scalar::<_, String>(
-            r#"SELECT physical_name
-               FROM table_definition_columns
-               WHERE table_definition_id = $1 AND display_name = $2"#,
-        )
-        .bind(account_table_definition_id)
-        .bind("account")
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|error| {
-            Status::internal(format!("Failed to resolve account value column: {error}"))
-        })?
-        .ok_or_else(|| Status::internal("The accounts table has no account column"))?;
         let physical_column = |display_name: &str| {
             managed_table
                 .columns
@@ -528,11 +497,9 @@ pub(crate) async fn execute_table_definition(
             tx,
             created_table.table_definition_id,
             physical_column(ACCOUNTING_NAME_COLUMN)?,
-            &format!("{}_id", ACCOUNTS_TABLE_NAME),
+            "account_id",
             physical_column(ACCOUNTING_DEBIT_COLUMN)?,
             physical_column(ACCOUNTING_CREDIT_COLUMN)?,
-            account_table_definition_id,
-            &account_value_physical_column,
         )
         .await?;
     }
@@ -686,7 +653,7 @@ mod tests {
 
         assert_eq!(
             error.message(),
-            "The accounts link is managed automatically by ACCOUNTING"
+            "The account relationship is built into ACCOUNTING and cannot be configured as a table link"
         );
     }
 

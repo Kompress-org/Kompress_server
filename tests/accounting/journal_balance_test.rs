@@ -118,6 +118,41 @@ async fn create_accounting_table(
     .await
     .expect("accounting table must be created");
 
+    let generic_link_count = sqlx::query_scalar::<_, i64>(
+        r#"SELECT COUNT(*)
+           FROM table_definition_links link
+           JOIN table_definitions source ON source.id = link.source_table_id
+           JOIN schemas schema ON schema.id = source.schema_id
+           WHERE schema.name = $1 AND source.table_name = $2"#,
+    )
+    .bind(profile_name)
+    .bind(table_name)
+    .fetch_one(pool)
+    .await
+    .expect("generic link metadata must be readable");
+    assert_eq!(generic_link_count, 0);
+
+    let account_target = sqlx::query_scalar::<_, String>(
+        r#"SELECT constraint_usage.table_name
+           FROM information_schema.table_constraints constraint_definition
+           JOIN information_schema.key_column_usage column_usage
+             ON column_usage.constraint_schema = constraint_definition.constraint_schema
+            AND column_usage.constraint_name = constraint_definition.constraint_name
+           JOIN information_schema.constraint_column_usage constraint_usage
+             ON constraint_usage.constraint_schema = constraint_definition.constraint_schema
+            AND constraint_usage.constraint_name = constraint_definition.constraint_name
+           WHERE constraint_definition.constraint_type = 'FOREIGN KEY'
+             AND constraint_definition.table_schema = $1
+             AND constraint_definition.table_name = $2
+             AND column_usage.column_name = 'account_id'"#,
+    )
+    .bind(profile_name)
+    .bind(table_name)
+    .fetch_one(pool)
+    .await
+    .expect("dedicated account reference must exist");
+    assert_eq!(account_target, "accounts");
+
     account_rows
 }
 
@@ -176,6 +211,148 @@ async fn accounts_are_user_created_while_balances_remain_server_owned() {
 
 #[tokio::test]
 #[serial]
+async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference() {
+    let pool = setup_isolated_db().await;
+    let profile_name = format!("fresh_{}", Uuid::new_v4().simple());
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
+            profile_name: profile_name.clone(),
+            table_name: "journal_rows".into(),
+            columns: vec![ColumnDefinition {
+                name: "accounting".into(),
+                field_type: "accounting".into(),
+                rounding: MoneyRounding::None.into(),
+                recompute_on_dependency_change: false,
+            }],
+            base_currency: "EUR".into(),
+            row_display_columns: vec!["name".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("the first accounting table must provision its profile");
+
+    for required_table in [
+        "general_ledger",
+        "journal_lines",
+        "quantity_ledger",
+        "accounts",
+        "journal_rows",
+    ] {
+        let exists = sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS (
+                   SELECT 1
+                   FROM table_definitions definition
+                   JOIN schemas schema ON schema.id = definition.schema_id
+                   WHERE schema.name = $1 AND definition.table_name = $2
+               )"#,
+        )
+        .bind(&profile_name)
+        .bind(required_table)
+        .fetch_one(&pool)
+        .await
+        .expect("profile metadata must be readable");
+        assert!(exists, "{required_table} must be provisioned");
+    }
+
+    let generic_link_count = sqlx::query_scalar::<_, i64>(
+        r#"SELECT COUNT(*)
+           FROM table_definition_links link
+           JOIN table_definitions source ON source.id = link.source_table_id
+           JOIN schemas schema ON schema.id = source.schema_id
+           WHERE schema.name = $1 AND source.table_name = 'journal_rows'"#,
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .expect("generic links must be readable");
+    assert_eq!(generic_link_count, 0);
+
+    let account_target = sqlx::query_scalar::<_, String>(
+        r#"SELECT constraint_usage.table_name
+           FROM information_schema.table_constraints constraint_definition
+           JOIN information_schema.key_column_usage column_usage
+             ON column_usage.constraint_schema = constraint_definition.constraint_schema
+            AND column_usage.constraint_name = constraint_definition.constraint_name
+           JOIN information_schema.constraint_column_usage constraint_usage
+             ON constraint_usage.constraint_schema = constraint_definition.constraint_schema
+            AND constraint_usage.constraint_name = constraint_definition.constraint_name
+           WHERE constraint_definition.constraint_type = 'FOREIGN KEY'
+             AND constraint_definition.table_schema = $1
+             AND constraint_definition.table_name = 'journal_rows'
+             AND column_usage.column_name = 'account_id'"#,
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .expect("hardwired account reference must exist");
+    assert_eq!(account_target, "accounts");
+
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    let account_id = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "accounts".into(),
+            data: std::collections::HashMap::from([(
+                "account".into(),
+                text_value("311"),
+            )]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("account must be created")
+    .inserted_id;
+    let source_row = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "journal_rows".into(),
+            data: std::collections::HashMap::from([
+                ("name".into(), text_value("OPENING")),
+                ("account_id".into(), text_value(&account_id.to_string())),
+                ("debit".into(), text_value("10")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("hardwired account selection must post");
+
+    let loaded_source = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "journal_rows".into(),
+            id: source_row.inserted_id,
+        },
+    )
+    .await
+    .expect("accounting row must load through the forms data path");
+    assert_eq!(
+        loaded_source.data["account_id"],
+        account_id.to_string()
+    );
+
+    let posted_account = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT line.account_code
+           FROM "{}".journal_lines line
+           JOIN "{}".general_ledger journal ON journal.id = line.journal_entry_id
+           WHERE journal.journal_name = 'OPENING'"#,
+        profile_name, profile_name
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("automatic journal line must exist");
+    assert_eq!(posted_account, "311");
+}
+
+#[tokio::test]
+#[serial]
 async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
@@ -191,7 +368,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
                 data: std::collections::HashMap::from([
                     ("name".to_string(), text_value("INV2026001")),
                     (
-                        "accounts_id".to_string(),
+                        "account_id".to_string(),
                         text_value(&accounts[account]),
                     ),
                     (side.to_string(), text_value("120.00")),
@@ -242,7 +419,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("INV2026001")),
                 (
-                    "accounts_id".to_string(),
+                    "account_id".to_string(),
                     text_value(&accounts["604"]),
                 ),
                 ("credit".to_string(), text_value("1.00")),

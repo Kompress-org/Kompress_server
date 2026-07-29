@@ -20,8 +20,6 @@ struct AccountingDefinition {
     account_physical_column: String,
     debit_physical_column: String,
     credit_physical_column: String,
-    account_table_name: String,
-    account_value_physical_column: String,
 }
 
 pub async fn post_after_insert(
@@ -38,12 +36,8 @@ pub async fn post_after_insert(
         r#"SELECT accounting.name_physical_column,
                   accounting.account_physical_column,
                   accounting.debit_physical_column,
-                  accounting.credit_physical_column,
-                  account_table.table_name AS account_table_name,
-                  accounting.account_value_physical_column
+                  accounting.credit_physical_column
            FROM table_accounting_definitions accounting
-           JOIN table_definitions account_table
-             ON account_table.id = accounting.account_table_definition_id
            WHERE accounting.table_definition_id = $1"#,
     )
     .bind(table_definition_id)
@@ -149,12 +143,9 @@ async fn load_source_posting(
     let account_table = format!(
         "{}.{}",
         quote_identifier(profile_name),
-        quote_identifier(&definition.account_table_name)
+        quote_identifier("accounts")
     );
-    let account_expression = format!(
-        "account_row.{}::TEXT",
-        quote_identifier(&definition.account_value_physical_column)
-    );
+    let account_expression = r#"account_row."account"::TEXT"#;
     let account_join = format!(
         "LEFT JOIN {account_table} account_row ON account_row.id = source.{} AND account_row.deleted = FALSE",
         quote_identifier(&definition.account_physical_column)

@@ -134,6 +134,7 @@ fn managed_quantity_ledger_table(
         columns,
         indexes: Vec::new(),
         links: Vec::new(),
+        account_reference: false,
         base_currency: None,
         row_display_columns: vec!["name".to_string()],
         table_kind: ManagedTableKind::System,

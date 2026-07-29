@@ -38,8 +38,6 @@ pub async fn register_accounting_definition(
     account_physical_column: &str,
     debit_physical_column: &str,
     credit_physical_column: &str,
-    account_table_definition_id: i64,
-    account_value_physical_column: &str,
 ) -> Result<(), Status> {
     validate_accounting_columns(
         name_physical_column,
@@ -52,17 +50,14 @@ pub async fn register_accounting_definition(
     sqlx::query(
         r#"INSERT INTO table_accounting_definitions (
                table_definition_id, name_physical_column, account_physical_column,
-               debit_physical_column, credit_physical_column,
-               account_table_definition_id, account_value_physical_column
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
+               debit_physical_column, credit_physical_column
+           ) VALUES ($1, $2, $3, $4, $5)"#,
     )
     .bind(table_definition_id)
     .bind(name_physical_column)
     .bind(account_physical_column)
     .bind(debit_physical_column)
     .bind(credit_physical_column)
-    .bind(account_table_definition_id)
-    .bind(account_value_physical_column)
     .execute(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to save accounting definition: {error}")))?;
@@ -70,8 +65,8 @@ pub async fn register_accounting_definition(
     Ok(())
 }
 
-/// Copies the accounting definitions of an entire profile, re-pointing referenced account
-/// tables at their copies. `table_id_map` maps source table definition ids to their copies.
+/// Copies the accounting definitions of an entire profile.
+/// `table_id_map` maps source table definition ids to their copies.
 pub async fn clone_accounting_definitions(
     tx: &mut Transaction<'_, Postgres>,
     table_id_map: &HashMap<i64, i64>,
@@ -79,8 +74,7 @@ pub async fn clone_accounting_definitions(
     for (source_id, target_id) in table_id_map {
         let definition = sqlx::query(
             r#"SELECT name_physical_column, account_physical_column,
-                      debit_physical_column, credit_physical_column,
-                      account_table_definition_id, account_value_physical_column
+                      debit_physical_column, credit_physical_column
                FROM table_accounting_definitions
                WHERE table_definition_id = $1"#,
         )
@@ -93,27 +87,10 @@ pub async fn clone_accounting_definitions(
         let Some(definition) = definition else {
             continue;
         };
-        let target_account_table_id = sqlx::query_scalar::<_, i64>(
-            r#"SELECT accounts.id
-               FROM table_definitions target
-               JOIN table_definitions accounts
-                 ON accounts.schema_id = target.schema_id
-                AND accounts.table_name = 'accounts'
-               WHERE target.id = $1"#,
-        )
-        .bind(*target_id)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|error| {
-            Status::internal(format!("Failed to resolve copied accounts table: {error}"))
-        })?
-        .ok_or_else(|| Status::internal("Copied profile is missing its accounts table"))?;
         let name_physical_column = definition.get::<String, _>("name_physical_column");
         let account_physical_column = definition.get::<String, _>("account_physical_column");
         let debit_physical_column = definition.get::<String, _>("debit_physical_column");
         let credit_physical_column = definition.get::<String, _>("credit_physical_column");
-        let account_value_physical_column =
-            definition.get::<String, _>("account_value_physical_column");
         validate_accounting_columns(
             &name_physical_column,
             &account_physical_column,
@@ -126,18 +103,15 @@ pub async fn clone_accounting_definitions(
         sqlx::query(
             r#"INSERT INTO table_accounting_definitions (
                    table_definition_id, name_physical_column, account_physical_column,
-                   debit_physical_column, credit_physical_column,
-                   account_table_definition_id, account_value_physical_column
+                   debit_physical_column, credit_physical_column
                )
-               VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
+               VALUES ($1, $2, $3, $4, $5)"#,
         )
         .bind(*target_id)
         .bind(name_physical_column)
         .bind(account_physical_column)
         .bind(debit_physical_column)
         .bind(credit_physical_column)
-        .bind(target_account_table_id)
-        .bind(account_value_physical_column)
         .execute(&mut **tx)
         .await
         .map_err(|error| {

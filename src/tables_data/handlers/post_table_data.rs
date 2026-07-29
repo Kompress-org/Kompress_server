@@ -291,6 +291,19 @@ async fn post_table_data_attempt(
     for fk in fk_columns {
         system_columns.push(format!("{}_id", fk.table_name));
     }
+    let has_account_reference = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM table_accounting_definitions
+               WHERE table_definition_id = $1
+           )"#,
+    )
+    .bind(table_def.id)
+    .fetch_one(db_pool)
+    .await
+    .map_err(|e| Status::internal(format!("Accounting reference lookup error: {e}")))?;
+    if has_account_reference {
+        system_columns.push("account_id".to_string());
+    }
 
     let system_columns_set: std::collections::HashSet<_> =
         system_columns.iter().map(|s| s.as_str()).collect();

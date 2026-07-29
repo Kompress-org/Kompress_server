@@ -39,6 +39,7 @@ pub(crate) struct ManagedTableDefinition {
     pub(crate) columns: Vec<ManagedColumnDefinition>,
     pub(crate) indexes: Vec<String>,
     pub(crate) links: Vec<(i64, bool)>,
+    pub(crate) account_reference: bool,
     pub(crate) base_currency: Option<String>,
     pub(crate) row_display_columns: Vec<String>,
     pub(crate) table_kind: ManagedTableKind,
@@ -210,6 +211,14 @@ async fn generate_table_sql(
             qualified_linked_table
         ));
     }
+    if definition.account_reference {
+        system_columns.push(format!(
+            "{} BIGINT NOT NULL REFERENCES {}.{}(id)",
+            quote_identifier("account_id"),
+            quote_identifier(&definition.profile_name),
+            quote_identifier("accounts")
+        ));
+    }
 
     let index_columns = definition
         .indexes
@@ -259,6 +268,14 @@ async fn generate_table_sql(
             )),
             qualified_table,
             quote_identifier(&format!("{linked_table}_id"))
+        ));
+    }
+    if definition.account_reference {
+        all_indexes.push(format!(
+            "CREATE INDEX {} ON {} ({})",
+            quote_identifier(&format!("idx_{}_account", definition.table_name)),
+            qualified_table,
+            quote_identifier("account_id")
         ));
     }
     for (display_name, physical_name) in index_columns {

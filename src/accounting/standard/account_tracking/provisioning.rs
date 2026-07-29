@@ -168,6 +168,7 @@ fn managed_accounts_table(
         columns,
         indexes: vec!["account".to_string(), "currency".to_string()],
         links: Vec::new(),
+        account_reference: false,
         base_currency: None,
         row_display_columns: vec!["account".to_string()],
         table_kind: ManagedTableKind::System,
