@@ -294,8 +294,9 @@ create_table() {
                 columns: $columns,
                 links: $links,
                 indexes: $indexes,
-                rowDisplayColumn: $display,
-                baseCurrency: $currency
+                rowDisplayColumns: (if $display == "id" then [] else [$display] end),
+                baseCurrency: $currency,
+                accountingCurrency: "EUR"
             }'
     )"
 
@@ -316,7 +317,7 @@ create_table \
     EUR
 create_table \
     products \
-    '[{"name":"sku","fieldType":"TEXT"},{"name":"name","fieldType":"TEXT"},{"name":"unit_price","fieldType":"MONEY"},{"name":"stock","fieldType":"INT"},{"name":"active","fieldType":"BOOLEAN"}]' \
+    '[{"name":"sku","fieldType":"TEXT"},{"name":"name","fieldType":"TEXT"},{"name":"unit_price","fieldType":"MONEY"},{"name":"stock","fieldType":"INT","quantityLedger":true},{"name":"active","fieldType":"BOOLEAN"}]' \
     '[]' \
     '["sku","name"]' \
     name \
@@ -330,7 +331,7 @@ create_table \
     EUR
 create_table \
     sales_order_lines \
-    '[{"name":"quantity","fieldType":"INT"},{"name":"unit_price","fieldType":"MONEY"},{"name":"line_total","fieldType":"MONEY"}]' \
+    '[{"name":"quantity","fieldType":"INT"},{"name":"unit_price","fieldType":"MONEY"},{"name":"line_total","fieldType":"MONEY"},{"name":"processed","fieldType":"INT"}]' \
     '[{"linkedTableName":"sales_orders","required":true},{"linkedTableName":"products","required":true}]' \
     '[]' \
     id \
@@ -368,6 +369,12 @@ CUSTOMER_TABLE_ID="$(
         '.profiles[] | select(.name == $profile) | .tables[] | select(.name == "customers") | .id' \
         <<<"$PROFILE_TREE"
 )"
+PRODUCT_TABLE_ID="$(
+    jq -r \
+        --arg profile "$PROFILE_NAME" \
+        '.profiles[] | select(.name == $profile) | .tables[] | select(.name == "products") | .id' \
+        <<<"$PROFILE_TREE"
+)"
 SCRIPT_JSON="$(
     jq -cn \
         --argjson table_id "$LINE_TABLE_ID" \
@@ -382,6 +389,21 @@ required_request \
     "creating the order-line calculation" \
     komp_ac.table_script.TableScript/PostTableScript \
     "$SCRIPT_JSON" \
+    "$ADMIN_TOKEN" >/dev/null
+QUANTITY_SCRIPT_JSON="$(
+    jq -cn \
+        --argjson table_id "$LINE_TABLE_ID" \
+        '{
+            tableDefinitionId: $table_id,
+            targetColumn: "processed",
+            script: "(quantity-add \"products\" \"stock\" (steel_get_column \"sales_order_lines\" \"quantity\"))",
+            description: "Project order-line quantities into product stock"
+        }'
+)"
+required_request \
+    "creating the quantity-ledger projection" \
+    komp_ac.table_script.TableScript/PostTableScript \
+    "$QUANTITY_SCRIPT_JSON" \
     "$ADMIN_TOKEN" >/dev/null
 
 post_fixture_row() {
@@ -410,7 +432,7 @@ CUSTOMER_RESPONSE="$(
 )"
 PRODUCT_RESPONSE="$(
     post_fixture_row products \
-        '{"sku":"BENCH-001","name":"Benchmark Product","unit_price":"19.99","stock":1000,"active":true}'
+        '{"sku":"BENCH-001","name":"Benchmark Product","unit_price":"19.99","active":true}'
 )"
 CUSTOMER_ID="$(jq -r '.insertedId' <<<"$CUSTOMER_RESPONSE")"
 PRODUCT_ID="$(jq -r '.insertedId' <<<"$PRODUCT_RESPONSE")"
@@ -435,6 +457,7 @@ LINE_DATA="$(
             quantity: 2,
             unit_price: "19.99",
             line_total: "39.98",
+            processed: 2,
             sales_orders_id: $order_id,
             products_id: $product_id
         }'
@@ -456,6 +479,26 @@ INVOICE_DATA="$(
         }'
 )"
 post_fixture_row invoices "$INVOICE_DATA" >/dev/null
+
+JOURNAL_SETUP_JSON="$(
+    jq -cn \
+        --arg profile "$PROFILE_NAME" \
+        '{
+            profileName: $profile,
+            currency: "EUR",
+            description: "Benchmark journal",
+            journalName: "BENCHJOUR",
+            lines: [{side: "JOURNAL_SIDE_DEBIT", accountCode: "311", amount: "10.00", description: "Benchmark line"}]
+        }'
+)"
+JOURNAL_SETUP_RESPONSE="$(
+    required_request \
+        "creating the benchmark journal" \
+        komp_ac.accounting.Accounting/PostJournal \
+        "$JOURNAL_SETUP_JSON" \
+        "$ACCOUNTANT_TOKEN"
+)"
+JOURNAL_ID="$(jq -r '.id' <<<"$JOURNAL_SETUP_RESPONSE")"
 
 declare -a RESULT_FILES=()
 BENCHMARK_CASE_COUNT=0
@@ -547,7 +590,7 @@ HYDRATE_SCRIPT_JSON="$(
             profileName: $profile,
             tableName: "sales_order_lines",
             rowId: 0,
-            rowData: {quantity: "2", unit_price: "19.99", line_total: "39.98"}
+            rowData: {quantity: "2", unit_price: "19.99", line_total: "39.98", processed: "2"}
         }'
 )"
 ANALYTICS_QUERY_JSON="$(
@@ -571,12 +614,31 @@ CUSTOMER_WRITE_JSON="$(
             }
         }'
 )"
-JOURNAL_WRITE_JSON="$(
-    jq -cn --arg profile "$PROFILE_NAME" \
+ORDER_LINE_WRITE_JSON="$(
+    jq -cn \
+        --arg profile "$PROFILE_NAME" \
+        --argjson order_id "$ORDER_ID" \
+        --argjson product_id "$PRODUCT_ID" \
         '{
             profileName: $profile,
-            currency: "EUR",
-            description: "Benchmark journal",
+            tableName: "sales_order_lines",
+            data: {
+                quantity: 2,
+                unit_price: "19.99",
+                line_total: "39.98",
+                processed: 2,
+                sales_orders_id: $order_id,
+                products_id: $product_id
+            }
+        }'
+)"
+JOURNAL_WRITE_JSON="$(
+    jq -cn \
+        --arg profile "$PROFILE_NAME" \
+        --argjson journal_id "$JOURNAL_ID" \
+        '{
+            profileName: $profile,
+            journalId: $journal_id,
             lines: [{side: "JOURNAL_SIDE_DEBIT", accountCode: "311", amount: "10.00", description: "Benchmark line"}]
         }'
 )"
@@ -598,6 +660,7 @@ echo "Running the short full-stack benchmark suite ..."
 echo "Results: $RESULT_DIR"
 
 run_case customer-insert komp_ac.tables_data.TablesData.PostTableData "$CUSTOMER_WRITE_JSON" accountant
+run_case order-line-insert komp_ac.tables_data.TablesData.PostTableData "$ORDER_LINE_WRITE_JSON" accountant
 run_case journal-insert komp_ac.accounting.Accounting.PostJournal "$JOURNAL_WRITE_JSON" accountant
 run_case document-insert komp_ac.document_data.DocumentDataService.SaveDocument "$DOCUMENT_WRITE_JSON" accountant
 run_case profile-tree komp_ac.table_definition.TableDefinition.GetProfileTree '{}' none
@@ -681,9 +744,12 @@ echo
 echo "Verifying benchmark data and indexing ..."
 
 CUSTOMER_WRITE_OK="$(case_ok_sum customer-insert)"
+ORDER_LINE_WRITE_OK="$(case_ok_sum order-line-insert)"
 JOURNAL_WRITE_OK="$(case_ok_sum journal-insert)"
 DOCUMENT_WRITE_OK="$(case_ok_sum document-insert)"
 EXPECTED_CUSTOMERS=$((CUSTOMER_WRITE_OK + 1))
+EXPECTED_PRODUCT_STOCK=$((2 + ORDER_LINE_WRITE_OK * 2))
+EXPECTED_QUANTITY_LEDGER_ENTRIES=$((ORDER_LINE_WRITE_OK + 1))
 CONCURRENCY_COUNT=0
 for _ in $CONCURRENCIES; do
     CONCURRENCY_COUNT=$((CONCURRENCY_COUNT + 1))
@@ -721,6 +787,36 @@ verify_sql_equal \
                AND columns.display_name = 'name'
         ) = 'Benchmark Load Customer'"
 verify_sql_equal \
+    product-stock \
+    "$EXPECTED_PRODUCT_STOCK" \
+    "SELECT to_jsonb(row_data) ->> (
+            SELECT columns.physical_name
+              FROM table_definition_columns columns
+              JOIN table_definitions definitions
+                ON definitions.id = columns.table_definition_id
+              JOIN schemas profiles ON profiles.id = definitions.schema_id
+             WHERE profiles.name = '$PROFILE_NAME'
+               AND definitions.table_name = 'products'
+               AND columns.display_name = 'stock'
+        )
+       FROM \"$PROFILE_NAME\".products row_data
+      WHERE row_data.id = $PRODUCT_ID
+        AND row_data.deleted = FALSE"
+verify_sql_equal \
+    quantity-ledger-entry-count \
+    "$EXPECTED_QUANTITY_LEDGER_ENTRIES" \
+    "SELECT COUNT(*)
+       FROM \"$PROFILE_NAME\".quantity_ledger
+      WHERE name LIKE 'column:$PRODUCT_TABLE_ID:$PRODUCT_ID:%'"
+verify_sql_equal \
+    quantity-ledger-contribution-count \
+    "$EXPECTED_QUANTITY_LEDGER_ENTRIES" \
+    "SELECT COUNT(*)
+       FROM quantity_ledger_script_contributions
+      WHERE source_table_definition_id = $LINE_TABLE_ID
+        AND target_table_definition_id = $PRODUCT_TABLE_ID
+        AND target_row_id = $PRODUCT_ID"
+verify_sql_equal \
     seed-order-line-total \
     39.98 \
     "SELECT to_jsonb(row_data) ->> (
@@ -746,11 +842,11 @@ verify_sql_equal \
         AND deleted = FALSE"
 verify_sql_equal \
     journal-entry-count \
-    "$JOURNAL_WRITE_OK" \
+    1 \
     "SELECT COUNT(*) FROM \"$PROFILE_NAME\".general_ledger"
 verify_sql_equal \
     journal-line-count \
-    "$JOURNAL_WRITE_OK" \
+    "$((JOURNAL_WRITE_OK + 1))" \
     "SELECT COUNT(*) FROM \"$PROFILE_NAME\".journal_lines"
 verify_sql_equal \
     invalid-journal-count \
@@ -758,12 +854,14 @@ verify_sql_equal \
     "SELECT COUNT(*)
        FROM \"$PROFILE_NAME\".general_ledger journals
       WHERE (
+            journals.journal_name <> 'BENCHJOUR'
+            OR
             journals.currency <> 'EUR'
             OR journals.description <> 'Benchmark journal'
-            OR journals.total_debit <> 10.00
+            OR journals.total_debit <> $((JOURNAL_WRITE_OK + 1)) * 10.00
             OR journals.total_credit <> 0
-            OR journals.balance <> -10.00
-            OR journals.active_line_count <> 1
+            OR journals.balance <> -$((JOURNAL_WRITE_OK + 1)) * 10.00
+            OR journals.active_line_count <> $((JOURNAL_WRITE_OK + 1))
         )"
 verify_sql_equal \
     document-run-count \
