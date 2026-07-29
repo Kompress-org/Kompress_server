@@ -1,3 +1,4 @@
+-- Add migration script here
 -- Approval is a fact about the whole profile, not about a period inside it.
 -- One profile is one accounting period, and its financial statement is approved
 -- once, by the competent body, after every period in it has been closed.
