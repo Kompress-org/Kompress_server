@@ -17,7 +17,12 @@ fn is_serialization_failure(status: &tonic::Status) -> bool {
 
 async fn wait_before_serialization_retry(failed_attempt: usize) {
     let exponent = failed_attempt.min(8) as u32;
-    tokio::time::sleep(std::time::Duration::from_millis(1_u64 << exponent)).await;
+    let base_delay_ms = 1_u64 << exponent;
+    let jitter_ms = rand::random_range(0..=base_delay_ms);
+    tokio::time::sleep(std::time::Duration::from_millis(
+        base_delay_ms + jitter_ms,
+    ))
+    .await;
 }
 
 fn computed_value_mismatch_status(message: String) -> tonic::Status {

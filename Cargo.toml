@@ -24,6 +24,7 @@ phonenumber = "0.3.10"
 iban_validate = "5.0.1"
 email_address = "0.2.9"
 gtin-validate = "1.3.0"
+rand = "0.10.1"
 reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
@@ -71,7 +72,6 @@ path = "src/lib.rs"
 tokio = { version = "1.52", features = ["full", "test-util"] }
 rstest = "0.26.1"
 lazy_static = "1.5.0"
-rand = "0.10.1"
 futures = "0.3.32"
 tokio-test = "0.4.5"
 url = "2.5.8"
