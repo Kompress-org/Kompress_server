@@ -128,64 +128,76 @@ mod integration_tests {
                 vec![
                     // Supported types for math operations
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "integer_col".to_string(),
                         field_type: "INTEGER".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "numeric_basic".to_string(),
                         field_type: "NUMERIC(10, 2)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "numeric_high_precision".to_string(),
                         field_type: "NUMERIC(28, 15)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "numeric_currency".to_string(),
                         field_type: "NUMERIC(14, 4)".to_string(),
                     },
                     // Supported but not for math operations
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "text_col".to_string(),
                         field_type: "TEXT".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "boolean_col".to_string(),
                         field_type: "BOOLEAN".to_string(),
                     },
                     // Prohibited types entirely
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "bigint_col".to_string(),
                         field_type: "BIGINT".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "date_col".to_string(),
                         field_type: "DATE".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "timestamp_col".to_string(),
                         field_type: "TIMESTAMPTZ".to_string(),
                     },
                     // Result columns of various types
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "result_integer".to_string(),
                         field_type: "INTEGER".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "result_numeric".to_string(),
                         field_type: "NUMERIC(15, 5)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "result_text".to_string(),
                         field_type: "TEXT".to_string(),
@@ -258,36 +270,43 @@ mod integration_tests {
                 "precision_table",
                 vec![
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "low_precision".to_string(),
                         field_type: "NUMERIC(5, 2)".to_string(),
                     }, // e.g., 999.99
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "medium_precision".to_string(),
                         field_type: "NUMERIC(10, 4)".to_string(),
                     }, // e.g., 999999.9999
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "high_precision".to_string(),
                         field_type: "NUMERIC(28, 15)".to_string(),
                     }, // Maximum PostgreSQL precision
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "currency".to_string(),
                         field_type: "NUMERIC(14, 4)".to_string(),
                     }, // Standard currency precision
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "percentage".to_string(),
                         field_type: "NUMERIC(5, 4)".to_string(),
                     }, // e.g., 0.9999 (99.99%)
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "integer_val".to_string(),
                         field_type: "INTEGER".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "result".to_string(),
                         field_type: "NUMERIC(30, 15)".to_string(),
@@ -341,31 +360,37 @@ mod integration_tests {
                 "financial_instruments",
                 vec![
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "principal".to_string(),
                         field_type: "NUMERIC(16, 2)".to_string(),
                     }, // Principal amount
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "annual_rate".to_string(),
                         field_type: "NUMERIC(6, 5)".to_string(),
                     }, // Interest rate (e.g., 0.05250)
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "years".to_string(),
                         field_type: "INTEGER".to_string(),
                     }, // Time period
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "compounding_periods".to_string(),
                         field_type: "INTEGER".to_string(),
                     }, // Compounding frequency
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "fees".to_string(),
                         field_type: "NUMERIC(10, 2)".to_string(),
                     }, // Transaction fees
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "compound_interest".to_string(),
                         field_type: "NUMERIC(20, 8)".to_string(),
@@ -408,16 +433,19 @@ mod integration_tests {
                 "scientific_data",
                 vec![
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "large_number".to_string(),
                         field_type: "NUMERIC(30, 10)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "small_number".to_string(),
                         field_type: "NUMERIC(30, 20)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "result".to_string(),
                         field_type: "NUMERIC(35, 25)".to_string(),
@@ -453,11 +481,13 @@ mod integration_tests {
                 "table_a",
                 vec![
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "value_a".to_string(),
                         field_type: "NUMERIC(10, 2)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "result_a".to_string(),
                         field_type: "NUMERIC(10, 2)".to_string(),
@@ -472,11 +502,13 @@ mod integration_tests {
                 "table_b",
                 vec![
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "value_b".to_string(),
                         field_type: "NUMERIC(10, 2)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "result_b".to_string(),
                         field_type: "NUMERIC(10, 2)".to_string(),
@@ -584,11 +616,13 @@ mod integration_tests {
                 "self_ref_table",
                 vec![
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "source_value".to_string(),
                         field_type: "NUMERIC(10, 2)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "result_column".to_string(),
                         field_type: "NUMERIC(15, 5)".to_string(),
@@ -639,21 +673,25 @@ mod integration_tests {
                 "error_test_table",
                 vec![
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "text_field".to_string(),
                         field_type: "TEXT".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "numeric_field".to_string(),
                         field_type: "NUMERIC(10, 2)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "boolean_field".to_string(),
                         field_type: "BOOLEAN".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "bigint_field".to_string(),
                         field_type: "BIGINT".to_string(),
@@ -727,26 +765,31 @@ mod integration_tests {
                 "performance_table",
                 vec![
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "x".to_string(),
                         field_type: "NUMERIC(15, 8)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "y".to_string(),
                         field_type: "NUMERIC(15, 8)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "z".to_string(),
                         field_type: "NUMERIC(15, 8)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "w".to_string(),
                         field_type: "NUMERIC(15, 8)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "complex_result".to_string(),
                         field_type: "NUMERIC(25, 12)".to_string(),
@@ -794,26 +837,31 @@ mod integration_tests {
                 "boundary_table",
                 vec![
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "min_numeric".to_string(),
                         field_type: "NUMERIC(1, 0)".to_string(),
                     }, // Minimum: single digit, no decimal
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "max_numeric".to_string(),
                         field_type: "NUMERIC(1000, 999)".to_string(),
                     }, // Maximum PostgreSQL allows
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "zero_scale".to_string(),
                         field_type: "NUMERIC(10, 0)".to_string(),
                     }, // Integer-like numeric
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "max_scale".to_string(),
                         field_type: "NUMERIC(28, 28)".to_string(),
                     }, // Maximum scale
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "result".to_string(),
                         field_type: "NUMERIC(1000, 999)".to_string(),
@@ -869,21 +917,25 @@ mod steel_decimal_integration_tests {
                 "test_execution_table",
                 vec![
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "amount".to_string(),
                         field_type: "NUMERIC(10, 2)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "quantity".to_string(),
                         field_type: "INTEGER".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "tax_rate".to_string(),
                         field_type: "NUMERIC(5, 4)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "result".to_string(),
                         field_type: "NUMERIC(15, 4)".to_string(),
@@ -971,16 +1023,19 @@ mod steel_decimal_integration_tests {
                 "precision_test_table",
                 vec![
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "precise_value".to_string(),
                         field_type: "NUMERIC(20, 12)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "multiplier".to_string(),
                         field_type: "NUMERIC(20, 12)".to_string(),
                     },
                     ColumnDefinition {
+                        quantity_ledger: false,
                         rounding: 0,
                         name: "result".to_string(),
                         field_type: "NUMERIC(25, 15)".to_string(),

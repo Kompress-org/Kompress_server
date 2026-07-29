@@ -388,6 +388,7 @@ fn managed_accounting_table(
             name: (*name).to_string(),
             field_type: (*field_type).to_string(),
             rounding: MoneyRounding::None.into(),
+            quantity_ledger: false,
             })
         .collect::<Vec<_>>();
     let columns = columns
@@ -402,6 +403,7 @@ fn managed_accounting_table(
                 field_type: (*field_type).to_string(),
                 rounding: MoneyRounding::None,
                 required: table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME && *name != "note",
+                quantity_ledger: false,
             })
         })
         .collect::<Result<Vec<_>, Status>>()?;

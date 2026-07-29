@@ -15,7 +15,7 @@ async fn test_schema_with_special_characters(#[future] pool: PgPool) {
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { rounding: 0, name: "name".to_string(),
+            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".to_string(),
                 field_type: "text".to_string(),
             }
         ],
@@ -73,7 +73,7 @@ async fn test_large_dataset_count(#[future] pool: PgPool) {
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { rounding: 0, name: "value".to_string(),
+            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "value".to_string(),
                 field_type: "int".to_string(),
             }
         ],
@@ -142,7 +142,7 @@ async fn test_mixed_deleted_states(#[future] pool: PgPool) {
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { rounding: 0, name: "status".to_string(),
+            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "status".to_string(),
                 field_type: "text".to_string(),
             }
         ],
@@ -224,7 +224,7 @@ async fn test_case_sensitivity_in_names(#[future] pool: PgPool) {
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { rounding: 0, name: "data".to_string(),
+            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "data".to_string(),
                 field_type: "text".to_string(),
             }
         ],
@@ -290,7 +290,7 @@ async fn test_concurrent_count_requests(#[future] pool: PgPool) {
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { rounding: 0, name: "counter".to_string(),
+            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "counter".to_string(),
                 field_type: "int".to_string(),
             }
         ],
@@ -365,7 +365,7 @@ async fn test_table_without_physical_existence(#[future] pool: PgPool) {
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { rounding: 0, name: "data".to_string(),
+            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "data".to_string(),
                 field_type: "text".to_string(),
             }
         ],
@@ -423,16 +423,16 @@ async fn test_numeric_column_types_count(#[future] pool: PgPool) {
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { rounding: 0, name: "big_number".to_string(),
+            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "big_number".to_string(),
                 field_type: "bigint".to_string(),
             },
-            ColumnDefinition { rounding: 0, name: "small_number".to_string(),
+            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "small_number".to_string(),
                 field_type: "int".to_string(),
             },
-            ColumnDefinition { rounding: 0, name: "decimal_number".to_string(),
+            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "decimal_number".to_string(),
                 field_type: "decimal(10,2)".to_string(),
             },
-            ColumnDefinition { rounding: 0, name: "timestamp_col".to_string(),
+            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "timestamp_col".to_string(),
                 field_type: "instant".to_string(),
             }
         ],
@@ -515,10 +515,10 @@ async fn test_indexed_columns_count(#[future] pool: PgPool) {
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
         columns: vec![
-            ColumnDefinition { rounding: 0, name: "searchable_field".to_string(),
+            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "searchable_field".to_string(),
                 field_type: "text".to_string(),
             },
-            ColumnDefinition { rounding: 0, name: "category".to_string(),
+            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "category".to_string(),
                 field_type: "text".to_string(),
             }
         ],

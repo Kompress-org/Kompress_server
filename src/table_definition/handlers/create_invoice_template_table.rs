@@ -250,6 +250,7 @@ fn table_request_for_scope(
                     name: column,
                     field_type,
                     rounding: rounding.into(),
+                    quantity_ledger: false,
                 });
             }
             "reference" => {

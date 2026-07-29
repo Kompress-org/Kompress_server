@@ -32,6 +32,7 @@ async fn create_table(
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: column_name.to_string(),
                 field_type: field_type.to_string(),

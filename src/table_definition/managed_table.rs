@@ -28,6 +28,7 @@ pub(crate) struct ManagedColumnDefinition {
     pub(crate) field_type: String,
     pub(crate) rounding: MoneyRounding,
     pub(crate) required: bool,
+    pub(crate) quantity_ledger: bool,
 }
 
 #[derive(Debug)]
@@ -239,10 +240,16 @@ async fn generate_table_sql(
         .columns
         .iter()
         .map(|column| {
+            let ledger_clause = if column.quantity_ledger {
+                " NOT NULL DEFAULT 0"
+            } else {
+                ""
+            };
             Ok(format!(
-                "{} {}",
+                "{} {}{}",
                 quote_identifier(&column.physical_name),
-                managed_sql_type(&column.field_type)?
+                managed_sql_type(&column.field_type)?,
+                ledger_clause
             ))
         })
         .collect::<Result<Vec<_>, Status>>()?;

@@ -105,6 +105,7 @@ async fn create_accounting_table(
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition {
+                quantity_ledger: false,
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),
                 rounding: MoneyRounding::None.into(),
@@ -221,6 +222,7 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
             profile_name: profile_name.clone(),
             table_name: "journal_rows".into(),
             columns: vec![ColumnDefinition {
+                quantity_ledger: false,
                 name: "accounting".into(),
                 field_type: "accounting".into(),
                 rounding: MoneyRounding::None.into(),

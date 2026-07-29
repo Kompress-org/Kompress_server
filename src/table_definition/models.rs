@@ -51,6 +51,24 @@ pub fn has_accounting_column(columns: &[ColumnDefinition]) -> bool {
     })
 }
 
+pub fn validate_quantity_ledger_column(column: &ColumnDefinition) -> Result<(), Status> {
+    if !column.quantity_ledger {
+        return Ok(());
+    }
+
+    let field_type = column.field_type.to_ascii_lowercase();
+    if matches!(field_type.as_str(), "int" | "bigint" | "money")
+        || (field_type.starts_with("decimal(") && field_type.ends_with(')'))
+    {
+        return Ok(());
+    }
+
+    Err(Status::invalid_argument(format!(
+        "Quantity-ledger column '{}' must use INT, BIGINT, DECIMAL, or MONEY",
+        column.name
+    )))
+}
+
 pub fn is_generated_phone_field_type(field_type: &str) -> bool {
     matches!(
         field_type.to_ascii_lowercase().as_str(),
@@ -174,7 +192,8 @@ pub fn expand_generated_columns(
                     name: name.to_string(),
                     field_type: companion_type.to_string(),
                     rounding,
-                    });
+                    quantity_ledger: false,
+                });
             }
             continue;
         }
@@ -201,7 +220,8 @@ pub fn expand_generated_columns(
                 name,
                 field_type: companion_type.to_string(),
                 rounding: MoneyRounding::None.into(),
-                });
+                quantity_ledger: false,
+            });
         }
     }
 
@@ -305,7 +325,10 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
 
 #[cfg(test)]
 mod tests {
-    use super::{column_behavior, expand_generated_columns, map_field_type};
+    use super::{
+        column_behavior, expand_generated_columns, map_field_type,
+        validate_quantity_ledger_column,
+    };
     use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 
     fn column(name: &str, field_type: &str) -> ColumnDefinition {
@@ -313,7 +336,21 @@ mod tests {
             name: name.to_string(),
             field_type: field_type.to_string(),
             rounding: MoneyRounding::None.into(),
+            quantity_ledger: false,
             }
+    }
+
+    #[test]
+    fn quantity_ledger_columns_require_supported_numeric_types() {
+        for field_type in ["int", "bigint", "decimal(12,3)", "money"] {
+            let mut column = column("balance", field_type);
+            column.quantity_ledger = true;
+            assert!(validate_quantity_ledger_column(&column).is_ok());
+        }
+
+        let mut column = column("balance", "text");
+        column.quantity_ledger = true;
+        assert!(validate_quantity_ledger_column(&column).is_err());
     }
 
     #[test]

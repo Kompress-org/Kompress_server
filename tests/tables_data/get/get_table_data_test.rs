@@ -78,21 +78,25 @@ async fn table_definition(
             table_name: table_name.clone(),
             columns: vec![
                 TableColumnDefinition {
+                    quantity_ledger: false,
                     rounding: 0,
                     name: "name".into(),
                     field_type: "text".into(),
                 },
                 TableColumnDefinition {
+                    quantity_ledger: false,
                     rounding: 0,
                     name: "age".into(),
                     field_type: "int".into(),
                 },
                 TableColumnDefinition {
+                    quantity_ledger: false,
                     rounding: 0,
                     name: "email".into(),
                     field_type: "text".into(),
                 },
                 TableColumnDefinition {
+                    quantity_ledger: false,
                     rounding: 0,
                     name: "is_active".into(),
                     field_type: "boolean".into(),

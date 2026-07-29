@@ -121,6 +121,7 @@ pub async fn get_table_structure(
     .map_err(|e| Status::internal(format!("Failed to load table mappings: {}", e)))?;
 
     let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
+    let mut quantity_ledger_by_table = HashMap::<String, HashMap<String, bool>>::new();
     let mut behavior_by_table = HashMap::new();
     let mut system_tables = HashSet::new();
     for row in mapping_rows {
@@ -143,6 +144,13 @@ pub async fn get_table_structure(
                 .map_err(|e| Status::internal(format!("Failed to read column metadata: {}", e)))?,
         )
         .map_err(|e| Status::internal(format!("Failed to parse column metadata: {}", e)))?;
+        quantity_ledger_by_table.insert(
+            table_name.clone(),
+            stored_columns
+                .iter()
+                .map(|column| (column.name.clone(), column.quantity_ledger))
+                .collect(),
+        );
         behavior_by_table.insert(
             table_name.clone(),
             stored_columns
@@ -227,8 +235,14 @@ pub async fn get_table_structure(
         let behavior = behavior_by_table
             .get(&table_name)
             .and_then(|columns| columns.get(&display_name));
+        let quantity_ledger = quantity_ledger_by_table
+            .get(&table_name)
+            .and_then(|columns| columns.get(&display_name))
+            .copied()
+            .unwrap_or(false);
         let read_only = system_tables.contains(&table_name)
             || (table_name == ACCOUNTS_TABLE_NAME && display_name != "account")
+            || quantity_ledger
             || behavior.is_some_and(|behavior| behavior.read_only);
         columns_by_table
             .entry(table_name.clone())
@@ -238,6 +252,7 @@ pub async fn get_table_structure(
                 data_type: db_col.formatted_data_type,
                 is_nullable: db_col.is_nullable,
                 is_primary_key: db_col.is_primary_key,
+                quantity_ledger,
                 generated: behavior.is_some_and(|behavior| behavior.generated),
                 read_only,
                 generated_from: behavior

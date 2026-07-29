@@ -2,7 +2,9 @@ use crate::shared::money::normalize_currency_code;
 use crate::table_definition::handlers::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
-use crate::table_definition::models::{expand_generated_columns, map_field_type};
+use crate::table_definition::models::{
+    expand_generated_columns, map_field_type, validate_quantity_ledger_column,
+};
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, MoneyRounding, TableDefinitionResponse,
@@ -25,6 +27,7 @@ struct PreparedColumn {
     field_type: String,
     sql_type: String,
     rounding: MoneyRounding,
+    quantity_ledger: bool,
 }
 
 struct SqlColumnAddition {
@@ -34,6 +37,7 @@ struct SqlColumnAddition {
     field_type: String,
     sql_type: String,
     rounding: MoneyRounding,
+    quantity_ledger: bool,
 }
 
 struct PreparedAddColumns {
@@ -100,6 +104,9 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
             "ACCOUNTING must be selected when the table is created",
         ));
     }
+    for column in &request.columns {
+        validate_quantity_ledger_column(column)?;
+    }
 
     let requested_column_names = request
         .columns
@@ -134,6 +141,7 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
             field_type: column.field_type.clone(),
             sql_type: map_field_type(&column.field_type)?,
             rounding,
+            quantity_ledger: column.quantity_ledger,
         });
     }
 
@@ -278,6 +286,7 @@ async fn execute_add_columns(
                 field_type: column.field_type,
                 sql_type: column.sql_type,
                 rounding: column.rounding,
+                quantity_ledger: column.quantity_ledger,
             }
         })
         .collect::<Vec<_>>();
@@ -287,6 +296,7 @@ async fn execute_add_columns(
             name: column.display_name.clone(),
             field_type: column.field_type.clone(),
             rounding: column.rounding.into(),
+            quantity_ledger: column.quantity_ledger,
         });
     }
     stored_indexes.extend(prepared.indexes.iter().cloned());
@@ -392,9 +402,14 @@ fn generate_alter_table_sql(
     let clauses = additions
         .iter()
         .map(|column| {
+            let ledger_clause = if column.quantity_ledger {
+                " NOT NULL DEFAULT 0"
+            } else {
+                ""
+            };
             format!(
-                r#"ADD COLUMN "{}" {}"#,
-                column.physical_name, column.sql_type
+                r#"ADD COLUMN "{}" {}{}"#,
+                column.physical_name, column.sql_type, ledger_clause
             )
         })
         .collect::<Vec<_>>();

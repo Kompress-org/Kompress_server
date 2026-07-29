@@ -168,12 +168,14 @@ async fn test_allowed_types_in_math_operations(
     let mut columns: Vec<ColumnDefinition> = allowed_math_types
         .iter()
         .map(|(name, field_type)| ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: name.to_string(),
             field_type: field_type.to_string(),
         })
         .collect();
     columns.push(ColumnDefinition {
+        quantity_ledger: false,
         rounding: 0,
         name: "result".to_string(),
         field_type: "NUMERIC(30, 15)".to_string(),
@@ -229,12 +231,14 @@ async fn test_prohibited_types_in_math_operations(
     let mut columns: Vec<ColumnDefinition> = prohibited_math_types
         .iter()
         .map(|(name, field_type)| ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: name.to_string(),
             field_type: field_type.to_string(),
         })
         .collect();
     columns.push(ColumnDefinition {
+        quantity_ledger: false,
         rounding: 0,
         name: "result".to_string(),
         field_type: "NUMERIC(15, 6)".to_string(),
@@ -294,12 +298,14 @@ async fn test_prohibited_target_column_types(
     let mut columns: Vec<ColumnDefinition> = prohibited_target_types
         .iter()
         .map(|(name, field_type)| ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: name.to_string(),
             field_type: field_type.to_string(),
         })
         .collect();
     columns.push(ColumnDefinition {
+        quantity_ledger: false,
         rounding: 0,
         name: "amount".to_string(),
         field_type: "NUMERIC(10, 2)".to_string(),
@@ -342,6 +348,7 @@ async fn test_system_column_restrictions(#[case] target_column: &str, #[case] de
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
+        quantity_ledger: false,
         rounding: 0,
         name: "amount".to_string(),
         field_type: "NUMERIC(10, 2)".to_string(),
@@ -378,53 +385,63 @@ async fn test_comprehensive_type_matrix() {
     let all_columns: Vec<ColumnDefinition> = vec![
         // Allowed math types
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "integer_col".to_string(),
             field_type: "INTEGER".to_string(),
         },
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "numeric_col".to_string(),
             field_type: "NUMERIC(10, 2)".to_string(),
         },
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "high_precision".to_string(),
             field_type: "NUMERIC(28, 15)".to_string(),
         },
         // Prohibited math types
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "text_col".to_string(),
             field_type: "TEXT".to_string(),
         },
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "boolean_col".to_string(),
             field_type: "BOOLEAN".to_string(),
         },
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "bigint_col".to_string(),
             field_type: "BIGINT".to_string(),
         },
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "date_col".to_string(),
             field_type: "DATE".to_string(),
         },
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "timestamp_col".to_string(),
             field_type: "TIMESTAMPTZ".to_string(),
         },
         // Result columns
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "result_numeric".to_string(),
             field_type: "NUMERIC(20, 8)".to_string(),
         },
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "result_text".to_string(),
             field_type: "TEXT".to_string(),
@@ -493,21 +510,25 @@ async fn test_complex_mathematical_expressions() {
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "principal".to_string(),
             field_type: "NUMERIC(16, 2)".to_string(),
         },
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "rate".to_string(),
             field_type: "NUMERIC(6, 5)".to_string(),
         },
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "years".to_string(),
             field_type: "INTEGER".to_string(),
         },
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "compound_result".to_string(),
             field_type: "NUMERIC(20, 8)".to_string(),
@@ -547,11 +568,13 @@ async fn test_nonexistent_column_reference() {
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "amount".to_string(),
             field_type: "NUMERIC(10, 2)".to_string(),
         },
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "result".to_string(),
             field_type: "NUMERIC(10, 2)".to_string(),
@@ -591,11 +614,13 @@ async fn test_nonexistent_table_reference() {
 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "amount".to_string(),
             field_type: "NUMERIC(10, 2)".to_string(),
         },
         ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "result".to_string(),
             field_type: "NUMERIC(10, 2)".to_string(),

@@ -39,6 +39,7 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         columns: vec![ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "firma".to_string(),
             field_type: "text".to_string(),
@@ -240,6 +241,7 @@ async fn test_empty_table_count(#[future] pool: PgPool) {
         profile_name: profile_name.clone(),
         table_name: "adresar".to_string(),
         columns: vec![ColumnDefinition {
+            quantity_ledger: false,
             rounding: 0,
             name: "name".to_string(),
             field_type: "text".to_string(),

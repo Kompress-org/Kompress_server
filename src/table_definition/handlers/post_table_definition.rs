@@ -13,6 +13,7 @@ use crate::table_definition::managed_table::{
 use crate::table_definition::models::{
     ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN, ACCOUNTING_NAME_COLUMN,
     expand_generated_columns, has_accounting_column, map_field_type,
+    validate_quantity_ledger_column,
 };
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::proto::komp_ac::table_definition::{
@@ -188,6 +189,9 @@ pub(crate) fn prepare_table_definition(
             "A table can contain only one ACCOUNTING definition",
         ));
     }
+    for column in &request.columns {
+        validate_quantity_ledger_column(column)?;
+    }
     let mut requested_column_names = request
         .columns
         .iter()
@@ -238,11 +242,13 @@ pub(crate) fn prepare_table_definition(
             field_type: col_def.field_type.clone(),
             rounding,
             required: false,
+            quantity_ledger: col_def.quantity_ledger,
         });
         stored_columns.push(ColumnDefinition {
             name: col_name,
             field_type: col_def.field_type,
             rounding: rounding.into(),
+            quantity_ledger: col_def.quantity_ledger,
         });
     }
 
@@ -526,6 +532,7 @@ mod tests {
                 name: "total".into(),
                 field_type: "money".into(),
                 rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
                 }],
             ..Default::default()
         }
@@ -539,6 +546,7 @@ mod tests {
                 name: "total".into(),
                 field_type: "money".into(),
                 rounding: MoneyRounding::HalfUp.into(),
+                quantity_ledger: false,
                 }],
             ..money_request()
         })
@@ -573,6 +581,7 @@ mod tests {
                 name: "label".into(),
                 field_type: "TEXT".into(),
                 rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
                 }],
             ..money_request()
         })
@@ -616,6 +625,7 @@ mod tests {
                 name: "accounting".into(),
                 field_type: "accounting".into(),
                 rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
                 }],
             ..Default::default()
         })
@@ -636,6 +646,7 @@ mod tests {
                 name: "accounting".into(),
                 field_type: "accounting".into(),
                 rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
                 }],
             links: vec![common::proto::komp_ac::table_definition::TableLink {
                 linked_table_name: "accounts".into(),
@@ -661,6 +672,7 @@ mod tests {
                 name: "name".into(),
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
                 }],
             ..Default::default()
         })
@@ -680,11 +692,13 @@ mod tests {
                     name: "ico".into(),
                     field_type: "text".into(),
                     rounding: MoneyRounding::None.into(),
+                    quantity_ledger: false,
                     },
                 ColumnDefinition {
                     name: "name".into(),
                     field_type: "text".into(),
                     rounding: MoneyRounding::None.into(),
+                    quantity_ledger: false,
                     },
             ],
             ..Default::default()
@@ -705,6 +719,7 @@ mod tests {
                 name: "name".into(),
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
                 }],
             ..Default::default()
         })
@@ -723,6 +738,7 @@ mod tests {
                 name: "name".into(),
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
                 }],
             ..Default::default()
         })
@@ -741,6 +757,7 @@ mod tests {
                 name: "journal_id".into(),
                 field_type: "bigint".into(),
                 rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
                 }],
             ..Default::default()
         })
@@ -775,6 +792,7 @@ mod tests {
                 name: "name".into(),
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
                 }],
             ..Default::default()
         })

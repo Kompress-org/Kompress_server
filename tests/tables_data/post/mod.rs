@@ -2,4 +2,5 @@
 
 pub mod post_table_data_steel_decimal_test;
 pub mod post_table_data_test;
+pub mod quantity_ledger_column_test;
 pub mod script_recompute_scope_test;

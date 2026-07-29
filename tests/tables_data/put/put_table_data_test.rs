@@ -67,26 +67,31 @@ async fn create_adresar_table(
         table_name: table_name.into(),
         columns: vec![
             TableColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "firma".into(),
                 field_type: "text".into(),
             },
             TableColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "kz".into(),
                 field_type: "text".into(),
             },
             TableColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "ulica".into(),
                 field_type: "text".into(),
             },
             TableColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "mesto".into(),
                 field_type: "text".into(),
             },
             TableColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "telefon".into(),
                 field_type: "text".into(),

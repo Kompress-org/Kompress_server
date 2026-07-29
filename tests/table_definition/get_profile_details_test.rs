@@ -39,11 +39,13 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
             table_name: table_name.to_string(),
             columns: vec![
                 ColumnDefinition {
+                    quantity_ledger: false,
                     rounding: 0,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
                 },
                 ColumnDefinition {
+                    quantity_ledger: false,
                     rounding: 0,
                     name: "computed".to_string(),
                     field_type: "text".to_string(),
@@ -197,6 +199,7 @@ async fn managed_accounting_table_names_are_reserved() {
                 profile_name: profile_name.clone(),
                 table_name: table_name.to_string(),
                 columns: vec![ColumnDefinition {
+                    quantity_ledger: false,
                     name: "custom".to_string(),
                     field_type: "text".to_string(),
                     ..Default::default()
@@ -290,6 +293,7 @@ async fn get_profile_details_describes_generated_phone_columns() {
             profile_name: profile_name.clone(),
             table_name: "contacts".to_string(),
             columns: vec![ColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "work_phone".to_string(),
                 field_type: "phone".to_string(),
@@ -351,6 +355,7 @@ async fn get_profile_details_describes_generated_iban_columns() {
             profile_name: profile_name.clone(),
             table_name: "bank_accounts".to_string(),
             columns: vec![ColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "account".to_string(),
                 field_type: "iban".to_string(),

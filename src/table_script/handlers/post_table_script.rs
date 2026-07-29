@@ -488,6 +488,12 @@ fn validate_target_column(
         )
     })?;
     let column_type = column.field_type.clone();
+    if column.quantity_ledger {
+        return Err(format!(
+            "Quantity-ledger column '{}' cannot have a Steel script",
+            target
+        ));
+    }
 
     // Check if the target column type is prohibited
     if is_prohibited_target_type(&column_type) {

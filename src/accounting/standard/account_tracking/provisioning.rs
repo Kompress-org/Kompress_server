@@ -141,6 +141,7 @@ fn managed_accounts_table(
             name: (*name).to_string(),
             field_type: (*field_type).to_string(),
             rounding: MoneyRounding::None.into(),
+            quantity_ledger: false,
             })
         .collect::<Vec<_>>();
     let columns = ACCOUNT_COLUMNS
@@ -155,6 +156,7 @@ fn managed_accounts_table(
                 field_type: (*field_type).to_string(),
                 rounding: MoneyRounding::None,
                 required: false,
+                quantity_ledger: false,
             })
         })
         .collect::<Result<Vec<_>, Status>>()?;

@@ -72,6 +72,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: P
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
             columns: vec![ColumnDefinition {
+                quantity_ledger: false,
                 name: "price".to_string(),
                 field_type: "int".to_string(),
                 rounding: MoneyRounding::None.into(),
@@ -90,11 +91,13 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: P
             table_name: "invoice_line".to_string(),
             columns: vec![
                 ColumnDefinition {
+                    quantity_ledger: false,
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
                 },
                 ColumnDefinition {
+                    quantity_ledger: false,
                     name: "total".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),

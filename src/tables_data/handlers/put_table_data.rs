@@ -133,6 +133,15 @@ async fn put_table_data_attempt(
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
+    if let Some(column) = stored_columns
+        .iter()
+        .find(|column| column.quantity_ledger && request.data.contains_key(&column.name))
+    {
+        return Err(Status::invalid_argument(format!(
+            "Quantity-ledger column '{}' is read-only",
+            column.name
+        )));
+    }
     let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
         .await
         .map_err(|e| Status::internal(format!("Column mapping lookup error: {}", e)))?;

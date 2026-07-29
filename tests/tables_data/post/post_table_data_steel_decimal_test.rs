@@ -77,21 +77,25 @@ async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) 
         table_name: table_name.to_string(),
         columns: vec![
             ColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "price".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
             ColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "quantity".to_string(),
                 field_type: "int".to_string(),
             },
             ColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "total".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
             ColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "percentage".to_string(),
                 field_type: "decimal(5, 2)".to_string(),
@@ -454,16 +458,19 @@ async fn test_advanced_math_functions(pool: PgPool) {
         table_name: "calculations".to_string(),
         columns: vec![
             ColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "input".to_string(),
                 field_type: "decimal(10, 4)".to_string(),
             },
             ColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "square_root".to_string(),
                 field_type: "decimal(10, 4)".to_string(),
             },
             ColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "power_result".to_string(),
                 field_type: "decimal(10, 4)".to_string(),
@@ -559,26 +566,31 @@ async fn test_financial_calculations(pool: PgPool) {
         table_name: "finance".to_string(),
         columns: vec![
             ColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "principal".to_string(),
                 field_type: "decimal(12, 2)".to_string(),
             },
             ColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "rate".to_string(),
                 field_type: "decimal(6, 4)".to_string(),
             },
             ColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "time".to_string(),
                 field_type: "decimal(4, 1)".to_string(),
             },
             ColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "compound_result".to_string(),
                 field_type: "decimal(12, 2)".to_string(),
             },
             ColumnDefinition {
+                quantity_ledger: false,
                 rounding: 0,
                 name: "percentage_result".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
