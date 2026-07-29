@@ -86,7 +86,7 @@ async fn quantity_entries_keep_running_balance_in_one_system_table() {
     assert_eq!(current.balance, dec!(80));
 
     let metadata = sqlx::query(
-        r#"SELECT definition.table_kind, definition.row_display_column
+        r#"SELECT definition.table_kind, definition.row_display_columns
            FROM table_definitions definition
            JOIN schemas profile ON profile.id = definition.schema_id
            WHERE profile.name = $1 AND definition.table_name = 'quantity_ledger'"#,
@@ -96,7 +96,10 @@ async fn quantity_entries_keep_running_balance_in_one_system_table() {
     .await
     .expect("quantity ledger metadata must exist");
     assert_eq!(metadata.get::<String, _>("table_kind"), "system");
-    assert_eq!(metadata.get::<String, _>("row_display_column"), "name");
+    assert_eq!(
+        metadata.get::<Vec<String>, _>("row_display_columns"),
+        ["name"]
+    );
 
     let indexed_jobs = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*) FROM search_index_outbox WHERE profile_name = $1 AND table_name = 'quantity_ledger'",

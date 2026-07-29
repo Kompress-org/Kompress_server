@@ -246,9 +246,9 @@ async fn test_create_table_success(#[future] pool: PgPool) {
             .contains("CREATE INDEX \"idx_invoices_invoice_number\"")
     );
 
-    let row_display_column: String = sqlx::query_scalar(
+    let row_display_columns: Vec<String> = sqlx::query_scalar(
         r#"
-        SELECT td.row_display_column
+        SELECT td.row_display_columns
         FROM table_definitions td
         JOIN schemas s ON s.id = td.schema_id
         WHERE s.name = $1 AND td.table_name = $2
@@ -259,7 +259,7 @@ async fn test_create_table_success(#[future] pool: PgPool) {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(row_display_column, "invoice_number");
+    assert_eq!(row_display_columns, ["invoice_number"]);
 
     // Verify actual DB state - FIXED: Added schema parameter
     assert_table_structure_is_correct(
