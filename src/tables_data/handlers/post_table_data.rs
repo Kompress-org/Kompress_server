@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::time::Instant;
 use tonic::Status;
 
-use crate::steel::server::execution::{self, Value};
+use crate::steel::server::execution;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 
 use crate::indexer::{
@@ -376,7 +376,9 @@ async fn post_table_data_attempt(
         metrics.script_fetch_ms += phase_start.elapsed().as_millis();
     }
 
+    let mut quantity_effects_by_script = Vec::new();
     for script_record in scripts {
+        let script_id = script_record.id;
         let target_column = script_record.target_column;
 
         // All script target columns are required for INSERT operations
@@ -420,7 +422,9 @@ async fn post_table_data_attempt(
             metrics.script_exec_ms += phase_start.elapsed().as_millis();
         }
 
-        let Value::Strings(mut script_output) = script_result;
+        let (mut script_output, quantity_effects) =
+            script_result.into_strings_and_quantity_effects();
+        quantity_effects_by_script.push((script_id, quantity_effects));
 
         let expected_value = script_output
             .pop()
@@ -799,6 +803,18 @@ async fn post_table_data_attempt(
             return Err(Status::internal(format!("Insert failed: {}", e)));
         }
     };
+    for (script_id, effects) in quantity_effects_by_script {
+        crate::quantity_ledger::reconcile_script_quantity_effects(
+            &mut tx,
+            &profile_name,
+            table_def.id,
+            inserted_id,
+            script_id,
+            &string_data_for_scripts,
+            &effects,
+        )
+        .await?;
+    }
 
     for (physical_column, raw_value, source_timezone) in raw_temporal_values {
         sqlx::query(

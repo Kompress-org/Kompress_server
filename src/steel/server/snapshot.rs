@@ -264,6 +264,7 @@ pub async fn prepare_script_context(
                     value,
                 );
             }
+            "quantity_effect" => {}
             other => {
                 return Err(Status::internal(format!(
                     "Unsupported script dependency type '{}'",

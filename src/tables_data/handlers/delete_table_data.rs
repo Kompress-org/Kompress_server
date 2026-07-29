@@ -135,6 +135,13 @@ async fn delete_table_data_attempt(
             request.record_id, expected_revision, current_revision
         )));
     }
+    crate::quantity_ledger::reverse_row_quantity_effects(
+        &mut tx,
+        &request.profile_name,
+        table_definition.id,
+        request.record_id,
+    )
+    .await?;
 
     // Perform soft delete using qualified table name
     let query = format!(

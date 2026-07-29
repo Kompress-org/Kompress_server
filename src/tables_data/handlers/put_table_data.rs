@@ -28,7 +28,7 @@ use crate::shared::system_table::{
 use crate::shared::temporal::{
     TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx, read_temporal_text,
 };
-use crate::steel::server::execution::{self, Value};
+use crate::steel::server::execution;
 use crate::table_definition::models::map_field_type;
 use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
 use tokio::sync::mpsc;
@@ -431,7 +431,9 @@ async fn put_table_data_attempt(
     }
 
     // Execute and validate scripts for computed columns
+    let mut quantity_effects_by_script = Vec::new();
     for script_record in scripts {
+        let script_id = script_record.id;
         let target_column = script_record.target_column;
 
         // Determine SQL type for type-aware validation
@@ -464,7 +466,9 @@ async fn put_table_data_attempt(
                     ))
                 })?;
 
-        let Value::Strings(mut script_output_vec) = script_result;
+        let (mut script_output_vec, quantity_effects) =
+            script_result.into_strings_and_quantity_effects();
+        quantity_effects_by_script.push((script_id, quantity_effects));
 
         let script_output = script_output_vec
             .pop()
@@ -956,6 +960,18 @@ async fn put_table_data_attempt(
             return Err(Status::internal(format!("Update failed: {}", e)));
         }
     };
+    for (script_id, effects) in quantity_effects_by_script {
+        crate::quantity_ledger::reconcile_script_quantity_effects(
+            &mut tx,
+            &profile_name,
+            table_def.id,
+            updated_id,
+            script_id,
+            &final_context_data,
+            &effects,
+        )
+        .await?;
+    }
 
     for (physical_column, raw_value, source_timezone) in raw_temporal_updates {
         if let Some(raw_value) = raw_value {

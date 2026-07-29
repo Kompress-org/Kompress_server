@@ -121,6 +121,46 @@ mod tests {
             super::DependencyError::ScriptParseError { .. }
         ));
     }
+
+    #[test]
+    fn quantity_effect_keeps_target_and_amount_dependencies() {
+        let analyzer = DependencyAnalyzer::new(1);
+        let dependencies = analyzer
+            .analyze_script_dependencies(
+                r#"(quantity-add "product" "stock" (steel_get_column "delivery" "quantity"))"#,
+            )
+            .unwrap();
+
+        assert!(dependencies.iter().any(|dependency| {
+            dependency.target_table == "product"
+                && matches!(
+                    &dependency.dependency_type,
+                    DependencyType::QuantityEffect { operation, column }
+                        if operation == "add" && column == "stock"
+                )
+        }));
+        assert!(dependencies.iter().any(|dependency| {
+            dependency.target_table == "delivery"
+                && matches!(
+                    &dependency.dependency_type,
+                    DependencyType::ColumnAccess { column } if column == "quantity"
+                )
+        }));
+        let quantity_dependency = dependencies
+            .iter()
+            .find(|dependency| {
+                matches!(
+                    &dependency.dependency_type,
+                    DependencyType::QuantityEffect { .. }
+                )
+            })
+            .unwrap();
+        let stored = serde_json::to_value(quantity_dependency.dependency_type.to_context()).unwrap();
+        assert!(matches!(
+            serde_json::from_value::<super::ScriptDependencyContext>(stored).unwrap(),
+            super::ScriptDependencyContext::QuantityEffect { .. }
+        ));
+    }
 }
 
 /// Represents a dependency relationship between tables in Steel scripts.
@@ -136,6 +176,10 @@ pub struct Dependency {
 pub enum DependencyType {
     /// Direct column access via steel_get_column
     ColumnAccess { column: String },
+    QuantityEffect {
+        operation: String,
+        column: String,
+    },
     RelatedAggregate {
         operation: String,
         column: Option<String>,
@@ -149,6 +193,7 @@ impl DependencyType {
     pub fn as_str(&self) -> &'static str {
         match self {
             DependencyType::ColumnAccess { .. } => "column_access",
+            DependencyType::QuantityEffect { .. } => "quantity_effect",
             DependencyType::RelatedAggregate { .. } => "related_aggregate",
         }
     }
@@ -166,6 +211,10 @@ pub enum ScriptDependencyContext {
         via_table: String,
         path: Vec<RelationshipHop>,
     },
+    QuantityEffect {
+        operation: String,
+        column: String,
+    },
     ColumnAccess {
         column: String,
     },
@@ -178,6 +227,12 @@ impl DependencyType {
             DependencyType::ColumnAccess { column } => ScriptDependencyContext::ColumnAccess {
                 column: column.clone(),
             },
+            DependencyType::QuantityEffect { operation, column } => {
+                ScriptDependencyContext::QuantityEffect {
+                    operation: operation.clone(),
+                    column: column.clone(),
+                }
+            }
             DependencyType::RelatedAggregate {
                 operation,
                 column,
@@ -297,6 +352,34 @@ impl DatabaseDependencyExtractor {
                     context: None,
                 }
             }
+            "quantity-add" | "quantity-subtract" => {
+                if list.args.len() != 4 {
+                    return self.set_error(format!(
+                        "{} requires a linked table, target column, and amount",
+                        function
+                    ));
+                }
+                let table = match Self::literal_argument(list, 1, function) {
+                    Ok(value) => value,
+                    Err(error) => return self.set_error(error),
+                };
+                let column = match Self::literal_argument(list, 2, function) {
+                    Ok(value) => value,
+                    Err(error) => return self.set_error(error),
+                };
+                Dependency {
+                    target_table: table,
+                    dependency_type: DependencyType::QuantityEffect {
+                        operation: if function == "quantity-add" {
+                            "add".to_string()
+                        } else {
+                            "sub".to_string()
+                        },
+                        column,
+                    },
+                    context: None,
+                }
+            }
             "steel_related_aggregate" => {
                 if list.args.len() != 5 {
                     return self
@@ -370,6 +453,11 @@ impl<'a> VisitorMutUnitRef<'a> for DatabaseDependencyExtractor {
         if let Some(function) = list.first_ident().map(|identifier| identifier.resolve()) {
             if is_database_function(function) {
                 self.extract_direct_call(list, function);
+                if matches!(function, "quantity-add" | "quantity-subtract") {
+                    for expression in list.args.iter().skip(3) {
+                        self.visit(expression);
+                    }
+                }
                 return;
             }
         }
@@ -396,6 +484,8 @@ fn is_database_function(identifier: &str) -> bool {
     matches!(
         identifier,
         "steel_get_column"
+            | "quantity-add"
+            | "quantity-subtract"
             | "steel_related_aggregate"
             | "steel_related_count_rows"
             | "steel_related_exists"
@@ -750,11 +840,15 @@ impl DependencyAnalyzer {
 
         // Validate each dependency
         for dep in dependencies {
-            let DependencyType::ColumnAccess { column } = &dep.dependency_type else {
-                continue;
+            let column = match &dep.dependency_type {
+                DependencyType::ColumnAccess { column } => column,
+                DependencyType::QuantityEffect { column, .. } => column,
+                DependencyType::RelatedAggregate { .. } => continue,
             };
             // Allow self-references
-            if dep.target_table == current_table_name {
+            if dep.target_table == current_table_name
+                && matches!(&dep.dependency_type, DependencyType::ColumnAccess { .. })
+            {
                 continue;
             }
 

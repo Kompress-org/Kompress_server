@@ -831,6 +831,15 @@ fn infer_money_expression_type(
     if function == "steel_related_exists" {
         return Ok(ScriptValueType::Boolean);
     }
+    if matches!(function.as_str(), "quantity-add" | "quantity-subtract") {
+        if elements.len() != 4 {
+            return Err(format!(
+                "{} requires a linked table, target column, and amount",
+                function
+            ));
+        }
+        return infer_money_expression_type(&elements[3], column_types);
+    }
 
     let argument_types = elements[1..]
         .iter()
@@ -962,6 +971,92 @@ fn infer_money_expression_type(
             }
         }
     }
+}
+
+fn collect_quantity_effect_targets(
+    expression: &SExpr,
+    targets: &mut Vec<(String, String)>,
+) -> Result<(), String> {
+    let SExpr::List(elements) = expression else {
+        return Ok(());
+    };
+    if let Some(SExpr::Atom(function)) = elements.first() {
+        if matches!(function.as_str(), "quantity-add" | "quantity-subtract") {
+            if elements.len() != 4 {
+                return Err(format!(
+                    "{} requires a linked table, target column, and amount",
+                    function
+                ));
+            }
+            let (SExpr::Atom(table), SExpr::Atom(column)) = (&elements[1], &elements[2]) else {
+                return Err(format!(
+                    "{} target must use string literals",
+                    function
+                ));
+            };
+            targets.push((
+                unquote_type_literal(table)?,
+                unquote_type_literal(column)?,
+            ));
+        }
+    }
+    for element in elements {
+        collect_quantity_effect_targets(element, targets)?;
+    }
+    Ok(())
+}
+
+async fn validate_quantity_effect_targets(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    source_table_definition_id: i64,
+    script: &str,
+) -> Result<(), Status> {
+    let expressions = Parser::new(script)
+        .parse()
+        .map_err(Status::invalid_argument)?;
+    let mut targets = Vec::new();
+    for expression in &expressions {
+        collect_quantity_effect_targets(expression, &mut targets)
+            .map_err(Status::invalid_argument)?;
+    }
+
+    for (target_table, target_column) in targets {
+        let columns = sqlx::query_scalar::<_, serde_json::Value>(
+            r#"SELECT target.columns
+               FROM table_definition_links link
+               JOIN table_definitions target ON target.id = link.linked_table_id
+               WHERE link.source_table_id = $1 AND target.table_name = $2"#,
+        )
+        .bind(source_table_definition_id)
+        .bind(&target_table)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| Status::internal(format!(
+            "Failed to validate quantity ledger target: {error}"
+        )))?
+        .ok_or_else(|| Status::invalid_argument(format!(
+            "Quantity operation target table '{}' is not linked by an FK",
+            target_table
+        )))?;
+        let columns: Vec<ColumnDefinition> = serde_json::from_value(columns)
+            .map_err(|error| Status::internal(format!(
+                "Failed to parse quantity ledger target metadata: {error}"
+            )))?;
+        let column = columns
+            .iter()
+            .find(|column| column.name == target_column)
+            .ok_or_else(|| Status::invalid_argument(format!(
+                "Quantity operation target column '{}.{}' does not exist",
+                target_table, target_column
+            )))?;
+        if !column.quantity_ledger {
+            return Err(Status::invalid_argument(format!(
+                "Quantity operation target '{}.{}' is not quantity-ledger backed",
+                target_table, target_column
+            )));
+        }
+    }
+    Ok(())
 }
 
 async fn validate_money_expression(
@@ -1121,6 +1216,7 @@ pub async fn post_table_script(
         &table_def.table_name,
         &request.target_column,
     )?;
+    validate_quantity_effect_targets(&mut tx, table_def.id, &request.script).await?;
 
     // REORDER: Math validation FIRST so we get specific error messages for math operations
     validate_math_operations_column_types(db_pool, table_def.schema_id, &request.script).await?;

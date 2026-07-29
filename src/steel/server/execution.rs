@@ -1,6 +1,8 @@
 // src/steel/server/execution.rs
 
-use super::functions::SteelContext;
+use super::functions::{
+    QuantityEffect, QuantityEffectOperation, SteelContext,
+};
 use super::money::{
     ScriptMoney, money_abs, money_add, money_amount, money_div, money_eq, money_gt, money_gte,
     money_lt, money_lte, money_mul, money_new, money_sub,
@@ -147,6 +149,22 @@ impl Drop for PrecisionGuard {
 #[derive(Debug)]
 pub enum Value {
     Strings(Vec<String>),
+    StringsWithQuantityEffects {
+        values: Vec<String>,
+        quantity_effects: Vec<QuantityEffect>,
+    },
+}
+
+impl Value {
+    pub fn into_strings_and_quantity_effects(self) -> (Vec<String>, Vec<QuantityEffect>) {
+        match self {
+            Self::Strings(values) => (values, Vec::new()),
+            Self::StringsWithQuantityEffects {
+                values,
+                quantity_effects,
+            } => (values, quantity_effects),
+        }
+    }
 }
 
 #[derive(Debug, Error)]
@@ -221,8 +239,13 @@ async fn execute_validated_script(
                 ExecutionError::RuntimeError(e.to_string())
             })?;
 
+        let quantity_effects = context.quantity_effects().map_err(ExecutionError::RuntimeError)?;
         match target_type.as_str() {
-            "STRINGS" => process_string_results(results, target_money_currency.as_deref()),
+            "STRINGS" => process_string_results(
+                results,
+                target_money_currency.as_deref(),
+                quantity_effects,
+            ),
             _ => Err(ExecutionError::UnsupportedType(target_type)),
         }
     })
@@ -282,6 +305,30 @@ fn register_context_functions(vm: &mut Engine) {
                 .map_err(|error| error.to_string())
         },
     );
+    vm.register_fn(
+        "quantity-add",
+        |table: String, column: String, amount: SteelVal| -> Result<SteelVal, String> {
+            current_context()?.record_quantity_effect(
+                QuantityEffectOperation::Add,
+                table,
+                column,
+                &amount,
+            )?;
+            Ok(amount)
+        },
+    );
+    vm.register_fn(
+        "quantity-subtract",
+        |table: String, column: String, amount: SteelVal| -> Result<SteelVal, String> {
+            current_context()?.record_quantity_effect(
+                QuantityEffectOperation::Subtract,
+                table,
+                column,
+                &amount,
+            )?;
+            Ok(amount)
+        },
+    );
 }
 
 /// Registers predicates backed by row data from the active `STEEL_CONTEXT`.
@@ -317,6 +364,7 @@ fn register_money_functions(vm: &mut Engine) {
 fn process_string_results(
     results: Vec<SteelVal>,
     target_money_currency: Option<&str>,
+    quantity_effects: Vec<QuantityEffect>,
 ) -> Result<Value, ExecutionError> {
     let mut strings = Vec::new();
 
@@ -354,13 +402,21 @@ fn process_string_results(
         strings.push(result_str);
     }
 
-    Ok(Value::Strings(strings))
+    if quantity_effects.is_empty() {
+        Ok(Value::Strings(strings))
+    } else {
+        Ok(Value::StringsWithQuantityEffects {
+            values: strings,
+            quantity_effects,
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::steel::server::functions::ScriptValue;
+    use rust_decimal::Decimal;
 
     fn single_string_result(results: Vec<SteelVal>) -> String {
         match results.as_slice() {
@@ -418,7 +474,11 @@ mod tests {
             )
             .expect("money math should execute");
 
-        let Value::Strings(values) = process_string_results(results, Some("EUR")).unwrap();
+        let Value::Strings(values) =
+            process_string_results(results, Some("EUR"), Vec::new()).unwrap()
+        else {
+            panic!("expected string values without quantity effects");
+        };
         assert_eq!(values, vec!["25.0".to_string()]);
     }
 
@@ -608,6 +668,25 @@ mod tests {
         .expect_err("define must be rejected before execution");
 
         assert!(error.to_string().contains("Unsafe Steel script rejected"));
+    }
+
+    #[tokio::test]
+    async fn quantity_subtract_records_server_effect() {
+        let result = execute_script(
+            r#"(quantity-subtract "product" "stock" "5")"#.to_string(),
+            "STRINGS",
+            SteelContext::default(),
+        )
+        .await
+        .unwrap();
+        let (values, effects) = result.into_strings_and_quantity_effects();
+
+        assert_eq!(values, vec!["5"]);
+        assert_eq!(effects.len(), 1);
+        assert_eq!(effects[0].operation, QuantityEffectOperation::Subtract);
+        assert_eq!(effects[0].target_table, "product");
+        assert_eq!(effects[0].target_column, "stock");
+        assert_eq!(effects[0].amount, Decimal::from(5));
     }
 
     #[tokio::test]
