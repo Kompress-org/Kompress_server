@@ -154,7 +154,6 @@ async fn test_steel_decimal_literal_operations(
 
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
         rounding: 0,
-        recompute_on_dependency_change: false,
         name: "result".to_string(),
         field_type: "NUMERIC(30, 15)".to_string(),
     }];
@@ -194,13 +193,11 @@ async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case]
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "test_value".to_string(),
             field_type: column_type.to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "result".to_string(),
             field_type: "NUMERIC(30, 15)".to_string(),
         },
@@ -251,31 +248,26 @@ async fn test_complex_financial_calculation(
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "principal".to_string(),
             field_type: "NUMERIC(16, 2)".to_string(),
         }, // Principal amount
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "annual_rate".to_string(),
             field_type: "NUMERIC(6, 5)".to_string(),
         }, // Interest rate
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "years".to_string(),
             field_type: "INTEGER".to_string(),
         }, // Time period
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "compounding_periods".to_string(),
             field_type: "INTEGER".to_string(),
         }, // Compounding frequency
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "compound_interest".to_string(),
             field_type: "NUMERIC(20, 8)".to_string(),
         }, // Result
@@ -318,25 +310,21 @@ async fn test_scientific_precision_calculations() {
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "measurement_a".to_string(),
             field_type: "NUMERIC(25, 15)".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "measurement_b".to_string(),
             field_type: "NUMERIC(25, 15)".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "coefficient".to_string(),
             field_type: "NUMERIC(10, 8)".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "scientific_result".to_string(),
             field_type: "NUMERIC(30, 18)".to_string(),
         },
@@ -381,13 +369,11 @@ async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] 
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "boundary_value".to_string(),
             field_type: numeric_type.to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "result".to_string(),
             field_type: "NUMERIC(30, 15)".to_string(),
         },
@@ -421,25 +407,21 @@ async fn test_mixed_integer_and_numeric_operations() {
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "integer_quantity".to_string(),
             field_type: "INTEGER".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "numeric_price".to_string(),
             field_type: "NUMERIC(10, 4)".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "numeric_tax_rate".to_string(),
             field_type: "NUMERIC(5, 4)".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "total_with_tax".to_string(),
             field_type: "NUMERIC(15, 4)".to_string(),
         },
@@ -486,13 +468,11 @@ async fn test_mathematical_edge_cases(
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "test_value".to_string(),
             field_type: "NUMERIC(15, 6)".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "result".to_string(),
             field_type: "NUMERIC(20, 8)".to_string(),
         },
@@ -553,19 +533,16 @@ async fn test_comparison_operations_with_valid_types() {
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "value_a".to_string(),
             field_type: "NUMERIC(10, 2)".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "value_b".to_string(),
             field_type: "INTEGER".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "comparison_result".to_string(),
             field_type: "BOOLEAN".to_string(),
         },
@@ -607,25 +584,21 @@ async fn test_nested_mathematical_expressions() {
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "x".to_string(),
             field_type: "NUMERIC(15, 8)".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "y".to_string(),
             field_type: "NUMERIC(15, 8)".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "z".to_string(),
             field_type: "INTEGER".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "nested_result".to_string(),
             field_type: "NUMERIC(25, 12)".to_string(),
         },

@@ -40,13 +40,11 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
             columns: vec![
                 ColumnDefinition {
                     rounding: 0,
-                    recompute_on_dependency_change: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
                 },
                 ColumnDefinition {
                     rounding: 0,
-                    recompute_on_dependency_change: false,
                     name: "computed".to_string(),
                     field_type: "text".to_string(),
                 },
@@ -293,7 +291,6 @@ async fn get_profile_details_describes_generated_phone_columns() {
             table_name: "contacts".to_string(),
             columns: vec![ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "work_phone".to_string(),
                 field_type: "phone".to_string(),
             }],
@@ -355,7 +352,6 @@ async fn get_profile_details_describes_generated_iban_columns() {
             table_name: "bank_accounts".to_string(),
             columns: vec![ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "account".to_string(),
                 field_type: "iban".to_string(),
             }],

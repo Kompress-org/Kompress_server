@@ -117,13 +117,11 @@ async fn test_reject_bigint_target_column() {
         vec![
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "name".to_string(),
                 field_type: "TEXT".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "big_number".to_string(),
                 field_type: "BIGINT".to_string(),
             },
@@ -164,13 +162,11 @@ async fn test_reject_date_target_column() {
         vec![
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "name".to_string(),
                 field_type: "TEXT".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "event_date".to_string(),
                 field_type: "DATE".to_string(),
             },
@@ -211,13 +207,11 @@ async fn test_reject_timestamptz_target_column() {
         vec![
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "name".to_string(),
                 field_type: "TEXT".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "created_time".to_string(),
                 field_type: "TIMESTAMPTZ".to_string(),
             },
@@ -258,19 +252,16 @@ async fn test_reject_text_in_mathematical_operations() {
         vec![
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "description".to_string(),
                 field_type: "TEXT".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "amount".to_string(),
                 field_type: "NUMERIC(10, 2)".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "result".to_string(),
                 field_type: "NUMERIC(10, 2)".to_string(),
             },
@@ -313,19 +304,16 @@ async fn test_reject_boolean_in_mathematical_operations() {
         vec![
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "is_active".to_string(),
                 field_type: "BOOLEAN".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "amount".to_string(),
                 field_type: "NUMERIC(10, 2)".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "result".to_string(),
                 field_type: "NUMERIC(10, 2)".to_string(),
             },
@@ -368,13 +356,11 @@ async fn test_reject_bigint_in_mathematical_operations() {
         vec![
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "big_value".to_string(),
                 field_type: "BIGINT".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "result".to_string(),
                 field_type: "NUMERIC(10, 2)".to_string(),
             },
@@ -417,25 +403,21 @@ async fn test_allow_valid_script_with_allowed_types() {
         vec![
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "name".to_string(),
                 field_type: "TEXT".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "count".to_string(),
                 field_type: "INTEGER".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "amount".to_string(),
                 field_type: "NUMERIC(10, 2)".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "computed_value".to_string(),
                 field_type: "TEXT".to_string(),
             },
@@ -477,19 +459,16 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
         vec![
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "quantity".to_string(),
                 field_type: "INTEGER".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "price".to_string(),
                 field_type: "NUMERIC(10, 2)".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "total".to_string(),
                 field_type: "NUMERIC(12, 2)".to_string(),
             },
@@ -550,13 +529,11 @@ async fn test_script_without_table_links_should_fail() {
         vec![
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "value_a".to_string(),
                 field_type: "INTEGER".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "result".to_string(),
                 field_type: "INTEGER".to_string(),
             },
@@ -570,7 +547,6 @@ async fn test_script_without_table_links_should_fail() {
         "table_b",
         vec![ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "value_b".to_string(),
             field_type: "INTEGER".to_string(),
         }],
@@ -612,13 +588,11 @@ async fn test_script_with_table_links_should_succeed() {
         vec![
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "value_a".to_string(),
                 field_type: "INTEGER".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "result".to_string(),
                 field_type: "INTEGER".to_string(),
             },
@@ -632,7 +606,6 @@ async fn test_script_with_table_links_should_succeed() {
         "linked_table_b",
         vec![ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "value_b".to_string(),
             field_type: "INTEGER".to_string(),
         }],

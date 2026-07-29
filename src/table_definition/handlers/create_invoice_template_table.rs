@@ -221,7 +221,7 @@ fn table_request_for_scope(
             "local" => {
                 reject_unknown_keys(
                     &spec,
-                    &["source", "field_type", "write", "column", "rounding"],
+                    &["source", "field_type", "column", "rounding"],
                     &path,
                 )?;
                 let field_type = required_text(&spec, "field_type", &path)?;
@@ -237,17 +237,6 @@ fn table_request_for_scope(
                         "More than one local invoice field generates column '{column}'"
                     )));
                 }
-                let write =
-                    optional_text(&spec, "write", &path)?.unwrap_or_else(|| "user".to_string());
-                let recompute_on_dependency_change = match write.as_str() {
-                    "user" => false,
-                    "script" => true,
-                    _ => {
-                        return Err(Status::invalid_argument(format!(
-                            "Invoice field '{path}' has unsupported write mode '{write}'; expected 'user' or 'script'"
-                        )));
-                    }
-                };
                 let rounding = match optional_text(&spec, "rounding", &path)?.as_deref() {
                     None | Some("none") => MoneyRounding::None,
                     Some("half_up") => MoneyRounding::HalfUp,
@@ -261,7 +250,6 @@ fn table_request_for_scope(
                     name: column,
                     field_type,
                     rounding: rounding.into(),
-                    recompute_on_dependency_change,
                 });
             }
             "reference" => {
@@ -675,9 +663,9 @@ mod tests {
         let result = table_requests_from_template(request(
             r#"
             #let komp_ac_fields = (
-                "invoice.number": (source: "local", field_type: "TEXT", write: "user"),
-                "items[].quantity": (source: "local", field_type: "DECIMAL(12,3)", write: "user"),
-                "items[].total": (source: "local", field_type: "MONEY", write: "script", rounding: "half_up"),
+                "invoice.number": (source: "local", field_type: "TEXT"),
+                "items[].quantity": (source: "local", field_type: "DECIMAL(12,3)"),
+                "items[].total": (source: "local", field_type: "MONEY", rounding: "half_up"),
                 "items[].product": (source: "reference", table: "stock", required: true),
                 "customer.name": (source: "reference", table: "customer", required: true),
                 "customer.vat": (source: "reference", table: "customer", required: true),
@@ -702,7 +690,6 @@ mod tests {
         );
         assert!(result[1].request.row_display_columns.is_empty());
         assert_eq!(result[1].request.columns[0].name, "quantity");
-        assert!(result[1].request.columns[1].recompute_on_dependency_change);
         assert_eq!(result[1].request.base_currency, "EUR");
         assert_eq!(result[1].request.links.len(), 2);
         assert_eq!(
@@ -720,7 +707,6 @@ mod tests {
                     source: "local",
                     column: "invoice_number",
                     field_type: "TEXT",
-                    write: "user",
                 ),
             )"#,
         );

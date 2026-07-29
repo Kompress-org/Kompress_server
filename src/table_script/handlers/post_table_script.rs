@@ -468,12 +468,11 @@ async fn validate_math_operations_column_types(
 }
 
 /// Validates the target column and ensures it is not a system column or prohibited type.
-/// Returns the column type and its table-definition recomputation policy if valid.
 fn validate_target_column(
     table_name: &str,
     target: &str,
     table_columns: &Value,
-) -> Result<(String, bool), String> {
+) -> Result<String, String> {
     if SYSTEM_COLUMNS.contains(&target) {
         return Err(format!("Cannot override system column: {}", target));
     }
@@ -489,7 +488,6 @@ fn validate_target_column(
         )
     })?;
     let column_type = column.field_type.clone();
-    let recompute_on_dependency_change = column.recompute_on_dependency_change;
 
     // Check if the target column type is prohibited
     if is_prohibited_target_type(&column_type) {
@@ -510,7 +508,7 @@ fn validate_target_column(
         );
     }
 
-    Ok((column_type, recompute_on_dependency_change))
+    Ok(column_type)
 }
 
 /// Check if a data type is prohibited as a Steel script target
@@ -1072,7 +1070,7 @@ pub async fn post_table_script(
     .ok_or_else(|| Status::not_found("Table definition not found"))?;
 
     // Validate the target column and get its type (includes prohibited type check)
-    let (column_type, recompute_on_dependency_change) = validate_target_column(
+    let column_type = validate_target_column(
         &table_def.table_name,
         &request.target_column,
         &table_def.columns,
@@ -1165,18 +1163,6 @@ pub async fn post_table_script(
         .check_for_cycles(&mut tx, table_def.id, &dependencies)
         .await
         .map_err(Status::from)?;
-    if recompute_on_dependency_change {
-        analyzer
-            .check_derived_field_cycles(
-                &mut tx,
-                table_def.id,
-                &request.target_column,
-                &dependencies,
-            )
-            .await
-            .map_err(Status::from)?;
-    }
-
     // Transform the script using steel_decimal (this happens AFTER validation)
     let steel_decimal = SteelDecimal::new();
     let parsed_script = steel_decimal.transform(&request.script);
@@ -1185,14 +1171,13 @@ pub async fn post_table_script(
     let script_record = sqlx::query(
         r#"INSERT INTO table_scripts
         (table_definitions_id, target_table, target_column,
-         target_column_type, script, description, schema_id, recompute_on_dependency_change)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         target_column_type, script, description, schema_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
         ON CONFLICT (table_definitions_id, target_column)
         DO UPDATE SET
             script = EXCLUDED.script,
             description = EXCLUDED.description,
-            target_column_type = EXCLUDED.target_column_type,
-            recompute_on_dependency_change = EXCLUDED.recompute_on_dependency_change
+            target_column_type = EXCLUDED.target_column_type
         RETURNING id"#,
     )
     .bind(request.table_definition_id)
@@ -1202,7 +1187,6 @@ pub async fn post_table_script(
     .bind(&parsed_script)
     .bind(&request.description)
     .bind(table_def.schema_id)
-    .bind(recompute_on_dependency_change)
     .fetch_one(&mut *tx)
     .await
     .map_err(|e| match e {
@@ -1356,19 +1340,16 @@ mod tests {
     }
 
     #[test]
-    fn target_column_uses_table_definition_recomputation_policy() {
+    fn target_column_uses_its_table_definition_type() {
         let columns = serde_json::json!([{
             "name": "total",
             "field_type": "decimal(12,2)",
-            "rounding": 0,
-            "recompute_on_dependency_change": true
+            "rounding": 0
         }]);
 
-        let (column_type, recompute_on_dependency_change) =
-            validate_target_column("invoice", "total", &columns).unwrap();
+        let column_type = validate_target_column("invoice", "total", &columns).unwrap();
 
         assert_eq!(column_type, "decimal(12,2)");
-        assert!(recompute_on_dependency_change);
     }
 
     #[test]

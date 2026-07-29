@@ -18,7 +18,7 @@ grpcurl -plaintext -d '{
   "columns": [
     {"name": "name", "field_type": "text"},
     {"name": "yearly_goal", "field_type": "decimal(12,2)"},
-    {"name": "task_total", "field_type": "decimal(12,2)", "recompute_on_dependency_change": true}
+    {"name": "task_total", "field_type": "decimal(12,2)"}
   ],
   "indexes": ["name"]
 }' localhost:50051 komp_ac.table_definition.TableDefinition/PostTableDefinition

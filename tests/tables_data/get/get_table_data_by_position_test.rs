@@ -39,7 +39,6 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
         table_name: table_name.clone(),
         columns: vec![ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "firma".to_string(),
             field_type: "text".to_string(),
         }],

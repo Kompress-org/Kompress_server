@@ -68,31 +68,26 @@ async fn create_adresar_table(
         columns: vec![
             TableColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "firma".into(),
                 field_type: "text".into(),
             },
             TableColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "kz".into(),
                 field_type: "text".into(),
             },
             TableColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "ulica".into(),
                 field_type: "text".into(),
             },
             TableColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "mesto".into(),
                 field_type: "text".into(),
             },
             TableColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "telefon".into(),
                 field_type: "text".into(),
             },

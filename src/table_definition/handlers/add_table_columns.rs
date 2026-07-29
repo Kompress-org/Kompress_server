@@ -25,7 +25,6 @@ struct PreparedColumn {
     field_type: String,
     sql_type: String,
     rounding: MoneyRounding,
-    recompute_on_dependency_change: bool,
 }
 
 struct SqlColumnAddition {
@@ -35,7 +34,6 @@ struct SqlColumnAddition {
     field_type: String,
     sql_type: String,
     rounding: MoneyRounding,
-    recompute_on_dependency_change: bool,
 }
 
 struct PreparedAddColumns {
@@ -136,7 +134,6 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
             field_type: column.field_type.clone(),
             sql_type: map_field_type(&column.field_type)?,
             rounding,
-            recompute_on_dependency_change: column.recompute_on_dependency_change,
         });
     }
 
@@ -281,7 +278,6 @@ async fn execute_add_columns(
                 field_type: column.field_type,
                 sql_type: column.sql_type,
                 rounding: column.rounding,
-                recompute_on_dependency_change: column.recompute_on_dependency_change,
             }
         })
         .collect::<Vec<_>>();
@@ -291,7 +287,6 @@ async fn execute_add_columns(
             name: column.display_name.clone(),
             field_type: column.field_type.clone(),
             rounding: column.rounding.into(),
-            recompute_on_dependency_change: column.recompute_on_dependency_change,
         });
     }
     stored_indexes.extend(prepared.indexes.iter().cloned());

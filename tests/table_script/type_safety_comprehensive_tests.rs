@@ -169,14 +169,12 @@ async fn test_allowed_types_in_math_operations(
         .iter()
         .map(|(name, field_type)| ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: name.to_string(),
             field_type: field_type.to_string(),
         })
         .collect();
     columns.push(ColumnDefinition {
         rounding: 0,
-        recompute_on_dependency_change: false,
         name: "result".to_string(),
         field_type: "NUMERIC(30, 15)".to_string(),
     });
@@ -232,14 +230,12 @@ async fn test_prohibited_types_in_math_operations(
         .iter()
         .map(|(name, field_type)| ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: name.to_string(),
             field_type: field_type.to_string(),
         })
         .collect();
     columns.push(ColumnDefinition {
         rounding: 0,
-        recompute_on_dependency_change: false,
         name: "result".to_string(),
         field_type: "NUMERIC(15, 6)".to_string(),
     });
@@ -299,14 +295,12 @@ async fn test_prohibited_target_column_types(
         .iter()
         .map(|(name, field_type)| ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: name.to_string(),
             field_type: field_type.to_string(),
         })
         .collect();
     columns.push(ColumnDefinition {
         rounding: 0,
-        recompute_on_dependency_change: false,
         name: "amount".to_string(),
         field_type: "NUMERIC(10, 2)".to_string(),
     });
@@ -349,7 +343,6 @@ async fn test_system_column_restrictions(#[case] target_column: &str, #[case] de
 
     let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
         rounding: 0,
-        recompute_on_dependency_change: false,
         name: "amount".to_string(),
         field_type: "NUMERIC(10, 2)".to_string(),
     }];
@@ -386,63 +379,53 @@ async fn test_comprehensive_type_matrix() {
         // Allowed math types
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "integer_col".to_string(),
             field_type: "INTEGER".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "numeric_col".to_string(),
             field_type: "NUMERIC(10, 2)".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "high_precision".to_string(),
             field_type: "NUMERIC(28, 15)".to_string(),
         },
         // Prohibited math types
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "text_col".to_string(),
             field_type: "TEXT".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "boolean_col".to_string(),
             field_type: "BOOLEAN".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "bigint_col".to_string(),
             field_type: "BIGINT".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "date_col".to_string(),
             field_type: "DATE".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "timestamp_col".to_string(),
             field_type: "TIMESTAMPTZ".to_string(),
         },
         // Result columns
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "result_numeric".to_string(),
             field_type: "NUMERIC(20, 8)".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "result_text".to_string(),
             field_type: "TEXT".to_string(),
         },
@@ -511,25 +494,21 @@ async fn test_complex_mathematical_expressions() {
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "principal".to_string(),
             field_type: "NUMERIC(16, 2)".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "rate".to_string(),
             field_type: "NUMERIC(6, 5)".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "years".to_string(),
             field_type: "INTEGER".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "compound_result".to_string(),
             field_type: "NUMERIC(20, 8)".to_string(),
         },
@@ -569,13 +548,11 @@ async fn test_nonexistent_column_reference() {
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "amount".to_string(),
             field_type: "NUMERIC(10, 2)".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "result".to_string(),
             field_type: "NUMERIC(10, 2)".to_string(),
         },
@@ -615,13 +592,11 @@ async fn test_nonexistent_table_reference() {
     let columns: Vec<ColumnDefinition> = vec![
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "amount".to_string(),
             field_type: "NUMERIC(10, 2)".to_string(),
         },
         ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "result".to_string(),
             field_type: "NUMERIC(10, 2)".to_string(),
         },

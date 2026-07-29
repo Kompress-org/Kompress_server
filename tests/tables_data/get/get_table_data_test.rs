@@ -79,25 +79,21 @@ async fn table_definition(
             columns: vec![
                 TableColumnDefinition {
                     rounding: 0,
-                    recompute_on_dependency_change: false,
                     name: "name".into(),
                     field_type: "text".into(),
                 },
                 TableColumnDefinition {
                     rounding: 0,
-                    recompute_on_dependency_change: false,
                     name: "age".into(),
                     field_type: "int".into(),
                 },
                 TableColumnDefinition {
                     rounding: 0,
-                    recompute_on_dependency_change: false,
                     name: "email".into(),
                     field_type: "text".into(),
                 },
                 TableColumnDefinition {
                     rounding: 0,
-                    recompute_on_dependency_change: false,
                     name: "is_active".into(),
                     field_type: "boolean".into(),
                 },

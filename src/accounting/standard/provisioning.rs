@@ -388,8 +388,7 @@ fn managed_accounting_table(
             name: (*name).to_string(),
             field_type: (*field_type).to_string(),
             rounding: MoneyRounding::None.into(),
-            recompute_on_dependency_change: false,
-        })
+            })
         .collect::<Vec<_>>();
     let columns = columns
         .iter()

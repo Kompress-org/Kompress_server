@@ -131,7 +131,6 @@ async fn existing_table(
         table_name: table_name.clone(),
         columns: vec![TableColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "test_data".into(),
             field_type: "text".into(),
         }],
@@ -231,7 +230,6 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         table_name: category_table.clone(),
         columns: vec![TableColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "name".into(),
             field_type: "text".into(),
         }],
@@ -248,7 +246,6 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         table_name: product_table.clone(),
         columns: vec![TableColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "name".into(),
             field_type: "text".into(),
         }],

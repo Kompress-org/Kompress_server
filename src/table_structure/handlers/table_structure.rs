@@ -121,7 +121,6 @@ pub async fn get_table_structure(
     .map_err(|e| Status::internal(format!("Failed to load table mappings: {}", e)))?;
 
     let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
-    let mut recompute_by_table = HashMap::<String, HashMap<String, bool>>::new();
     let mut behavior_by_table = HashMap::new();
     let mut system_tables = HashSet::new();
     for row in mapping_rows {
@@ -144,13 +143,6 @@ pub async fn get_table_structure(
                 .map_err(|e| Status::internal(format!("Failed to read column metadata: {}", e)))?,
         )
         .map_err(|e| Status::internal(format!("Failed to parse column metadata: {}", e)))?;
-        recompute_by_table.insert(
-            table_name.clone(),
-            stored_columns
-                .iter()
-                .map(|column| (column.name.clone(), column.recompute_on_dependency_change))
-                .collect(),
-        );
         behavior_by_table.insert(
             table_name.clone(),
             stored_columns
@@ -232,11 +224,6 @@ pub async fn get_table_structure(
             .and_then(|mappings| mappings.get(&db_col.column_name))
             .cloned()
             .unwrap_or(db_col.column_name);
-        let recompute_on_dependency_change = recompute_by_table
-            .get(&table_name)
-            .and_then(|columns| columns.get(&display_name))
-            .copied()
-            .unwrap_or(false);
         let behavior = behavior_by_table
             .get(&table_name)
             .and_then(|columns| columns.get(&display_name));
@@ -251,7 +238,6 @@ pub async fn get_table_structure(
                 data_type: db_col.formatted_data_type,
                 is_nullable: db_col.is_nullable,
                 is_primary_key: db_col.is_primary_key,
-                recompute_on_dependency_change,
                 generated: behavior.is_some_and(|behavior| behavior.generated),
                 read_only,
                 generated_from: behavior

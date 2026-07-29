@@ -31,9 +31,6 @@ use crate::shared::temporal::{
 use crate::steel::server::execution::{self, Value};
 use crate::table_definition::models::map_field_type;
 use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
-use crate::tables_data::handlers::derived_recompute::{
-    FieldChange, propagate_derived_changes, recomputed_row_responses,
-};
 use tokio::sync::mpsc;
 use tracing::{error, warn};
 
@@ -133,12 +130,6 @@ async fn put_table_data_attempt(
     .map_err(|e| Status::internal(format!("Table lookup error: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
-    let mut changed_columns = request
-        .data
-        .keys()
-        .cloned()
-        .collect::<std::collections::HashSet<_>>();
-
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
@@ -167,8 +158,6 @@ async fn put_table_data_attempt(
     if table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
         validate_custom_rate_put_input(&request.data)?;
     }
-    changed_columns.extend(request.data.keys().cloned());
-
     let fk_columns = sqlx::query!(
         r#"SELECT ltd.table_name
         FROM table_definition_links tdl
@@ -921,7 +910,6 @@ async fn put_table_data_attempt(
             success: true,
             message: "No fields to update.".into(),
             updated_id: record_id,
-            recomputed_rows: Vec::new(),
             row_revision: current_revision,
         });
     }
@@ -993,20 +981,6 @@ async fn put_table_data_attempt(
         }
     }
 
-    let derived_rows = propagate_derived_changes(
-        &mut tx,
-        &profile_name,
-        FieldChange {
-            table_id: table_def.id,
-            table_name: table_name.clone(),
-            row_id: updated_id,
-            columns: changed_columns,
-            initialize_derived_columns: false,
-            previous_context: Some(current_row_data),
-            deleted: false,
-        },
-    )
-    .await?;
     let revision_sql = format!("SELECT row_revision FROM {} WHERE id = $1", qualified_table);
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
         .bind(updated_id)
@@ -1035,26 +1009,9 @@ async fn put_table_data_attempt(
     )
     .await
     .map_err(|error| Status::internal(format!("Failed to persist search indexing job: {error}")))?;
-    for row in &derived_rows {
-        enqueue_search_index_job(
-            &mut tx,
-            &profile_name,
-            &row.table_name,
-            row.row_id,
-            SearchIndexOperation::Upsert,
-        )
-        .await
-        .map_err(|error| {
-            Status::internal(format!(
-                "Failed to persist derived-row indexing job: {error}"
-            ))
-        })?;
-    }
     tx.commit().await.map_err(|error| {
         Status::internal(format!("Failed to commit data transaction: {}", error))
     })?;
-    let recomputed_rows = recomputed_row_responses(&derived_rows);
-
     // Queue record for search index update
     let command = IndexCommand::AddOrUpdate(IndexCommandData {
         profile_name: profile_name.clone(),
@@ -1068,7 +1025,6 @@ async fn put_table_data_attempt(
         success: true,
         message: "Data updated successfully".into(),
         updated_id,
-        recomputed_rows,
         row_revision,
     })
 }

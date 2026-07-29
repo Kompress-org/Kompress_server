@@ -174,8 +174,7 @@ pub fn expand_generated_columns(
                     name: name.to_string(),
                     field_type: companion_type.to_string(),
                     rounding,
-                    recompute_on_dependency_change: false,
-                });
+                    });
             }
             continue;
         }
@@ -202,8 +201,7 @@ pub fn expand_generated_columns(
                 name,
                 field_type: companion_type.to_string(),
                 rounding: MoneyRounding::None.into(),
-                recompute_on_dependency_change: false,
-            });
+                });
         }
     }
 
@@ -315,8 +313,7 @@ mod tests {
             name: name.to_string(),
             field_type: field_type.to_string(),
             rounding: MoneyRounding::None.into(),
-            recompute_on_dependency_change: false,
-        }
+            }
     }
 
     #[test]

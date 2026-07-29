@@ -11,7 +11,6 @@ pub struct TableScriptRecord {
     pub target_column_type: String,
     pub script: String,
     pub description: Option<String>,
-    pub recompute_on_dependency_change: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -68,8 +67,7 @@ pub async fn get_scripts_for_table(
 ) -> Result<Vec<TableScriptRecord>> {
     sqlx::query_as::<_, TableScriptRecord>(
         r#"
-        SELECT id, target_column, target_column_type, script, description,
-               recompute_on_dependency_change
+        SELECT id, target_column, target_column_type, script, description
         FROM table_scripts
         WHERE schema_id = $1 AND target_table = $2
         ORDER BY target_column

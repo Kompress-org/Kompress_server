@@ -27,25 +27,21 @@ async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) 
         columns: vec![
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "price".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "quantity".to_string(),
                 field_type: "int".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "total".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "percentage".to_string(),
                 field_type: "decimal(28, 24)".to_string(),
             },
@@ -457,19 +453,16 @@ async fn test_put_advanced_math_functions(pool: PgPool) {
         columns: vec![
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "input".to_string(),
                 field_type: "decimal(10, 4)".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "square_root".to_string(),
                 field_type: "decimal(28, 24)".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "power_result".to_string(),
                 field_type: "decimal(10, 4)".to_string(),
             },
@@ -587,31 +580,26 @@ async fn test_put_financial_calculations(pool: PgPool) {
         columns: vec![
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "principal".to_string(),
                 field_type: "decimal(12, 2)".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "rate".to_string(),
                 field_type: "decimal(6, 4)".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "time".to_string(),
                 field_type: "decimal(4, 1)".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "compound_result".to_string(),
                 field_type: "decimal(12, 4)".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "percentage_result".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
@@ -942,19 +930,16 @@ async fn test_decimal_precision_behavior(pool: PgPool) {
         columns: vec![
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "dividend".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "divisor".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "result".to_string(),
                 field_type: "decimal(28, 24)".to_string(), // High precision
             },
@@ -1081,25 +1066,21 @@ async fn setup_test_schema_via_handler(
         columns: vec![
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "price".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "quantity".to_string(),
                 field_type: "int".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "total".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "percentage".to_string(),
                 field_type: "decimal(28, 24)".to_string(),
             },

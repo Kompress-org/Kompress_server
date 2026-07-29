@@ -411,8 +411,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         name: name.to_string(),
         field_type: field_type.to_string(),
         rounding: 0,
-        recompute_on_dependency_change: false,
-    }
+        }
 }
 
 async fn insert_runtime_rows(pool: &PgPool, profile_name: &str, table_name: &str) {

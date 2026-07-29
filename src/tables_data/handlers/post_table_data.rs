@@ -36,9 +36,6 @@ use crate::shared::system_table::{
 use crate::shared::temporal::{
     TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx,
 };
-use crate::tables_data::handlers::derived_recompute::{
-    FieldChange, propagate_derived_changes, recomputed_row_responses,
-};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
@@ -228,12 +225,6 @@ async fn post_table_data_attempt(
 
     let table_def = table_def.ok_or_else(|| Status::not_found("Table not found"))?;
 
-    let mut changed_columns = request
-        .data
-        .keys()
-        .cloned()
-        .collect::<std::collections::HashSet<_>>();
-
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
@@ -270,8 +261,6 @@ async fn post_table_data_attempt(
     if table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
         validate_custom_rate_post_input(&request.data)?;
     }
-    changed_columns.extend(request.data.keys().cloned());
-
     let phase_start = Instant::now();
     let fk_columns = sqlx::query!(
         r#"SELECT ltd.table_name
@@ -820,20 +809,6 @@ async fn post_table_data_attempt(
         })?;
     }
 
-    let derived_rows = propagate_derived_changes(
-        &mut tx,
-        &profile_name,
-        FieldChange {
-            table_id: table_def.id,
-            table_name: table_name.clone(),
-            row_id: inserted_id,
-            columns: changed_columns,
-            initialize_derived_columns: true,
-            previous_context: None,
-            deleted: false,
-        },
-    )
-    .await?;
     let revision_sql = format!("SELECT row_revision FROM {} WHERE id = $1", qualified_table);
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
         .bind(inserted_id)
@@ -862,26 +837,9 @@ async fn post_table_data_attempt(
     )
     .await
     .map_err(|error| Status::internal(format!("Failed to persist search indexing job: {error}")))?;
-    for row in &derived_rows {
-        enqueue_search_index_job(
-            &mut tx,
-            &profile_name,
-            &row.table_name,
-            row.row_id,
-            SearchIndexOperation::Upsert,
-        )
-        .await
-        .map_err(|error| {
-            Status::internal(format!(
-                "Failed to persist derived-row indexing job: {error}"
-            ))
-        })?;
-    }
     tx.commit().await.map_err(|error| {
         Status::internal(format!("Failed to commit data transaction: {}", error))
     })?;
-    let recomputed_rows = recomputed_row_responses(&derived_rows);
-
     if queue_index_update {
         // Queue record for search index update
         let command = IndexCommand::AddOrUpdate(IndexCommandData {
@@ -901,7 +859,6 @@ async fn post_table_data_attempt(
         success: true,
         message: "Data inserted successfully".into(),
         inserted_id,
-        recomputed_rows,
         row_revision,
     })
 }

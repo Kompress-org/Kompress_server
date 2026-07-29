@@ -100,7 +100,6 @@ async fn pool_with_preexisting_table(#[future] pool: PgPool) -> PgPool {
         table_name: "customers".into(),
         columns: vec![ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "customer_name".into(),
             field_type: "text".into(),
         }],
@@ -213,13 +212,11 @@ async fn test_create_table_success(#[future] pool: PgPool) {
         columns: vec![
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "invoice_number".into(),
                 field_type: "text".into(),
             },
             ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "amount".into(),
                 field_type: "decimal(10, 2)".into(),
             },
@@ -297,7 +294,6 @@ async fn test_fail_on_invalid_decimal_format(#[future] pool: PgPool) {
             table_name: format!("table_{}", invalid_type),
             columns: vec![ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "amount".into(),
                 field_type: invalid_type.into(),
             }],
@@ -417,7 +413,6 @@ async fn test_fail_on_invalid_column_type(#[future] pool: PgPool) {
         table_name: "bad_col_type".into(),
         columns: vec![ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "some_col".into(),
             field_type: "super_string_9000".into(), // Invalid type
         }],
@@ -447,7 +442,6 @@ async fn test_fail_on_index_for_nonexistent_column(#[future] pool: PgPool) {
         table_name: "bad_index".into(),
         columns: vec![ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "real_column".into(),
             field_type: "text".into(),
         }],
@@ -541,7 +535,6 @@ async fn test_valid_decimal_variants(#[future] pool: PgPool) {
             table_name: format!("dec_valid_{}", i),
             columns: vec![ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "amount".into(),
                 field_type: typ.into(),
             }],
@@ -581,7 +574,6 @@ async fn test_fail_on_malformed_decimal_inputs(#[future] pool: PgPool) {
             table_name: format!("dec_bad_{}", i),
             columns: vec![ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: "amt".into(),
                 field_type: typ.into(),
             }],
@@ -609,7 +601,6 @@ async fn test_fail_on_invalid_column_names(#[future] pool: PgPool) {
             table_name: "tbl_invalid_cols".into(),
             columns: vec![ColumnDefinition {
                 rounding: 0,
-                recompute_on_dependency_change: false,
                 name: name.into(),
                 field_type: "text".into(),
             }],
@@ -635,7 +626,6 @@ async fn test_fail_on_column_name_suffix_id(#[future] pool: PgPool) {
         table_name: "valid_table".into(), // FIXED: Use valid table name
         columns: vec![ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "invalid_column_id".into(), // FIXED: Test invalid COLUMN name
             field_type: "text".into(),
         }],
@@ -665,7 +655,6 @@ async fn test_invalid_characters_are_rejected(#[future] pool: PgPool) {
         table_name: "My-Table!".into(), // Invalid characters
         columns: vec![ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "col".into(),
             field_type: "text".into(),
         }],
@@ -698,7 +687,6 @@ async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
         table_name: "produits_😂".into(), // Invalid unicode
         columns: vec![ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "col_normal".into(), // Valid name
             field_type: "text".into(),
         }],
@@ -730,7 +718,6 @@ async fn test_sql_injection_attempts_are_rejected(#[future] pool: PgPool) {
         table_name: "users; DROP TABLE users;".into(), // SQL injection attempt
         columns: vec![ColumnDefinition {
             rounding: 0,
-            recompute_on_dependency_change: false,
             name: "col_normal".into(), // Valid name
             field_type: "text".into(),
         }],

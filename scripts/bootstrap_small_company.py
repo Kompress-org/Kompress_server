@@ -36,13 +36,10 @@ def column(
     field_type: str,
     *,
     rounding: bool = False,
-    recompute: bool = False,
 ) -> dict[str, Any]:
     result: dict[str, Any] = {"name": name, "field_type": field_type}
     if rounding:
         result["rounding"] = "MONEY_ROUNDING_HALF_UP"
-    if recompute:
-        result["recompute_on_dependency_change"] = True
     return result
 
 
@@ -98,7 +95,7 @@ TABLES: list[dict[str, Any]] = [
             column("code", "TEXT"), column("company_name", "TEXT"), column("contact_name", "TEXT"),
             column("status", "TEXT"), column("probability", "DECIMAL(5,2)"),
             column("expected_value", "MONEY", rounding=True),
-            column("weighted_value", "MONEY", rounding=True, recompute=True),
+            column("weighted_value", "MONEY", rounding=True),
         ],
     },
     {
@@ -108,10 +105,10 @@ TABLES: list[dict[str, Any]] = [
         "links": [link("customer"), link("employee")],
         "columns": [
             column("number", "TEXT"), column("order_date", "DATE"), column("status", "TEXT"),
-            column("subtotal", "MONEY", rounding=True, recompute=True),
-            column("tax_total", "MONEY", rounding=True, recompute=True),
-            column("total", "MONEY", rounding=True, recompute=True),
-            column("margin", "MONEY", rounding=True, recompute=True),
+            column("subtotal", "MONEY", rounding=True),
+            column("tax_total", "MONEY", rounding=True),
+            column("total", "MONEY", rounding=True),
+            column("margin", "MONEY", rounding=True),
         ],
     },
     {
@@ -123,13 +120,13 @@ TABLES: list[dict[str, Any]] = [
             column("description", "TEXT"), column("quantity", "DECIMAL(12,3)"),
             column("unit_price", "MONEY", rounding=True), column("discount_rate", "DECIMAL(5,2)"),
             column("tax_rate", "DECIMAL(5,2)"),
-            column("gross", "MONEY", rounding=True, recompute=True),
-            column("discount_amount", "MONEY", rounding=True, recompute=True),
-            column("net", "MONEY", rounding=True, recompute=True),
-            column("tax", "MONEY", rounding=True, recompute=True),
-            column("total", "MONEY", rounding=True, recompute=True),
-            column("cost_total", "MONEY", rounding=True, recompute=True),
-            column("margin", "MONEY", rounding=True, recompute=True),
+            column("gross", "MONEY", rounding=True),
+            column("discount_amount", "MONEY", rounding=True),
+            column("net", "MONEY", rounding=True),
+            column("tax", "MONEY", rounding=True),
+            column("total", "MONEY", rounding=True),
+            column("cost_total", "MONEY", rounding=True),
+            column("margin", "MONEY", rounding=True),
         ],
     },
     {
@@ -139,11 +136,11 @@ TABLES: list[dict[str, Any]] = [
         "links": [link("sales_order"), link("customer")],
         "columns": [
             column("number", "TEXT"), column("issue_date", "DATE"), column("due_date", "DATE"),
-            column("status", "TEXT"), column("subtotal", "MONEY", rounding=True, recompute=True),
-            column("tax_total", "MONEY", rounding=True, recompute=True),
-            column("total", "MONEY", rounding=True, recompute=True),
-            column("paid", "MONEY", rounding=True, recompute=True),
-            column("due", "MONEY", rounding=True, recompute=True),
+            column("status", "TEXT"), column("subtotal", "MONEY", rounding=True),
+            column("tax_total", "MONEY", rounding=True),
+            column("total", "MONEY", rounding=True),
+            column("paid", "MONEY", rounding=True),
+            column("due", "MONEY", rounding=True),
         ],
     },
     {
@@ -163,9 +160,9 @@ TABLES: list[dict[str, Any]] = [
         "links": [link("supplier"), link("employee")],
         "columns": [
             column("number", "TEXT"), column("order_date", "DATE"), column("status", "TEXT"),
-            column("subtotal", "MONEY", rounding=True, recompute=True),
-            column("tax_total", "MONEY", rounding=True, recompute=True),
-            column("total", "MONEY", rounding=True, recompute=True),
+            column("subtotal", "MONEY", rounding=True),
+            column("tax_total", "MONEY", rounding=True),
+            column("total", "MONEY", rounding=True),
         ],
     },
     {
@@ -176,9 +173,9 @@ TABLES: list[dict[str, Any]] = [
         "columns": [
             column("description", "TEXT"), column("quantity", "DECIMAL(12,3)"),
             column("unit_cost", "MONEY", rounding=True), column("tax_rate", "DECIMAL(5,2)"),
-            column("net", "MONEY", rounding=True, recompute=True),
-            column("tax", "MONEY", rounding=True, recompute=True),
-            column("total", "MONEY", rounding=True, recompute=True),
+            column("net", "MONEY", rounding=True),
+            column("tax", "MONEY", rounding=True),
+            column("total", "MONEY", rounding=True),
         ],
     },
     {
@@ -188,11 +185,11 @@ TABLES: list[dict[str, Any]] = [
         "links": [link("purchase_order"), link("supplier")],
         "columns": [
             column("number", "TEXT"), column("issue_date", "DATE"), column("due_date", "DATE"),
-            column("status", "TEXT"), column("subtotal", "MONEY", rounding=True, recompute=True),
-            column("tax_total", "MONEY", rounding=True, recompute=True),
-            column("total", "MONEY", rounding=True, recompute=True),
-            column("paid", "MONEY", rounding=True, recompute=True),
-            column("due", "MONEY", rounding=True, recompute=True),
+            column("status", "TEXT"), column("subtotal", "MONEY", rounding=True),
+            column("tax_total", "MONEY", rounding=True),
+            column("total", "MONEY", rounding=True),
+            column("paid", "MONEY", rounding=True),
+            column("due", "MONEY", rounding=True),
         ],
     },
     {
@@ -214,8 +211,8 @@ TABLES: list[dict[str, Any]] = [
             column("reference", "TEXT"), column("movement_date", "DATE"), column("kind", "TEXT"),
             column("direction", "DECIMAL(2,0)"), column("quantity", "DECIMAL(12,3)"),
             column("unit_cost", "MONEY", rounding=True),
-            column("signed_quantity", "DECIMAL(12,3)", recompute=True),
-            column("value", "MONEY", rounding=True, recompute=True),
+            column("signed_quantity", "DECIMAL(12,3)"),
+            column("value", "MONEY", rounding=True),
         ],
     },
     {
@@ -226,8 +223,8 @@ TABLES: list[dict[str, Any]] = [
         "columns": [
             column("label", "TEXT"), column("incoming_quantity", "DECIMAL(12,3)"),
             column("outgoing_quantity", "DECIMAL(12,3)"),
-            column("on_hand", "DECIMAL(12,3)", recompute=True),
-            column("inventory_value", "MONEY", rounding=True, recompute=True),
+            column("on_hand", "DECIMAL(12,3)"),
+            column("inventory_value", "MONEY", rounding=True),
         ],
     },
     {
@@ -238,7 +235,7 @@ TABLES: list[dict[str, Any]] = [
         "columns": [
             column("expense_date", "DATE"), column("category", "TEXT"), column("description", "TEXT"),
             column("net", "MONEY", rounding=True), column("tax", "MONEY", rounding=True),
-            column("total", "MONEY", rounding=True, recompute=True),
+            column("total", "MONEY", rounding=True),
         ],
     },
     {
@@ -248,9 +245,9 @@ TABLES: list[dict[str, Any]] = [
         "links": [link("employee"), link("customer")],
         "columns": [
             column("work_date", "DATE"), column("description", "TEXT"),
-            column("hours", "DECIMAL(8,2)"), column("cost", "MONEY", rounding=True, recompute=True),
-            column("revenue", "MONEY", rounding=True, recompute=True),
-            column("margin", "MONEY", rounding=True, recompute=True),
+            column("hours", "DECIMAL(8,2)"), column("cost", "MONEY", rounding=True),
+            column("revenue", "MONEY", rounding=True),
+            column("margin", "MONEY", rounding=True),
         ],
     },
 ]

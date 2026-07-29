@@ -23,12 +23,6 @@ fn number_value(value: f64) -> Value {
     }
 }
 
-fn bool_value(value: bool) -> Value {
-    Value {
-        kind: Some(Kind::BoolValue(value)),
-    }
-}
-
 fn indexer_channel() -> mpsc::Sender<IndexCommand> {
     let (tx, mut rx) = mpsc::channel(100);
     tokio::spawn(async move { while rx.recv().await.is_some() {} });
@@ -67,8 +61,8 @@ async fn total(pool: &PgPool, profile: &str, row_id: i64) -> String {
 }
 
 #[sqlx::test]
-async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
-    let profile = "derived_integer";
+async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: PgPool) {
+    let profile = "script_recompute_scope";
     let indexer_tx = indexer_channel();
 
     post_table_definition(
@@ -81,12 +75,8 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
                 name: "price".to_string(),
                 field_type: "int".to_string(),
                 rounding: MoneyRounding::None.into(),
-                recompute_on_dependency_change: false,
             }],
-            indexes: vec![],
-            links: vec![],
-            base_currency: String::new(),
-            row_display_columns: Vec::new(),
+            ..Default::default()
         },
     )
     .await
@@ -103,22 +93,18 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
-                    recompute_on_dependency_change: false,
                 },
                 ColumnDefinition {
                     name: "total".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
-                    recompute_on_dependency_change: true,
                 },
             ],
-            indexes: vec![],
             links: vec![TableLink {
                 linked_table_name: "item".to_string(),
                 required: true,
             }],
-            base_currency: String::new(),
-            row_display_columns: Vec::new(),
+            ..Default::default()
         },
     )
     .await
@@ -163,9 +149,8 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
     )
     .await
     .unwrap();
-    assert_eq!(total(&pool, profile, line.inserted_id).await, "20");
 
-    let item_update = put_table_data(
+    put_table_data(
         &pool,
         PutTableDataRequest {
             profile_name: profile.to_string(),
@@ -178,13 +163,7 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
     )
     .await
     .unwrap();
-    let line_revision = item_update
-        .recomputed_rows
-        .iter()
-        .find(|row| row.table_name == "invoice_line" && row.row_id == line.inserted_id)
-        .map(|row| row.row_revision)
-        .expect("Item update should return the recomputed invoice line revision");
-    assert_eq!(total(&pool, profile, line.inserted_id).await, "24");
+    assert_eq!(total(&pool, profile, line.inserted_id).await, "20");
 
     let line_update = put_table_data(
         &pool,
@@ -196,92 +175,13 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
                 ("quantity".to_string(), number_value(3.0)),
                 ("total".to_string(), number_value(36.0)),
             ]),
-            expected_revision: line_revision,
+            expected_revision: line.row_revision,
         },
         &indexer_tx,
     )
     .await
     .unwrap();
+
+    assert_eq!(line_update.updated_id, line.inserted_id);
     assert_eq!(total(&pool, profile, line.inserted_id).await, "36");
-
-    put_table_data(
-        &pool,
-        PutTableDataRequest {
-            profile_name: profile.to_string(),
-            table_name: "invoice_line".to_string(),
-            id: line.inserted_id,
-            data: HashMap::from([("total".to_string(), number_value(36.0))]),
-            expected_revision: line_update.row_revision,
-        },
-        &indexer_tx,
-    )
-    .await
-    .unwrap();
-}
-
-#[sqlx::test]
-async fn post_rejects_deleted_row_when_derived_recomputation_is_required(pool: PgPool) {
-    let profile = "deleted_derived_source";
-    let indexer_tx = indexer_channel();
-
-    post_table_definition(
-        &pool,
-        PostTableDefinitionRequest {
-            accounting_currency: "EUR".into(),
-            profile_name: profile.to_string(),
-            table_name: "line".to_string(),
-            columns: vec![
-                ColumnDefinition {
-                    name: "quantity".to_string(),
-                    field_type: "int".to_string(),
-                    rounding: MoneyRounding::None.into(),
-                    recompute_on_dependency_change: false,
-                },
-                ColumnDefinition {
-                    name: "total".to_string(),
-                    field_type: "int".to_string(),
-                    rounding: MoneyRounding::None.into(),
-                    recompute_on_dependency_change: true,
-                },
-            ],
-            indexes: vec![],
-            links: vec![],
-            base_currency: String::new(),
-            row_display_columns: Vec::new(),
-        },
-    )
-    .await
-    .unwrap();
-
-    post_table_script(
-        &pool,
-        PostTableScriptRequest {
-            table_definition_id: table_id(&pool, profile, "line").await,
-            target_column: "total".to_string(),
-            script: r#"(* (steel_get_column "line" "quantity") 2)"#.to_string(),
-            description: "Quantity doubled".to_string(),
-        },
-    )
-    .await
-    .unwrap();
-
-    let error = post_table_data(
-        &pool,
-        PostTableDataRequest {
-            profile_name: profile.to_string(),
-            table_name: "line".to_string(),
-            data: HashMap::from([
-                ("quantity".to_string(), number_value(2.0)),
-                ("total".to_string(), number_value(4.0)),
-                ("deleted".to_string(), bool_value(true)),
-            ]),
-        },
-        &indexer_tx,
-    )
-    .await
-    .unwrap_err();
-
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-    assert!(error.message().contains("required row 'line."));
-    assert!(error.message().contains("is deleted"));
 }

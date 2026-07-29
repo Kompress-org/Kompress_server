@@ -243,7 +243,6 @@ pub(crate) fn prepare_table_definition(
             name: col_name,
             field_type: col_def.field_type,
             rounding: rounding.into(),
-            recompute_on_dependency_change: col_def.recompute_on_dependency_change,
         });
     }
 
@@ -527,8 +526,7 @@ mod tests {
                 name: "total".into(),
                 field_type: "money".into(),
                 rounding: MoneyRounding::None.into(),
-                recompute_on_dependency_change: false,
-            }],
+                }],
             ..Default::default()
         }
     }
@@ -541,8 +539,7 @@ mod tests {
                 name: "total".into(),
                 field_type: "money".into(),
                 rounding: MoneyRounding::HalfUp.into(),
-                recompute_on_dependency_change: false,
-            }],
+                }],
             ..money_request()
         })
         .unwrap();
@@ -576,8 +573,7 @@ mod tests {
                 name: "label".into(),
                 field_type: "TEXT".into(),
                 rounding: MoneyRounding::None.into(),
-                recompute_on_dependency_change: false,
-            }],
+                }],
             ..money_request()
         })
         .unwrap();
@@ -620,8 +616,7 @@ mod tests {
                 name: "accounting".into(),
                 field_type: "accounting".into(),
                 rounding: MoneyRounding::None.into(),
-                recompute_on_dependency_change: false,
-            }],
+                }],
             ..Default::default()
         })
         .unwrap();
@@ -641,8 +636,7 @@ mod tests {
                 name: "accounting".into(),
                 field_type: "accounting".into(),
                 rounding: MoneyRounding::None.into(),
-                recompute_on_dependency_change: false,
-            }],
+                }],
             links: vec![common::proto::komp_ac::table_definition::TableLink {
                 linked_table_name: "accounts".into(),
                 required: true,
@@ -658,25 +652,6 @@ mod tests {
     }
 
     #[test]
-    fn preserves_column_recomputation_policy() {
-        let prepared = prepare_table_definition(PostTableDefinitionRequest {
-            profile_name: "default".into(),
-            table_name: "invoice".into(),
-            row_display_columns: Vec::new(),
-            columns: vec![ColumnDefinition {
-                name: "total".into(),
-                field_type: "decimal(12,2)".into(),
-                rounding: MoneyRounding::None.into(),
-                recompute_on_dependency_change: true,
-            }],
-            ..Default::default()
-        })
-        .unwrap();
-
-        assert!(prepared.stored_columns[0].recompute_on_dependency_change);
-    }
-
-    #[test]
     fn accepts_an_existing_user_column_as_the_row_display_column() {
         let prepared = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: "default".into(),
@@ -686,8 +661,7 @@ mod tests {
                 name: "name".into(),
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
-                recompute_on_dependency_change: false,
-            }],
+                }],
             ..Default::default()
         })
         .unwrap();
@@ -706,14 +680,12 @@ mod tests {
                     name: "ico".into(),
                     field_type: "text".into(),
                     rounding: MoneyRounding::None.into(),
-                    recompute_on_dependency_change: false,
-                },
+                    },
                 ColumnDefinition {
                     name: "name".into(),
                     field_type: "text".into(),
                     rounding: MoneyRounding::None.into(),
-                    recompute_on_dependency_change: false,
-                },
+                    },
             ],
             ..Default::default()
         })
@@ -733,8 +705,7 @@ mod tests {
                 name: "name".into(),
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
-                recompute_on_dependency_change: false,
-            }],
+                }],
             ..Default::default()
         })
         .unwrap_err();
@@ -752,8 +723,7 @@ mod tests {
                 name: "name".into(),
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
-                recompute_on_dependency_change: false,
-            }],
+                }],
             ..Default::default()
         })
         .unwrap_err();
@@ -771,8 +741,7 @@ mod tests {
                 name: "journal_id".into(),
                 field_type: "bigint".into(),
                 rounding: MoneyRounding::None.into(),
-                recompute_on_dependency_change: false,
-            }],
+                }],
             ..Default::default()
         })
         .unwrap_err();
@@ -806,8 +775,7 @@ mod tests {
                 name: "name".into(),
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
-                recompute_on_dependency_change: false,
-            }],
+                }],
             ..Default::default()
         })
         .unwrap_err();
