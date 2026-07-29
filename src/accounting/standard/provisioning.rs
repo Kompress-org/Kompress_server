@@ -135,6 +135,16 @@ pub async fn provision_journal_system_table(
 
     let profile_schema = quote_identifier(profile_name);
     let control_schema = quote_identifier(&profile.1);
+    // Foreign-key DDL later upgrades the lock on this shared table. Acquire the
+    // stronger lock before inserting metadata so concurrent provisioning queues here.
+    execute_ddl(
+        tx,
+        format!(
+            "LOCK TABLE {control_schema}.table_definitions IN SHARE ROW EXCLUSIVE MODE"
+        ),
+        "lock accounting metadata for provisioning",
+    )
+    .await?;
     let ledger = format!(
         "{profile_schema}.{}",
         quote_identifier(GENERAL_LEDGER_TABLE_NAME)

@@ -232,13 +232,15 @@ async fn test_concurrent_schema_creation(#[future] pool: PgPool) {
     
     use futures::future::join_all;
     
+    let profile_prefix = unique_profile_name();
     let futures = (0..10).map(|i| {
         let pool = pool.clone();
+        let profile_name = format!("{profile_prefix}_{i}");
         async move {
             let request = PostTableDefinitionRequest {
                 accounting_currency: "EUR".into(),
                 base_currency: String::new(),
-                profile_name: format!("concurrent_schema_{}", i),
+                profile_name,
                 table_name: "test_table".into(),
                 columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "test_column".into(),
                     field_type: "text".into(),
