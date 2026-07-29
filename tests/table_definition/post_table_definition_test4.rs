@@ -35,10 +35,12 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
             TableLink {
                 linked_table_name: "team1_users".into(),
                 required: true,
+                account_value_column: String::new(),
             },
             TableLink {
                 linked_table_name: "team2_users".into(),
                 required: false,
+                account_value_column: String::new(),
             },
         ],
         row_display_columns: Vec::new(),

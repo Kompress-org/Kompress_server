@@ -7,7 +7,7 @@ use tonic::Status;
 use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
 use crate::shared::money::money_from_decimal;
 
-use super::definition::{AccountSource, validate_accounting_columns};
+use super::definition::validate_accounting_columns;
 use super::journal::{MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, refresh_journal_totals};
 use super::periods::{ensure_journal_period_mutable, utc_accounting_date};
 use super::relations::resolve_accounting_relations_for_schema_id;
@@ -20,10 +20,8 @@ struct AccountingDefinition {
     account_physical_column: String,
     debit_physical_column: String,
     credit_physical_column: String,
-    account_source_kind: String,
-    account_table_definition_id: Option<i64>,
-    account_table_name: Option<String>,
-    account_value_physical_column: Option<String>,
+    account_table_name: String,
+    account_value_physical_column: String,
 }
 
 pub async fn post_after_insert(
@@ -41,19 +39,11 @@ pub async fn post_after_insert(
                   accounting.account_physical_column,
                   accounting.debit_physical_column,
                   accounting.credit_physical_column,
-                  accounting.account_source_kind,
-                  accounting.account_table_definition_id,
                   account_table.table_name AS account_table_name,
-                  CASE
-                      WHEN account_table.row_display_column = 'id' THEN 'id'
-                      ELSE account_value.physical_name
-                  END AS account_value_physical_column
+                  accounting.account_value_physical_column
            FROM table_accounting_definitions accounting
-           LEFT JOIN table_definitions account_table
+           JOIN table_definitions account_table
              ON account_table.id = accounting.account_table_definition_id
-           LEFT JOIN table_definition_columns account_value
-             ON account_value.table_definition_id = account_table.id
-            AND account_value.display_name = account_table.row_display_column
            WHERE accounting.table_definition_id = $1"#,
     )
     .bind(table_definition_id)
@@ -75,12 +65,6 @@ pub async fn post_after_insert(
         &definition.credit_physical_column,
     )
     .map_err(|error| Status::internal(format!("Invalid table accounting definition: {error}")))?;
-    let account_source = AccountSource::from_stored(
-        &definition.account_source_kind,
-        definition.account_table_definition_id,
-    )
-    .map_err(|error| Status::internal(format!("Invalid table accounting definition: {error}")))?;
-
     let currency = base_currency.ok_or_else(|| {
         Status::failed_precondition(format!(
             "Accounting-enabled table '{}' has no base currency",
@@ -95,7 +79,6 @@ pub async fn post_after_insert(
         source_record_id,
         currency,
         &definition,
-        account_source,
     )
     .await?;
     let journal_id = resolve_mutable_journal(tx, &relations, &journal_name, currency).await?;
@@ -162,45 +145,20 @@ async fn load_source_posting(
     source_record_id: i64,
     currency: &str,
     definition: &AccountingDefinition,
-    account_source: AccountSource,
 ) -> Result<(String, ValidatedPosting), Status> {
-    let (account_expression, account_join) = match account_source {
-        AccountSource::Direct => (
-            format!(
-                "source.{}::TEXT",
-                quote_identifier(&definition.account_physical_column)
-            ),
-            String::new(),
-        ),
-        AccountSource::Reference { .. } => {
-            let account_table_name = definition.account_table_name.as_deref().ok_or_else(|| {
-                Status::internal("Referenced accounting account table is missing")
-            })?;
-            let account_value_physical_column = definition
-                .account_value_physical_column
-                .as_deref()
-                .ok_or_else(|| {
-                    Status::internal(
-                        "Referenced accounting account table has no resolvable display column",
-                    )
-                })?;
-            let account_table = format!(
-                "{}.{}",
-                quote_identifier(profile_name),
-                quote_identifier(account_table_name)
-            );
-            (
-                format!(
-                    "account_row.{}::TEXT",
-                    quote_identifier(account_value_physical_column)
-                ),
-                format!(
-                    "LEFT JOIN {account_table} account_row ON account_row.id = source.{} AND account_row.deleted = FALSE",
-                    quote_identifier(&definition.account_physical_column)
-                ),
-            )
-        }
-    };
+    let account_table = format!(
+        "{}.{}",
+        quote_identifier(profile_name),
+        quote_identifier(&definition.account_table_name)
+    );
+    let account_expression = format!(
+        "account_row.{}::TEXT",
+        quote_identifier(&definition.account_value_physical_column)
+    );
+    let account_join = format!(
+        "LEFT JOIN {account_table} account_row ON account_row.id = source.{} AND account_row.deleted = FALSE",
+        quote_identifier(&definition.account_physical_column)
+    );
     let sql = format!(
         r#"SELECT source.{name} AS journal_name, {account} AS account_code,
                   {debit} AS debit, {credit} AS credit

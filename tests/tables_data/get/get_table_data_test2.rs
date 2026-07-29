@@ -204,7 +204,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
         ],
         indexes: vec![],
         links: vec![
-            TableLink { linked_table_name: category_table.clone(), required: true },
+            TableLink { linked_table_name: category_table.clone(), required: true, account_value_column: String::new() },
         ],
         row_display_columns: Vec::new(),
     };
@@ -222,8 +222,8 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
         ],
         indexes: vec![],
         links: vec![
-            TableLink { linked_table_name: product_table.clone(), required: true },
-            TableLink { linked_table_name: category_table.clone(), required: false },
+            TableLink { linked_table_name: product_table.clone(), required: true, account_value_column: String::new() },
+            TableLink { linked_table_name: category_table.clone(), required: false, account_value_column: String::new() },
         ],
         row_display_columns: Vec::new(),
     };

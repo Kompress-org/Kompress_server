@@ -64,6 +64,7 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
         links: vec![TableLink {
             linked_table_name: customers_table,
             required: true,
+            account_value_column: String::new(),
         }],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -192,6 +193,7 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
         links: vec![TableLink {
             linked_table_name: table_name.into(),
             required: true,
+            account_value_column: String::new(),
         }],
         row_display_columns: Vec::new(),
         ..Default::default()
@@ -213,6 +215,7 @@ async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
         links: vec![TableLink {
             linked_table_name: "employees".into(),
             required: false,
+            account_value_column: String::new(),
         }],
         row_display_columns: Vec::new(),
         ..Default::default()

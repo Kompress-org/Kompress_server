@@ -85,8 +85,6 @@ pub async fn provision_journal_system_table(
     profile_name: &str,
     accounting_currency: Option<&str>,
 ) -> Result<(), Status> {
-    let accounting_currency =
-        require_supported_accounting_currency(accounting_currency, profile_name)?;
     let profile = sqlx::query_as::<_, (String, String)>(
         r#"SELECT profile.name, namespace.nspname
            FROM schemas profile
@@ -132,6 +130,8 @@ pub async fn provision_journal_system_table(
             "Profile '{profile_name}' contains an incomplete or conflicting accounting bundle"
         )));
     }
+    let accounting_currency =
+        require_supported_accounting_currency(accounting_currency, profile_name)?;
 
     let profile_schema = quote_identifier(profile_name);
     let control_schema = quote_identifier(&profile.1);

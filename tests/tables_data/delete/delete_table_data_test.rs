@@ -255,6 +255,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         links: vec![TableLink {
             linked_table_name: category_table.clone(),
             required: true,
+            account_value_column: String::new(),
         }],
         indexes: vec![],
         row_display_columns: Vec::new(),

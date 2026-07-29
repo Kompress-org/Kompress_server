@@ -40,7 +40,6 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
 
 pub const ACCOUNTING_FIELD_TYPE: &str = "accounting";
 pub const ACCOUNTING_NAME_COLUMN: &str = "name";
-pub const ACCOUNTING_ACCOUNT_COLUMN: &str = "account";
 pub const ACCOUNTING_DEBIT_COLUMN: &str = "debit";
 pub const ACCOUNTING_CREDIT_COLUMN: &str = "credit";
 

@@ -8,54 +8,6 @@ use std::collections::{HashMap, HashSet};
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
-const DIRECT_ACCOUNT_SOURCE: &str = "direct";
-const REFERENCE_ACCOUNT_SOURCE: &str = "reference";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum AccountSource {
-    Direct,
-    Reference { table_definition_id: i64 },
-}
-
-impl AccountSource {
-    pub(super) fn from_stored(
-        kind: &str,
-        table_definition_id: Option<i64>,
-    ) -> Result<Self, String> {
-        match (kind, table_definition_id) {
-            (DIRECT_ACCOUNT_SOURCE, None) => Ok(Self::Direct),
-            (REFERENCE_ACCOUNT_SOURCE, Some(table_definition_id)) => Ok(Self::Reference {
-                table_definition_id,
-            }),
-            (DIRECT_ACCOUNT_SOURCE, Some(_)) => {
-                Err("A direct accounting account cannot reference an account table".to_string())
-            }
-            (REFERENCE_ACCOUNT_SOURCE, None) => {
-                Err("A referenced accounting account requires an account table".to_string())
-            }
-            _ => Err(format!(
-                "Unsupported accounting account source kind '{kind}'"
-            )),
-        }
-    }
-
-    pub(super) fn kind(self) -> &'static str {
-        match self {
-            Self::Direct => DIRECT_ACCOUNT_SOURCE,
-            Self::Reference { .. } => REFERENCE_ACCOUNT_SOURCE,
-        }
-    }
-
-    pub(super) fn table_definition_id(self) -> Option<i64> {
-        match self {
-            Self::Direct => None,
-            Self::Reference {
-                table_definition_id,
-            } => Some(table_definition_id),
-        }
-    }
-}
-
 pub(super) fn validate_accounting_columns(
     name_physical_column: &str,
     account_physical_column: &str,
@@ -79,8 +31,6 @@ pub(super) fn validate_accounting_columns(
 
 /// Persists the accounting definition of a newly created source table.
 ///
-/// `account_reference` is `Some(id)` when the `account` column is a link to an account table
-/// and `None` when it is a plain column on the source table itself.
 pub async fn register_accounting_definition(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
@@ -88,14 +38,9 @@ pub async fn register_accounting_definition(
     account_physical_column: &str,
     debit_physical_column: &str,
     credit_physical_column: &str,
-    account_reference: Option<i64>,
+    account_table_definition_id: i64,
+    account_value_physical_column: &str,
 ) -> Result<(), Status> {
-    let account_source = match account_reference {
-        Some(table_definition_id) => AccountSource::Reference {
-            table_definition_id,
-        },
-        None => AccountSource::Direct,
-    };
     validate_accounting_columns(
         name_physical_column,
         account_physical_column,
@@ -108,7 +53,7 @@ pub async fn register_accounting_definition(
         r#"INSERT INTO table_accounting_definitions (
                table_definition_id, name_physical_column, account_physical_column,
                debit_physical_column, credit_physical_column,
-               account_source_kind, account_table_definition_id
+               account_table_definition_id, account_value_physical_column
            ) VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
     )
     .bind(table_definition_id)
@@ -116,8 +61,8 @@ pub async fn register_accounting_definition(
     .bind(account_physical_column)
     .bind(debit_physical_column)
     .bind(credit_physical_column)
-    .bind(account_source.kind())
-    .bind(account_source.table_definition_id())
+    .bind(account_table_definition_id)
+    .bind(account_value_physical_column)
     .execute(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to save accounting definition: {error}")))?;
@@ -135,7 +80,7 @@ pub async fn clone_accounting_definitions(
         let definition = sqlx::query(
             r#"SELECT name_physical_column, account_physical_column,
                       debit_physical_column, credit_physical_column,
-                      account_source_kind, account_table_definition_id
+                      account_table_definition_id, account_value_physical_column
                FROM table_accounting_definitions
                WHERE table_definition_id = $1"#,
         )
@@ -149,36 +94,19 @@ pub async fn clone_accounting_definitions(
             continue;
         };
         let source_account_table_id =
-            definition.get::<Option<i64>, _>("account_table_definition_id");
-        let target_account_table_id = if source_account_table_id.is_some() {
-            Some(
-                sqlx::query_scalar::<_, i64>(
-                    r#"SELECT link.linked_table_id
-                       FROM table_definition_links link
-                       JOIN table_definitions linked ON linked.id = link.linked_table_id
-                       WHERE link.source_table_id = $1
-                         AND linked.table_name = 'account'"#,
-                )
-                .bind(*target_id)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(|error| {
-                    Status::internal(format!(
-                        "Failed to resolve copied accounting account link: {error}"
-                    ))
-                })?
-                .ok_or_else(|| {
-                    Status::internal("Copied accounting table is missing its account link")
-                })?,
-            )
-        } else {
-            None
-        };
+            definition.get::<i64, _>("account_table_definition_id");
+        let target_account_table_id = table_id_map
+            .get(&source_account_table_id)
+            .copied()
+            .ok_or_else(|| {
+                Status::internal("Copied accounting table is missing its account link")
+            })?;
         let name_physical_column = definition.get::<String, _>("name_physical_column");
         let account_physical_column = definition.get::<String, _>("account_physical_column");
         let debit_physical_column = definition.get::<String, _>("debit_physical_column");
         let credit_physical_column = definition.get::<String, _>("credit_physical_column");
-        let account_source_kind = definition.get::<String, _>("account_source_kind");
+        let account_value_physical_column =
+            definition.get::<String, _>("account_value_physical_column");
         validate_accounting_columns(
             &name_physical_column,
             &account_physical_column,
@@ -188,18 +116,11 @@ pub async fn clone_accounting_definitions(
         .map_err(|error| {
             Status::internal(format!("Copied accounting definition is invalid: {error}"))
         })?;
-        let account_source =
-            AccountSource::from_stored(&account_source_kind, target_account_table_id).map_err(
-                |error| {
-                    Status::internal(format!("Copied accounting definition is invalid: {error}"))
-                },
-            )?;
-
         sqlx::query(
             r#"INSERT INTO table_accounting_definitions (
                    table_definition_id, name_physical_column, account_physical_column,
                    debit_physical_column, credit_physical_column,
-                   account_source_kind, account_table_definition_id
+                   account_table_definition_id, account_value_physical_column
                )
                VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
         )
@@ -208,8 +129,8 @@ pub async fn clone_accounting_definitions(
         .bind(account_physical_column)
         .bind(debit_physical_column)
         .bind(credit_physical_column)
-        .bind(account_source.kind())
-        .bind(account_source.table_definition_id())
+        .bind(target_account_table_id)
+        .bind(account_value_physical_column)
         .execute(&mut **tx)
         .await
         .map_err(|error| {
@@ -224,23 +145,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_direct_and_reference_account_sources() {
-        assert_eq!(
-            AccountSource::from_stored(DIRECT_ACCOUNT_SOURCE, None),
-            Ok(AccountSource::Direct)
-        );
-        assert_eq!(
-            AccountSource::from_stored(REFERENCE_ACCOUNT_SOURCE, Some(42)),
-            Ok(AccountSource::Reference {
-                table_definition_id: 42
-            })
-        );
-    }
-
-    #[test]
-    fn rejects_duplicate_columns_and_inconsistent_account_sources() {
+    fn rejects_duplicate_columns() {
         assert!(validate_accounting_columns("1", "1", "3", "4").is_err());
-        assert!(AccountSource::from_stored(DIRECT_ACCOUNT_SOURCE, Some(42)).is_err());
-        assert!(AccountSource::from_stored(REFERENCE_ACCOUNT_SOURCE, None).is_err());
     }
 }
