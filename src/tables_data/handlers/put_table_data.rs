@@ -22,7 +22,9 @@ use crate::shared::gtin::validate_gtin_values;
 use crate::shared::iban::enrich_iban_values;
 use crate::shared::money::{money_from_decimal, parse_decimal_exact, round_money, stored_rounding};
 use crate::shared::phone_number::enrich_phone_values;
-use crate::shared::system_table::reject_system_table_rows_by_name;
+use crate::shared::system_table::{
+    reject_system_table_rows_by_name, validate_user_maintained_system_table_write,
+};
 use crate::shared::temporal::{
     TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx, read_temporal_text,
 };
@@ -115,6 +117,11 @@ async fn put_table_data_attempt(
     let schema_id = schema.id;
 
     reject_system_table_rows_by_name(db_pool, schema_id, &table_name).await?;
+    validate_user_maintained_system_table_write(
+        &table_name,
+        request.data.keys().map(String::as_str),
+        false,
+    )?;
 
     let table_def = sqlx::query!(
         "SELECT id, columns, base_currency FROM table_definitions WHERE schema_id = $1 AND table_name = $2",

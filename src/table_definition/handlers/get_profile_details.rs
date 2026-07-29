@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use tonic::{Request, Response, Status};
 
 use crate::shared::system_table::is_user_maintained_system_table;
+use crate::accounting::ACCOUNTS_TABLE_NAME;
 use crate::table_definition::handlers::post_table_definition::validate_exact_identifier;
 use crate::table_definition::models::column_behavior;
 
@@ -104,6 +105,10 @@ pub async fn get_profile_details(
             if rec.table_kind == "system" && !is_user_maintained_system_table(&table_name) {
                 for behavior in column_behaviors.values_mut() {
                     behavior.read_only = true;
+                }
+            } else if table_name == ACCOUNTS_TABLE_NAME {
+                for (column_name, behavior) in &mut column_behaviors {
+                    behavior.read_only = column_name != "account";
                 }
             }
 

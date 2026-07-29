@@ -45,7 +45,6 @@ async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
             TableLink {
                 linked_table_name: parent_table.to_string(),
                 required: false,
-                account_value_column: String::new(),
             }
         ],
         row_display_columns: Vec::new(),
@@ -155,17 +154,14 @@ async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
             TableLink {
                 linked_table_name: "users".to_string(),
                 required: true,
-                account_value_column: String::new(),
             },
             TableLink {
                 linked_table_name: "categories".to_string(),
                 required: true,
-                account_value_column: String::new(),
             },
             TableLink {
                 linked_table_name: "tags".to_string(),
                 required: false,
-                account_value_column: String::new(),
             }
         ],
         row_display_columns: Vec::new(),
@@ -267,7 +263,6 @@ async fn test_required_vs_optional_foreign_keys(#[future] pool: PgPool) {
             TableLink {
                 linked_table_name: "companies".to_string(),
                 required: true, // Required foreign key
-                account_value_column: String::new(),
             }
         ],
         row_display_columns: Vec::new(),
@@ -497,7 +492,6 @@ async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
                 TableLink {
                     linked_table_name: tables[i-1].to_string(),
                     required: true,
-                    account_value_column: String::new(),
                 }
             ],
             row_display_columns: Vec::new(),

@@ -93,14 +93,21 @@ pub async fn clone_accounting_definitions(
         let Some(definition) = definition else {
             continue;
         };
-        let source_account_table_id =
-            definition.get::<i64, _>("account_table_definition_id");
-        let target_account_table_id = table_id_map
-            .get(&source_account_table_id)
-            .copied()
-            .ok_or_else(|| {
-                Status::internal("Copied accounting table is missing its account link")
-            })?;
+        let target_account_table_id = sqlx::query_scalar::<_, i64>(
+            r#"SELECT accounts.id
+               FROM table_definitions target
+               JOIN table_definitions accounts
+                 ON accounts.schema_id = target.schema_id
+                AND accounts.table_name = 'accounts'
+               WHERE target.id = $1"#,
+        )
+        .bind(*target_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| {
+            Status::internal(format!("Failed to resolve copied accounts table: {error}"))
+        })?
+        .ok_or_else(|| Status::internal("Copied profile is missing its accounts table"))?;
         let name_physical_column = definition.get::<String, _>("name_physical_column");
         let account_physical_column = definition.get::<String, _>("account_physical_column");
         let debit_physical_column = definition.get::<String, _>("debit_physical_column");

@@ -265,12 +265,10 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
             TableLink {
                 linked_table_name: customers_table,
                 required: true, // Required link
-                account_value_column: String::new(),
             },
             TableLink {
                 linked_table_name: suppliers_table,
                 required: false, // Optional link
-                account_value_column: String::new(),
             },
         ],
         row_display_columns: Vec::new(),
@@ -354,12 +352,10 @@ async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
             TableLink {
                 linked_table_name: customers_table.clone(),
                 required: true,
-                account_value_column: String::new(),
             },
             TableLink {
                 linked_table_name: customers_table.clone(),
                 required: false,
-                account_value_column: String::new(),
             },
         ],
         row_display_columns: Vec::new(),
@@ -401,7 +397,6 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
             links: vec![TableLink {
                 linked_table_name: "selfref".into(),
                 required: true,
-                account_value_column: String::new(),
             }],
             row_display_columns: Vec::new(),
             ..Default::default()
@@ -499,7 +494,6 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
             links: vec![TableLink {
                 linked_table_name: "bar".into(),
                 required: false,
-                account_value_column: String::new(),
             }],
             row_display_columns: Vec::new(),
             ..Default::default()

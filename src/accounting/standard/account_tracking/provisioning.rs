@@ -62,11 +62,22 @@ pub async fn provision_accounts_system_table(
         quote_identifier(profile_name),
         quote_identifier(ACCOUNTS_TABLE_NAME)
     );
+    let currency = sqlx::query_scalar::<_, Option<String>>(
+        r#"SELECT base_currency
+           FROM table_definitions
+           WHERE schema_id = $1 AND table_name = 'general_ledger'"#,
+    )
+    .bind(schema_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load accounting currency: {error}")))?
+    .ok_or_else(|| Status::internal("General ledger currency is missing"))?;
     execute_ddl(
         tx,
         format!(
             r#"ALTER TABLE {table}
                    ALTER COLUMN account SET NOT NULL,
+                   ALTER COLUMN currency SET DEFAULT '{}',
                    ALTER COLUMN currency SET NOT NULL,
                    ALTER COLUMN debit SET DEFAULT 0,
                    ALTER COLUMN debit SET NOT NULL,
@@ -85,7 +96,8 @@ pub async fn provision_accounts_system_table(
                    ADD CONSTRAINT accounts_currency_format CHECK (currency ~ '^[A-Z]{{3}}$'),
                    ADD CONSTRAINT accounts_debit_nonnegative CHECK (debit >= 0),
                    ADD CONSTRAINT accounts_credit_nonnegative CHECK (credit >= 0),
-                   ADD CONSTRAINT accounts_identity_unique UNIQUE (account, currency)"#
+                   ADD CONSTRAINT accounts_identity_unique UNIQUE (account, currency)"#,
+            currency.replace('\'', "''")
         ),
         "apply account tracking behavior",
     )

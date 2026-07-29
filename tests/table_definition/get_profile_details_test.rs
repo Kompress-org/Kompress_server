@@ -118,16 +118,28 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
             .iter()
             .all(|table| table.table_kind == "system")
     );
-    // Every managed table is backend-owned except the custom rate table, whose rows are
-    // the profile's own bookkeeping decision and must stay writable.
+    // Every managed table is backend-owned except the user-maintained account identity
+    // and custom exchange rates.
     assert!(
         managed_tables
             .iter()
-            .filter(|table| table.name != "custom_exchange_rates")
+            .filter(|table| !matches!(table.name.as_str(), "accounts" | "custom_exchange_rates"))
             .all(|table| table
                 .column_behaviors
                 .values()
                 .all(|behavior| behavior.read_only))
+    );
+    let accounts = managed_tables
+        .iter()
+        .find(|table| table.name == "accounts")
+        .expect("the canonical accounts table belongs to the accounting bundle");
+    assert!(!accounts.column_behaviors["account"].read_only);
+    assert!(
+        accounts
+            .column_behaviors
+            .iter()
+            .filter(|(column, _)| column.as_str() != "account")
+            .all(|(_, behavior)| behavior.read_only)
     );
     let custom_rates = managed_tables
         .iter()

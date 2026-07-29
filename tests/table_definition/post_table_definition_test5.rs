@@ -166,12 +166,10 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
             TableLink {
                 linked_table_name: "customers_146053".into(),
                 required: true,
-                account_value_column: String::new(),
             },
             TableLink {
                 linked_table_name: "suppliers_146053".into(),
                 required: true,
-                account_value_column: String::new(),
             },
         ],
         row_display_columns: Vec::new(),
@@ -217,7 +215,6 @@ async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
         links: vec![TableLink {
             linked_table_name: "users".into(),
             required: true,
-            account_value_column: String::new(),
         }],
         row_display_columns: Vec::new(),
     };
@@ -286,7 +283,6 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
     let links = (0..5).map(|i| TableLink {
         linked_table_name: format!("target_table_{}", i),
         required: false,
-        account_value_column: String::new(),
     }).collect();
     
     let request = PostTableDefinitionRequest {

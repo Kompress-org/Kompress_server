@@ -1,18 +1,40 @@
 use sqlx::PgPool;
 use tonic::Status;
 
-use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
+use crate::accounting::{ACCOUNTS_TABLE_NAME, CUSTOM_EXCHANGE_RATES_TABLE_NAME};
 
 const SYSTEM_TABLE_KIND: &str = "system";
 
 /// System tables whose *rows* are the user's own data even though their structure stays
-/// backend-owned. The custom exchange rate table is the only one: a profile fills it in
-/// through the ordinary data API and the conversion layer merely reads it. Its shape is
-/// still fixed, so it remains undeletable and unalterable like any other system table.
-const USER_MAINTAINED_SYSTEM_TABLES: [&str; 1] = [CUSTOM_EXCHANGE_RATES_TABLE_NAME];
+/// backend-owned. Their shape is still fixed, so they remain undeletable and
+/// unalterable like any other system table.
+const USER_MAINTAINED_SYSTEM_TABLES: [&str; 2] =
+    [ACCOUNTS_TABLE_NAME, CUSTOM_EXCHANGE_RATES_TABLE_NAME];
 
 pub fn is_user_maintained_system_table(table_name: &str) -> bool {
     USER_MAINTAINED_SYSTEM_TABLES.contains(&table_name)
+}
+
+pub fn validate_user_maintained_system_table_write<'a>(
+    table_name: &str,
+    columns: impl Iterator<Item = &'a str>,
+    inserting: bool,
+) -> Result<(), Status> {
+    if table_name != ACCOUNTS_TABLE_NAME {
+        return Ok(());
+    }
+    let columns = columns.collect::<Vec<_>>();
+    if inserting {
+        if columns.len() == 1 && columns[0] == "account" {
+            return Ok(());
+        }
+        return Err(Status::invalid_argument(
+            "Account creation accepts only the account column",
+        ));
+    }
+    Err(Status::failed_precondition(
+        "Account identity and balances cannot be edited",
+    ))
 }
 
 fn system_table_write_error() -> Status {
@@ -86,6 +108,11 @@ pub async fn reject_system_table_rows_by_id(
     .map_err(|error| Status::internal(format!("Table kind lookup failed: {}", error)))?
     .ok_or_else(|| Status::not_found("Table definition not found"))?;
 
+    if table.1 == ACCOUNTS_TABLE_NAME {
+        return Err(Status::failed_precondition(
+            "Account rows cannot be deleted",
+        ));
+    }
     if table.0 == SYSTEM_TABLE_KIND && !is_user_maintained_system_table(&table.1) {
         return Err(system_table_write_error());
     }

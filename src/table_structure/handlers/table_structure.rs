@@ -1,6 +1,7 @@
 // src/table_structure/handlers/table_structure.rs
 use crate::shared::column_mapping::{load_table_column_mappings, physical_to_display_map};
 use crate::shared::system_table::is_user_maintained_system_table;
+use crate::accounting::ACCOUNTS_TABLE_NAME;
 use crate::table_definition::models::column_behavior;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_structure::{
@@ -239,6 +240,9 @@ pub async fn get_table_structure(
         let behavior = behavior_by_table
             .get(&table_name)
             .and_then(|columns| columns.get(&display_name));
+        let read_only = system_tables.contains(&table_name)
+            || (table_name == ACCOUNTS_TABLE_NAME && display_name != "account")
+            || behavior.is_some_and(|behavior| behavior.read_only);
         columns_by_table
             .entry(table_name.clone())
             .or_default()
@@ -249,8 +253,7 @@ pub async fn get_table_structure(
                 is_primary_key: db_col.is_primary_key,
                 recompute_on_dependency_change,
                 generated: behavior.is_some_and(|behavior| behavior.generated),
-                read_only: system_tables.contains(&table_name)
-                    || behavior.is_some_and(|behavior| behavior.read_only),
+                read_only,
                 generated_from: behavior
                     .map(|behavior| behavior.generated_from.clone())
                     .unwrap_or_default(),

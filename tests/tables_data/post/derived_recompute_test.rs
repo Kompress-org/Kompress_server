@@ -116,7 +116,6 @@ async fn derived_integer_recomputes_for_local_and_linked_changes(pool: PgPool) {
             links: vec![TableLink {
                 linked_table_name: "item".to_string(),
                 required: true,
-                account_value_column: String::new(),
             }],
             base_currency: String::new(),
             row_display_columns: Vec::new(),

@@ -5,7 +5,7 @@ use common::proto::komp_ac::accounting::{
     SoftDeleteJournalLineRequest,
 };
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest, TableLink,
+    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
 use common::search::JOURNAL_TABLE_NAME;
@@ -78,42 +78,24 @@ async fn create_accounting_table(
     profile_name: &str,
     table_name: &str,
 ) -> std::collections::HashMap<String, String> {
-    post_table_definition(
-        pool,
-        PostTableDefinitionRequest {
-            profile_name: profile_name.to_string(),
-            table_name: "chart_of_accounts".to_string(),
-            columns: vec![ColumnDefinition {
-                name: "code".to_string(),
-                field_type: "text".to_string(),
-                rounding: MoneyRounding::None.into(),
-                recompute_on_dependency_change: false,
-            }],
-            row_display_columns: vec!["code".to_string()],
-            ..Default::default()
-        },
-    )
-    .await
-    .expect("chart of accounts must be created");
-
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
     let mut account_rows = std::collections::HashMap::new();
-    for code in ["311", "604"] {
+    for account in ["311", "604"] {
         let response = post_table_data(
             pool,
             PostTableDataRequest {
                 profile_name: profile_name.to_string(),
-                table_name: "chart_of_accounts".to_string(),
+                table_name: "accounts".to_string(),
                 data: std::collections::HashMap::from([(
-                    "code".to_string(),
-                    text_value(code),
+                    "account".to_string(),
+                    text_value(account),
                 )]),
             },
             &indexer_tx,
         )
         .await
         .expect("test account must be created");
-        account_rows.insert(code.to_string(), response.inserted_id.to_string());
+        account_rows.insert(account.to_string(), response.inserted_id.to_string());
     }
 
     post_table_definition(
@@ -128,11 +110,6 @@ async fn create_accounting_table(
                 rounding: MoneyRounding::None.into(),
                 recompute_on_dependency_change: false,
             }],
-            links: vec![TableLink {
-                linked_table_name: "chart_of_accounts".to_string(),
-                required: true,
-                account_value_column: "code".to_string(),
-            }],
             base_currency: "EUR".to_string(),
             row_display_columns: vec!["name".to_string()],
             ..Default::default()
@@ -142,6 +119,59 @@ async fn create_accounting_table(
     .expect("accounting table must be created");
 
     account_rows
+}
+
+#[tokio::test]
+#[serial]
+async fn accounts_are_user_created_while_balances_remain_server_owned() {
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+
+    post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "accounts".to_string(),
+            data: std::collections::HashMap::from([(
+                "account".to_string(),
+                text_value("311"),
+            )]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("user must be able to create an account");
+
+    let account = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT account, currency, debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
+           FROM "{}".accounts
+           WHERE account = '311'"#,
+        profile_name
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("created account must be readable");
+    assert_eq!(account.get::<String, _>("currency"), "EUR");
+    for column in ["debit", "credit", "closed", "open", "total"] {
+        assert_eq!(account.get::<String, _>(column), "0");
+    }
+
+    let error = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name,
+            table_name: "accounts".to_string(),
+            data: std::collections::HashMap::from([
+                ("account".to_string(), text_value("604")),
+                ("debit".to_string(), text_value("10")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect_err("users must not initialize account balances");
+    assert_eq!(error.code(), Code::InvalidArgument);
 }
 
 #[tokio::test]
@@ -161,7 +191,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
                 data: std::collections::HashMap::from([
                     ("name".to_string(), text_value("INV2026001")),
                     (
-                        "chart_of_accounts_id".to_string(),
+                        "accounts_id".to_string(),
                         text_value(&accounts[account]),
                     ),
                     (side.to_string(), text_value("120.00")),
@@ -212,7 +242,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("INV2026001")),
                 (
-                    "chart_of_accounts_id".to_string(),
+                    "accounts_id".to_string(),
                     text_value(&accounts["604"]),
                 ),
                 ("credit".to_string(), text_value("1.00")),

@@ -115,7 +115,7 @@ async fn create_foreign_key_test_tables(
         ],
         indexes: vec![],
         links: vec![
-            TableLink { linked_table_name: category_table.into(), required: true, account_value_column: String::new() },
+            TableLink { linked_table_name: category_table.into(), required: true },
         ],
         row_display_columns: Vec::new(),
     };
@@ -133,8 +133,8 @@ async fn create_foreign_key_test_tables(
         ],
         indexes: vec![],
         links: vec![
-            TableLink { linked_table_name: product_table.into(), required: true, account_value_column: String::new() },
-            TableLink { linked_table_name: category_table.into(), required: false, account_value_column: String::new() },
+            TableLink { linked_table_name: product_table.into(), required: true },
+            TableLink { linked_table_name: category_table.into(), required: false },
         ],
         row_display_columns: Vec::new(),
     };

@@ -327,7 +327,6 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPo
             // CORRECTED
             linked_table_name: "customers".into(),
             required: true,
-            account_value_column: String::new(),
         }],
         row_display_columns: Vec::new(),
     };
@@ -482,7 +481,6 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: PgPool) {
             // CORRECTED
             linked_table_name: "i_do_not_exist".into(),
             required: false,
-            account_value_column: String::new(),
         }],
         row_display_columns: Vec::new(),
         ..Default::default()

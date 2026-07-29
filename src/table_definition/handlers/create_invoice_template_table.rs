@@ -212,7 +212,6 @@ fn table_request_for_scope(
         links.push(TableLink {
             linked_table_name: parent_table_name.to_string(),
             required: true,
-            account_value_column: String::new(),
         });
     }
     for (path, value) in fields {
@@ -281,7 +280,6 @@ fn table_request_for_scope(
                     links.push(TableLink {
                         linked_table_name: table,
                         required,
-                        account_value_column: String::new(),
                     });
                 }
             }
