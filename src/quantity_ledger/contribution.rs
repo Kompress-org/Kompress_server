@@ -417,7 +417,7 @@ async fn lock_target_row(
     target: &ResolvedTarget,
 ) -> Result<(), Status> {
     let sql = format!(
-        "SELECT deleted FROM {}.{} WHERE id = $1 FOR UPDATE",
+        "SELECT deleted FROM {}.{} WHERE id = $1 FOR NO KEY UPDATE",
         quote_identifier(profile_name),
         quote_identifier(&target.table_name)
     );
