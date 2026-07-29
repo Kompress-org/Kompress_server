@@ -12,6 +12,7 @@ LISTEN_ADDRESS="${BENCH_LISTEN_ADDRESS:-[::1]:50052}"
 DURATION="${BENCH_DURATION:-3s}"
 CONCURRENCIES="${BENCH_CONCURRENCIES:-8 128}"
 CONNECTIONS="${BENCH_CONNECTIONS:-8}"
+DISTRIBUTED_PRODUCT_COUNT="${BENCH_DISTRIBUTED_PRODUCT_COUNT:-128}"
 RUN_ID="$(date +%Y%m%d%H%M%S)"
 PROFILE_NAME="benchmark_erp_$RUN_ID"
 RESULT_DIR="$SERVER_DIR/benchmark-results/server-$RUN_ID"
@@ -65,6 +66,17 @@ require_command grpcurl
 require_command jq
 require_command psql
 require_command sqlx
+
+case "$DISTRIBUTED_PRODUCT_COUNT" in
+    ''|*[!0-9]*)
+        echo "BENCH_DISTRIBUTED_PRODUCT_COUNT must be a positive integer"
+        exit 1
+        ;;
+esac
+if (( DISTRIBUTED_PRODUCT_COUNT < 1 )); then
+    echo "BENCH_DISTRIBUTED_PRODUCT_COUNT must be a positive integer"
+    exit 1
+fi
 
 mkdir -p "$RESULT_DIR"
 
@@ -436,6 +448,40 @@ PRODUCT_RESPONSE="$(
 )"
 CUSTOMER_ID="$(jq -r '.insertedId' <<<"$CUSTOMER_RESPONSE")"
 PRODUCT_ID="$(jq -r '.insertedId' <<<"$PRODUCT_RESPONSE")"
+DISTRIBUTED_PRODUCT_IDS_JSON='[]'
+DISTRIBUTED_PRODUCT_IDS_CSV=''
+distributed_product_index=1
+echo "Creating $DISTRIBUTED_PRODUCT_COUNT distributed benchmark products ..."
+while (( distributed_product_index <= DISTRIBUTED_PRODUCT_COUNT )); do
+    DISTRIBUTED_PRODUCT_DATA="$(
+        jq -cn \
+            --arg sku "BENCH-DIST-$distributed_product_index" \
+            --arg name "Benchmark Distributed Product $distributed_product_index" \
+            '{
+                sku: $sku,
+                name: $name,
+                unit_price: "19.99",
+                active: true
+            }'
+    )"
+    DISTRIBUTED_PRODUCT_RESPONSE="$(
+        post_fixture_row products "$DISTRIBUTED_PRODUCT_DATA"
+    )"
+    DISTRIBUTED_PRODUCT_ID="$(
+        jq -r '.insertedId' <<<"$DISTRIBUTED_PRODUCT_RESPONSE"
+    )"
+    DISTRIBUTED_PRODUCT_IDS_JSON="$(
+        jq -cn \
+            --argjson ids "$DISTRIBUTED_PRODUCT_IDS_JSON" \
+            --argjson id "$DISTRIBUTED_PRODUCT_ID" \
+            '$ids + [$id]'
+    )"
+    if [[ -n "$DISTRIBUTED_PRODUCT_IDS_CSV" ]]; then
+        DISTRIBUTED_PRODUCT_IDS_CSV+=,
+    fi
+    DISTRIBUTED_PRODUCT_IDS_CSV+="$DISTRIBUTED_PRODUCT_ID"
+    distributed_product_index=$((distributed_product_index + 1))
+done
 ORDER_DATA="$(
     jq -cn \
         --argjson customer_id "$CUSTOMER_ID" \
@@ -632,6 +678,24 @@ ORDER_LINE_WRITE_JSON="$(
             }
         }'
 )"
+DISTRIBUTED_ORDER_LINE_WRITE_JSON="$(
+    jq -cn \
+        --arg profile "$PROFILE_NAME" \
+        --argjson order_id "$ORDER_ID" \
+        --argjson product_ids "$DISTRIBUTED_PRODUCT_IDS_JSON" \
+        '$product_ids | map({
+            profileName: $profile,
+            tableName: "sales_order_lines",
+            data: {
+                quantity: 2,
+                unit_price: "19.99",
+                line_total: "39.98",
+                processed: 2,
+                sales_orders_id: $order_id,
+                products_id: .
+            }
+        })'
+)"
 JOURNAL_WRITE_JSON="$(
     jq -cn \
         --arg profile "$PROFILE_NAME" \
@@ -661,6 +725,7 @@ echo "Results: $RESULT_DIR"
 
 run_case customer-insert komp_ac.tables_data.TablesData.PostTableData "$CUSTOMER_WRITE_JSON" accountant
 run_case order-line-insert komp_ac.tables_data.TablesData.PostTableData "$ORDER_LINE_WRITE_JSON" accountant
+run_case order-line-distributed komp_ac.tables_data.TablesData.PostTableData "$DISTRIBUTED_ORDER_LINE_WRITE_JSON" accountant
 run_case journal-insert komp_ac.accounting.Accounting.PostJournal "$JOURNAL_WRITE_JSON" accountant
 run_case document-insert komp_ac.document_data.DocumentDataService.SaveDocument "$DOCUMENT_WRITE_JSON" accountant
 run_case profile-tree komp_ac.table_definition.TableDefinition.GetProfileTree '{}' none
@@ -745,6 +810,7 @@ echo "Verifying benchmark data and indexing ..."
 
 CUSTOMER_WRITE_OK="$(case_ok_sum customer-insert)"
 ORDER_LINE_WRITE_OK="$(case_ok_sum order-line-insert)"
+DISTRIBUTED_ORDER_LINE_WRITE_OK="$(case_ok_sum order-line-distributed)"
 JOURNAL_WRITE_OK="$(case_ok_sum journal-insert)"
 DOCUMENT_WRITE_OK="$(case_ok_sum document-insert)"
 EXPECTED_CUSTOMERS=$((CUSTOMER_WRITE_OK + 1))
@@ -816,6 +882,47 @@ verify_sql_equal \
       WHERE source_table_definition_id = $LINE_TABLE_ID
         AND target_table_definition_id = $PRODUCT_TABLE_ID
         AND target_row_id = $PRODUCT_ID"
+verify_sql_equal \
+    distributed-product-row-count \
+    "$DISTRIBUTED_PRODUCT_COUNT" \
+    "SELECT COUNT(*)
+       FROM \"$PROFILE_NAME\".products
+      WHERE id IN ($DISTRIBUTED_PRODUCT_IDS_CSV)
+        AND deleted = FALSE"
+verify_sql_equal \
+    distributed-product-stock \
+    "$((DISTRIBUTED_ORDER_LINE_WRITE_OK * 2))" \
+    "SELECT COALESCE(SUM(COALESCE((
+            to_jsonb(row_data) ->> (
+                SELECT columns.physical_name
+                  FROM table_definition_columns columns
+                  JOIN table_definitions definitions
+                    ON definitions.id = columns.table_definition_id
+                  JOIN schemas profiles ON profiles.id = definitions.schema_id
+                 WHERE profiles.name = '$PROFILE_NAME'
+                   AND definitions.table_name = 'products'
+                   AND columns.display_name = 'stock'
+            )
+        )::BIGINT, 0)), 0)
+       FROM \"$PROFILE_NAME\".products row_data
+      WHERE row_data.id IN ($DISTRIBUTED_PRODUCT_IDS_CSV)
+        AND row_data.deleted = FALSE"
+verify_sql_equal \
+    distributed-quantity-ledger-entry-count \
+    "$DISTRIBUTED_ORDER_LINE_WRITE_OK" \
+    "SELECT COUNT(*)
+       FROM \"$PROFILE_NAME\".quantity_ledger
+      WHERE name LIKE 'column:$PRODUCT_TABLE_ID:%'
+        AND split_part(name, ':', 3)::BIGINT
+            IN ($DISTRIBUTED_PRODUCT_IDS_CSV)"
+verify_sql_equal \
+    distributed-quantity-ledger-contribution-count \
+    "$DISTRIBUTED_ORDER_LINE_WRITE_OK" \
+    "SELECT COUNT(*)
+       FROM quantity_ledger_script_contributions
+      WHERE source_table_definition_id = $LINE_TABLE_ID
+        AND target_table_definition_id = $PRODUCT_TABLE_ID
+        AND target_row_id IN ($DISTRIBUTED_PRODUCT_IDS_CSV)"
 verify_sql_equal \
     seed-order-line-total \
     39.98 \
