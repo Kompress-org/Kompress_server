@@ -22,19 +22,18 @@ from pathlib import Path
 from typing import Any
 
 
-COLORS = [
-    "#2563eb",
-    "#0891b2",
-    "#059669",
-    "#7c3aed",
-    "#d97706",
-    "#dc2626",
-    "#4f46e5",
-    "#0f766e",
-]
-INK = "#14213d"
-MUTED = "#64748b"
-GRID = "#dbe4ef"
+# One hue carries magnitude; red and green are reserved for status and never
+# used as series colors. Status always ships with a label, never colour alone.
+ACCENT = "#2563eb"
+INK = "#0f2039"
+MUTED = "#5a6b83"
+FAINT = "#8593a6"
+GRID = "#e4eaf2"
+TRACK = "#f1f5f9"
+BORDER = "#dde5ef"
+SURFACE = "#f7f9fc"
+GOOD = "#15803d"
+CRITICAL = "#b91c1c"
 PAPER = "#ffffff"
 
 
@@ -155,6 +154,18 @@ def fmt(value: float, digits: int = 1) -> str:
     return f"{value:.{digits}f}"
 
 
+def plural(count: int, word: str) -> str:
+    return f"{count} {word}" if count == 1 else f"{count} {word}s"
+
+
+def fmt_duration(milliseconds: float) -> str:
+    if milliseconds >= 60_000:
+        return f"{milliseconds / 60_000:.1f} min"
+    if milliseconds >= 1_000:
+        return f"{milliseconds / 1_000:.1f} s"
+    return f"{milliseconds:.0f} ms"
+
+
 def typst_string(value: Any) -> str:
     return json.dumps(str(value), ensure_ascii=False)
 
@@ -258,94 +269,166 @@ def svg_document(width: int, height: int, body: str) -> str:
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
         f'viewBox="0 0 {width} {height}">'
-        f'<rect width="100%" height="100%" rx="14" fill="{PAPER}"/>'
-        '<style>text{font-family:Inter,DejaVu Sans,sans-serif}'
-        '.label{fill:#14213d;font-size:13px}.small{fill:#64748b;font-size:11px}'
-        '.title{fill:#14213d;font-size:17px;font-weight:700}</style>'
+        '<style>'
+        'text{font-family:"Liberation Sans","DejaVu Sans",sans-serif}'
+        f'.cat{{fill:{INK};font-size:12.5px}}'
+        f'.val{{fill:{INK};font-size:12.5px;font-weight:600}}'
+        f'.unit{{fill:{MUTED};font-size:11px}}'
+        f'.tick{{fill:{FAINT};font-size:10.5px}}'
+        '</style>'
         f"{body}</svg>"
     )
 
 
+def nice_ticks(maximum: float, count: int = 5) -> list[float]:
+    """Axis stops on 1/2/2.5/5 × 10^n so bars are read against round numbers."""
+    if maximum <= 0:
+        return [0.0, 1.0]
+    magnitude = 10 ** math.floor(math.log10(maximum / count))
+    step = next(
+        magnitude * factor
+        for factor in (1, 2, 2.5, 5, 10)
+        if magnitude * factor >= maximum / count
+    )
+    ticks = [0.0]
+    while ticks[-1] < maximum - step * 1e-9:
+        ticks.append(ticks[-1] + step)
+    return ticks
+
+
+def decade_ticks(low: float, high: float) -> list[float]:
+    start = math.floor(math.log10(max(low, 1e-3)))
+    stop = math.ceil(math.log10(max(high, 10 ** (start + 1))))
+    return [10.0**exponent for exponent in range(start, stop + 1)]
+
+
 def horizontal_chart(
     path: Path,
-    title: str,
     rows: list[dict[str, Any]],
     metric: str,
     unit: str,
     *,
     log_scale: bool = False,
-    footer: str | None = None,
+    color: str = ACCENT,
 ) -> None:
+    """Ranked magnitude chart: bars on a linear axis, dots on a logarithmic one.
+
+    A bar drawn from a non-zero baseline lies about its ratios, so log-scaled
+    metrics (latency spans decades) get position-encoded dots instead.
+    """
     selected: dict[str, dict[str, Any]] = {}
     for row in rows:
         previous = selected.get(row["case"])
         if previous is None or row["concurrency"] > previous["concurrency"]:
             selected[row["case"]] = row
     data = sorted(selected.values(), key=lambda row: row[metric], reverse=True)
-    width = 980
-    left = 250
-    right = 92
-    top = 58
+
+    width = 940
+    left = 208
+    value_column = 104
+    top = 16
     row_height = 27
-    height = max(180, top + len(data) * row_height + 44)
-    plot_width = width - left - right
-    transformed = [
-        math.log10(max(row[metric], 0.01)) if log_scale else row[metric] for row in data
-    ]
-    maximum = max(transformed, default=1)
-    minimum = min(transformed, default=0) if log_scale else 0
-    span = max(maximum - minimum, 0.001)
-    parts = [f'<text x="24" y="32" class="title">{html.escape(title)}</text>']
-    for index, (row, value) in enumerate(zip(data, transformed)):
-        y = top + index * row_height
-        bar_width = max(2, (value - minimum) / span * plot_width)
-        low_value = row.get(f"{metric}_min", row[metric])
-        high_value = row.get(f"{metric}_max", row[metric])
-        low_transformed = math.log10(max(low_value, 0.01)) if log_scale else low_value
-        high_transformed = math.log10(max(high_value, 0.01)) if log_scale else high_value
-        low_x = left + max(0, (low_transformed - minimum) / span * plot_width)
-        high_x = left + max(0, (high_transformed - minimum) / span * plot_width)
-        color = COLORS[index % len(COLORS)]
-        label = html.escape(row["case"])
-        metric_label = html.escape(f'{fmt(row[metric])} {unit}')
-        parts.extend(
-            [
-                f'<text x="{left - 12}" y="{y + 16}" text-anchor="end" class="label">{label}</text>',
-                f'<rect x="{left}" y="{y + 3}" width="{bar_width:.1f}" height="17" rx="4" fill="{color}"/>',
-                f'<line x1="{low_x:.1f}" y1="{y + 11.5}" x2="{high_x:.1f}" y2="{y + 11.5}" '
-                f'stroke="{INK}" stroke-width="1.2" opacity=".65"/>',
-                f'<circle cx="{low_x:.1f}" cy="{y + 11.5}" r="2.1" fill="{INK}"/>',
-                f'<circle cx="{high_x:.1f}" cy="{y + 11.5}" r="2.1" fill="{INK}"/>',
-                f'<text x="{min(left + bar_width + 7, width - right + 4):.1f}" y="{y + 16}" class="small">{metric_label}</text>',
-            ]
+    axis_height = 26
+    plot_width = width - left - value_column
+    height = top + len(data) * row_height + axis_height
+
+    values = [row[metric] for row in data]
+    if log_scale:
+        ticks = decade_ticks(min(values, default=1) * 0.9, max(values, default=1))
+        low_bound, high_bound = math.log10(ticks[0]), math.log10(ticks[-1])
+        project = lambda value: (  # noqa: E731
+            math.log10(max(value, ticks[0] * 0.5)) - low_bound
+        ) / max(high_bound - low_bound, 1e-9)
+    else:
+        ticks = nice_ticks(max(values, default=1))
+        project = lambda value: value / max(ticks[-1], 1e-9)  # noqa: E731
+
+    axis_y = top + len(data) * row_height + 2
+    parts: list[str] = []
+    for tick in ticks:
+        x = left + project(tick) * plot_width
+        parts.append(
+            f'<line x1="{x:.1f}" y1="{top}" x2="{x:.1f}" y2="{axis_y}" '
+            f'stroke="{GRID}" stroke-width="1"/>'
         )
-    scale_note = "logarithmic scale · " if log_scale else ""
-    concurrency = max((row["concurrency"] for row in data), default=0)
-    chart_footer = footer or (
-        f"{scale_note}bars show medians · whiskers show repetition range · "
-        f"highest concurrency (up to {concurrency})"
-    )
+        parts.append(
+            f'<text x="{x:.1f}" y="{axis_y + 15}" text-anchor="middle" class="tick">'
+            f'{html.escape(fmt(tick, 0 if tick >= 1 or tick == 0 else 2))}</text>'
+        )
+
+    for index, row in enumerate(data):
+        y = top + index * row_height
+        middle = y + row_height / 2
+        end = left + project(row[metric]) * plot_width
+        low = row.get(f"{metric}_min", row[metric])
+        high = row.get(f"{metric}_max", row[metric])
+        low_x = left + project(low) * plot_width
+        high_x = left + project(high) * plot_width
+        spread = high_x - low_x > 2.5
+
+        if log_scale:
+            parts.append(
+                f'<line x1="{left}" y1="{middle:.1f}" x2="{end:.1f}" y2="{middle:.1f}" '
+                f'stroke="{GRID}" stroke-width="1.5"/>'
+            )
+        else:
+            parts.append(
+                f'<rect x="{left}" y="{y + 5.5:.1f}" width="{plot_width}" height="16" '
+                f'rx="4" fill="{TRACK}"/>'
+            )
+            parts.append(
+                f'<rect x="{left}" y="{y + 5.5:.1f}" width="{max(end - left, 2.5):.1f}" '
+                f'height="16" rx="4" fill="{color}"/>'
+            )
+        if spread:
+            # Range whisker rides on a surface-coloured ring so it stays legible
+            # where it overlaps the bar fill.
+            parts.append(
+                f'<line x1="{low_x:.1f}" y1="{middle:.1f}" x2="{high_x:.1f}" '
+                f'y2="{middle:.1f}" stroke="{PAPER}" stroke-width="4" opacity=".85"/>'
+            )
+            parts.append(
+                f'<line x1="{low_x:.1f}" y1="{middle:.1f}" x2="{high_x:.1f}" '
+                f'y2="{middle:.1f}" stroke="{INK}" stroke-width="1.3"/>'
+            )
+            for cap in (low_x, high_x):
+                parts.append(
+                    f'<line x1="{cap:.1f}" y1="{middle - 4:.1f}" x2="{cap:.1f}" '
+                    f'y2="{middle + 4:.1f}" stroke="{INK}" stroke-width="1.3"/>'
+                )
+        if log_scale:
+            parts.append(
+                f'<circle cx="{end:.1f}" cy="{middle:.1f}" r="5.5" fill="{color}" '
+                f'stroke="{PAPER}" stroke-width="1.5"/>'
+            )
+
+        parts.append(
+            f'<text x="{left - 14}" y="{middle + 4.5:.1f}" text-anchor="end" '
+            f'class="cat">{html.escape(row["case"])}</text>'
+        )
+        parts.append(
+            f'<text x="{width - 34}" y="{middle + 4.5:.1f}" text-anchor="end" '
+            f'class="val">{html.escape(fmt(row[metric]))}</text>'
+        )
+        parts.append(
+            f'<text x="{width - 30}" y="{middle + 4.5:.1f}" class="unit">'
+            f'{html.escape(unit)}</text>'
+        )
+
     parts.append(
-        f'<text x="24" y="{height - 15}" class="small">'
-        f'{html.escape(chart_footer)}</text>'
+        f'<line x1="{left}" y1="{axis_y}" x2="{left + plot_width}" y2="{axis_y}" '
+        f'stroke="{BORDER}" stroke-width="1"/>'
     )
     path.write_text(svg_document(width, height, "".join(parts)), encoding="utf-8")
 
 
-def error_chart(path: Path, rows: list[dict[str, Any]]) -> None:
+def error_chart(path: Path, rows: list[dict[str, Any]]) -> bool:
+    """Draw the error-rate chart; return False when there is nothing to plot."""
     error_rows = [row for row in rows if row["errors"]]
     if not error_rows:
-        body = (
-            '<text x="28" y="34" class="title">RPC reliability</text>'
-            '<circle cx="53" cy="90" r="21" fill="#dcfce7"/>'
-            '<path d="M43 90l7 7 14-17" fill="none" stroke="#15803d" stroke-width="5" '
-            'stroke-linecap="round" stroke-linejoin="round"/>'
-            '<text x="88" y="87" class="label" style="font-size:17px;font-weight:700">No RPC errors recorded</text>'
-            '<text x="88" y="109" class="small">Across every measured repetition and concurrency</text>'
-        )
-        path.write_text(svg_document(980, 145, body), encoding="utf-8")
-        return
-    horizontal_chart(path, "RPC error rate", error_rows, "error_rate", "%")
+        return False
+    horizontal_chart(path, error_rows, "error_rate", "%", color=CRITICAL)
+    return True
 
 
 def size_chart(path: Path, rows: list[dict[str, str]]) -> None:
@@ -357,14 +440,7 @@ def size_chart(path: Path, rows: list[dict[str, str]]) -> None:
         }
         for row in rows
     ]
-    horizontal_chart(
-        path,
-        "Database relation sizes",
-        converted,
-        "size_mib",
-        "MiB",
-        footer="PostgreSQL total relation sizes, including indexes and TOAST",
-    )
+    horizontal_chart(path, converted, "size_mib", "MiB")
 
 
 def baseline_deltas(
@@ -394,25 +470,119 @@ def baseline_deltas(
     return deltas
 
 
+TYPST_PREAMBLE = r'''
+#let ink = rgb("#0f2039")
+#let muted = rgb("#5a6b83")
+#let faint = rgb("#8593a6")
+#let accent = rgb("#2563eb")
+#let border = rgb("#dde5ef")
+#let surface = rgb("#f7f9fc")
+#let good = rgb("#15803d")
+#let critical = rgb("#b91c1c")
+
+// Liberation Sans and DejaVu Sans Mono are static faces; Typst cannot render the
+// bold axis of variable fonts such as Noto Sans, which silently flattens weights.
+#set text(font: ("Liberation Sans", "DejaVu Sans"), size: 9pt, fill: ink)
+#set par(leading: 0.62em, justify: false, spacing: 0.95em)
+
+#show heading.where(level: 1): it => block(above: 17pt, below: 8pt)[
+  #grid(
+    columns: (auto, 1fr),
+    column-gutter: 9pt,
+    align: horizon,
+    text(size: 12.5pt, weight: "bold", fill: ink, it.body),
+    line(length: 100%, stroke: 0.6pt + border),
+  )
+]
+#show heading.where(level: 2): it => block(above: 13pt, below: 6pt, text(
+  size: 8pt, weight: "bold", tracking: 0.09em, fill: muted, upper(it.body),
+))
+
+#set figure(gap: 9pt)
+#show figure.caption: it => text(size: 7.8pt, fill: muted, it)
+
+#let eyebrow(body) = text(
+  size: 6.6pt, weight: "bold", tracking: 0.11em, fill: muted, upper(body),
+)
+#let mono(body) = text(font: "DejaVu Sans Mono", size: 7.6pt, body)
+
+#let stat(label, value, unit: "", tint: surface, edge: border, tone: ink, size: 15pt) = block(
+  width: 100%, height: 22mm, radius: 6pt, inset: (x: 9pt, y: 8pt),
+  fill: tint, stroke: 0.6pt + edge,
+)[
+  #eyebrow(label)
+  #v(1fr)
+  #stack(
+    dir: ttb,
+    spacing: 3.5pt,
+    text(size: size, weight: "bold", fill: tone, value),
+    text(size: 7.2pt, fill: muted, unit),
+  )
+]
+
+#let callout(body, tone: accent, tint: surface) = block(
+  width: 100%, radius: 6pt, inset: (x: 11pt, y: 9pt), fill: tint,
+  stroke: (left: 2.5pt + tone, rest: 0.6pt + border), body,
+)
+
+#let datatable(columns: (), align: auto, ..cells) = table(
+  columns: columns,
+  align: align,
+  inset: (x: 6pt, y: 5.2pt),
+  fill: (x, y) => if y != 0 and calc.odd(y) { surface } else { none },
+  stroke: (x, y) => (
+    bottom: if y == 0 { 0.9pt + ink } else { 0.4pt + border },
+  ),
+  ..cells,
+)
+
+#let field(body) = text(size: 8.4pt, weight: "semibold", fill: muted, body)
+#let kvtable(..cells) = table(
+  columns: (auto, 1fr),
+  align: (left, left),
+  inset: (left: 0pt, right: 9pt, y: 5pt),
+  stroke: (x, y) => (bottom: 0.4pt + border),
+  ..cells,
+)
+
+#let chart(source, caption) = figure(
+  block(
+    width: 100%, radius: 6pt, inset: (x: 7pt, y: 9pt),
+    stroke: 0.6pt + border, image(source, width: 100%),
+  ),
+  caption: caption,
+)
+'''
+
+
 def typst_table(rows: list[dict[str, Any]]) -> str:
     selected: dict[str, dict[str, Any]] = {}
     for row in rows:
         if row["case"] not in selected or row["concurrency"] > selected[row["case"]]["concurrency"]:
             selected[row["case"]] = row
-    values = sorted(selected.values(), key=lambda row: row["case"])
+    # Same order as the throughput chart, so the two read as one story.
+    values = sorted(selected.values(), key=lambda row: row["rps"], reverse=True)
+    headers = ("Operation", "Conn.", "RPS", "p50 ms", "p95 ms", "p99 ms", "Errors")
     cells = [
-        "table.header([*Operation*], [*C*], [*RPS*], [*p50*], [*p95*], [*p99*], [*Errors*])"
+        "table.header({})".format(
+            ", ".join(f"[#field[{label}]]" for label in headers)
+        )
     ]
     for row in values:
+        errors = (
+            f'[#text(fill: critical, weight: "semibold")[{row["errors"]:,}]]'
+            if row["errors"]
+            else f"[{row['errors']}]"
+        )
         cells.extend(
             [
                 f"[{row['case'].replace('-', '‑')}]",
                 f"[{row['concurrency']}]",
                 f"[{fmt(row['rps'])}]",
-                f"[{fmt(row['p50_ms'])} ms]",
-                f"[{fmt(row['p95_ms'])} ms]",
-                f"[{fmt(row['p99_ms'])} ms]",
-                f"[{row['errors']}]",
+                f"[{fmt(row['p50_ms'])}]",
+                f"[{fmt(row['p95_ms'])}]",
+                f"[{fmt(row['p99_ms'])}]",
+                errors,
             ]
         )
     return ",\n  ".join(cells)
@@ -428,27 +598,60 @@ def write_typst(
     sizes: list[dict[str, str]],
     load: list[dict[str, str]],
     deltas: list[dict[str, Any]],
+    has_error_chart: bool,
 ) -> Path:
     title = "Enterprise Scale Benchmark" if kind == "enterprise" else "Full-Stack API Benchmark"
     total_requests = sum(row["ok"] + row["errors"] for row in rows)
     total_errors = sum(row["errors"] for row in rows)
     max_rps = max((row["rps"] for row in rows), default=0)
     repetitions = max((row["repetitions"] for row in rows), default=0)
-    status = "PASS" if verification["failures"] == 0 and total_errors == 0 else "ATTENTION"
-    status_color = "#15803d" if status == "PASS" else "#b91c1c"
+    peak_concurrency = max((row["concurrency"] for row in rows), default=0)
+    cases = len({row["case"] for row in rows})
+    levels = len({row["concurrency"] for row in rows})
+    clean = verification["failures"] == 0 and total_errors == 0
+    status = "PASS" if clean else "ATTENTION"
+    status_tone = "good" if clean else "critical"
+    status_tint = "#f1faf3" if clean else "#fdf4f4"
+    status_mark = "✓" if clean else "!"
+    status_note = (
+        plural(verification["passes"], "check") + " passed"
+        if clean
+        else ", ".join(
+            note
+            for note in (
+                f"{verification['failures']} checks failed"
+                if verification["failures"]
+                else "",
+                f"{total_errors:,} RPC errors" if total_errors else "",
+            )
+            if note
+        )
+    )
     dirty_note = "dirty working tree" if metadata["git_dirty"] else "clean working tree"
+    measured_at = metadata["generated_at_utc"].replace("T", " ").replace("+00:00", " UTC")
+
     dataset = config.get("dataset", {})
-    dataset_text = (
-        f"{integer(dataset.get('total')):,} rows"
-        if dataset
-        else f"{integer(config.get('distributed_product_count')):,} distributed products"
-    )
-    methodology = (
-        f"{repetitions} repetition(s), {config.get('duration', 'unknown')} per sample, "
-        f"{config.get('warmup_requests', 0)} read warm-up requests excluded, "
-        f"{config.get('connections', 'unknown')} connections"
-    )
-    comparison = "No baseline supplied."
+    distributed = integer(config.get("distributed_product_count"))
+    if dataset:
+        dataset_label, dataset_value, dataset_unit = (
+            "Dataset",
+            f"{integer(dataset.get('total')):,}",
+            "rows loaded",
+        )
+    elif distributed:
+        dataset_label, dataset_value, dataset_unit = (
+            "Dataset",
+            f"{distributed:,}",
+            "distributed products",
+        )
+    else:
+        dataset_label, dataset_value, dataset_unit = (
+            "Coverage",
+            str(cases),
+            "operations measured",
+        )
+
+    comparison = "No baseline supplied — this run stands on its own."
     if deltas:
         regressions = [delta for delta in deltas if delta["rps_delta"] < -5]
         comparison = (
@@ -457,121 +660,163 @@ def write_typst(
         )
 
     table_content = typst_table(rows)
-    source = f'''#set page(
+    source = TYPST_PREAMBLE + f'''
+#set page(
   paper: "a4",
-  margin: (x: 18mm, top: 19mm, bottom: 18mm),
+  margin: (x: 19mm, top: 17mm, bottom: 16mm),
   header: context [
-    #set text(size: 7.5pt, fill: rgb("#64748b"))
-    KOMP AC / PERFORMANCE ENGINEERING
-    #h(1fr)
-    {config.get("run_id", result_dir.name)}
+    #set text(size: 7pt, fill: faint, tracking: 0.08em)
+    #if counter(page).get().first() > 1 [
+      #block(width: 100%, inset: (bottom: 4pt), stroke: (bottom: 0.5pt + border))[
+        {title.upper()} #h(1fr) RUN {config.get("run_id", result_dir.name)}
+      ]
+    ]
   ],
   footer: context [
-    #set text(size: 7.5pt, fill: rgb("#64748b"))
-    Reproducible benchmark report
-    #h(1fr)
-    #counter(page).display("1")
+    #set text(size: 7pt, fill: faint)
+    #block(width: 100%, inset: (top: 4pt), stroke: (top: 0.5pt + border))[
+      Reproducible benchmark report #h(1fr)
+      #counter(page).display("1 / 1", both: true)
+    ]
   ],
 )
-#set text(font: "DejaVu Sans", size: 9pt, fill: rgb("#14213d"))
-#set par(leading: 0.72em)
-#set heading(numbering: none)
-#show heading.where(level: 1): it => block(
-  above: 16pt, below: 7pt,
-  text(size: 15pt, weight: "semibold", fill: rgb("#14213d"), it.body),
-)
-#let accent = rgb("#2563eb")
-#let muted = rgb("#64748b")
-#let border = rgb("#dbe4ef")
-#let card(body) = block(
-  width: 100%, inset: 10pt, radius: 7pt,
-  stroke: .7pt + border, fill: rgb("#f8fafc"), body,
-)
 
-#v(8mm)
-#text(size: 8pt, weight: "bold", fill: accent)[KOMP AC]
+#eyebrow[Komp AC · Performance engineering]
+#v(4.5mm)
+#text(size: 23pt, weight: "bold")[{title}]
 #v(3mm)
-#text(size: 25pt, weight: "bold")[{title}]
-#v(2mm)
-#text(size: 11pt, fill: muted)[Measured {metadata["generated_at_utc"]} · {metadata["git_commit"][:12]} · {dirty_note}]
-#v(8mm)
+#text(size: 9.5pt, fill: muted)[
+  Measured {measured_at} · commit #mono[{metadata["git_commit"][:12]}] · {dirty_note}
+]
+#v(3.5mm)
+#grid(
+  columns: (26mm, 1fr),
+  line(length: 100%, stroke: 1.4pt + accent),
+  line(length: 100%, stroke: 0.6pt + border),
+)
+#v(6mm)
 
 #grid(
   columns: (1fr, 1fr, 1fr, 1fr),
   gutter: 7pt,
-  card([#text(size: 7pt, fill: muted)[STATUS]\\
-    #text(size: 14pt, weight: "bold", fill: rgb("{status_color}"))[{status}]]),
-  card([#text(size: 7pt, fill: muted)[MEASURED REQUESTS]\\
-    #text(size: 14pt, weight: "bold")[{total_requests:,}]]),
-  card([#text(size: 7pt, fill: muted)[PEAK MEDIAN RPS]\\
-    #text(size: 14pt, weight: "bold")[{fmt(max_rps)}]]),
-  card([#text(size: 7pt, fill: muted)[DATASET]\\
-    #text(size: 12pt, weight: "bold")[{dataset_text}]]),
+  stat("Verification", "{status_mark} {status}", unit: "{status_note}",
+    size: 13pt, tone: {status_tone}, tint: rgb("{status_tint}"),
+    edge: {status_tone}.lighten(65%)),
+  stat("Measured requests", "{total_requests:,}", unit: "RPC calls"),
+  stat("Peak median", "{fmt(max_rps)}", unit: "requests / second"),
+  stat("{dataset_label}", "{dataset_value}", unit: "{dataset_unit}"),
 )
 
 = Executive summary
 
-The suite measured {len(set(row["case"] for row in rows))} operations across
-{len(set(row["concurrency"] for row in rows))} concurrency levels. Results are
-reported as medians across repetitions; raw samples remain beside this report.
+The suite measured {cases} operations across {levels} concurrency levels, up to
+{peak_concurrency} concurrent connections. Every figure is the median of
+{plural(repetitions, 'repetition')}; raw per-sample data remains beside this report.
 Correctness verification recorded {verification["passes"]} passing and
-{verification["failures"]} failing checks. RPC measurements contained
-{total_errors:,} errors.
+{verification["failures"]} failing checks, and the RPC layer returned
+{total_errors:,} errors across {total_requests:,} measured requests.
+'''
 
-#figure(image("charts/throughput.svg", width: 100%), caption: [Median throughput at the highest tested concurrency.])
-#figure(image("charts/latency.svg", width: 100%), caption: [Median p95 latency; logarithmic scale highlights both fast and slow operations.])
-#figure(image("charts/errors.svg", width: 100%), caption: [RPC reliability across measured samples.])
+    if verification["failed_checks"]:
+        failed = ", ".join(verification["failed_checks"][:8])
+        if len(verification["failed_checks"]) > 8:
+            failed += f", and {len(verification['failed_checks']) - 8} more"
+        source += f'''
+#callout(tone: critical, tint: rgb("#fdf4f4"))[
+  #text(weight: "bold", fill: critical)[Failing correctness checks]
+  #linebreak()
+  #text(fill: muted)[{failed}]
+]
+'''
 
+    source += f'''
+#chart("charts/throughput.svg", [
+  *Median throughput* at the highest tested concurrency (C = {peak_concurrency}).
+  Whiskers span the observed range across repetitions.
+])
+
+#chart("charts/latency.svg", [
+  *Median p95 latency* on a logarithmic axis. Position encodes the value — bars are
+  deliberately not used, because this axis does not start at zero.
+])
+'''
+
+    if has_error_chart:
+        source += '''
+#chart("charts/errors.svg", [
+  *RPC error rate* for the operations that returned errors. Operations without
+  errors are omitted.
+])
+'''
+    else:
+        source += '''
+#callout(tone: good, tint: rgb("#f1faf3"))[
+  #text(weight: "bold", fill: good)[✓ No RPC errors recorded]
+  #linebreak()
+  #text(fill: muted)[Across every measured repetition and concurrency level.]
+]
+'''
+
+    source += f'''
 = Results
 
-#set table(
-  inset: (x: 5pt, y: 4pt),
-  stroke: (x: none, y: .5pt + border),
-  fill: (x, y) => if y == 0 {{ rgb("#eaf1ff") }} else if calc.even(y) {{ rgb("#f8fafc") }},
-)
-#table(
-  columns: (2.2fr, .45fr, .72fr, .75fr, .75fr, .75fr, .55fr),
+#datatable(
+  columns: (2.3fr, .6fr, .8fr, .8fr, .8fr, .8fr, .7fr),
   align: (left, right, right, right, right, right, right),
   {table_content}
 )
 
+#text(size: 7.8pt, fill: muted)[
+  Medians at the highest tested concurrency per operation. Latency percentiles are
+  reported by ghz on the client side.
+]
+
+#block(breakable: false)[
 = Methodology
 
-#card([
-  *Sampling:* {methodology}\
-  *Target:* isolated release server using a dedicated test database\
-  *Statistics:* median of per-repetition ghz summaries; latency values are ghz percentiles\
-  *Correctness:* database, index, RPC, and server-log checks run after load generation
-])
-
-This benchmark is an application-level load test, not a controlled scientific
-experiment. Write cases are stateful and accumulate data during a run. For
-publication-quality comparisons, use at least five repetitions, a longer
-duration, an idle dedicated host, and the same database and binary configuration.
-
-= Environment
-
-#table(
-  columns: (1.1fr, 3fr),
-  [*Host*], [{metadata["host"]}],
-  [*CPU*], [{metadata["cpu"]}],
-  [*Logical CPUs*], [{metadata["logical_cpus"]}],
-  [*Memory*], [{fmt(metadata["memory_bytes"] / 1024 ** 3)} GiB],
-  [*OS / kernel*], [{metadata["os"]} / {metadata["kernel"]}],
-  [*Rust*], [{metadata["rustc"]}],
-  [*PostgreSQL*], [{metadata["postgresql"]}],
-  [*ghz*], [{metadata["ghz"]}],
-  [*Git revision*], [{metadata["git_commit"]} ({dirty_note})],
-  [*Binary SHA-256*], [{metadata["server_binary_sha256"][:20]}… (full value in metadata.json)],
+#kvtable(
+  [#field[Sampling]], [{plural(repetitions, "repetition")} of {config.get("duration", "unknown")} per sample, {config.get("connections", "unknown")} connections, {config.get("warmup_requests", 0)} warm-up requests excluded],
+  [#field[Target]], [Isolated release server against a dedicated test database],
+  [#field[Statistics]], [Median of per-repetition ghz summaries; latency values are ghz percentiles],
+  [#field[Correctness]], [Database, index, RPC, and server-log checks run after load generation],
 )
 
+#v(3mm)
+#text(size: 8.2pt, fill: muted)[
+  This benchmark is an application-level load test, not a controlled scientific
+  experiment. Write cases are stateful and accumulate data during a run. For
+  publication-quality comparisons, use at least five repetitions, a longer duration,
+  an idle dedicated host, and the same database and binary configuration.
+]
+]
+
+#block(breakable: false)[
+= Environment
+
+#kvtable(
+  [#field[Host]], [{metadata["host"]}],
+  [#field[CPU]], [{metadata["cpu"]} · {metadata["logical_cpus"]} logical cores],
+  [#field[Memory]], [{fmt(metadata["memory_bytes"] / 1024 ** 3)} GiB],
+  [#field[OS / kernel]], [{metadata["os"]} / {metadata["kernel"]}],
+  [#field[Toolchain]], [{metadata["rustc"]}],
+  [#field[Database]], [{metadata["postgresql"]}],
+  [#field[Load generator]], [ghz {metadata["ghz"]}],
+  [#field[Git revision]], [#mono[{metadata["git_commit"]}] ({dirty_note})],
+  [#field[Binary SHA-256]], [#mono[{metadata["server_binary_sha256"][:24]}…] (full value in #mono[metadata.json])],
+)
+]
 '''
+
     if sizes:
         source += '''
 = Storage
 
-#figure(image("charts/sizes.svg", width: 100%), caption: [Measured PostgreSQL relation sizes after loading and analysis.])
+#chart("charts/sizes.svg", [
+  *PostgreSQL total relation sizes* after loading and analysis, including indexes
+  and TOAST.
+])
 '''
+
     if load:
         load_rows = []
         for row in load:
@@ -579,18 +824,23 @@ duration, an idle dedicated host, and the same database and binary configuration
                 [
                     f"[{row.get('stage', '')}]",
                     f"[{integer(row.get('rows')):,}]",
-                    f"[{fmt(number(row.get('elapsed_ms')))} ms]",
+                    f"[{fmt_duration(number(row.get('elapsed_ms')))}]",
                     f"[{fmt(number(row.get('rows_per_second')))}]",
                 ]
             )
+        headers = ("Load stage", "Rows", "Elapsed", "Rows/s")
+        header_cells = ", ".join(f"[#field[{label}]]" for label in headers)
         source += f'''
-#table(
-  columns: (1.5fr, 1fr, 1fr, 1fr),
+== Data load
+
+#datatable(
+  columns: (1.6fr, 1fr, 1fr, 1fr),
   align: (left, right, right, right),
-  table.header([*Load stage*], [*Rows*], [*Elapsed*], [*Rows/s*]),
+  table.header({header_cells}),
   {", ".join(load_rows)}
 )
 '''
+
     source += f'''
 = Baseline comparison
 
@@ -598,12 +848,16 @@ duration, an idle dedicated host, and the same database and binary configuration
 
 = Reproducibility and artifacts
 
-The complete evidence bundle is `{result_dir.resolve()}`. It contains the raw
-ghz JSON samples, unaggregated `summary.tsv`, verification output, server log,
-run configuration, environment metadata, generated SVG charts, and this report.
-Use the machine-readable files—not values extracted from the PDF—for automated
-comparisons.
+The complete evidence bundle is:
+
+#block(inset: (y: 3pt))[#mono[{result_dir.resolve()}]]
+
+It contains the raw ghz JSON samples, the unaggregated #mono[summary.tsv],
+verification output, server log, run configuration, environment metadata, the
+generated SVG charts, and this report. Use the machine-readable files — not values
+extracted from this PDF — for automated comparisons.
 '''
+
     report_path = result_dir / "report.typ"
     report_path.write_text(source, encoding="utf-8")
     return report_path
@@ -638,16 +892,9 @@ def main() -> int:
 
     charts_dir = result_dir / "charts"
     charts_dir.mkdir(exist_ok=True)
-    horizontal_chart(charts_dir / "throughput.svg", "Median throughput", rows, "rps", "req/s")
-    horizontal_chart(
-        charts_dir / "latency.svg",
-        "Median p95 latency",
-        rows,
-        "p95_ms",
-        "ms",
-        log_scale=True,
-    )
-    error_chart(charts_dir / "errors.svg", rows)
+    horizontal_chart(charts_dir / "throughput.svg", rows, "rps", "req/s")
+    horizontal_chart(charts_dir / "latency.svg", rows, "p95_ms", "ms", log_scale=True)
+    has_error_chart = error_chart(charts_dir / "errors.svg", rows)
     if sizes:
         size_chart(charts_dir / "sizes.svg", sizes)
 
@@ -676,6 +923,7 @@ def main() -> int:
         sizes,
         load,
         deltas,
+        has_error_chart,
     )
 
     if args.no_pdf:
