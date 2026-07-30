@@ -18,7 +18,8 @@ use server::tables_data::handlers::post_table_data::post_table_data;
 use server::tables_data::handlers::put_table_data::put_table_data;
 use sqlx::PgPool;
 use std::collections::HashMap;
-use tokio::sync::mpsc;
+use std::sync::Arc;
+use tokio::sync::{Barrier, mpsc};
 use tonic::Code;
 
 fn number_value(value: f64) -> Value {
@@ -45,6 +46,66 @@ async fn table_id(pool: &PgPool, profile: &str, table: &str) -> i64 {
     .fetch_one(pool)
     .await
     .unwrap()
+}
+
+async fn post_concurrent_deliveries(
+    pool: &PgPool,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    profile: &str,
+    delivery_table: &str,
+    product_ids: &[i64],
+    deliveries_per_product: usize,
+) {
+    let request_count = product_ids.len() * deliveries_per_product;
+    let barrier = Arc::new(Barrier::new(request_count));
+    let mut tasks = Vec::with_capacity(request_count);
+    for product_id in product_ids {
+        for _ in 0..deliveries_per_product {
+            let pool = pool.clone();
+            let indexer_tx = indexer_tx.clone();
+            let profile = profile.to_string();
+            let delivery_table = delivery_table.to_string();
+            let product_id = *product_id;
+            let barrier = barrier.clone();
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await;
+                post_table_data(
+                    &pool,
+                    PostTableDataRequest {
+                        profile_name: profile,
+                        table_name: delivery_table,
+                        data: HashMap::from([
+                            ("quantity".to_string(), number_value(1.0)),
+                            ("processed".to_string(), number_value(1.0)),
+                            ("product_id".to_string(), number_value(product_id as f64)),
+                        ]),
+                    },
+                    &indexer_tx,
+                )
+                .await
+            }));
+        }
+    }
+
+    let results = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        futures::future::join_all(tasks),
+    )
+    .await
+    .expect("concurrent quantity-effect inserts must finish");
+    let errors = results
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, result)| match result {
+            Ok(Ok(_)) => None,
+            Ok(Err(error)) => Some(format!("request {index}: {error}")),
+            Err(error) => Some(format!("task {index}: {error}")),
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        errors.is_empty(),
+        "all concurrent quantity-effect inserts must succeed: {errors:#?}"
+    );
 }
 
 #[sqlx::test]
@@ -173,6 +234,226 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
     .await
     .unwrap_err();
     assert_eq!(script_error.code(), Code::InvalidArgument);
+}
+
+#[sqlx::test]
+#[serial]
+async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_balance(pool: PgPool) {
+    const SAME_PRODUCT_DELIVERIES: usize = 32;
+    const DISTRIBUTED_PRODUCTS: usize = 8;
+    const DELIVERIES_PER_DISTRIBUTED_PRODUCT: usize = 8;
+
+    let profile = "quantity_effect_concurrency";
+    let product_table = "product";
+    let delivery_table = "delivery";
+    let indexer_tx = indexer_channel();
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
+            profile_name: profile.to_string(),
+            table_name: product_table.to_string(),
+            columns: vec![
+                ColumnDefinition {
+                    name: "name".to_string(),
+                    field_type: "text".to_string(),
+                    rounding: MoneyRounding::None.into(),
+                    quantity_ledger: false,
+                },
+                ColumnDefinition {
+                    name: "stock".to_string(),
+                    field_type: "int".to_string(),
+                    rounding: MoneyRounding::None.into(),
+                    quantity_ledger: true,
+                },
+            ],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.to_string(),
+            table_name: delivery_table.to_string(),
+            columns: vec![
+                ColumnDefinition {
+                    name: "quantity".to_string(),
+                    field_type: "int".to_string(),
+                    rounding: MoneyRounding::None.into(),
+                    quantity_ledger: false,
+                },
+                ColumnDefinition {
+                    name: "processed".to_string(),
+                    field_type: "int".to_string(),
+                    rounding: MoneyRounding::None.into(),
+                    quantity_ledger: false,
+                },
+            ],
+            links: vec![TableLink {
+                linked_table_name: product_table.to_string(),
+                required: true,
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    post_table_script(
+        &pool,
+        PostTableScriptRequest {
+            table_definition_id: table_id(&pool, profile, delivery_table).await,
+            target_column: "processed".to_string(),
+            script: r#"(quantity-add "product" "stock" (steel_get_column "delivery" "quantity"))"#
+                .to_string(),
+            description: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let mut product_ids = Vec::with_capacity(DISTRIBUTED_PRODUCTS + 1);
+    for index in 0..=DISTRIBUTED_PRODUCTS {
+        let product = post_table_data(
+            &pool,
+            PostTableDataRequest {
+                profile_name: profile.to_string(),
+                table_name: product_table.to_string(),
+                data: HashMap::from([(
+                    "name".to_string(),
+                    Value {
+                        kind: Some(Kind::StringValue(format!("Product {index}"))),
+                    },
+                )]),
+            },
+            &indexer_tx,
+        )
+        .await
+        .unwrap();
+        product_ids.push(product.inserted_id);
+    }
+
+    post_concurrent_deliveries(
+        &pool,
+        &indexer_tx,
+        profile,
+        delivery_table,
+        &product_ids[..1],
+        SAME_PRODUCT_DELIVERIES,
+    )
+    .await;
+    for _ in 0..4 {
+        post_concurrent_deliveries(
+            &pool,
+            &indexer_tx,
+            profile,
+            delivery_table,
+            &product_ids[1..],
+            DELIVERIES_PER_DISTRIBUTED_PRODUCT / 4,
+        )
+        .await;
+    }
+
+    let same_product = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile.to_string(),
+            table_name: product_table.to_string(),
+            id: product_ids[0],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        same_product.data["stock"],
+        SAME_PRODUCT_DELIVERIES.to_string()
+    );
+    for product_id in &product_ids[1..] {
+        let product = get_table_data(
+            &pool,
+            GetTableDataRequest {
+                profile_name: profile.to_string(),
+                table_name: product_table.to_string(),
+                id: *product_id,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            product.data["stock"],
+            DELIVERIES_PER_DISTRIBUTED_PRODUCT.to_string()
+        );
+    }
+
+    let expected_deliveries =
+        SAME_PRODUCT_DELIVERIES + DISTRIBUTED_PRODUCTS * DELIVERIES_PER_DISTRIBUTED_PRODUCT;
+    let delivery_count = sqlx::query_scalar::<_, i64>(
+        r#"SELECT COUNT(*) FROM "quantity_effect_concurrency"."delivery"
+           WHERE deleted = FALSE"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(delivery_count, expected_deliveries as i64);
+
+    let contribution_count =
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM quantity_ledger_script_contributions")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(contribution_count, expected_deliveries as i64);
+    let contribution_totals = sqlx::query_as::<_, (i64, i64, i64)>(
+        r#"SELECT target_row_id, COUNT(*), SUM(signed_amount)::BIGINT
+           FROM quantity_ledger_script_contributions
+           GROUP BY target_row_id
+           ORDER BY target_row_id"#,
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(contribution_totals.len(), product_ids.len());
+    for (product_id, contribution_count, contribution_total) in contribution_totals {
+        let expected = if product_id == product_ids[0] {
+            SAME_PRODUCT_DELIVERIES
+        } else {
+            DELIVERIES_PER_DISTRIBUTED_PRODUCT
+        };
+        assert_eq!(contribution_count, expected as i64);
+        assert_eq!(contribution_total, expected as i64);
+    }
+
+    let ledger_totals = sqlx::query_as::<_, (i64, i64)>(
+        r#"SELECT COUNT(*), COALESCE(SUM("add"), 0)::BIGINT
+           FROM "quantity_effect_concurrency"."quantity_ledger"
+           WHERE name LIKE 'column:%'"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(ledger_totals.0, expected_deliveries as i64);
+    assert_eq!(ledger_totals.1, expected_deliveries as i64);
+    let mut latest_ledger_balances = sqlx::query_scalar::<_, i64>(
+        r#"SELECT balance::BIGINT
+           FROM (
+               SELECT DISTINCT ON (name) name, balance
+               FROM "quantity_effect_concurrency"."quantity_ledger"
+               WHERE name LIKE 'column:%'
+               ORDER BY name, id DESC
+           ) latest"#,
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    latest_ledger_balances.sort_unstable();
+    let mut expected_balances = vec![
+        DELIVERIES_PER_DISTRIBUTED_PRODUCT as i64;
+        DISTRIBUTED_PRODUCTS
+    ];
+    expected_balances.push(SAME_PRODUCT_DELIVERIES as i64);
+    expected_balances.sort_unstable();
+    assert_eq!(latest_ledger_balances, expected_balances);
 }
 
 #[sqlx::test]
