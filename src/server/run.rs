@@ -23,6 +23,7 @@ use crate::server::services::{
     AccountingServiceImpl,
 };
 use crate::table_validation::get::service::TableValidationSvc;
+use crate::tables_data::idempotency_cleanup::spawn_post_idempotency_cleanup;
 use common::proto::komp_ac::FILE_DESCRIPTOR_SET;
 use common::proto::komp_ac::{
     accounting::accounting_server::AccountingServer,
@@ -60,6 +61,7 @@ pub async fn run_server(
 
     let indexer_pool = db_pool.clone();
     tokio::spawn(indexer_task(indexer_pool, indexer_rx));
+    let _post_idempotency_cleanup = spawn_post_idempotency_cleanup(db_pool.clone());
 
     let reflection_service = ReflectionBuilder::configure()
         .register_encoded_file_descriptor_set(FILE_DESCRIPTOR_SET)

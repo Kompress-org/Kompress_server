@@ -3,6 +3,7 @@ use common::proto::komp_ac::table_definition::{
 };
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
+use jiff::Timestamp;
 use prost_types::Value;
 use prost_types::value::Kind;
 use serial_test::serial;
@@ -208,12 +209,14 @@ async fn retry_after_lost_response_returns_original_result_without_duplicate_eff
     let indexer_tx = indexer_channel();
     let product_id = setup_quantity_tables(&pool, &indexer_tx).await;
     let key = Uuid::new_v4();
+    let operation_created_at = Timestamp::now();
     let request = delivery_request(product_id, 5, 5);
 
     let committed_response = post_table_data_idempotent_for_timezone(
         &pool,
         request.clone(),
         key,
+        operation_created_at,
         &indexer_tx,
         "UTC",
         None,
@@ -225,6 +228,7 @@ async fn retry_after_lost_response_returns_original_result_without_duplicate_eff
         &pool,
         request,
         key,
+        operation_created_at,
         &indexer_tx,
         "UTC",
         None,
@@ -245,6 +249,7 @@ async fn concurrent_retries_with_one_key_commit_exactly_once(pool: PgPool) {
     let indexer_tx = indexer_channel();
     let product_id = setup_quantity_tables(&pool, &indexer_tx).await;
     let key = Uuid::new_v4();
+    let operation_created_at = Timestamp::now();
     let barrier = Arc::new(Barrier::new(RETRIES));
     let mut tasks = Vec::with_capacity(RETRIES);
 
@@ -259,6 +264,7 @@ async fn concurrent_retries_with_one_key_commit_exactly_once(pool: PgPool) {
                 &pool,
                 request,
                 key,
+                operation_created_at,
                 &indexer_tx,
                 "UTC",
                 None,
@@ -290,11 +296,13 @@ async fn reusing_key_for_changed_payload_is_rejected_without_second_effect(pool:
     let indexer_tx = indexer_channel();
     let product_id = setup_quantity_tables(&pool, &indexer_tx).await;
     let key = Uuid::new_v4();
+    let operation_created_at = Timestamp::now();
 
     post_table_data_idempotent_for_timezone(
         &pool,
         delivery_request(product_id, 2, 2),
         key,
+        operation_created_at,
         &indexer_tx,
         "UTC",
         None,
@@ -305,6 +313,7 @@ async fn reusing_key_for_changed_payload_is_rejected_without_second_effect(pool:
         &pool,
         delivery_request(product_id, 9, 9),
         key,
+        operation_created_at,
         &indexer_tx,
         "UTC",
         None,
@@ -318,15 +327,54 @@ async fn reusing_key_for_changed_payload_is_rejected_without_second_effect(pool:
 
 #[sqlx::test]
 #[serial]
+async fn retry_must_preserve_original_operation_timestamp(pool: PgPool) {
+    let indexer_tx = indexer_channel();
+    let product_id = setup_quantity_tables(&pool, &indexer_tx).await;
+    let key = Uuid::new_v4();
+    let original_created_at = "2026-07-30T12:00:00Z".parse::<Timestamp>().unwrap();
+    let changed_created_at = "2026-07-30T12:00:01Z".parse::<Timestamp>().unwrap();
+    let request = delivery_request(product_id, 4, 4);
+
+    post_table_data_idempotent_for_timezone(
+        &pool,
+        request.clone(),
+        key,
+        original_created_at,
+        &indexer_tx,
+        "UTC",
+        None,
+    )
+    .await
+    .unwrap();
+    let error = post_table_data_idempotent_for_timezone(
+        &pool,
+        request,
+        key,
+        changed_created_at,
+        &indexer_tx,
+        "UTC",
+        None,
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert_single_effect(&pool, product_id, 4).await;
+}
+
+#[sqlx::test]
+#[serial]
 async fn rolled_back_attempt_does_not_consume_idempotency_key(pool: PgPool) {
     let indexer_tx = indexer_channel();
     let product_id = setup_quantity_tables(&pool, &indexer_tx).await;
     let key = Uuid::new_v4();
+    let operation_created_at = Timestamp::now();
 
     let error = post_table_data_idempotent_for_timezone(
         &pool,
         delivery_request(product_id, 3, 99),
         key,
+        operation_created_at,
         &indexer_tx,
         "UTC",
         None,
@@ -339,6 +387,7 @@ async fn rolled_back_attempt_does_not_consume_idempotency_key(pool: PgPool) {
         &pool,
         delivery_request(product_id, 3, 3),
         key,
+        operation_created_at,
         &indexer_tx,
         "UTC",
         None,

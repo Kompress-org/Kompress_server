@@ -8,3 +8,6 @@ CREATE TABLE table_data_post_idempotency (
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CHECK ((inserted_id IS NULL) = (row_revision IS NULL))
 );
+
+CREATE INDEX table_data_post_idempotency_created_at
+ON table_data_post_idempotency (created_at);

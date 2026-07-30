@@ -6,6 +6,7 @@ use common::proto::komp_ac::tables_data::{
     PostTableDataBulkRequest, PostTableDataBulkResponse, PostTableDataRequest,
     PostTableDataResponse,
 };
+use jiff::Timestamp;
 use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use sha2::{Digest, Sha256};
@@ -147,11 +148,12 @@ pub async fn post_table_data_idempotent_for_timezone(
     db_pool: &PgPool,
     request: PostTableDataRequest,
     idempotency_key: Uuid,
+    operation_created_at: Timestamp,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
-    let request_hash = post_request_hash(&request)?;
+    let request_hash = post_request_hash(&request, operation_created_at)?;
     post_table_data_with_script_engine(
         db_pool,
         request,
@@ -175,7 +177,10 @@ struct PostIdempotency {
     request_hash: Vec<u8>,
 }
 
-fn post_request_hash(request: &PostTableDataRequest) -> Result<Vec<u8>, Status> {
+fn post_request_hash(
+    request: &PostTableDataRequest,
+    operation_created_at: Timestamp,
+) -> Result<Vec<u8>, Status> {
     fn hash_bytes(hasher: &mut Sha256, value: &[u8]) {
         hasher.update((value.len() as u64).to_be_bytes());
         hasher.update(value);
@@ -184,6 +189,10 @@ fn post_request_hash(request: &PostTableDataRequest) -> Result<Vec<u8>, Status> 
     let mut hasher = Sha256::new();
     hash_bytes(&mut hasher, request.profile_name.as_bytes());
     hash_bytes(&mut hasher, request.table_name.as_bytes());
+    hash_bytes(
+        &mut hasher,
+        operation_created_at.to_string().as_bytes(),
+    );
 
     let mut fields = request.data.iter().collect::<Vec<_>>();
     fields.sort_unstable_by(|left, right| left.0.cmp(right.0));

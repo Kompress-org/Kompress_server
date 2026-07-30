@@ -20,10 +20,14 @@ use common::proto::komp_ac::tables_data::{
     PostTableDataBulkResponse, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
     PutTableDataResponse,
 };
+use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
 use uuid::Uuid;
 
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
+const OPERATION_CREATED_AT_HEADER: &str = "operation-created-at";
+const MAX_OPERATION_AGE: SignedDuration = SignedDuration::from_hours(24);
+const MAX_FUTURE_CLOCK_SKEW: SignedDuration = SignedDuration::from_hours(1);
 
 #[derive(Debug)]
 pub struct TablesDataService {
@@ -61,8 +65,11 @@ fn authorize_admin<T>(request: &Request<T>) -> Result<(), Status> {
     Ok(())
 }
 
-fn require_idempotency_key<T>(request: &Request<T>) -> Result<Uuid, Status> {
-    let value = request
+fn require_post_operation<T>(
+    request: &Request<T>,
+    now: Timestamp,
+) -> Result<(Uuid, Timestamp), Status> {
+    let idempotency_key = request
         .metadata()
         .get(IDEMPOTENCY_KEY_HEADER)
         .ok_or_else(|| {
@@ -72,10 +79,43 @@ fn require_idempotency_key<T>(request: &Request<T>) -> Result<Uuid, Status> {
             ))
         })?
         .to_str()
-        .map_err(|_| Status::invalid_argument("Idempotency key must be valid ASCII"))?;
+        .map_err(|_| Status::invalid_argument("Idempotency key must be valid ASCII"))
+        .and_then(|value| {
+            Uuid::parse_str(value)
+                .map_err(|_| Status::invalid_argument("Idempotency key must be a valid UUID"))
+        })?;
 
-    Uuid::parse_str(value)
-        .map_err(|_| Status::invalid_argument("Idempotency key must be a valid UUID"))
+    let operation_created_at = request
+        .metadata()
+        .get(OPERATION_CREATED_AT_HEADER)
+        .ok_or_else(|| {
+            Status::invalid_argument(format!(
+                "Missing required '{}' metadata",
+                OPERATION_CREATED_AT_HEADER
+            ))
+        })?
+        .to_str()
+        .map_err(|_| Status::invalid_argument("Operation creation time must be valid ASCII"))?
+        .parse::<Timestamp>()
+        .map_err(|_| {
+            Status::invalid_argument(
+                "Operation creation time must be an RFC 3339 timestamp with an offset",
+            )
+        })?;
+
+    let age = now.duration_since(operation_created_at);
+    if age > MAX_OPERATION_AGE {
+        return Err(Status::failed_precondition(
+            "Operation is older than the maximum age of 24 hours",
+        ));
+    }
+    if age < -MAX_FUTURE_CLOCK_SKEW {
+        return Err(Status::failed_precondition(
+            "Operation creation time is more than one hour in the future",
+        ));
+    }
+
+    Ok((idempotency_key, operation_created_at))
 }
 
 struct UserTablePreferences {
@@ -125,13 +165,15 @@ impl TablesData for TablesDataService {
         request: Request<PostTableDataRequest>,
     ) -> Result<Response<PostTableDataResponse>, Status> {
         authorize_accountant(&request)?;
-        let idempotency_key = require_idempotency_key(&request)?;
+        let (idempotency_key, operation_created_at) =
+            require_post_operation(&request, Timestamp::now())?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
         let response = post_table_data_idempotent_for_timezone(
             &self.db_pool,
             request,
             idempotency_key,
+            operation_created_at,
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),
@@ -222,7 +264,7 @@ impl TablesData for TablesDataService {
 
 #[cfg(test)]
 mod tests {
-    use super::{authorize_accountant, authorize_admin, require_idempotency_key};
+    use super::{authorize_accountant, authorize_admin, require_post_operation};
     use crate::auth::logic::jwt::Claims;
     use time::OffsetDateTime;
     use tonic::{Code, Request};
@@ -306,16 +348,17 @@ mod tests {
     }
 
     #[test]
-    fn post_idempotency_key_requires_uuid_metadata() {
-        let missing = require_idempotency_key(&Request::new(()))
-            .expect_err("missing idempotency key should be rejected");
+    fn post_operation_requires_valid_metadata_and_acceptable_age() {
+        let now = "2026-07-30T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
+        let missing = require_post_operation(&Request::new(()), now)
+            .expect_err("missing operation metadata should be rejected");
         assert_eq!(missing.code(), Code::InvalidArgument);
 
         let mut invalid_request = Request::new(());
         invalid_request
             .metadata_mut()
             .insert("idempotency-key", "not-a-uuid".parse().unwrap());
-        let invalid = require_idempotency_key(&invalid_request)
+        let invalid = require_post_operation(&invalid_request, now)
             .expect_err("invalid idempotency key should be rejected");
         assert_eq!(invalid.code(), Code::InvalidArgument);
 
@@ -325,6 +368,46 @@ mod tests {
             "idempotency-key",
             expected.to_string().parse().unwrap(),
         );
-        assert_eq!(require_idempotency_key(&valid_request).unwrap(), expected);
+        valid_request.metadata_mut().insert(
+            "operation-created-at",
+            "2026-07-30T11:30:00Z".parse().unwrap(),
+        );
+        let (actual_key, actual_created_at) =
+            require_post_operation(&valid_request, now).unwrap();
+        assert_eq!(actual_key, expected);
+        assert_eq!(
+            actual_created_at,
+            "2026-07-30T11:30:00Z".parse::<jiff::Timestamp>().unwrap()
+        );
+    }
+
+    #[test]
+    fn post_operation_rejects_stale_and_far_future_timestamps() {
+        let now = "2026-07-30T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
+        let key = Uuid::new_v4().to_string();
+
+        let mut stale_request = Request::new(());
+        stale_request
+            .metadata_mut()
+            .insert("idempotency-key", key.parse().unwrap());
+        stale_request.metadata_mut().insert(
+            "operation-created-at",
+            "2026-07-29T11:59:59Z".parse().unwrap(),
+        );
+        let stale = require_post_operation(&stale_request, now)
+            .expect_err("operation older than 24 hours should be rejected");
+        assert_eq!(stale.code(), Code::FailedPrecondition);
+
+        let mut future_request = Request::new(());
+        future_request
+            .metadata_mut()
+            .insert("idempotency-key", Uuid::new_v4().to_string().parse().unwrap());
+        future_request.metadata_mut().insert(
+            "operation-created-at",
+            "2026-07-30T13:00:01Z".parse().unwrap(),
+        );
+        let future = require_post_operation(&future_request, now)
+            .expect_err("operation more than one hour in the future should be rejected");
+        assert_eq!(future.code(), Code::FailedPrecondition);
     }
 }
