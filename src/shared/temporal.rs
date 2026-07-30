@@ -1,7 +1,7 @@
 use jiff::{SignedDuration, Span, Timestamp, civil, tz::TimeZone};
 use jiff_sqlx::ToSqlx;
-use sqlx::{Arguments, Row};
 use sqlx::postgres::{PgArguments, PgRow, types::PgInterval};
+use sqlx::{Arguments, Row};
 use tonic::Status;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -97,10 +97,7 @@ async fn closed_pool(#[future] pool: PgPool) -> PgPool {
 #[fixture]
 async fn existing_profile(#[future] pool: PgPool) -> (PgPool, String, i64) {
     let pool = pool.await;
-    let profile_name = format!(
-        "testprofile_{}",
-        jiff::Timestamp::now().as_nanosecond()
-    );
+    let profile_name = format!("testprofile_{}", jiff::Timestamp::now().as_nanosecond());
 
     // FIX: The table is `schemas`, not `profiles`.
     let profile = sqlx::query!(
@@ -118,10 +115,7 @@ async fn existing_table(
     #[future] existing_profile: (PgPool, String, i64),
 ) -> (PgPool, String, i64, String) {
     let (pool, profile_name, schema_id) = existing_profile.await;
-    let table_name = format!(
-        "test_table_{}",
-        jiff::Timestamp::now().as_nanosecond()
-    );
+    let table_name = format!("test_table_{}", jiff::Timestamp::now().as_nanosecond());
 
     // Use post_table_definition instead of manual table creation
     let table_def_request = PostTableDefinitionRequest {

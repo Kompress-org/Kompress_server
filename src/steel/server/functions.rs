@@ -1,6 +1,6 @@
+use rust_decimal::Decimal;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use rust_decimal::Decimal;
 use steel::rvals::{FromSteelVal, IntoSteelVal, SteelVal};
 use thiserror::Error;
 

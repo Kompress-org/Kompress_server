@@ -414,12 +414,9 @@ async fn handle_add_or_update(
 ) -> anyhow::Result<()> {
     let qualified_table =
         qualify_table_name_for_data(&mut *connection, &data.profile_name, &data.table_name).await?;
-    let temporal_columns = load_indexed_temporal_columns(
-        &mut *connection,
-        &data.profile_name,
-        &data.table_name,
-    )
-    .await?;
+    let temporal_columns =
+        load_indexed_temporal_columns(&mut *connection, &data.profile_name, &data.table_name)
+            .await?;
     let query_str = format!(
         "SELECT {} FROM {} t WHERE id = $1",
         index_result_columns(&temporal_columns, false),
@@ -472,12 +469,9 @@ async fn handle_bulk_add_or_update(
     let requested_rows = data.row_ids.len();
     let qualified_table =
         qualify_table_name_for_data(&mut *connection, &data.profile_name, &data.table_name).await?;
-    let temporal_columns = load_indexed_temporal_columns(
-        &mut *connection,
-        &data.profile_name,
-        &data.table_name,
-    )
-    .await?;
+    let temporal_columns =
+        load_indexed_temporal_columns(&mut *connection, &data.profile_name, &data.table_name)
+            .await?;
     let query_str = format!(
         "SELECT {} FROM {} t WHERE id = ANY($1)",
         index_result_columns(&temporal_columns, true),

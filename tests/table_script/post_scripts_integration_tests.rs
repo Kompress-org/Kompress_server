@@ -744,7 +744,7 @@ mod integration_tests {
     }
 
     #[tokio::test]
-    #[parallel(db)]
+    #[serial(db)]
     async fn test_performance_with_complex_nested_expressions() {
         let helper = TableScriptTestHelper::new().await;
 

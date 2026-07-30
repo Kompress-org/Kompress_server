@@ -18,9 +18,9 @@
 //! constructs named here. Anything unrecognised is rejected, so a form nobody
 //! has enumerated fails closed instead of executing.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use steel::parser::ast::ExprKind;
 use steel::steel_vm::engine::Engine;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Functions this server registers on every engine.
 ///
@@ -304,10 +304,7 @@ fn bound_names<'a>(exprs: impl Iterator<Item = &'a ExprKind>) -> Vec<String> {
 ///
 /// Expansion is read-only with respect to the engine: it takes the compiler lock
 /// and interns sources, but installs no bindings.
-fn validate_script_against_whitelist(
-    engine: &mut Engine,
-    script: &str,
-) -> Result<(), String> {
+fn validate_script_against_whitelist(engine: &mut Engine, script: &str) -> Result<(), String> {
     let expanded = engine
         .emit_expanded_ast(script, None)
         .map_err(|error| format!("Script could not be expanded: {error}"))?;
@@ -553,8 +550,7 @@ mod tests {
     /// visible to a later sibling.
     #[test]
     fn a_binding_does_not_leak_out_of_its_body() {
-        check("(begin (let ((x 1)) x) x)")
-            .expect_err("a let-bound name must not escape its body");
+        check("(begin (let ((x 1)) x) x)").expect_err("a let-bound name must not escape its body");
     }
 
     /// A realistic computed column: branch on a related value, do money maths in

@@ -16,18 +16,14 @@ use super::{
 
 pub const CUSTOM_DETERMINATION_METHOD: &str = "custom_rate";
 
-pub(crate) fn validate_custom_rate_post_input(
-    data: &HashMap<String, Value>,
-) -> Result<(), Status> {
+pub(crate) fn validate_custom_rate_post_input(data: &HashMap<String, Value>) -> Result<(), Status> {
     validate_rate_date(required_string(data, "rate_date")?)?;
     validate_currency(required_string(data, "currency")?)?;
     validate_units_per_eur(required_string(data, "units_per_eur")?)?;
     Ok(())
 }
 
-pub(crate) fn validate_custom_rate_put_input(
-    data: &HashMap<String, Value>,
-) -> Result<(), Status> {
+pub(crate) fn validate_custom_rate_put_input(data: &HashMap<String, Value>) -> Result<(), Status> {
     if data.contains_key("rate_date") {
         validate_rate_date(required_string(data, "rate_date")?)?;
     }
@@ -58,21 +54,21 @@ fn required_string<'a>(
 }
 
 fn validate_rate_date(value: &str) -> Result<(), Status> {
-    Date::strptime("%Y-%m-%d", value)
-        .map(|_| ())
-        .map_err(|_| Status::invalid_argument("rate_date must be a valid date in YYYY-MM-DD format"))
+    Date::strptime("%Y-%m-%d", value).map(|_| ()).map_err(|_| {
+        Status::invalid_argument("rate_date must be a valid date in YYYY-MM-DD format")
+    })
 }
 
 fn validate_currency(value: &str) -> Result<(), Status> {
-    EcbCurrency::from_user_input(value)
-        .map_err(|_| Status::invalid_argument("currency must be a recognized uppercase ISO code"))?;
+    EcbCurrency::from_user_input(value).map_err(|_| {
+        Status::invalid_argument("currency must be a recognized uppercase ISO code")
+    })?;
     Ok(())
 }
 
 fn validate_units_per_eur(value: &str) -> Result<(), Status> {
-    let rate = parse_decimal_exact(value).map_err(|_| {
-        Status::invalid_argument("units_per_eur must be an exact decimal string")
-    })?;
+    let rate = parse_decimal_exact(value)
+        .map_err(|_| Status::invalid_argument("units_per_eur must be an exact decimal string"))?;
     if rate <= Decimal::ZERO {
         return Err(Status::invalid_argument(
             "units_per_eur must be greater than zero",

@@ -22,14 +22,8 @@ async fn closed_pool(#[future] pool: PgPool) -> PgPool {
 
 async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
     // Create unique profile and table names
-    let profile_name = format!(
-        "test_profile_{}",
-        jiff::Timestamp::now().as_nanosecond()
-    );
-    let table_name = format!(
-        "test_table_{}",
-        jiff::Timestamp::now().as_nanosecond()
-    );
+    let profile_name = format!("test_profile_{}", jiff::Timestamp::now().as_nanosecond());
+    let table_name = format!("test_table_{}", jiff::Timestamp::now().as_nanosecond());
 
     // Use the table definition handler to create the table properly
     let request = PostTableDefinitionRequest {

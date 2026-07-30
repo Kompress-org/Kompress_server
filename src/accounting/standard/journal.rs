@@ -1,7 +1,5 @@
 //! Standard journal lifecycle and operations.
 
-use jiff::civil::Date;
-use jiff_sqlx::ToSqlx;
 use common::proto::komp_ac::accounting::{
     AccountingStatus, CloseJournalRequest, GetAccountingStatusRequest, GetJournalRequest, Journal,
     JournalLine, JournalLineInput, JournalSide, JournalSummary, ListUnbalancedJournalsRequest,
@@ -11,6 +9,8 @@ use common::proto::komp_ac::accounting::{
 };
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use common::search::JOURNAL_TABLE_NAME;
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;

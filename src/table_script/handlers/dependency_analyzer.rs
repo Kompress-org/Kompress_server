@@ -147,7 +147,8 @@ mod tests {
                 )
             })
             .unwrap();
-        let stored = serde_json::to_value(quantity_dependency.dependency_type.to_context()).unwrap();
+        let stored =
+            serde_json::to_value(quantity_dependency.dependency_type.to_context()).unwrap();
         assert!(matches!(
             serde_json::from_value::<super::ScriptDependencyContext>(stored).unwrap(),
             super::ScriptDependencyContext::QuantityEffect { .. }
@@ -167,7 +168,9 @@ pub struct Dependency {
 #[derive(Debug, Clone)]
 pub enum DependencyType {
     /// Direct column access via steel_get_column
-    ColumnAccess { column: String },
+    ColumnAccess {
+        column: String,
+    },
     QuantityEffect {
         operation: String,
         column: String,

@@ -49,10 +49,7 @@ async fn table_id(pool: &PgPool, table: &str) -> i64 {
     .unwrap()
 }
 
-async fn setup_quantity_tables(
-    pool: &PgPool,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-) -> i64 {
+async fn setup_quantity_tables(pool: &PgPool, indexer_tx: &mpsc::Sender<IndexCommand>) -> i64 {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
@@ -111,9 +108,8 @@ async fn setup_quantity_tables(
         PostTableScriptRequest {
             table_definition_id: table_id(pool, DELIVERY_TABLE).await,
             target_column: "processed".to_string(),
-            script:
-                r#"(quantity-add "product" "stock" (steel_get_column "delivery" "quantity"))"#
-                    .to_string(),
+            script: r#"(quantity-add "product" "stock" (steel_get_column "delivery" "quantity"))"#
+                .to_string(),
             description: String::new(),
         },
     )
@@ -146,10 +142,7 @@ fn delivery_request(product_id: i64, quantity: i64, processed: i64) -> PostTable
         data: HashMap::from([
             ("quantity".to_string(), number_value(quantity as f64)),
             ("processed".to_string(), number_value(processed as f64)),
-            (
-                "product_id".to_string(),
-                number_value(product_id as f64),
-            ),
+            ("product_id".to_string(), number_value(product_id as f64)),
         ]),
     }
 }
@@ -161,7 +154,10 @@ async fn assert_single_effect(pool: &PgPool, product_id: i64, expected_stock: i6
     .fetch_one(pool)
     .await
     .unwrap();
-    assert_eq!(delivery_count, 1, "retry must not create a second source row");
+    assert_eq!(
+        delivery_count, 1,
+        "retry must not create a second source row"
+    );
 
     let contributions =
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM quantity_ledger_script_contributions")

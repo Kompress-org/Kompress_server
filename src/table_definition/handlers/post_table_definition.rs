@@ -533,7 +533,7 @@ mod tests {
                 field_type: "money".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                }],
+            }],
             ..Default::default()
         }
     }
@@ -547,7 +547,7 @@ mod tests {
                 field_type: "money".into(),
                 rounding: MoneyRounding::HalfUp.into(),
                 quantity_ledger: false,
-                }],
+            }],
             ..money_request()
         })
         .unwrap();
@@ -582,7 +582,7 @@ mod tests {
                 field_type: "TEXT".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                }],
+            }],
             ..money_request()
         })
         .unwrap();
@@ -626,7 +626,7 @@ mod tests {
                 field_type: "accounting".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                }],
+            }],
             ..Default::default()
         })
         .unwrap();
@@ -647,7 +647,7 @@ mod tests {
                 field_type: "accounting".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                }],
+            }],
             links: vec![common::proto::komp_ac::table_definition::TableLink {
                 linked_table_name: "accounts".into(),
                 required: true,
@@ -673,7 +673,7 @@ mod tests {
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                }],
+            }],
             ..Default::default()
         })
         .unwrap();
@@ -693,13 +693,13 @@ mod tests {
                     field_type: "text".into(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
-                    },
+                },
                 ColumnDefinition {
                     name: "name".into(),
                     field_type: "text".into(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
-                    },
+                },
             ],
             ..Default::default()
         })
@@ -720,7 +720,7 @@ mod tests {
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                }],
+            }],
             ..Default::default()
         })
         .unwrap_err();
@@ -739,7 +739,7 @@ mod tests {
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                }],
+            }],
             ..Default::default()
         })
         .unwrap_err();
@@ -758,7 +758,7 @@ mod tests {
                 field_type: "bigint".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                }],
+            }],
             ..Default::default()
         })
         .unwrap_err();
@@ -793,7 +793,7 @@ mod tests {
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                }],
+            }],
             ..Default::default()
         })
         .unwrap_err();

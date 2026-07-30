@@ -117,7 +117,9 @@ fn row_to_observation(row: sqlx::postgres::PgRow) -> Result<EcbRateObservation, 
         rate_date: row.try_get::<jiff_sqlx::Date, _>("rate_date")?.to_jiff(),
         currency: EcbCurrency::from_stored_code(&currency_code)?,
         units_per_eur: row.try_get::<Decimal, _>("units_per_eur")?,
-        fetched_at: row.try_get::<jiff_sqlx::Timestamp, _>("fetched_at")?.to_jiff(),
+        fetched_at: row
+            .try_get::<jiff_sqlx::Timestamp, _>("fetched_at")?
+            .to_jiff(),
         source_payload_hash: row.try_get("source_payload_hash")?,
         observation_hash: row.try_get("observation_hash")?,
         import_batch_id: row.try_get("import_batch_id")?,

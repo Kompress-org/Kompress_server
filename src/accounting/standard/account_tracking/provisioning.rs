@@ -142,7 +142,7 @@ fn managed_accounts_table(
             field_type: (*field_type).to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
-            })
+        })
         .collect::<Vec<_>>();
     let columns = ACCOUNT_COLUMNS
         .iter()

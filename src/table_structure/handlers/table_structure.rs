@@ -1,7 +1,7 @@
 // src/table_structure/handlers/table_structure.rs
+use crate::accounting::ACCOUNTS_TABLE_NAME;
 use crate::shared::column_mapping::{load_table_column_mappings, physical_to_display_map};
 use crate::shared::system_table::is_user_maintained_system_table;
-use crate::accounting::ACCOUNTS_TABLE_NAME;
 use crate::table_definition::models::column_behavior;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_structure::{

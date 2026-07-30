@@ -119,9 +119,6 @@ mod tests {
             latest_verifiable_date_at(before).unwrap(),
             date(2026, 7, 17)
         );
-        assert_eq!(
-            latest_verifiable_date_at(after).unwrap(),
-            date(2026, 7, 18)
-        );
+        assert_eq!(latest_verifiable_date_at(after).unwrap(), date(2026, 7, 18));
     }
 }

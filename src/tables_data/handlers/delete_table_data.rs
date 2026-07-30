@@ -12,8 +12,7 @@ use tracing::warn;
 
 use super::row_stale_status;
 use super::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure,
-    wait_before_transaction_retry,
+    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
 };
 
 pub async fn delete_table_data(

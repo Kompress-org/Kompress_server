@@ -6,9 +6,7 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
-use crate::steel::server::functions::{
-    QuantityEffect, QuantityEffectOperation,
-};
+use crate::steel::server::functions::{QuantityEffect, QuantityEffectOperation};
 
 use super::ledger::post_quantity_entry_in_transaction;
 use super::{PostQuantityEntry, QuantityChange, QuantityType};
@@ -56,9 +54,11 @@ pub async fn reconcile_script_quantity_effects(
     .bind(script_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!(
-        "Failed to load quantity ledger contributions: {error}"
-    )))?;
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to load quantity ledger contributions: {error}"
+        ))
+    })?;
     let mut existing = existing_rows
         .into_iter()
         .map(stored_contribution_from_row)
@@ -90,9 +90,15 @@ pub async fn reconcile_script_quantity_effects(
                     .ok_or_else(|| Status::invalid_argument("Quantity contribution overflow"))?;
                 apply_delta(tx, profile_name, &target, delta).await?;
             } else {
-                let previous_target = resolve_stored_target(tx, previous.target_table_definition_id,
-                    previous.target_row_id, previous.target_physical_column.clone(),
-                    previous.quantity_type, previous.unit.clone()).await?;
+                let previous_target = resolve_stored_target(
+                    tx,
+                    previous.target_table_definition_id,
+                    previous.target_row_id,
+                    previous.target_physical_column.clone(),
+                    previous.quantity_type,
+                    previous.unit.clone(),
+                )
+                .await?;
                 apply_delta(
                     tx,
                     profile_name,
@@ -133,9 +139,11 @@ pub async fn reconcile_script_quantity_effects(
         .bind(signed_amount)
         .execute(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!(
-            "Failed to store quantity ledger contribution: {error}"
-        )))?;
+        .map_err(|error| {
+            Status::internal(format!(
+                "Failed to store quantity ledger contribution: {error}"
+            ))
+        })?;
     }
 
     for previous in existing.into_values() {
@@ -168,9 +176,11 @@ pub async fn reconcile_script_quantity_effects(
         .bind(previous.effect_index)
         .execute(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!(
-            "Failed to remove quantity ledger contribution: {error}"
-        )))?;
+        .map_err(|error| {
+            Status::internal(format!(
+                "Failed to remove quantity ledger contribution: {error}"
+            ))
+        })?;
     }
 
     Ok(())
@@ -193,9 +203,11 @@ pub async fn reverse_row_quantity_effects(
     .bind(source_row_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!(
-        "Failed to load quantity ledger contributions: {error}"
-    )))?;
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to load quantity ledger contributions: {error}"
+        ))
+    })?;
 
     for row in rows {
         let contribution = stored_contribution_from_row(row)?;
@@ -224,9 +236,11 @@ pub async fn reverse_row_quantity_effects(
     .bind(source_row_id)
     .execute(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!(
-        "Failed to remove quantity ledger contributions: {error}"
-    )))?;
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to remove quantity ledger contributions: {error}"
+        ))
+    })?;
     Ok(())
 }
 
@@ -240,13 +254,17 @@ async fn resolve_target(
     let foreign_key = format!("{}_id", effect.target_table);
     let row_id = row_data
         .get(&foreign_key)
-        .ok_or_else(|| Status::failed_precondition(format!(
-            "Quantity ledger operation requires foreign key '{foreign_key}'"
-        )))?
+        .ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "Quantity ledger operation requires foreign key '{foreign_key}'"
+            ))
+        })?
         .parse::<i64>()
-        .map_err(|_| Status::failed_precondition(format!(
-            "Foreign key '{foreign_key}' is not a valid row id"
-        )))?;
+        .map_err(|_| {
+            Status::failed_precondition(format!(
+                "Foreign key '{foreign_key}' is not a valid row id"
+            ))
+        })?;
     if row_id <= 0 {
         return Err(Status::failed_precondition(format!(
             "Foreign key '{foreign_key}' must reference a row"
@@ -272,32 +290,35 @@ async fn resolve_target(
     .bind(profile_name)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!(
-        "Failed to resolve quantity ledger target: {error}"
-    )))?
-    .ok_or_else(|| Status::failed_precondition(format!(
-        "Quantity ledger target '{}.{}' is not an FK-linked column",
-        effect.target_table, effect.target_column
-    )))?;
+    .map_err(|error| {
+        Status::internal(format!("Failed to resolve quantity ledger target: {error}"))
+    })?
+    .ok_or_else(|| {
+        Status::failed_precondition(format!(
+            "Quantity ledger target '{}.{}' is not an FK-linked column",
+            effect.target_table, effect.target_column
+        ))
+    })?;
 
     let table_definition_id: i64 = row.try_get("id").map_err(internal_row_error)?;
     let table_name: String = row.try_get("table_name").map_err(internal_row_error)?;
     let columns: serde_json::Value = row.try_get("columns").map_err(internal_row_error)?;
-    let base_currency: Option<String> =
-        row.try_get("base_currency").map_err(internal_row_error)?;
-    let physical_column: String =
-        row.try_get("physical_name").map_err(internal_row_error)?;
-    let columns: Vec<ColumnDefinition> = serde_json::from_value(columns)
-        .map_err(|error| Status::internal(format!(
+    let base_currency: Option<String> = row.try_get("base_currency").map_err(internal_row_error)?;
+    let physical_column: String = row.try_get("physical_name").map_err(internal_row_error)?;
+    let columns: Vec<ColumnDefinition> = serde_json::from_value(columns).map_err(|error| {
+        Status::internal(format!(
             "Failed to parse quantity ledger target metadata: {error}"
-        )))?;
+        ))
+    })?;
     let column = columns
         .iter()
         .find(|column| column.name == effect.target_column)
-        .ok_or_else(|| Status::failed_precondition(format!(
-            "Quantity ledger target '{}.{}' does not exist",
-            effect.target_table, effect.target_column
-        )))?;
+        .ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "Quantity ledger target '{}.{}' does not exist",
+                effect.target_table, effect.target_column
+            ))
+        })?;
     if !column.quantity_ledger {
         return Err(Status::failed_precondition(format!(
             "Column '{}.{}' is not quantity-ledger backed",
@@ -305,8 +326,11 @@ async fn resolve_target(
         )));
     }
     validate_effect_amount(column, effect.amount)?;
-    let (quantity_type, unit) =
-        quantity_metadata(column, base_currency.as_deref(), effect.money_currency.as_deref())?;
+    let (quantity_type, unit) = quantity_metadata(
+        column,
+        base_currency.as_deref(),
+        effect.money_currency.as_deref(),
+    )?;
     let target = ResolvedTarget {
         table_definition_id,
         table_name,
@@ -327,15 +351,16 @@ async fn resolve_stored_target(
     quantity_type: QuantityType,
     unit: String,
 ) -> Result<ResolvedTarget, Status> {
-    let table_name = sqlx::query_scalar::<_, String>(
-        "SELECT table_name FROM table_definitions WHERE id = $1",
-    )
-    .bind(table_definition_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|error| Status::internal(format!(
-        "Failed to resolve stored quantity ledger target: {error}"
-    )))?;
+    let table_name =
+        sqlx::query_scalar::<_, String>("SELECT table_name FROM table_definitions WHERE id = $1")
+            .bind(table_definition_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| {
+                Status::internal(format!(
+                    "Failed to resolve stored quantity ledger target: {error}"
+                ))
+            })?;
     Ok(ResolvedTarget {
         table_definition_id,
         table_name,
@@ -385,10 +410,7 @@ fn quantity_metadata(
     )))
 }
 
-fn validate_effect_amount(
-    column: &ColumnDefinition,
-    amount: Decimal,
-) -> Result<(), Status> {
+fn validate_effect_amount(column: &ColumnDefinition, amount: Decimal) -> Result<(), Status> {
     let field_type = column.field_type.to_ascii_lowercase();
     if !field_type.starts_with("decimal(") {
         return Ok(());
@@ -398,10 +420,12 @@ fn validate_effect_amount(
         .and_then(|arguments| arguments.strip_suffix(')'))
         .and_then(|arguments| arguments.split_once(','))
         .and_then(|(_, scale)| scale.trim().parse::<u32>().ok())
-        .ok_or_else(|| Status::internal(format!(
-            "Stored decimal type '{}' is invalid",
-            column.field_type
-        )))?;
+        .ok_or_else(|| {
+            Status::internal(format!(
+                "Stored decimal type '{}' is invalid",
+                column.field_type
+            ))
+        })?;
     if amount.normalize().scale() > scale {
         return Err(Status::invalid_argument(format!(
             "Quantity amount has more than {scale} decimal places for '{}'",
@@ -425,13 +449,17 @@ async fn lock_target_row(
         .bind(target.row_id)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!(
-            "Failed to lock quantity ledger target row: {error}"
-        )))?
-        .ok_or_else(|| Status::failed_precondition(format!(
-            "Quantity ledger target row '{}.{}' does not exist",
-            target.table_name, target.row_id
-        )))?;
+        .map_err(|error| {
+            Status::internal(format!(
+                "Failed to lock quantity ledger target row: {error}"
+            ))
+        })?
+        .ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "Quantity ledger target row '{}.{}' does not exist",
+                target.table_name, target.row_id
+            ))
+        })?;
     if deleted {
         return Err(Status::failed_precondition(format!(
             "Quantity ledger target row '{}.{}' is deleted",
@@ -481,9 +509,11 @@ async fn apply_delta(
         .bind(target.row_id)
         .execute(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!(
-            "Failed to project quantity ledger balance: {error}"
-        )))?;
+        .map_err(|error| {
+            Status::internal(format!(
+                "Failed to project quantity ledger balance: {error}"
+            ))
+        })?;
     enqueue_search_index_job(
         tx,
         profile_name,
@@ -492,9 +522,11 @@ async fn apply_delta(
         SearchIndexOperation::Upsert,
     )
     .await
-    .map_err(|error| Status::internal(format!(
-        "Failed to persist quantity target indexing job: {error}"
-    )))?;
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to persist quantity target indexing job: {error}"
+        ))
+    })?;
     Ok(())
 }
 
@@ -512,9 +544,7 @@ fn negate(value: Decimal) -> Result<Decimal, Status> {
         .ok_or_else(|| Status::invalid_argument("Quantity contribution overflow"))
 }
 
-fn stored_contribution_from_row(
-    row: sqlx::postgres::PgRow,
-) -> Result<StoredContribution, Status> {
+fn stored_contribution_from_row(row: sqlx::postgres::PgRow) -> Result<StoredContribution, Status> {
     Ok(StoredContribution {
         effect_index: row.try_get("effect_index").map_err(internal_row_error)?,
         target_table_definition_id: row
@@ -533,7 +563,9 @@ fn stored_contribution_from_row(
 }
 
 fn internal_row_error(error: sqlx::Error) -> Status {
-    Status::internal(format!("Failed to read quantity ledger contribution: {error}"))
+    Status::internal(format!(
+        "Failed to read quantity ledger contribution: {error}"
+    ))
 }
 
 fn quote_identifier(identifier: &str) -> String {

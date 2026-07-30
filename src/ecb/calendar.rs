@@ -64,10 +64,12 @@ pub fn expected_publication_dates(from: Date, through: Date) -> Result<HashSet<D
 pub fn latest_target_business_day_on_or_before(date: Date) -> Result<Date, EcbError> {
     let mut candidate = date;
     while !is_target_business_day(candidate) {
-        candidate = candidate.yesterday().map_err(|_| EcbError::InvalidDateRange {
-            from: ecb_history_start(),
-            through: date,
-        })?;
+        candidate = candidate
+            .yesterday()
+            .map_err(|_| EcbError::InvalidDateRange {
+                from: ecb_history_start(),
+                through: date,
+            })?;
         if candidate < ecb_history_start() {
             return Err(EcbError::InvalidDateRange {
                 from: ecb_history_start(),

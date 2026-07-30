@@ -30,17 +30,11 @@ pub fn spawn_post_idempotency_cleanup(pool: PgPool) -> JoinHandle<()> {
     })
 }
 
-async fn delete_expired_post_idempotency_records(
-    pool: &PgPool,
-) -> Result<u64, sqlx::Error> {
+async fn delete_expired_post_idempotency_records(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let mut deleted_total = 0;
     for _ in 0..MAX_BATCHES_PER_RUN {
-        let deleted = delete_expired_post_idempotency_batch(
-            pool,
-            RETENTION_DAYS,
-            CLEANUP_BATCH_SIZE,
-        )
-        .await?;
+        let deleted =
+            delete_expired_post_idempotency_batch(pool, RETENTION_DAYS, CLEANUP_BATCH_SIZE).await?;
         deleted_total += deleted;
         if deleted < CLEANUP_BATCH_SIZE as u64 {
             break;

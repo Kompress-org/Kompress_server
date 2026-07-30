@@ -72,7 +72,16 @@ struct QueryRow {
 async fn build_search_query(
     db_pool: &PgPool,
     request: &Search2Request,
-) -> Result<(String, Vec<String>, String, Vec<TableColumnMapping>, Vec<String>), String> {
+) -> Result<
+    (
+        String,
+        Vec<String>,
+        String,
+        Vec<TableColumnMapping>,
+        Vec<String>,
+    ),
+    String,
+> {
     let profile_name = request.profile_name.trim();
     if profile_name.is_empty() {
         return Err("profile_name is required".to_string());
@@ -330,9 +339,9 @@ async fn execute_query(
                 })
                 .collect();
             Ok(QueryRow {
-                id: row
-                    .try_get("id")
-                    .map_err(|error| Status::internal(format!("Search id read failed: {}", error)))?,
+                id: row.try_get("id").map_err(|error| {
+                    Status::internal(format!("Search id read failed: {}", error))
+                })?,
                 content_json: remapped_json.to_string(),
                 row_display_values,
                 row_display_columns: row_display_columns.to_vec(),

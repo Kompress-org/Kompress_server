@@ -35,10 +35,7 @@ async fn closed_pool(#[future] pool: PgPool) -> PgPool {
 #[fixture]
 async fn schema(#[future] pool: PgPool) -> (PgPool, String, i64) {
     let pool = pool.await;
-    let schema_name = format!(
-        "testschema_{}",
-        jiff::Timestamp::now().as_nanosecond()
-    );
+    let schema_name = format!("testschema_{}", jiff::Timestamp::now().as_nanosecond());
 
     // Insert into schemas table instead of profiles
     let schema = sqlx::query!(
@@ -64,10 +61,7 @@ async fn table_definition(
     #[future] schema: (PgPool, String, i64),
 ) -> (PgPool, String, String, i64) {
     let (pool, schema_name, schema_id) = schema.await;
-    let table_name = format!(
-        "test_table_{}",
-        jiff::Timestamp::now().as_nanosecond()
-    );
+    let table_name = format!("test_table_{}", jiff::Timestamp::now().as_nanosecond());
 
     post_table_definition(
         &pool,

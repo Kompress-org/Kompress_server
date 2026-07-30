@@ -229,20 +229,13 @@ mod tests {
     #[test]
     fn identifies_cycle_for_future_graph_analysis() {
         let graph = HashMap::from([(1, vec![2]), (2, vec![1])]);
-        let table_names =
-            HashMap::from([(1, "table_a".to_string()), (2, "table_b".to_string())]);
+        let table_names = HashMap::from([(1, "table_a".to_string()), (2, "table_b".to_string())]);
         let mut visited = std::collections::HashSet::new();
         let mut recursion_stack = std::collections::HashSet::new();
 
-        let cycle = detect_cycle_dfs(
-            1,
-            &graph,
-            &mut visited,
-            &mut recursion_stack,
-            &table_names,
-        )
-        .expect("graph metadata should be internally consistent")
-        .expect("cycle should be identified");
+        let cycle = detect_cycle_dfs(1, &graph, &mut visited, &mut recursion_stack, &table_names)
+            .expect("graph metadata should be internally consistent")
+            .expect("cycle should be identified");
 
         assert!(cycle.contains("table_a"));
         assert!(cycle.contains("table_b"));

@@ -2,8 +2,6 @@
 //! only by asking for it, so two accounting cases on the same day can be converted
 //! differently and on purpose. Asking for nothing always means the ECB reference rate.
 
-use jiff::civil::Date;
-use jiff_sqlx::ToSqlx;
 use common::proto::komp_ac::accounting::{JournalLineInput, JournalSide, PostJournalRequest};
 use common::proto::komp_ac::ecb::{
     EcbConversionContext as ProtoConversionContext, ListEcbConversionEvidenceRequest,
@@ -12,6 +10,8 @@ use common::proto::komp_ac::ecb::{
 use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
 };
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;

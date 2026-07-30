@@ -23,14 +23,8 @@ async fn closed_pool(#[future] pool: PgPool) -> PgPool {
 
 async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
     // Create unique profile and table names
-    let profile_name = format!(
-        "test_profile_{}",
-        jiff::Timestamp::now().as_nanosecond()
-    );
-    let table_name = format!(
-        "test_table_{}",
-        jiff::Timestamp::now().as_nanosecond()
-    );
+    let profile_name = format!("test_profile_{}", jiff::Timestamp::now().as_nanosecond());
+    let table_name = format!("test_table_{}", jiff::Timestamp::now().as_nanosecond());
 
     // Use the table definition handler to create the table properly
     let request = PostTableDefinitionRequest {
@@ -229,10 +223,7 @@ async fn test_database_error(#[future] closed_pool: PgPool) {
 async fn test_empty_table_count(#[future] pool: PgPool) {
     let pool = pool.await;
 
-    let profile_name = format!(
-        "empty_test_{}",
-        jiff::Timestamp::now().as_nanosecond()
-    );
+    let profile_name = format!("empty_test_{}", jiff::Timestamp::now().as_nanosecond());
 
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {

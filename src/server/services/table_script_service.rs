@@ -92,10 +92,9 @@ impl TableScript for TableScriptService {
                             via_table,
                             ..
                         }) => (column.unwrap_or_default(), operation, via_table),
-                        Some(ScriptDependencyContext::QuantityEffect {
-                            operation,
-                            column,
-                        }) => (column, operation, String::new()),
+                        Some(ScriptDependencyContext::QuantityEffect { operation, column }) => {
+                            (column, operation, String::new())
+                        }
                         None => (String::new(), String::new(), String::new()),
                     };
 

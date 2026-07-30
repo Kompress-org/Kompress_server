@@ -19,12 +19,12 @@ use uuid::Uuid;
 use crate::steel::server::execution;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 
+use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
+use crate::ecb::validate_custom_rate_post_input;
 use crate::indexer::{
     BulkIndexCommandData, IndexCommand, IndexCommandData, SearchIndexOperation,
     enqueue_search_index_job, notify_indexer,
 };
-use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
-use crate::ecb::validate_custom_rate_post_input;
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::credit_card::validate_credit_card_values;
 use crate::shared::email_address::validate_email_address_values;
@@ -42,8 +42,7 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use super::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure,
-    wait_before_transaction_retry,
+    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
 };
 use super::{computed_value_mismatch_status, row_id_conflict_status};
 
@@ -466,25 +465,24 @@ async fn post_table_data_attempt(
         .bind(&idempotency.request_hash)
         .execute(&mut *tx)
         .await
-        .map_err(|error| {
-            Status::internal(format!("Failed to reserve idempotency key: {}", error))
-        })?
+        .map_err(|error| Status::internal(format!("Failed to reserve idempotency key: {}", error)))?
         .rows_affected()
             == 1;
 
         if !reserved {
-            let previous = sqlx::query_as::<_, (String, String, Vec<u8>, Option<i64>, Option<i64>)>(
-                r#"SELECT profile_name, table_name, request_hash, inserted_id, row_revision
+            let previous =
+                sqlx::query_as::<_, (String, String, Vec<u8>, Option<i64>, Option<i64>)>(
+                    r#"SELECT profile_name, table_name, request_hash, inserted_id, row_revision
                    FROM table_data_post_idempotency
                    WHERE actor_id = $1 AND idempotency_key = $2"#,
-            )
-            .bind(idempotency.actor_id)
-            .bind(idempotency.key)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|error| {
-                Status::internal(format!("Failed to read idempotent result: {}", error))
-            })?;
+                )
+                .bind(idempotency.actor_id)
+                .bind(idempotency.key)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|error| {
+                    Status::internal(format!("Failed to read idempotent result: {}", error))
+                })?;
 
             if previous.0 != profile_name
                 || previous.1 != table_name
@@ -501,7 +499,10 @@ async fn post_table_data_attempt(
                 ));
             };
             tx.rollback().await.map_err(|error| {
-                Status::internal(format!("Failed to close idempotent retry transaction: {}", error))
+                Status::internal(format!(
+                    "Failed to close idempotent retry transaction: {}",
+                    error
+                ))
             })?;
             return Ok(PostTableDataResponse {
                 success: true,
@@ -1041,14 +1042,10 @@ async fn post_table_data_attempt(
         .bind(idempotency.actor_id)
         .execute(&mut *tx)
         .await
-        .map_err(|error| {
-            Status::internal(format!("Failed to store idempotent result: {}", error))
-        })?
+        .map_err(|error| Status::internal(format!("Failed to store idempotent result: {}", error)))?
         .rows_affected();
         if updated != 1 {
-            return Err(Status::internal(
-                "Failed to match reserved idempotency key",
-            ));
+            return Err(Status::internal("Failed to match reserved idempotency key"));
         }
     }
     tx.commit().await.map_err(|error| {

@@ -1,6 +1,4 @@
 use crate::common::{load_display_to_physical_map, setup_test_db, test_profile_name};
-use jiff::civil::date;
-use jiff_sqlx::ToSqlx;
 use common::proto::komp_ac::analytics::analytics_service_client::AnalyticsServiceClient;
 use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsServiceServer;
 use common::proto::komp_ac::analytics::analytics_value::Kind;
@@ -8,6 +6,8 @@ use common::proto::komp_ac::analytics::{
     AnalyticsResultBatch, ExecuteAnalyticsQueryRequest, GetAnalyticsCatalogRequest,
 };
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use jiff::civil::date;
+use jiff_sqlx::ToSqlx;
 use rand::distr::Alphanumeric;
 use rand::{RngExt, rng};
 use rust_decimal::Decimal;
@@ -412,7 +412,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         name: name.to_string(),
         field_type: field_type.to_string(),
         rounding: 0,
-        }
+    }
 }
 
 async fn insert_runtime_rows(pool: &PgPool, profile_name: &str, table_name: &str) {
@@ -432,30 +432,10 @@ async fn insert_runtime_rows(pool: &PgPool, profile_name: &str, table_name: &str
         profile_name, table_name, customer, invoice_total, issued_on
     );
     let rows = [
-        (
-            "acme",
-            Decimal::new(1025, 2),
-            date(2026, 1, 1),
-            false,
-        ),
-        (
-            "acme",
-            Decimal::new(2075, 2),
-            date(2026, 1, 2),
-            false,
-        ),
-        (
-            "beta",
-            Decimal::new(550, 2),
-            date(2026, 1, 3),
-            false,
-        ),
-        (
-            "acme",
-            Decimal::new(999_999, 2),
-            date(2026, 1, 4),
-            true,
-        ),
+        ("acme", Decimal::new(1025, 2), date(2026, 1, 1), false),
+        ("acme", Decimal::new(2075, 2), date(2026, 1, 2), false),
+        ("beta", Decimal::new(550, 2), date(2026, 1, 3), false),
+        ("acme", Decimal::new(999_999, 2), date(2026, 1, 4), true),
     ];
 
     for (customer, total, issued_on, deleted) in rows {

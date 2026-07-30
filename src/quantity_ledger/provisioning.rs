@@ -108,7 +108,7 @@ fn managed_quantity_ledger_table(
             field_type: (*field_type).to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
-            })
+        })
         .collect::<Vec<_>>();
     let columns = QUANTITY_LEDGER_COLUMNS
         .iter()

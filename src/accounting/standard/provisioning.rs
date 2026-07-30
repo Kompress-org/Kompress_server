@@ -139,9 +139,7 @@ pub async fn provision_journal_system_table(
     // stronger lock before inserting metadata so concurrent provisioning queues here.
     execute_ddl(
         tx,
-        format!(
-            "LOCK TABLE {control_schema}.table_definitions IN SHARE ROW EXCLUSIVE MODE"
-        ),
+        format!("LOCK TABLE {control_schema}.table_definitions IN SHARE ROW EXCLUSIVE MODE"),
         "lock accounting metadata for provisioning",
     )
     .await?;
@@ -399,7 +397,7 @@ fn managed_accounting_table(
             field_type: (*field_type).to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
-            })
+        })
         .collect::<Vec<_>>();
     let columns = columns
         .iter()

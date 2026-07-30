@@ -4,10 +4,10 @@ use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
+use crate::shared::temporal::{TemporalType, read_temporal_text};
 use crate::table_script::handlers::dependency_analyzer::{
     RelationshipHop, ScriptDependencyContext,
 };
-use crate::shared::temporal::{TemporalType, read_temporal_text};
 
 use super::functions::{ScriptValue, SteelContext};
 use super::money::{money_from_decimal, parse_decimal_exact};
@@ -200,11 +200,7 @@ pub async fn prepare_script_context(
                                         table, row_id
                                     ))
                                 })?;
-                            ScriptValue::Plain(read_temporal_text(
-                                &row,
-                                "value",
-                                temporal_type,
-                            )?)
+                            ScriptValue::Plain(read_temporal_text(&row, "value", temporal_type)?)
                         } else {
                             let sql = format!(
                                 "SELECT COALESCE(\"{}\"::TEXT, '') FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE",
@@ -463,7 +459,10 @@ pub(crate) async fn aggregate_dependency_value(
         physical_column.as_deref(),
     )?;
 
-    let sql = format!("SELECT {} AS value FROM ({}) reachable", expression, reachable);
+    let sql = format!(
+        "SELECT {} AS value FROM ({}) reachable",
+        expression, reachable
+    );
     if let Some(currency_code) = money_currency {
         let amount = sqlx::query_scalar::<_, Option<Decimal>>(sqlx::AssertSqlSafe(sql))
             .bind(start_row_id)

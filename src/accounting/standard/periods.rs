@@ -1,7 +1,5 @@
 //! Standard accounting-period lifecycle and snapshots.
 
-use jiff::{Timestamp, ToSpan, civil::Date, tz::TimeZone};
-use jiff_sqlx::ToSqlx;
 use common::proto::komp_ac::accounting::{
     AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
     CloseAccountingPeriodRequest, ConfigureAccountingPeriodRequest, GetAccountingPeriodRequest,
@@ -9,6 +7,8 @@ use common::proto::komp_ac::accounting::{
     ListPeriodBalancesRequest, ListPeriodBalancesResponse, PeriodBalance, ProfileApproval,
     ReopenAccountingPeriodRequest,
 };
+use jiff::{Timestamp, ToSpan, civil::Date, tz::TimeZone};
+use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;

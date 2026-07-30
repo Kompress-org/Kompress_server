@@ -136,12 +136,11 @@ fn parse_row(
             "series key does not match the observation dimensions",
         );
     }
-    let rate_date = Date::strptime("%Y-%m-%d", &row.time_period).map_err(|_| {
-        EcbError::InvalidPayloadRow {
+    let rate_date =
+        Date::strptime("%Y-%m-%d", &row.time_period).map_err(|_| EcbError::InvalidPayloadRow {
             row: row_number,
             reason: "TIME_PERIOD must use YYYY-MM-DD".to_string(),
-        }
-    })?;
+        })?;
     if rate_date < requested_from || rate_date > requested_through {
         return invalid_row(row_number, "observation is outside the requested range");
     }

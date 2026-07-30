@@ -19,23 +19,17 @@ fn is_retryable_transaction_failure(status: &tonic::Status) -> bool {
 }
 
 fn database_message_starts_with(status: &tonic::Status, expected: &str) -> bool {
-    status
-        .message()
-        .rsplit_once(": ")
-        .map_or_else(
-            || status.message().starts_with(expected),
-            |(_, database_message)| database_message.starts_with(expected),
-        )
+    status.message().rsplit_once(": ").map_or_else(
+        || status.message().starts_with(expected),
+        |(_, database_message)| database_message.starts_with(expected),
+    )
 }
 
 async fn wait_before_transaction_retry(failed_attempt: usize) {
     let exponent = failed_attempt.min(8) as u32;
     let base_delay_ms = 1_u64 << exponent;
     let jitter_ms = rand::random_range(0..=base_delay_ms);
-    tokio::time::sleep(std::time::Duration::from_millis(
-        base_delay_ms + jitter_ms,
-    ))
-    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(base_delay_ms + jitter_ms)).await;
 }
 
 #[cfg(test)]

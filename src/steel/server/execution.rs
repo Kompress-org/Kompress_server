@@ -1,8 +1,6 @@
 // src/steel/server/execution.rs
 
-use super::functions::{
-    QuantityEffect, QuantityEffectOperation, SteelContext,
-};
+use super::functions::{QuantityEffect, QuantityEffectOperation, SteelContext};
 use super::money::{
     ScriptMoney, money_abs, money_add, money_amount, money_div, money_eq, money_gt, money_gte,
     money_lt, money_lte, money_mul, money_new, money_sub,
@@ -524,9 +522,9 @@ fn process_string_results(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::steel::server::functions::ScriptValue;
     use crate::steel::server::script_safety::validate_script_is_read_only;
     use crate::steel::server::script_whitelist::validate_script_before_storage;
-    use crate::steel::server::functions::ScriptValue;
     use rust_decimal::Decimal;
 
     fn single_string_result(results: Vec<SteelVal>) -> String {
@@ -734,19 +732,18 @@ mod tests {
                     ScriptValue::Plain(value.to_string()),
                 )]),
                 HashMap::new(),
-                HashMap::from([("value".to_string(), ())]).into_keys().collect(),
+                HashMap::from([("value".to_string(), ())])
+                    .into_keys()
+                    .collect(),
                 None,
             )
         };
 
         for expected in ["first", "second"] {
-            let result = execute_script_with_reused_engine(
-                script.to_string(),
-                "STRINGS",
-                context(expected),
-            )
-            .await
-            .expect("reused engine should execute");
+            let result =
+                execute_script_with_reused_engine(script.to_string(), "STRINGS", context(expected))
+                    .await
+                    .expect("reused engine should execute");
             let (values, effects) = result.into_strings_and_quantity_effects();
             assert_eq!(values, vec![expected.to_string()]);
             assert!(effects.is_empty());

@@ -109,7 +109,7 @@ async fn create_accounting_table(
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),
                 rounding: MoneyRounding::None.into(),
-                }],
+            }],
             base_currency: "EUR".to_string(),
             row_display_columns: vec!["name".to_string()],
             ..Default::default()
@@ -168,10 +168,7 @@ async fn accounts_are_user_created_while_balances_remain_server_owned() {
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "accounts".to_string(),
-            data: std::collections::HashMap::from([(
-                "account".to_string(),
-                text_value("311"),
-            )]),
+            data: std::collections::HashMap::from([("account".to_string(), text_value("311"))]),
         },
         &indexer_tx,
     )
@@ -226,7 +223,7 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
                 name: "accounting".into(),
                 field_type: "accounting".into(),
                 rounding: MoneyRounding::None.into(),
-                }],
+            }],
             base_currency: "EUR".into(),
             row_display_columns: vec!["name".into()],
             ..Default::default()
@@ -297,10 +294,7 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
         PostTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: "accounts".into(),
-            data: std::collections::HashMap::from([(
-                "account".into(),
-                text_value("311"),
-            )]),
+            data: std::collections::HashMap::from([("account".into(), text_value("311"))]),
         },
         &indexer_tx,
     )
@@ -333,10 +327,7 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
     )
     .await
     .expect("accounting row must load through the forms data path");
-    assert_eq!(
-        loaded_source.data["account_id"],
-        account_id.to_string()
-    );
+    assert_eq!(loaded_source.data["account_id"], account_id.to_string());
 
     let posted_account = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_code
@@ -367,10 +358,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
                 table_name: "journal_rows".to_string(),
                 data: std::collections::HashMap::from([
                     ("name".to_string(), text_value("INV2026001")),
-                    (
-                        "account_id".to_string(),
-                        text_value(&accounts[account]),
-                    ),
+                    ("account_id".to_string(), text_value(&accounts[account])),
                     (side.to_string(), text_value("120.00")),
                 ]),
             },
@@ -418,10 +406,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
             table_name: "journal_rows".to_string(),
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("INV2026001")),
-                (
-                    "account_id".to_string(),
-                    text_value(&accounts["604"]),
-                ),
+                ("account_id".to_string(), text_value(&accounts["604"])),
                 ("credit".to_string(), text_value("1.00")),
             ]),
         },

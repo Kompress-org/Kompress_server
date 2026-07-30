@@ -245,8 +245,12 @@ async fn validate_conversion(
     if stored.try_get::<String, _>("batch_status")? != "succeeded"
         || stored.try_get::<Option<String>, _>("batch_payload_hash")?
             != Some(observation.source_payload_hash.clone())
-        || observation.rate_date < stored.try_get::<jiff_sqlx::Date, _>("requested_from")?.to_jiff()
-        || observation.rate_date > stored
+        || observation.rate_date
+            < stored
+                .try_get::<jiff_sqlx::Date, _>("requested_from")?
+                .to_jiff()
+        || observation.rate_date
+            > stored
                 .try_get::<jiff_sqlx::Date, _>("requested_through")?
                 .to_jiff()
         || observation.fetched_at

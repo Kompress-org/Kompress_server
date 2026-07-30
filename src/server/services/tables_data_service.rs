@@ -366,15 +366,17 @@ mod tests {
 
         let expected = Uuid::new_v4();
         let mut valid_request = Request::new(());
-        valid_request.metadata_mut().insert(
-            "idempotency-key",
-            expected.to_string().parse().unwrap(),
-        );
+        valid_request
+            .metadata_mut()
+            .insert("idempotency-key", expected.to_string().parse().unwrap());
         valid_request.metadata_mut().insert(
             "operation-created-at",
             "2026-07-30T11:30:00Z".parse().unwrap(),
         );
-        assert_eq!(require_post_operation(&valid_request, now).unwrap(), expected);
+        assert_eq!(
+            require_post_operation(&valid_request, now).unwrap(),
+            expected
+        );
     }
 
     #[test]
@@ -382,19 +384,17 @@ mod tests {
         let now = "2026-07-30T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
         let key = Uuid::new_v4();
         let mut first_attempt = Request::new(());
-        first_attempt.metadata_mut().insert(
-            "idempotency-key",
-            key.to_string().parse().unwrap(),
-        );
+        first_attempt
+            .metadata_mut()
+            .insert("idempotency-key", key.to_string().parse().unwrap());
         first_attempt.metadata_mut().insert(
             "operation-created-at",
             "2026-07-30T11:30:00Z".parse().unwrap(),
         );
         let mut retry = Request::new(());
-        retry.metadata_mut().insert(
-            "idempotency-key",
-            key.to_string().parse().unwrap(),
-        );
+        retry
+            .metadata_mut()
+            .insert("idempotency-key", key.to_string().parse().unwrap());
         retry.metadata_mut().insert(
             "operation-created-at",
             "2026-07-30T11:31:00Z".parse().unwrap(),
@@ -422,9 +422,10 @@ mod tests {
         assert_eq!(stale.code(), Code::FailedPrecondition);
 
         let mut future_request = Request::new(());
-        future_request
-            .metadata_mut()
-            .insert("idempotency-key", Uuid::new_v4().to_string().parse().unwrap());
+        future_request.metadata_mut().insert(
+            "idempotency-key",
+            Uuid::new_v4().to_string().parse().unwrap(),
+        );
         future_request.metadata_mut().insert(
             "operation-created-at",
             "2026-07-30T13:00:01Z".parse().unwrap(),

@@ -12,8 +12,8 @@ use server::indexer::IndexCommand;
 use server::table_definition::handlers::post_table_definition::post_table_definition;
 use server::table_script::handlers::post_table_script::post_table_script;
 use server::table_structure::handlers::get_table_structure;
-use server::tables_data::handlers::get_table_data::get_table_data;
 use server::tables_data::handlers::delete_table_data::delete_table_data;
+use server::tables_data::handlers::get_table_data::get_table_data;
 use server::tables_data::handlers::post_table_data::post_table_data;
 use server::tables_data::handlers::put_table_data::put_table_data;
 use sqlx::PgPool;
@@ -447,10 +447,8 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
     .await
     .unwrap();
     latest_ledger_balances.sort_unstable();
-    let mut expected_balances = vec![
-        DELIVERIES_PER_DISTRIBUTED_PRODUCT as i64;
-        DISTRIBUTED_PRODUCTS
-    ];
+    let mut expected_balances =
+        vec![DELIVERIES_PER_DISTRIBUTED_PRODUCT as i64; DISTRIBUTED_PRODUCTS];
     expected_balances.push(SAME_PRODUCT_DELIVERIES as i64);
     expected_balances.sort_unstable();
     assert_eq!(latest_ledger_balances, expected_balances);

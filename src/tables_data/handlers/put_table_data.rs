@@ -10,11 +10,11 @@ use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use std::collections::HashMap;
 
+use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
+use crate::ecb::validate_custom_rate_put_input;
 use crate::indexer::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
-use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
-use crate::ecb::validate_custom_rate_put_input;
 use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
 use crate::shared::credit_card::validate_credit_card_values;
 use crate::shared::email_address::validate_email_address_values;
@@ -35,8 +35,7 @@ use tokio::sync::mpsc;
 use tracing::{error, warn};
 
 use super::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure,
-    wait_before_transaction_retry,
+    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
 };
 use super::{computed_value_mismatch_status, row_stale_status};
 

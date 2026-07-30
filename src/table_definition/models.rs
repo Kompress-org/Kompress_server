@@ -326,8 +326,7 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
 #[cfg(test)]
 mod tests {
     use super::{
-        column_behavior, expand_generated_columns, map_field_type,
-        validate_quantity_ledger_column,
+        column_behavior, expand_generated_columns, map_field_type, validate_quantity_ledger_column,
     };
     use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 
@@ -337,7 +336,7 @@ mod tests {
             field_type: field_type.to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
-            }
+        }
     }
 
     #[test]

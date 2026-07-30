@@ -990,15 +990,9 @@ fn collect_quantity_effect_targets(
                 ));
             }
             let (SExpr::Atom(table), SExpr::Atom(column)) = (&elements[1], &elements[2]) else {
-                return Err(format!(
-                    "{} target must use string literals",
-                    function
-                ));
+                return Err(format!("{} target must use string literals", function));
             };
-            targets.push((
-                unquote_type_literal(table)?,
-                unquote_type_literal(column)?,
-            ));
+            targets.push((unquote_type_literal(table)?, unquote_type_literal(column)?));
         }
     }
     for element in elements {
@@ -1032,24 +1026,31 @@ async fn validate_quantity_effect_targets(
         .bind(&target_table)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!(
-            "Failed to validate quantity ledger target: {error}"
-        )))?
-        .ok_or_else(|| Status::invalid_argument(format!(
-            "Quantity operation target table '{}' is not linked by an FK",
-            target_table
-        )))?;
-        let columns: Vec<ColumnDefinition> = serde_json::from_value(columns)
-            .map_err(|error| Status::internal(format!(
+        .map_err(|error| {
+            Status::internal(format!(
+                "Failed to validate quantity ledger target: {error}"
+            ))
+        })?
+        .ok_or_else(|| {
+            Status::invalid_argument(format!(
+                "Quantity operation target table '{}' is not linked by an FK",
+                target_table
+            ))
+        })?;
+        let columns: Vec<ColumnDefinition> = serde_json::from_value(columns).map_err(|error| {
+            Status::internal(format!(
                 "Failed to parse quantity ledger target metadata: {error}"
-            )))?;
+            ))
+        })?;
         let column = columns
             .iter()
             .find(|column| column.name == target_column)
-            .ok_or_else(|| Status::invalid_argument(format!(
-                "Quantity operation target column '{}.{}' does not exist",
-                target_table, target_column
-            )))?;
+            .ok_or_else(|| {
+                Status::invalid_argument(format!(
+                    "Quantity operation target column '{}.{}' does not exist",
+                    target_table, target_column
+                ))
+            })?;
         if !column.quantity_ledger {
             return Err(Status::invalid_argument(format!(
                 "Quantity operation target '{}.{}' is not quantity-ledger backed",
