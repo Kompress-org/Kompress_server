@@ -459,16 +459,19 @@ async fn put_table_data_attempt(
             &HashMap::new(),
         )
         .await?;
-        let script_result =
-            execution::execute_script(script_record.script.clone(), "STRINGS", script_context)
-                .await
-                .map_err(|e| {
-                    error!("Script execution failed for '{}': {:?}", target_column, e);
-                    Status::invalid_argument(format!(
-                        "Script execution failed for '{}': {}",
-                        target_column, e
-                    ))
-                })?;
+        let script_result = execution::execute_script_with_reused_engine(
+            script_record.script.clone(),
+            "STRINGS",
+            script_context,
+        )
+        .await
+        .map_err(|e| {
+            error!("Script execution failed for '{}': {:?}", target_column, e);
+            Status::invalid_argument(format!(
+                "Script execution failed for '{}': {}",
+                target_column, e
+            ))
+        })?;
 
         let (mut script_output_vec, quantity_effects) =
             script_result.into_strings_and_quantity_effects();

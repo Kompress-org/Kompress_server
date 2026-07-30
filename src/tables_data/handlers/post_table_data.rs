@@ -557,14 +557,7 @@ async fn post_table_data_attempt(
         let context_elapsed_ms = phase_start.elapsed().as_millis();
         script_context_ms += context_elapsed_ms;
         let script_engine_started = Instant::now();
-        let script_result = if std::env::var_os("BENCHMARK_REUSE_SCRIPT_ENGINES").is_some() {
-            execution::execute_script_with_reused_engine(
-                script_record.script,
-                "STRINGS",
-                script_context,
-            )
-            .await
-        } else if let Some(engine_caches) = script_engine_caches.as_deref_mut() {
+        let script_result = if let Some(engine_caches) = script_engine_caches.as_deref_mut() {
             execution::execute_script_with_engine_cache(
                 engine_caches,
                 script_record.script,
@@ -573,7 +566,12 @@ async fn post_table_data_attempt(
             )
             .await
         } else {
-            execution::execute_script(script_record.script, "STRINGS", script_context).await
+            execution::execute_script_with_reused_engine(
+                script_record.script,
+                "STRINGS",
+                script_context,
+            )
+            .await
         }
         .map_err(|e| {
             Status::invalid_argument(format!(
