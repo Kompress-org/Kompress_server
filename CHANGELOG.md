@@ -172,7 +172,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Accounting Tantivy search** — accounting data is now included in full-text search
   indexing for rapid lookup across journal entries.
 - **Benchmark scripts** — comprehensive server benchmarking scripts
-  (`scripts/benchmark_server.sh`) for performance testing under load.
+  (`benchmarks/benchmark_server.sh`) for performance testing under load.
 
 ### Changed
 

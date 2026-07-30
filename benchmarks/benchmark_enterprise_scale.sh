@@ -3,8 +3,8 @@
 set -eu
 set -o pipefail
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-SERVER_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+BENCHMARK_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SERVER_DIR="$(cd -- "$BENCHMARK_DIR/.." && pwd)"
 WORKSPACE_DIR="$(cd -- "$SERVER_DIR/.." && pwd)"
 BINARY="${ENTERPRISE_BENCH_SERVER_BINARY:-$WORKSPACE_DIR/target/release/server}"
 TARGET="${ENTERPRISE_BENCH_TARGET:-[::1]:50053}"
@@ -12,6 +12,8 @@ LISTEN_ADDRESS="${ENTERPRISE_BENCH_LISTEN_ADDRESS:-[::1]:50053}"
 DURATION="${ENTERPRISE_BENCH_DURATION:-3s}"
 CONCURRENCIES="${ENTERPRISE_BENCH_CONCURRENCIES:-8 64}"
 CONNECTIONS="${ENTERPRISE_BENCH_CONNECTIONS:-8}"
+REPETITIONS="${ENTERPRISE_BENCH_REPETITIONS:-3}"
+WARMUP_REQUESTS="${ENTERPRISE_BENCH_WARMUP_REQUESTS:-10}"
 CUSTOMER_ROWS="${ENTERPRISE_CUSTOMER_ROWS:-250000}"
 PRODUCT_ROWS="${ENTERPRISE_PRODUCT_ROWS:-100000}"
 ORDER_ROWS="${ENTERPRISE_ORDER_ROWS:-500000}"
@@ -76,11 +78,11 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-for command in ghz grpcurl jq psql sqlx; do
+for command in ghz grpcurl jq psql python3 sqlx; do
     require_command "$command"
 done
 
-for value_name in CUSTOMER_ROWS PRODUCT_ROWS ORDER_ROWS ORDER_LINE_ROWS; do
+for value_name in CUSTOMER_ROWS PRODUCT_ROWS ORDER_ROWS ORDER_LINE_ROWS REPETITIONS; do
     value="${!value_name}"
     case "$value" in
         ''|*[!0-9]*)
@@ -93,6 +95,13 @@ for value_name in CUSTOMER_ROWS PRODUCT_ROWS ORDER_ROWS ORDER_LINE_ROWS; do
         exit 1
     fi
 done
+
+case "$WARMUP_REQUESTS" in
+    ''|*[!0-9]*)
+        echo "ENTERPRISE_BENCH_WARMUP_REQUESTS must be a non-negative integer"
+        exit 1
+        ;;
+esac
 
 TOTAL_ROWS=$((CUSTOMER_ROWS + PRODUCT_ROWS + ORDER_ROWS + ORDER_LINE_ROWS))
 if (( TOTAL_ROWS > HARD_TOTAL_ROW_CAP )); then
@@ -523,7 +532,7 @@ verify_count product_rows "$PRODUCT_ROWS" enterprise_products
 verify_count order_rows "$ORDER_ROWS" enterprise_orders
 verify_count order_line_rows "$ORDER_LINE_ROWS" enterprise_order_lines
 
-printf 'case\tconcurrency\trequests\trps\taverage_ms\tp50_ms\tp95_ms\tp99_ms\tok\terrors\n' \
+printf 'case\trepetition\tconcurrency\trequests\trps\taverage_ms\tp50_ms\tp95_ms\tp99_ms\tok\terrors\n' \
     >"$SUMMARY_FILE"
 
 run_case() {
@@ -534,55 +543,61 @@ run_case() {
     local errors
     local ghz_failed
     local output
+    local repetition
 
     for concurrency in $CONCURRENCIES; do
-        output="$RESULT_DIR/${name}-c${concurrency}.json"
-        ghz_failed=0
-        echo "RUN $name, concurrency=$concurrency, duration=$DURATION"
-        if ! ghz \
-            --insecure \
-            --call "$call" \
-            --data "$data" \
-            --metadata-file "$ACCOUNTANT_METADATA_FILE" \
-            --connections "$CONNECTIONS" \
-            --concurrency "$concurrency" \
-            --duration "$DURATION" \
-            --duration-stop wait \
-            --timeout 15s \
-            --count-errors \
-            --format json \
-            --output "$output" \
-            "$TARGET"; then
-            echo "FAIL $name at concurrency $concurrency; result retained"
-            ghz_failed=1
-        fi
-
-        if [[ -f "$output" ]]; then
-            errors="$(
-                jq -r '.count - (.statusCodeDistribution.OK // 0)' "$output"
-            )"
-            if (( errors > 0 )); then
-                BENCHMARK_FAILURES=$((BENCHMARK_FAILURES + errors))
+        for (( repetition = 1; repetition <= REPETITIONS; repetition++ )); do
+            output="$RESULT_DIR/${name}-r${repetition}-c${concurrency}.json"
+            ghz_failed=0
+            echo "RUN $name, repetition=$repetition/$REPETITIONS, concurrency=$concurrency, duration=$DURATION"
+            if ! ghz \
+                --insecure \
+                --call "$call" \
+                --data "$data" \
+                --metadata-file "$ACCOUNTANT_METADATA_FILE" \
+                --connections "$CONNECTIONS" \
+                --concurrency "$concurrency" \
+                --duration "$DURATION" \
+                --duration-stop wait \
+                --skipFirst "$WARMUP_REQUESTS" \
+                --timeout 15s \
+                --count-errors \
+                --format json \
+                --output "$output" \
+                "$TARGET"; then
+                echo "FAIL $name at repetition $repetition, concurrency $concurrency; result retained"
+                ghz_failed=1
             fi
-            jq -r \
-                --arg case_name "$name" \
-                --arg concurrency "$concurrency" \
-                '[
-                    $case_name,
-                    $concurrency,
-                    .count,
-                    .rps,
-                    (.average / 1000000),
-                    (([.latencyDistribution[] | select(.percentage == 50) | .latency][0] // 0) / 1000000),
-                    (([.latencyDistribution[] | select(.percentage == 95) | .latency][0] // 0) / 1000000),
-                    (([.latencyDistribution[] | select(.percentage == 99) | .latency][0] // 0) / 1000000),
-                    (.statusCodeDistribution.OK // 0),
-                    (.count - (.statusCodeDistribution.OK // 0))
-                ] | @tsv' \
-                "$output" >>"$SUMMARY_FILE"
-        elif (( ghz_failed > 0 )); then
-            BENCHMARK_FAILURES=$((BENCHMARK_FAILURES + 1))
-        fi
+
+            if [[ -f "$output" ]]; then
+                errors="$(
+                    jq -r '.count - (.statusCodeDistribution.OK // 0)' "$output"
+                )"
+                if (( errors > 0 )); then
+                    BENCHMARK_FAILURES=$((BENCHMARK_FAILURES + errors))
+                fi
+                jq -r \
+                    --arg case_name "$name" \
+                    --arg repetition "$repetition" \
+                    --arg concurrency "$concurrency" \
+                    '[
+                        $case_name,
+                        $repetition,
+                        $concurrency,
+                        .count,
+                        .rps,
+                        (.average / 1000000),
+                        (([.latencyDistribution[] | select(.percentage == 50) | .latency][0] // 0) / 1000000),
+                        (([.latencyDistribution[] | select(.percentage == 95) | .latency][0] // 0) / 1000000),
+                        (([.latencyDistribution[] | select(.percentage == 99) | .latency][0] // 0) / 1000000),
+                        (.statusCodeDistribution.OK // 0),
+                        (.count - (.statusCodeDistribution.OK // 0))
+                    ] | @tsv' \
+                    "$output" >>"$SUMMARY_FILE"
+            elif (( ghz_failed > 0 )); then
+                BENCHMARK_FAILURES=$((BENCHMARK_FAILURES + 1))
+            fi
+        done
     done
 }
 
@@ -651,6 +666,47 @@ echo "Saved enterprise benchmark report:"
 echo "$REPORT_FILE"
 echo "Raw JSON and TSV results:"
 echo "$RESULT_DIR"
+
+REPORT_CONFIG="$RESULT_DIR/config.json"
+jq -n \
+    --arg suite "enterprise-scale" \
+    --arg run_id "$RUN_ID" \
+    --arg profile "$PROFILE_NAME" \
+    --arg duration "$DURATION" \
+    --arg concurrencies "$CONCURRENCIES" \
+    --argjson connections "$CONNECTIONS" \
+    --argjson repetitions "$REPETITIONS" \
+    --argjson warmup_requests "$WARMUP_REQUESTS" \
+    --argjson customer_rows "$CUSTOMER_ROWS" \
+    --argjson product_rows "$PRODUCT_ROWS" \
+    --argjson order_rows "$ORDER_ROWS" \
+    --argjson order_line_rows "$ORDER_LINE_ROWS" \
+    --argjson total_rows "$TOTAL_ROWS" \
+    '{
+        suite: $suite,
+        run_id: $run_id,
+        profile: $profile,
+        duration: $duration,
+        concurrencies: $concurrencies,
+        connections: $connections,
+        repetitions: $repetitions,
+        warmup_requests: $warmup_requests,
+        dataset: {
+            customers: $customer_rows,
+            products: $product_rows,
+            orders: $order_rows,
+            order_lines: $order_line_rows,
+            total: $total_rows
+        }
+    }' >"$REPORT_CONFIG"
+
+REPORT_OPTIONS=(--kind enterprise --config "$REPORT_CONFIG")
+if [[ -n "${ENTERPRISE_BENCH_BASELINE:-}" ]]; then
+    REPORT_OPTIONS+=(--baseline "$ENTERPRISE_BENCH_BASELINE")
+fi
+if ! python3 "$BENCHMARK_DIR/generate_report.py" "${REPORT_OPTIONS[@]}" "$RESULT_DIR"; then
+    echo "Warning: benchmark report generation failed; raw results were retained."
+fi
 
 if (( BENCHMARK_FAILURES > 0 )); then
     echo "Enterprise benchmark completed with $BENCHMARK_FAILURES failed checks or RPCs."

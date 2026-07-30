@@ -47,3 +47,8 @@ nix develop
 | `PGBACKREST_BIN` | no | `pgbackrest` | pgBackRest binary path |
 | `PGBACKREST_CONFIG` | no | — | pgBackRest config path |
 | `PGBACKREST_STANZA` | no | `komp_ac` | pgBackRest stanza |
+
+## Benchmarking
+
+The reproducible load-test suite, methodology, and Typst report generator are
+documented in [`benchmarks/README.md`](benchmarks/README.md).

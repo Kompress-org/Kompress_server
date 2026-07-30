@@ -3,8 +3,8 @@
 set -eu
 set -o pipefail
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-SERVER_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
+BENCHMARK_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+SERVER_DIR="$(cd -- "$BENCHMARK_DIR/.." && pwd)"
 WORKSPACE_DIR="$(cd -- "$SERVER_DIR/.." && pwd)"
 BINARY="${BENCH_SERVER_BINARY:-$WORKSPACE_DIR/target/release/server}"
 TARGET="${BENCH_TARGET:-[::1]:50052}"
@@ -12,6 +12,8 @@ LISTEN_ADDRESS="${BENCH_LISTEN_ADDRESS:-[::1]:50052}"
 DURATION="${BENCH_DURATION:-3s}"
 CONCURRENCIES="${BENCH_CONCURRENCIES:-8 128}"
 CONNECTIONS="${BENCH_CONNECTIONS:-8}"
+REPETITIONS="${BENCH_REPETITIONS:-3}"
+WARMUP_REQUESTS="${BENCH_WARMUP_REQUESTS:-10}"
 DISTRIBUTED_PRODUCT_COUNT="${BENCH_DISTRIBUTED_PRODUCT_COUNT:-128}"
 RUN_ID="$(date +%Y%m%d%H%M%S)"
 PROFILE_NAME="benchmark_erp_$RUN_ID"
@@ -65,18 +67,29 @@ require_command ghz
 require_command grpcurl
 require_command jq
 require_command psql
+require_command python3
 require_command sqlx
 
-case "$DISTRIBUTED_PRODUCT_COUNT" in
+for positive_integer_name in DISTRIBUTED_PRODUCT_COUNT REPETITIONS; do
+    positive_integer_value="${!positive_integer_name}"
+    case "$positive_integer_value" in
+        ''|*[!0-9]*)
+            echo "$positive_integer_name must be a positive integer"
+            exit 1
+            ;;
+    esac
+    if (( positive_integer_value < 1 )); then
+        echo "$positive_integer_name must be a positive integer"
+        exit 1
+    fi
+done
+
+case "$WARMUP_REQUESTS" in
     ''|*[!0-9]*)
-        echo "BENCH_DISTRIBUTED_PRODUCT_COUNT must be a positive integer"
+        echo "BENCH_WARMUP_REQUESTS must be a non-negative integer"
         exit 1
         ;;
 esac
-if (( DISTRIBUTED_PRODUCT_COUNT < 1 )); then
-    echo "BENCH_DISTRIBUTED_PRODUCT_COUNT must be a positive integer"
-    exit 1
-fi
 
 mkdir -p "$RESULT_DIR"
 
@@ -564,8 +577,10 @@ run_case() {
     local role="$4"
     local concurrency
     local output
+    local repetition
     local metadata_file
     local -a metadata_options=()
+    local -a warmup_options=()
 
     BENCHMARK_CASE_COUNT=$((BENCHMARK_CASE_COUNT + 1))
 
@@ -589,29 +604,41 @@ run_case() {
             metadata_options=(--metadata-file "$metadata_file")
         fi
     fi
+    case "$call" in
+        komp_ac.tables_data.TablesData.PostTableData|\
+        komp_ac.accounting.Accounting.PostJournal|\
+        komp_ac.document_data.DocumentDataService.SaveDocument)
+            ;;
+        *)
+            warmup_options=(--skipFirst "$WARMUP_REQUESTS")
+            ;;
+    esac
 
     for concurrency in $CONCURRENCIES; do
-        output="$RESULT_DIR/${name}-c${concurrency}.json"
-        echo "RUN  $name, concurrency=$concurrency, duration=$DURATION"
+        for (( repetition = 1; repetition <= REPETITIONS; repetition++ )); do
+            output="$RESULT_DIR/${name}-r${repetition}-c${concurrency}.json"
+            echo "RUN  $name, repetition=$repetition/$REPETITIONS, concurrency=$concurrency, duration=$DURATION"
 
-        if ghz \
-            --insecure \
-            --call "$call" \
-            --data "$data" \
-            --connections "$CONNECTIONS" \
-            --concurrency "$concurrency" \
-            --duration "$DURATION" \
-            --duration-stop wait \
-            --timeout 5s \
-            --count-errors \
-            --format json \
-            --output "$output" \
-            "${metadata_options[@]}" \
-            "$TARGET"; then
-            RESULT_FILES+=("$output")
-        else
-            echo "FAIL $name at concurrency $concurrency; continuing"
-        fi
+            if ghz \
+                --insecure \
+                --call "$call" \
+                --data "$data" \
+                --connections "$CONNECTIONS" \
+                --concurrency "$concurrency" \
+                --duration "$DURATION" \
+                --duration-stop wait \
+                "${warmup_options[@]}" \
+                --timeout 5s \
+                --count-errors \
+                --format json \
+                --output "$output" \
+                "${metadata_options[@]}" \
+                "$TARGET"; then
+                RESULT_FILES+=("$output")
+            else
+                echo "FAIL $name at repetition $repetition, concurrency $concurrency; continuing"
+            fi
+        done
     done
 }
 
@@ -820,7 +847,7 @@ case_ok_sum() {
 
     for output in "${RESULT_FILES[@]}"; do
         filename="$(basename -- "$output")"
-        if [[ "$filename" == "$case_name-c"*.json ]]; then
+        if [[ "$filename" == "$case_name-r"*-c*.json ]]; then
             total=$((total + $(jq -r '.statusCodeDistribution.OK // 0' "$output")))
         fi
     done
@@ -843,7 +870,7 @@ CONCURRENCY_COUNT=0
 for _ in $CONCURRENCIES; do
     CONCURRENCY_COUNT=$((CONCURRENCY_COUNT + 1))
 done
-EXPECTED_RESULT_FILES=$((BENCHMARK_CASE_COUNT * CONCURRENCY_COUNT))
+EXPECTED_RESULT_FILES=$((BENCHMARK_CASE_COUNT * CONCURRENCY_COUNT * REPETITIONS))
 RESULT_ERROR_TOTAL=0
 for output in "${RESULT_FILES[@]}"; do
     RESULT_ERROR_TOTAL=$((
@@ -1068,19 +1095,23 @@ else
     verification_pass server-error-log "no error-level server messages"
 fi
 
-printf 'case\tconcurrency\trequests\trps\taverage_ms\tp50_ms\tp95_ms\tp99_ms\tok\terrors\n' \
+printf 'case\trepetition\tconcurrency\trequests\trps\taverage_ms\tp50_ms\tp95_ms\tp99_ms\tok\terrors\n' \
     >"$SUMMARY_FILE"
 
 for output in "${RESULT_FILES[@]}"; do
     filename="$(basename -- "$output" .json)"
     concurrency="${filename##*-c}"
-    case_name="${filename%-c*}"
+    case_and_repetition="${filename%-c*}"
+    repetition="${case_and_repetition##*-r}"
+    case_name="${case_and_repetition%-r*}"
 
     jq -r \
         --arg case_name "$case_name" \
+        --arg repetition "$repetition" \
         --arg concurrency "$concurrency" \
         '[
             $case_name,
+            $repetition,
             $concurrency,
             .count,
             .rps,
@@ -1106,6 +1137,37 @@ echo "$RESULT_DIR"
 echo
 echo "The dedicated test database and temporary search index will now be cleaned."
 echo "Bulk import, backup/restore, and destructive production operations are excluded."
+
+REPORT_CONFIG="$RESULT_DIR/config.json"
+jq -n \
+    --arg suite "full-stack" \
+    --arg run_id "$RUN_ID" \
+    --arg profile "$PROFILE_NAME" \
+    --arg duration "$DURATION" \
+    --arg concurrencies "$CONCURRENCIES" \
+    --argjson connections "$CONNECTIONS" \
+    --argjson repetitions "$REPETITIONS" \
+    --argjson warmup_requests "$WARMUP_REQUESTS" \
+    --argjson distributed_product_count "$DISTRIBUTED_PRODUCT_COUNT" \
+    '{
+        suite: $suite,
+        run_id: $run_id,
+        profile: $profile,
+        duration: $duration,
+        concurrencies: $concurrencies,
+        connections: $connections,
+        repetitions: $repetitions,
+        warmup_requests: $warmup_requests,
+        distributed_product_count: $distributed_product_count
+    }' >"$REPORT_CONFIG"
+
+REPORT_OPTIONS=(--kind server --config "$REPORT_CONFIG")
+if [[ -n "${BENCH_BASELINE:-}" ]]; then
+    REPORT_OPTIONS+=(--baseline "$BENCH_BASELINE")
+fi
+if ! python3 "$BENCHMARK_DIR/generate_report.py" "${REPORT_OPTIONS[@]}" "$RESULT_DIR"; then
+    echo "Warning: benchmark report generation failed; raw results were retained."
+fi
 
 if (( VERIFICATION_FAILURES > 0 )); then
     echo

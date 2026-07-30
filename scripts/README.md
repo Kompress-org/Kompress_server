@@ -60,35 +60,4 @@ with the same arguments plus `--resume`; the state file prevents duplicate
 rows. Use `--server host:port`, `--profile NAME`, or `--state-file PATH` to
 override defaults. Requires `grpcurl`.
 
-## Benchmarks
-
-Build first, then run either benchmark:
-
-```sh
-cargo build --release -p server
-
-# Short full-stack gRPC benchmark and data-integrity checks
-./scripts/benchmark_server.sh
-
-# Large-data read/search benchmark (2.85 million rows by default)
-./scripts/benchmark_enterprise_scale.sh
-```
-
-Both start an isolated server, reset the test database before the run, and
-reset it again during cleanup. They require `ghz`, `grpcurl`, `jq`, `psql`, and
-`sqlx`; results go to `benchmark-results/`.
-
-Useful overrides:
-
-```sh
-BENCH_DURATION=10s BENCH_CONCURRENCIES="8 64" ./scripts/benchmark_server.sh
-
-ENTERPRISE_CUSTOMER_ROWS=10000 \
-ENTERPRISE_PRODUCT_ROWS=5000 \
-ENTERPRISE_ORDER_ROWS=20000 \
-ENTERPRISE_ORDER_LINE_ROWS=80000 \
-./scripts/benchmark_enterprise_scale.sh
-```
-
-Set `BENCH_KEEP_TEST_DB=1` or `ENTERPRISE_BENCH_KEEP_TEST_DB=1` to retain the
-populated test database after a run.
+Performance tooling and reporting live in [`../benchmarks`](../benchmarks/README.md).
