@@ -7,15 +7,18 @@ pub mod get_table_data_count;
 pub mod post_table_data;
 pub mod put_table_data;
 
-const SERIALIZABLE_MAX_ATTEMPTS: usize = 10;
+const TRANSACTION_MAX_ATTEMPTS: usize = 10;
 
-fn is_serialization_failure(status: &tonic::Status) -> bool {
+fn is_retryable_transaction_failure(status: &tonic::Status) -> bool {
     status.message().contains("could not serialize access")
         || status.message().contains("SQLSTATE 40001")
         || status.message().contains("code: \"40001\"")
+        || status.message().contains("deadlock detected")
+        || status.message().contains("SQLSTATE 40P01")
+        || status.message().contains("code: \"40P01\"")
 }
 
-async fn wait_before_serialization_retry(failed_attempt: usize) {
+async fn wait_before_transaction_retry(failed_attempt: usize) {
     let exponent = failed_attempt.min(8) as u32;
     let base_delay_ms = 1_u64 << exponent;
     let jitter_ms = rand::random_range(0..=base_delay_ms);
@@ -23,6 +26,32 @@ async fn wait_before_serialization_retry(failed_attempt: usize) {
         base_delay_ms + jitter_ms,
     ))
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_retryable_transaction_failure;
+    use tonic::Status;
+
+    #[test]
+    fn retryable_transaction_failures_include_serialization_and_deadlock_codes() {
+        for message in [
+            "could not serialize access due to concurrent update",
+            "database error SQLSTATE 40001",
+            "database error code: \"40001\"",
+            "deadlock detected",
+            "database error SQLSTATE 40P01",
+            "database error code: \"40P01\"",
+        ] {
+            assert!(
+                is_retryable_transaction_failure(&Status::internal(message)),
+                "expected retryable transaction failure: {message}"
+            );
+        }
+        assert!(!is_retryable_transaction_failure(&Status::internal(
+            "unique constraint violation"
+        )));
+    }
 }
 
 fn computed_value_mismatch_status(message: String) -> tonic::Status {

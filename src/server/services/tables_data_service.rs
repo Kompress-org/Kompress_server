@@ -165,7 +165,7 @@ impl TablesData for TablesDataService {
         request: Request<PostTableDataRequest>,
     ) -> Result<Response<PostTableDataResponse>, Status> {
         let actor_id = authorize_accountant(&request)?;
-        let (idempotency_key, operation_created_at) =
+        let (idempotency_key, _) =
             require_post_operation(&request, Timestamp::now())?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
@@ -174,7 +174,6 @@ impl TablesData for TablesDataService {
             request,
             actor_id,
             idempotency_key,
-            operation_created_at,
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),

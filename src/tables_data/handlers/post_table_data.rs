@@ -6,7 +6,6 @@ use common::proto::komp_ac::tables_data::{
     PostTableDataBulkRequest, PostTableDataBulkResponse, PostTableDataRequest,
     PostTableDataResponse,
 };
-use jiff::Timestamp;
 use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use sha2::{Digest, Sha256};
@@ -42,7 +41,10 @@ use crate::shared::temporal::{
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use super::{SERIALIZABLE_MAX_ATTEMPTS, is_serialization_failure, wait_before_serialization_retry};
+use super::{
+    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure,
+    wait_before_transaction_retry,
+};
 use super::{computed_value_mismatch_status, row_id_conflict_status};
 
 const MAX_BULK_POST_TABLE_DATA_ROWS: usize = 10_000;
@@ -149,12 +151,11 @@ pub async fn post_table_data_idempotent_for_timezone(
     request: PostTableDataRequest,
     actor_id: Uuid,
     idempotency_key: Uuid,
-    operation_created_at: Timestamp,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
-    let request_hash = post_request_hash(&request, operation_created_at)?;
+    let request_hash = post_request_hash(&request)?;
     post_table_data_with_script_engine(
         db_pool,
         request,
@@ -180,10 +181,7 @@ struct PostIdempotency {
     request_hash: Vec<u8>,
 }
 
-fn post_request_hash(
-    request: &PostTableDataRequest,
-    operation_created_at: Timestamp,
-) -> Result<Vec<u8>, Status> {
+fn post_request_hash(request: &PostTableDataRequest) -> Result<Vec<u8>, Status> {
     fn hash_bytes(hasher: &mut Sha256, value: &[u8]) {
         hasher.update((value.len() as u64).to_be_bytes());
         hasher.update(value);
@@ -192,10 +190,6 @@ fn post_request_hash(
     let mut hasher = Sha256::new();
     hash_bytes(&mut hasher, request.profile_name.as_bytes());
     hash_bytes(&mut hasher, request.table_name.as_bytes());
-    hash_bytes(
-        &mut hasher,
-        operation_created_at.to_string().as_bytes(),
-    );
 
     let mut fields = request.data.iter().collect::<Vec<_>>();
     fields.sort_unstable_by(|left, right| left.0.cmp(right.0));
@@ -238,7 +232,7 @@ async fn post_table_data_with_script_engine(
     phone_country: Option<&str>,
     idempotency: Option<PostIdempotency>,
 ) -> Result<PostTableDataResponse, Status> {
-    for attempt in 1..=SERIALIZABLE_MAX_ATTEMPTS {
+    for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
         let result = post_table_data_attempt(
             db_pool,
             request.clone(),
@@ -253,15 +247,16 @@ async fn post_table_data_with_script_engine(
         .await;
         match result {
             Err(status)
-                if attempt < SERIALIZABLE_MAX_ATTEMPTS && is_serialization_failure(&status) =>
+                if attempt < TRANSACTION_MAX_ATTEMPTS
+                    && is_retryable_transaction_failure(&status) =>
             {
-                warn!(attempt, "Retrying serialized table-data insert");
-                wait_before_serialization_retry(attempt).await;
+                warn!(attempt, "Retrying table-data insert transaction");
+                wait_before_transaction_retry(attempt).await;
             }
             result => return result,
         }
     }
-    Err(Status::internal("Serializable insert retry loop exhausted"))
+    Err(Status::internal("Insert transaction retry loop exhausted"))
 }
 
 async fn post_table_data_attempt(

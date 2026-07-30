@@ -34,7 +34,10 @@ use crate::table_validation::runtime::{load_runtime_validations, validate_put_in
 use tokio::sync::mpsc;
 use tracing::{error, warn};
 
-use super::{SERIALIZABLE_MAX_ATTEMPTS, is_serialization_failure, wait_before_serialization_retry};
+use super::{
+    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure,
+    wait_before_transaction_retry,
+};
 use super::{computed_value_mismatch_status, row_stale_status};
 
 #[derive(sqlx::FromRow)]
@@ -66,7 +69,7 @@ pub async fn put_table_data_for_timezone(
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<PutTableDataResponse, Status> {
-    for attempt in 1..=SERIALIZABLE_MAX_ATTEMPTS {
+    for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
         let result = put_table_data_attempt(
             db_pool,
             request.clone(),
@@ -77,10 +80,11 @@ pub async fn put_table_data_for_timezone(
         .await;
         match result {
             Err(status)
-                if attempt < SERIALIZABLE_MAX_ATTEMPTS && is_serialization_failure(&status) =>
+                if attempt < TRANSACTION_MAX_ATTEMPTS
+                    && is_retryable_transaction_failure(&status) =>
             {
                 warn!(attempt, "Retrying serialized table-data update");
-                wait_before_serialization_retry(attempt).await;
+                wait_before_transaction_retry(attempt).await;
             }
             result => return result,
         }

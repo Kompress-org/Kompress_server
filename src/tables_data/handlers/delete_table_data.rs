@@ -11,21 +11,25 @@ use tonic::Status; // Import schema qualifier
 use tracing::warn;
 
 use super::row_stale_status;
-use super::{SERIALIZABLE_MAX_ATTEMPTS, is_serialization_failure, wait_before_serialization_retry};
+use super::{
+    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure,
+    wait_before_transaction_retry,
+};
 
 pub async fn delete_table_data(
     db_pool: &PgPool,
     request: DeleteTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
 ) -> Result<DeleteTableDataResponse, Status> {
-    for attempt in 1..=SERIALIZABLE_MAX_ATTEMPTS {
+    for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
         let result = delete_table_data_attempt(db_pool, request.clone(), indexer_tx).await;
         match result {
             Err(status)
-                if attempt < SERIALIZABLE_MAX_ATTEMPTS && is_serialization_failure(&status) =>
+                if attempt < TRANSACTION_MAX_ATTEMPTS
+                    && is_retryable_transaction_failure(&status) =>
             {
                 warn!(attempt, "Retrying serialized table-data delete");
-                wait_before_serialization_retry(attempt).await;
+                wait_before_transaction_retry(attempt).await;
             }
             result => return result,
         }
