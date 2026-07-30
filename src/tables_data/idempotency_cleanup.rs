@@ -57,7 +57,7 @@ async fn delete_expired_post_idempotency_batch(
 ) -> Result<u64, sqlx::Error> {
     sqlx::query(
         r#"WITH expired AS (
-               SELECT idempotency_key
+               SELECT actor_id, idempotency_key
                FROM table_data_post_idempotency
                WHERE created_at < CURRENT_TIMESTAMP - make_interval(days => $1)
                ORDER BY created_at
@@ -66,7 +66,8 @@ async fn delete_expired_post_idempotency_batch(
            )
            DELETE FROM table_data_post_idempotency records
            USING expired
-           WHERE records.idempotency_key = expired.idempotency_key"#,
+           WHERE records.actor_id = expired.actor_id
+             AND records.idempotency_key = expired.idempotency_key"#,
     )
     .bind(retention_days)
     .bind(batch_size)
@@ -84,9 +85,10 @@ mod tests {
     async fn insert_record(pool: &PgPool, key: Uuid, age: &str) {
         sqlx::query(
             r#"INSERT INTO table_data_post_idempotency
-               (idempotency_key, profile_name, table_name, request_hash,
+               (actor_id, idempotency_key, profile_name, table_name, request_hash,
                 inserted_id, row_revision, created_at)
-               VALUES ($1, 'profile', 'table', decode(repeat('00', 32), 'hex'),
+               VALUES ('00000000-0000-0000-0000-000000000000', $1,
+                       'profile', 'table', decode(repeat('00', 32), 'hex'),
                        1, 1, CURRENT_TIMESTAMP - $2::INTERVAL)"#,
         )
         .bind(key)

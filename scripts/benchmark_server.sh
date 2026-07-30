@@ -174,14 +174,22 @@ grpc_request() {
     local data="$2"
     local token="${3:-}"
     local -a auth_options=()
+    local -a operation_options=()
 
     if [[ -n "$token" ]]; then
         auth_options=(-H "authorization: Bearer $token")
+    fi
+    if [[ "$call" == "komp_ac.tables_data.TablesData/PostTableData" ]]; then
+        operation_options=(
+            -H "idempotency-key: $(</proc/sys/kernel/random/uuid)"
+            -H "operation-created-at: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        )
     fi
 
     printf '%s' "$data" | grpcurl \
         -plaintext \
         "${auth_options[@]}" \
+        "${operation_options[@]}" \
         -d @ \
         "$TARGET" \
         "$call"
@@ -556,16 +564,31 @@ run_case() {
     local role="$4"
     local concurrency
     local output
+    local metadata_file
     local -a metadata_options=()
 
     BENCHMARK_CASE_COUNT=$((BENCHMARK_CASE_COUNT + 1))
 
     case "$role" in
-        admin) metadata_options=(--metadata-file "$ADMIN_METADATA_FILE") ;;
-        accountant) metadata_options=(--metadata-file "$ACCOUNTANT_METADATA_FILE") ;;
+        admin) metadata_file="$ADMIN_METADATA_FILE" ;;
+        accountant) metadata_file="$ACCOUNTANT_METADATA_FILE" ;;
         none) ;;
         *) echo "Unknown benchmark role: $role"; exit 1 ;;
     esac
+    if [[ -n "${metadata_file:-}" ]]; then
+        if [[ "$call" == "komp_ac.tables_data.TablesData.PostTableData" ]]; then
+            local post_metadata_file="$METADATA_DIR/${name}-post.json"
+            jq \
+                '. + {
+                    "idempotency-key": "{{.UUID}}",
+                    "operation-created-at": "{{.Timestamp}}"
+                }' \
+                "$metadata_file" >"$post_metadata_file"
+            metadata_options=(--metadata-file "$post_metadata_file")
+        else
+            metadata_options=(--metadata-file "$metadata_file")
+        fi
+    fi
 
     for concurrency in $CONCURRENCIES; do
         output="$RESULT_DIR/${name}-c${concurrency}.json"

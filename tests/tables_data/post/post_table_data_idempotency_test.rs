@@ -215,6 +215,7 @@ async fn retry_after_lost_response_returns_original_result_without_duplicate_eff
     let committed_response = post_table_data_idempotent_for_timezone(
         &pool,
         request.clone(),
+        Uuid::nil(),
         key,
         operation_created_at,
         &indexer_tx,
@@ -227,6 +228,7 @@ async fn retry_after_lost_response_returns_original_result_without_duplicate_eff
     let retry_response = post_table_data_idempotent_for_timezone(
         &pool,
         request,
+        Uuid::nil(),
         key,
         operation_created_at,
         &indexer_tx,
@@ -263,6 +265,7 @@ async fn concurrent_retries_with_one_key_commit_exactly_once(pool: PgPool) {
             post_table_data_idempotent_for_timezone(
                 &pool,
                 request,
+                Uuid::nil(),
                 key,
                 operation_created_at,
                 &indexer_tx,
@@ -301,6 +304,7 @@ async fn reusing_key_for_changed_payload_is_rejected_without_second_effect(pool:
     post_table_data_idempotent_for_timezone(
         &pool,
         delivery_request(product_id, 2, 2),
+        Uuid::nil(),
         key,
         operation_created_at,
         &indexer_tx,
@@ -312,6 +316,7 @@ async fn reusing_key_for_changed_payload_is_rejected_without_second_effect(pool:
     let error = post_table_data_idempotent_for_timezone(
         &pool,
         delivery_request(product_id, 9, 9),
+        Uuid::nil(),
         key,
         operation_created_at,
         &indexer_tx,
@@ -338,6 +343,7 @@ async fn retry_must_preserve_original_operation_timestamp(pool: PgPool) {
     post_table_data_idempotent_for_timezone(
         &pool,
         request.clone(),
+        Uuid::nil(),
         key,
         original_created_at,
         &indexer_tx,
@@ -349,6 +355,7 @@ async fn retry_must_preserve_original_operation_timestamp(pool: PgPool) {
     let error = post_table_data_idempotent_for_timezone(
         &pool,
         request,
+        Uuid::nil(),
         key,
         changed_created_at,
         &indexer_tx,
@@ -364,6 +371,50 @@ async fn retry_must_preserve_original_operation_timestamp(pool: PgPool) {
 
 #[sqlx::test]
 #[serial]
+async fn same_key_is_isolated_between_authenticated_actors(pool: PgPool) {
+    let indexer_tx = indexer_channel();
+    let product_id = setup_quantity_tables(&pool, &indexer_tx).await;
+    let key = Uuid::new_v4();
+    let operation_created_at = Timestamp::now();
+    let request = delivery_request(product_id, 1, 1);
+
+    let first = post_table_data_idempotent_for_timezone(
+        &pool,
+        request.clone(),
+        Uuid::new_v4(),
+        key,
+        operation_created_at,
+        &indexer_tx,
+        "UTC",
+        None,
+    )
+    .await
+    .unwrap();
+    let second = post_table_data_idempotent_for_timezone(
+        &pool,
+        request,
+        Uuid::new_v4(),
+        key,
+        operation_created_at,
+        &indexer_tx,
+        "UTC",
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_ne!(first.inserted_id, second.inserted_id);
+    let delivery_count = sqlx::query_scalar::<_, i64>(
+        r#"SELECT COUNT(*) FROM "post_idempotency"."delivery" WHERE deleted = FALSE"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(delivery_count, 2);
+}
+
+#[sqlx::test]
+#[serial]
 async fn rolled_back_attempt_does_not_consume_idempotency_key(pool: PgPool) {
     let indexer_tx = indexer_channel();
     let product_id = setup_quantity_tables(&pool, &indexer_tx).await;
@@ -373,6 +424,7 @@ async fn rolled_back_attempt_does_not_consume_idempotency_key(pool: PgPool) {
     let error = post_table_data_idempotent_for_timezone(
         &pool,
         delivery_request(product_id, 3, 99),
+        Uuid::nil(),
         key,
         operation_created_at,
         &indexer_tx,
@@ -386,6 +438,7 @@ async fn rolled_back_attempt_does_not_consume_idempotency_key(pool: PgPool) {
     post_table_data_idempotent_for_timezone(
         &pool,
         delivery_request(product_id, 3, 3),
+        Uuid::nil(),
         key,
         operation_created_at,
         &indexer_tx,

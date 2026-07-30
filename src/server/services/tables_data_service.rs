@@ -35,7 +35,7 @@ pub struct TablesDataService {
     pub indexer_tx: mpsc::Sender<IndexCommand>,
 }
 
-fn authorize_accountant<T>(request: &Request<T>) -> Result<(), Status> {
+fn authorize_accountant<T>(request: &Request<T>) -> Result<Uuid, Status> {
     let claims = request
         .extensions()
         .get::<Claims>()
@@ -47,7 +47,7 @@ fn authorize_accountant<T>(request: &Request<T>) -> Result<(), Status> {
         ));
     }
 
-    Ok(())
+    Ok(claims.sub)
 }
 
 fn authorize_admin<T>(request: &Request<T>) -> Result<(), Status> {
@@ -164,7 +164,7 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<PostTableDataRequest>,
     ) -> Result<Response<PostTableDataResponse>, Status> {
-        authorize_accountant(&request)?;
+        let actor_id = authorize_accountant(&request)?;
         let (idempotency_key, operation_created_at) =
             require_post_operation(&request, Timestamp::now())?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
@@ -172,6 +172,7 @@ impl TablesData for TablesDataService {
         let response = post_table_data_idempotent_for_timezone(
             &self.db_pool,
             request,
+            actor_id,
             idempotency_key,
             operation_created_at,
             &self.indexer_tx,

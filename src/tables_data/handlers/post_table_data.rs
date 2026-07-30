@@ -147,6 +147,7 @@ pub async fn post_table_data_for_timezone(
 pub async fn post_table_data_idempotent_for_timezone(
     db_pool: &PgPool,
     request: PostTableDataRequest,
+    actor_id: Uuid,
     idempotency_key: Uuid,
     operation_created_at: Timestamp,
     indexer_tx: &mpsc::Sender<IndexCommand>,
@@ -164,6 +165,7 @@ pub async fn post_table_data_idempotent_for_timezone(
         user_timezone,
         phone_country,
         Some(PostIdempotency {
+            actor_id,
             key: idempotency_key,
             request_hash,
         }),
@@ -173,6 +175,7 @@ pub async fn post_table_data_idempotent_for_timezone(
 
 #[derive(Clone)]
 struct PostIdempotency {
+    actor_id: Uuid,
     key: Uuid,
     request_hash: Vec<u8>,
 }
@@ -454,10 +457,11 @@ async fn post_table_data_attempt(
     if let Some(idempotency) = &idempotency {
         let reserved = sqlx::query(
             r#"INSERT INTO table_data_post_idempotency
-               (idempotency_key, profile_name, table_name, request_hash)
-               VALUES ($1, $2, $3, $4)
-               ON CONFLICT (idempotency_key) DO NOTHING"#,
+               (actor_id, idempotency_key, profile_name, table_name, request_hash)
+               VALUES ($1, $2, $3, $4, $5)
+               ON CONFLICT (actor_id, idempotency_key) DO NOTHING"#,
         )
+        .bind(idempotency.actor_id)
         .bind(idempotency.key)
         .bind(&profile_name)
         .bind(&table_name)
@@ -474,8 +478,9 @@ async fn post_table_data_attempt(
             let previous = sqlx::query_as::<_, (String, String, Vec<u8>, Option<i64>, Option<i64>)>(
                 r#"SELECT profile_name, table_name, request_hash, inserted_id, row_revision
                    FROM table_data_post_idempotency
-                   WHERE idempotency_key = $1"#,
+                   WHERE actor_id = $1 AND idempotency_key = $2"#,
             )
+            .bind(idempotency.actor_id)
             .bind(idempotency.key)
             .fetch_one(&mut *tx)
             .await
@@ -1012,11 +1017,12 @@ async fn post_table_data_attempt(
         let updated = sqlx::query(
             r#"UPDATE table_data_post_idempotency
                SET inserted_id = $2, row_revision = $3
-               WHERE idempotency_key = $1"#,
+               WHERE actor_id = $4 AND idempotency_key = $1"#,
         )
         .bind(idempotency.key)
         .bind(inserted_id)
         .bind(row_revision)
+        .bind(idempotency.actor_id)
         .execute(&mut *tx)
         .await
         .map_err(|error| {
