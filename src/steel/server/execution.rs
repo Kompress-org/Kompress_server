@@ -11,7 +11,7 @@ use super::script_safety::validate_script_is_read_only;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use steel::rvals::{FromSteelVal, SteelVal};
 use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
@@ -194,6 +194,34 @@ pub async fn execute_script(
     execute_validated_script(vm, script, target_type, context).await
 }
 
+pub(crate) async fn execute_script_with_reused_engine(
+    script: String,
+    target_type: &str,
+    context: SteelContext,
+) -> Result<Value, ExecutionError> {
+    validate_script_is_read_only(&script).map_err(|e| {
+        ExecutionError::RuntimeError(format!("Unsafe Steel script rejected: {}", e))
+    })?;
+
+    static ENGINE_POOL: OnceLock<Mutex<Vec<Engine>>> = OnceLock::new();
+    let engine_pool = ENGINE_POOL.get_or_init(|| Mutex::new(Vec::new()));
+    let vm = engine_pool
+        .lock()
+        .map_err(|_| ExecutionError::RuntimeError("Steel engine pool is poisoned".to_string()))?
+        .pop()
+        .map(Ok)
+        .unwrap_or_else(get_fresh_engine)?;
+    let (result, vm) = execute_validated_script_returning_engine(vm, script, target_type, context)
+        .await?;
+    let mut engines = engine_pool
+        .lock()
+        .map_err(|_| ExecutionError::RuntimeError("Steel engine pool is poisoned".to_string()))?;
+    if engines.len() < 64 {
+        engines.push(vm);
+    }
+    result
+}
+
 pub(crate) async fn execute_script_with_engine_cache(
     engine_caches: &mut ScriptEngineCacheSet,
     script: String,
@@ -210,11 +238,22 @@ pub(crate) async fn execute_script_with_engine_cache(
 }
 
 async fn execute_validated_script(
-    mut vm: Engine,
+    vm: Engine,
     script: String,
     target_type: &str,
     context: SteelContext,
 ) -> Result<Value, ExecutionError> {
+    execute_validated_script_returning_engine(vm, script, target_type, context)
+        .await
+        .map(|(result, _)| result)?
+}
+
+async fn execute_validated_script_returning_engine(
+    mut vm: Engine,
+    script: String,
+    target_type: &str,
+    context: SteelContext,
+) -> Result<(Result<Value, ExecutionError>, Engine), ExecutionError> {
     let target_money_currency = context.target_money_currency().map(str::to_string);
     let context = Arc::new(context);
     let target_type = target_type.to_string();
@@ -227,7 +266,7 @@ async fn execute_validated_script(
         // the duration of the run. The guard clears it again on drop.
         let _context_guard = ContextGuard::enter(context.clone());
 
-        let results = vm
+        let result = vm
             .compile_and_run_raw_program(script.clone())
             .map_err(|e| {
                 error!("Steel script execution failed: {}", e);
@@ -237,20 +276,24 @@ async fn execute_validated_script(
                     context.available_columns().collect::<Vec<_>>()
                 );
                 ExecutionError::RuntimeError(e.to_string())
-            })?;
-
-        let quantity_effects = context.quantity_effects().map_err(ExecutionError::RuntimeError)?;
-        match target_type.as_str() {
-            "STRINGS" => process_string_results(
-                results,
-                target_money_currency.as_deref(),
-                quantity_effects,
-            ),
-            _ => Err(ExecutionError::UnsupportedType(target_type)),
-        }
+            })
+            .and_then(|results| {
+                let quantity_effects = context
+                    .quantity_effects()
+                    .map_err(ExecutionError::RuntimeError)?;
+                match target_type.as_str() {
+                    "STRINGS" => process_string_results(
+                        results,
+                        target_money_currency.as_deref(),
+                        quantity_effects,
+                    ),
+                    _ => Err(ExecutionError::UnsupportedType(target_type)),
+                }
+            });
+        (result, vm)
     })
     .await
-    .map_err(|e| ExecutionError::RuntimeError(format!("Steel execution thread failed: {}", e)))?
+    .map_err(|e| ExecutionError::RuntimeError(format!("Steel execution thread failed: {}", e)))
 }
 
 /// Registers the column access functions on an engine. They read the
@@ -610,6 +653,35 @@ mod tests {
                 ),
                 "second"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn reused_engine_reads_only_the_active_request_context() {
+        let script = r#"(steel_get_column "test_table" "value")"#;
+        let context = |value: &str| {
+            SteelContext::new(
+                HashMap::from([(
+                    ("test_table".to_string(), "value".to_string()),
+                    ScriptValue::Plain(value.to_string()),
+                )]),
+                HashMap::new(),
+                HashMap::from([("value".to_string(), ())]).into_keys().collect(),
+                None,
+            )
+        };
+
+        for expected in ["first", "second"] {
+            let result = execute_script_with_reused_engine(
+                script.to_string(),
+                "STRINGS",
+                context(expected),
+            )
+            .await
+            .expect("reused engine should execute");
+            let (values, effects) = result.into_strings_and_quantity_effects();
+            assert_eq!(values, vec![expected.to_string()]);
+            assert!(effects.is_empty());
         }
     }
 

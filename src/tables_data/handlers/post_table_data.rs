@@ -270,6 +270,7 @@ async fn post_table_data_attempt(
     phone_country: Option<&str>,
     idempotency: Option<PostIdempotency>,
 ) -> Result<PostTableDataResponse, Status> {
+    let request_started = Instant::now();
     let profile_name = request.profile_name;
     let table_name = request.table_name;
 
@@ -441,6 +442,8 @@ async fn post_table_data_attempt(
     let mut tx = db_pool.begin().await.map_err(|error| {
         Status::internal(format!("Failed to start data transaction: {}", error))
     })?;
+    let transaction_started = Instant::now();
+    let pre_transaction_ms = request_started.elapsed().as_millis();
     // Quantity projections use explicit target-row and per-ledger locks. READ COMMITTED lets a
     // waiter see the balance committed by the lock holder instead of aborting its stale snapshot.
     sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
@@ -518,11 +521,15 @@ async fn post_table_data_attempt(
     .fetch_all(&mut *tx)
     .await
     .map_err(|e| Status::internal(format!("Failed to fetch scripts: {}", e)))?;
+    let script_fetch_ms = phase_start.elapsed().as_millis();
     if let Some(metrics) = bulk_metrics.as_deref_mut() {
-        metrics.script_fetch_ms += phase_start.elapsed().as_millis();
+        metrics.script_fetch_ms += script_fetch_ms;
     }
 
     let mut quantity_effects_by_script = Vec::new();
+    let mut script_execution_ms = 0;
+    let mut script_context_ms = 0;
+    let mut script_engine_ms = 0;
     for script_record in scripts {
         let script_id = script_record.id;
         let target_column = script_record.target_column;
@@ -547,7 +554,17 @@ async fn post_table_data_attempt(
             &HashMap::new(),
         )
         .await?;
-        let script_result = if let Some(engine_caches) = script_engine_caches.as_deref_mut() {
+        let context_elapsed_ms = phase_start.elapsed().as_millis();
+        script_context_ms += context_elapsed_ms;
+        let script_engine_started = Instant::now();
+        let script_result = if std::env::var_os("BENCHMARK_REUSE_SCRIPT_ENGINES").is_some() {
+            execution::execute_script_with_reused_engine(
+                script_record.script,
+                "STRINGS",
+                script_context,
+            )
+            .await
+        } else if let Some(engine_caches) = script_engine_caches.as_deref_mut() {
             execution::execute_script_with_engine_cache(
                 engine_caches,
                 script_record.script,
@@ -564,8 +581,11 @@ async fn post_table_data_attempt(
                 target_column, e
             ))
         })?;
+        let elapsed_ms = phase_start.elapsed().as_millis();
+        script_engine_ms += script_engine_started.elapsed().as_millis();
+        script_execution_ms += elapsed_ms;
         if let Some(metrics) = bulk_metrics.as_deref_mut() {
-            metrics.script_exec_ms += phase_start.elapsed().as_millis();
+            metrics.script_exec_ms += elapsed_ms;
         }
 
         let (mut script_output, quantity_effects) =
@@ -912,8 +932,9 @@ async fn post_table_data_attempt(
     let result = sqlx::query_scalar_with::<_, i64, _>(sqlx::AssertSqlSafe(sql), params)
         .fetch_one(&mut *tx)
         .await;
+    let insert_ms = phase_start.elapsed().as_millis();
     if let Some(metrics) = bulk_metrics.as_deref_mut() {
-        metrics.insert_ms += phase_start.elapsed().as_millis();
+        metrics.insert_ms += insert_ms;
     }
 
     let inserted_id = match result {
@@ -949,6 +970,7 @@ async fn post_table_data_attempt(
             return Err(Status::internal(format!("Insert failed: {}", e)));
         }
     };
+    let quantity_reconciliation_started = Instant::now();
     for (script_id, effects) in quantity_effects_by_script {
         crate::quantity_ledger::reconcile_script_quantity_effects(
             &mut tx,
@@ -961,6 +983,7 @@ async fn post_table_data_attempt(
         )
         .await?;
     }
+    let quantity_reconciliation_ms = quantity_reconciliation_started.elapsed().as_millis();
 
     for (physical_column, raw_value, source_timezone) in raw_temporal_values {
         sqlx::query(
@@ -1033,6 +1056,22 @@ async fn post_table_data_attempt(
     tx.commit().await.map_err(|error| {
         Status::internal(format!("Failed to commit data transaction: {}", error))
     })?;
+    if std::env::var_os("BENCHMARK_ORDER_LINE_TIMINGS").is_some()
+        && table_name == "sales_order_lines"
+    {
+        warn!(
+            pre_transaction_ms,
+            transaction_ms = transaction_started.elapsed().as_millis(),
+            script_fetch_ms,
+            script_execution_ms,
+            script_context_ms,
+            script_engine_ms,
+            insert_ms,
+            quantity_reconciliation_ms,
+            total_ms = request_started.elapsed().as_millis(),
+            "Order-line benchmark timing"
+        );
+    }
     if queue_index_update {
         // Queue record for search index update
         let command = IndexCommand::AddOrUpdate(IndexCommandData {
