@@ -65,10 +65,13 @@ fn authorize_admin<T>(request: &Request<T>) -> Result<(), Status> {
     Ok(())
 }
 
-fn require_post_operation<T>(
-    request: &Request<T>,
-    now: Timestamp,
-) -> Result<(Uuid, Timestamp), Status> {
+/// Validates the client operation timestamp to bound the accepted replay window.
+///
+/// The timestamp deliberately does not identify the request: actor, idempotency key, and payload
+/// do that. A timestamp difference must not turn an otherwise safe retry into a payload conflict.
+/// Clients should still preserve the original timestamp so stale operations cannot extend their
+/// own replay window.
+fn require_post_operation<T>(request: &Request<T>, now: Timestamp) -> Result<Uuid, Status> {
     let idempotency_key = request
         .metadata()
         .get(IDEMPOTENCY_KEY_HEADER)
@@ -115,7 +118,7 @@ fn require_post_operation<T>(
         ));
     }
 
-    Ok((idempotency_key, operation_created_at))
+    Ok(idempotency_key)
 }
 
 struct UserTablePreferences {
@@ -165,8 +168,7 @@ impl TablesData for TablesDataService {
         request: Request<PostTableDataRequest>,
     ) -> Result<Response<PostTableDataResponse>, Status> {
         let actor_id = authorize_accountant(&request)?;
-        let (idempotency_key, _) =
-            require_post_operation(&request, Timestamp::now())?;
+        let idempotency_key = require_post_operation(&request, Timestamp::now())?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
         let response = post_table_data_idempotent_for_timezone(
@@ -372,13 +374,34 @@ mod tests {
             "operation-created-at",
             "2026-07-30T11:30:00Z".parse().unwrap(),
         );
-        let (actual_key, actual_created_at) =
-            require_post_operation(&valid_request, now).unwrap();
-        assert_eq!(actual_key, expected);
-        assert_eq!(
-            actual_created_at,
-            "2026-07-30T11:30:00Z".parse::<jiff::Timestamp>().unwrap()
+        assert_eq!(require_post_operation(&valid_request, now).unwrap(), expected);
+    }
+
+    #[test]
+    fn post_operation_timestamp_variation_does_not_change_request_identity() {
+        let now = "2026-07-30T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
+        let key = Uuid::new_v4();
+        let mut first_attempt = Request::new(());
+        first_attempt.metadata_mut().insert(
+            "idempotency-key",
+            key.to_string().parse().unwrap(),
         );
+        first_attempt.metadata_mut().insert(
+            "operation-created-at",
+            "2026-07-30T11:30:00Z".parse().unwrap(),
+        );
+        let mut retry = Request::new(());
+        retry.metadata_mut().insert(
+            "idempotency-key",
+            key.to_string().parse().unwrap(),
+        );
+        retry.metadata_mut().insert(
+            "operation-created-at",
+            "2026-07-30T11:31:00Z".parse().unwrap(),
+        );
+
+        assert_eq!(require_post_operation(&first_attempt, now).unwrap(), key);
+        assert_eq!(require_post_operation(&retry, now).unwrap(), key);
     }
 
     #[test]

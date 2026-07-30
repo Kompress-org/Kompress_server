@@ -83,7 +83,7 @@ pub async fn put_table_data_for_timezone(
                 if attempt < TRANSACTION_MAX_ATTEMPTS
                     && is_retryable_transaction_failure(&status) =>
             {
-                warn!(attempt, "Retrying serialized table-data update");
+                warn!(attempt, "Retrying table-data update transaction");
                 wait_before_transaction_retry(attempt).await;
             }
             result => return result,

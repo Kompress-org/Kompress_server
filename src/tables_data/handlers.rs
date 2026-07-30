@@ -10,12 +10,22 @@ pub mod put_table_data;
 const TRANSACTION_MAX_ATTEMPTS: usize = 10;
 
 fn is_retryable_transaction_failure(status: &tonic::Status) -> bool {
-    status.message().contains("could not serialize access")
+    database_message_starts_with(status, "could not serialize access")
         || status.message().contains("SQLSTATE 40001")
         || status.message().contains("code: \"40001\"")
-        || status.message().contains("deadlock detected")
+        || database_message_starts_with(status, "deadlock detected")
         || status.message().contains("SQLSTATE 40P01")
         || status.message().contains("code: \"40P01\"")
+}
+
+fn database_message_starts_with(status: &tonic::Status, expected: &str) -> bool {
+    status
+        .message()
+        .rsplit_once(": ")
+        .map_or_else(
+            || status.message().starts_with(expected),
+            |(_, database_message)| database_message.starts_with(expected),
+        )
 }
 
 async fn wait_before_transaction_retry(failed_attempt: usize) {
@@ -36,10 +46,10 @@ mod tests {
     #[test]
     fn retryable_transaction_failures_include_serialization_and_deadlock_codes() {
         for message in [
-            "could not serialize access due to concurrent update",
+            "Insert failed: could not serialize access due to concurrent update",
             "database error SQLSTATE 40001",
             "database error code: \"40001\"",
-            "deadlock detected",
+            "Failed to lock quantity ledger: deadlock detected at line 123",
             "database error SQLSTATE 40P01",
             "database error code: \"40P01\"",
         ] {
@@ -50,6 +60,12 @@ mod tests {
         }
         assert!(!is_retryable_transaction_failure(&Status::internal(
             "unique constraint violation"
+        )));
+        assert!(!is_retryable_transaction_failure(&Status::internal(
+            r#"constraint violation for value "deadlock detected""#
+        )));
+        assert!(!is_retryable_transaction_failure(&Status::internal(
+            r#"constraint violation for value "could not serialize access""#
         )));
     }
 }

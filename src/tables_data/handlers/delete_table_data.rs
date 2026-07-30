@@ -28,7 +28,7 @@ pub async fn delete_table_data(
                 if attempt < TRANSACTION_MAX_ATTEMPTS
                     && is_retryable_transaction_failure(&status) =>
             {
-                warn!(attempt, "Retrying serialized table-data delete");
+                warn!(attempt, "Retrying table-data delete transaction");
                 wait_before_transaction_retry(attempt).await;
             }
             result => return result,
