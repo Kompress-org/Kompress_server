@@ -27,8 +27,11 @@ the populated database.
 
 ## Methodology
 
-Each case runs three times by default. Reports use the median and show the
-sample range. Ten initial read requests are excluded as warm-up; mutating
+Each case runs once by default, which keeps a run short but leaves every figure
+a single sample. Raise `BENCH_REPETITIONS` (or `ENTERPRISE_BENCH_REPETITIONS`)
+for anything you intend to publish: reports then use the median across
+repetitions and show the observed sample range as whiskers on the charts.
+Ten initial read requests are excluded as warm-up; mutating
 operations are not hidden from the post-run integrity accounting. The runners
 retain raw `ghz` JSON, check database and index correctness, inspect server
 errors, capture hardware/toolchain/Git metadata, and generate SVG charts plus a
