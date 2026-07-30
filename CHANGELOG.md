@@ -10,6 +10,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.37] — 2026-07-30
+
+### Changed
+
+- **Steel script validation now uses an allow-list** — scripts are validated against
+  Steel's macro-expanded AST and only explicitly supported server, decimal, money,
+  quantity, collection, and higher-order operations are accepted. Unknown forms and
+  mutating built-ins now fail closed.
+
+## [v0.8.36] — 2026-07-30
+
+### Added
+
+- **Table-data idempotency** — POST requests can use an idempotency key, with stored
+  results replayed for retries and a background cleanup task for expired keys.
+- **Reproducible benchmarking** — full-stack and enterprise-scale benchmark runners now
+  generate verified data, raw samples, metadata, SVG charts, and Typst reports. The
+  methodology is documented in `benchmarks/README.md`.
+
+### Changed
+
+- **Write-path performance** — table-data retries use randomized jitter, transaction
+  handling moved from SERIALIZABLE to READ COMMITTED where appropriate, and Steel engine
+  execution and pooling were optimized.
+
+### Fixed
+
+- **Table-definition creation deadlock** — accounting provisioning no longer takes the
+  conflicting lock order that could deadlock table-definition creation.
+
+## [v0.8.35] — 2026-07-29
+
+### Added
+
+- **Quantity ledger contributions** — quantity-ledger columns can receive effects from
+  table scripts, with persisted contributions reconciled across insert, update, and
+  delete operations.
+
+### Changed
+
+- **Automatic accounting accounts** — account tables and their data are provisioned and
+  maintained automatically, with referenced accounting accounts enforced through foreign
+  keys.
+- **Table-definition dependency model** — derived dependency recomputation was removed
+  from the normal write path; the legacy script graph remains available separately.
+
+## [v0.8.34] — 2026-07-27
+
 ### Changed
 
 - **Accounting module reorganized into `core` and `standard`** — the accounting subsystem
@@ -24,6 +72,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `standard/definition.rs`, keeping DDL integration cleanly separated from core traits.
   - Public API re-exports preserved at `accounting::standard` so existing callers are
     unaffected.
+- **Jiff is now used throughout direct database and indexer paths** — temporal values are
+  handled consistently through the Jiff-based shared types, and the chrono dependency was
+  removed.
+- **Multi-column row display** — table definitions can identify rows with an ordered list
+  of display columns instead of a single display column.
 
 ---
 
