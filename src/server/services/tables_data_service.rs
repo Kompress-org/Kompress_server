@@ -9,8 +9,8 @@ use crate::shared::phone_number::validate_phone_country;
 use crate::shared::temporal::validate_timezone;
 use crate::tables_data::handlers::{
     delete_table_data, get_table_data_by_position_for_timezone, get_table_data_count,
-    get_table_data_for_timezone, post_table_data_bulk_for_timezone, post_table_data_for_timezone,
-    put_table_data_for_timezone,
+    get_table_data_for_timezone, post_table_data_bulk_for_timezone,
+    post_table_data_idempotent_for_timezone, put_table_data_for_timezone,
 };
 use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
@@ -21,6 +21,9 @@ use common::proto::komp_ac::tables_data::{
     PutTableDataResponse,
 };
 use sqlx::PgPool;
+use uuid::Uuid;
+
+const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 
 #[derive(Debug)]
 pub struct TablesDataService {
@@ -56,6 +59,23 @@ fn authorize_admin<T>(request: &Request<T>) -> Result<(), Status> {
     }
 
     Ok(())
+}
+
+fn require_idempotency_key<T>(request: &Request<T>) -> Result<Uuid, Status> {
+    let value = request
+        .metadata()
+        .get(IDEMPOTENCY_KEY_HEADER)
+        .ok_or_else(|| {
+            Status::invalid_argument(format!(
+                "Missing required '{}' metadata",
+                IDEMPOTENCY_KEY_HEADER
+            ))
+        })?
+        .to_str()
+        .map_err(|_| Status::invalid_argument("Idempotency key must be valid ASCII"))?;
+
+    Uuid::parse_str(value)
+        .map_err(|_| Status::invalid_argument("Idempotency key must be a valid UUID"))
 }
 
 struct UserTablePreferences {
@@ -105,11 +125,13 @@ impl TablesData for TablesDataService {
         request: Request<PostTableDataRequest>,
     ) -> Result<Response<PostTableDataResponse>, Status> {
         authorize_accountant(&request)?;
+        let idempotency_key = require_idempotency_key(&request)?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let response = post_table_data_for_timezone(
+        let response = post_table_data_idempotent_for_timezone(
             &self.db_pool,
             request,
+            idempotency_key,
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),
@@ -200,7 +222,7 @@ impl TablesData for TablesDataService {
 
 #[cfg(test)]
 mod tests {
-    use super::{authorize_accountant, authorize_admin};
+    use super::{authorize_accountant, authorize_admin, require_idempotency_key};
     use crate::auth::logic::jwt::Claims;
     use time::OffsetDateTime;
     use tonic::{Code, Request};
@@ -281,5 +303,28 @@ mod tests {
 
         assert_eq!(error.code(), Code::Unauthenticated);
         assert_eq!(error.message(), "Missing authentication claims");
+    }
+
+    #[test]
+    fn post_idempotency_key_requires_uuid_metadata() {
+        let missing = require_idempotency_key(&Request::new(()))
+            .expect_err("missing idempotency key should be rejected");
+        assert_eq!(missing.code(), Code::InvalidArgument);
+
+        let mut invalid_request = Request::new(());
+        invalid_request
+            .metadata_mut()
+            .insert("idempotency-key", "not-a-uuid".parse().unwrap());
+        let invalid = require_idempotency_key(&invalid_request)
+            .expect_err("invalid idempotency key should be rejected");
+        assert_eq!(invalid.code(), Code::InvalidArgument);
+
+        let expected = Uuid::new_v4();
+        let mut valid_request = Request::new(());
+        valid_request.metadata_mut().insert(
+            "idempotency-key",
+            expected.to_string().parse().unwrap(),
+        );
+        assert_eq!(require_idempotency_key(&valid_request).unwrap(), expected);
     }
 }

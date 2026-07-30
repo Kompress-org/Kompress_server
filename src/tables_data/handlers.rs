@@ -63,6 +63,6 @@ pub use get_table_data_by_position::{
 pub use get_table_data_count::get_table_data_count;
 pub use post_table_data::{
     post_table_data, post_table_data_bulk, post_table_data_bulk_for_timezone,
-    post_table_data_for_timezone,
+    post_table_data_for_timezone, post_table_data_idempotent_for_timezone,
 };
 pub use put_table_data::{put_table_data, put_table_data_for_timezone};

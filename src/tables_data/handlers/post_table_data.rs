@@ -8,11 +8,13 @@ use common::proto::komp_ac::tables_data::{
 };
 use prost_types::value::Kind;
 use rust_decimal::Decimal;
+use sha2::{Digest, Sha256};
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool};
 use std::collections::HashMap;
 use std::time::Instant;
 use tonic::Status;
+use uuid::Uuid;
 
 use crate::steel::server::execution;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
@@ -136,8 +138,81 @@ pub async fn post_table_data_for_timezone(
         true,
         user_timezone,
         phone_country,
+        None,
     )
     .await
+}
+
+pub async fn post_table_data_idempotent_for_timezone(
+    db_pool: &PgPool,
+    request: PostTableDataRequest,
+    idempotency_key: Uuid,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+) -> Result<PostTableDataResponse, Status> {
+    let request_hash = post_request_hash(&request)?;
+    post_table_data_with_script_engine(
+        db_pool,
+        request,
+        indexer_tx,
+        None,
+        None,
+        true,
+        user_timezone,
+        phone_country,
+        Some(PostIdempotency {
+            key: idempotency_key,
+            request_hash,
+        }),
+    )
+    .await
+}
+
+#[derive(Clone)]
+struct PostIdempotency {
+    key: Uuid,
+    request_hash: Vec<u8>,
+}
+
+fn post_request_hash(request: &PostTableDataRequest) -> Result<Vec<u8>, Status> {
+    fn hash_bytes(hasher: &mut Sha256, value: &[u8]) {
+        hasher.update((value.len() as u64).to_be_bytes());
+        hasher.update(value);
+    }
+
+    let mut hasher = Sha256::new();
+    hash_bytes(&mut hasher, request.profile_name.as_bytes());
+    hash_bytes(&mut hasher, request.table_name.as_bytes());
+
+    let mut fields = request.data.iter().collect::<Vec<_>>();
+    fields.sort_unstable_by(|left, right| left.0.cmp(right.0));
+    for (name, value) in fields {
+        hash_bytes(&mut hasher, name.as_bytes());
+        match &value.kind {
+            Some(Kind::StringValue(value)) => {
+                hasher.update([0]);
+                hash_bytes(&mut hasher, value.as_bytes());
+            }
+            Some(Kind::NumberValue(value)) => {
+                hasher.update([1]);
+                hasher.update(value.to_bits().to_be_bytes());
+            }
+            Some(Kind::BoolValue(value)) => {
+                hasher.update([2, u8::from(*value)]);
+            }
+            Some(Kind::NullValue(_)) => hasher.update([3]),
+            None => hasher.update([4]),
+            Some(Kind::StructValue(_)) | Some(Kind::ListValue(_)) => {
+                return Err(Status::invalid_argument(format!(
+                    "Unsupported nested value in column '{}'",
+                    name
+                )));
+            }
+        }
+    }
+
+    Ok(hasher.finalize().to_vec())
 }
 
 async fn post_table_data_with_script_engine(
@@ -149,6 +224,7 @@ async fn post_table_data_with_script_engine(
     queue_index_update: bool,
     user_timezone: &str,
     phone_country: Option<&str>,
+    idempotency: Option<PostIdempotency>,
 ) -> Result<PostTableDataResponse, Status> {
     for attempt in 1..=SERIALIZABLE_MAX_ATTEMPTS {
         let result = post_table_data_attempt(
@@ -160,6 +236,7 @@ async fn post_table_data_with_script_engine(
             queue_index_update,
             user_timezone,
             phone_country,
+            idempotency.clone(),
         )
         .await;
         match result {
@@ -184,6 +261,7 @@ async fn post_table_data_attempt(
     queue_index_update: bool,
     user_timezone: &str,
     phone_country: Option<&str>,
+    idempotency: Option<PostIdempotency>,
 ) -> Result<PostTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
@@ -356,12 +434,71 @@ async fn post_table_data_attempt(
     let mut tx = db_pool.begin().await.map_err(|error| {
         Status::internal(format!("Failed to start data transaction: {}", error))
     })?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+    // Quantity projections use explicit target-row and per-ledger locks. READ COMMITTED lets a
+    // waiter see the balance committed by the lock holder instead of aborting its stale snapshot.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
         .execute(&mut *tx)
         .await
         .map_err(|error| {
             Status::internal(format!("Failed to isolate data transaction: {}", error))
         })?;
+    if let Some(idempotency) = &idempotency {
+        let reserved = sqlx::query(
+            r#"INSERT INTO table_data_post_idempotency
+               (idempotency_key, profile_name, table_name, request_hash)
+               VALUES ($1, $2, $3, $4)
+               ON CONFLICT (idempotency_key) DO NOTHING"#,
+        )
+        .bind(idempotency.key)
+        .bind(&profile_name)
+        .bind(&table_name)
+        .bind(&idempotency.request_hash)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            Status::internal(format!("Failed to reserve idempotency key: {}", error))
+        })?
+        .rows_affected()
+            == 1;
+
+        if !reserved {
+            let previous = sqlx::query_as::<_, (String, String, Vec<u8>, Option<i64>, Option<i64>)>(
+                r#"SELECT profile_name, table_name, request_hash, inserted_id, row_revision
+                   FROM table_data_post_idempotency
+                   WHERE idempotency_key = $1"#,
+            )
+            .bind(idempotency.key)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| {
+                Status::internal(format!("Failed to read idempotent result: {}", error))
+            })?;
+
+            if previous.0 != profile_name
+                || previous.1 != table_name
+                || previous.2 != idempotency.request_hash
+            {
+                return Err(Status::failed_precondition(
+                    "Idempotency key was already used for a different request",
+                ));
+            }
+
+            let (Some(inserted_id), Some(row_revision)) = (previous.3, previous.4) else {
+                return Err(Status::internal(
+                    "Committed idempotency record has no stored result",
+                ));
+            };
+            tx.rollback().await.map_err(|error| {
+                Status::internal(format!("Failed to close idempotent retry transaction: {}", error))
+            })?;
+            return Ok(PostTableDataResponse {
+                success: true,
+                message: "Data inserted successfully".into(),
+                inserted_id,
+                row_revision,
+            });
+        }
+    }
     let phase_start = Instant::now();
     let scripts = sqlx::query_as::<_, ScriptValidationRecord>(
         r#"SELECT id, target_column, script
@@ -862,6 +999,27 @@ async fn post_table_data_attempt(
     )
     .await
     .map_err(|error| Status::internal(format!("Failed to persist search indexing job: {error}")))?;
+    if let Some(idempotency) = &idempotency {
+        let updated = sqlx::query(
+            r#"UPDATE table_data_post_idempotency
+               SET inserted_id = $2, row_revision = $3
+               WHERE idempotency_key = $1"#,
+        )
+        .bind(idempotency.key)
+        .bind(inserted_id)
+        .bind(row_revision)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            Status::internal(format!("Failed to store idempotent result: {}", error))
+        })?
+        .rows_affected();
+        if updated != 1 {
+            return Err(Status::internal(
+                "Failed to match reserved idempotency key",
+            ));
+        }
+    }
     tx.commit().await.map_err(|error| {
         Status::internal(format!("Failed to commit data transaction: {}", error))
     })?;
@@ -953,6 +1111,7 @@ pub async fn post_table_data_bulk_for_timezone(
             false,
             user_timezone,
             phone_country,
+            None,
         )
         .await
         {
