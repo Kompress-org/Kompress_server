@@ -12,12 +12,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, OnceLock};
+use steel::parser::interner::InternedString;
 use steel::rvals::{FromSteelVal, SteelVal};
 use steel::steel_vm::engine::Engine;
 use steel::steel_vm::register_fn::RegisterFn;
 use steel_decimal::{FunctionRegistry, set_execution_precision};
 use thiserror::Error;
-use tracing::{debug, error};
+use tracing::{debug, error, warn};
 
 thread_local! {
     /// The request context the currently-running script may read from.
@@ -194,6 +195,67 @@ pub async fn execute_script(
     execute_validated_script(vm, script, target_type, context).await
 }
 
+/// Engines are only worth pooling up to the number of scripts that can run at
+/// once, which is bounded by the blocking pool, not by request concurrency.
+/// Each engine holds a full Steel standard library (~6.6 MB resident).
+const MAX_POOLED_ENGINES: usize = 16;
+
+/// Steel's compiler accumulates source and constant-map entries on every run
+/// (~0.35 KB), so a pooled engine is retired before that growth is worth
+/// noticing. Rebuilding costs ~69 ms, amortised here to ~7 µs per run.
+const MAX_RUNS_PER_ENGINE: u32 = 10_000;
+
+/// A pooled engine together with the set of global bindings it had when it was
+/// built.
+///
+/// The fingerprint is what makes reuse safe. `validate_script_is_read_only`
+/// works on surface syntax and rejects a fixed list of forms, so it cannot see
+/// bindings introduced by macro expansion — `(struct foo (a))` expands to
+/// several `define`s and passes the validator. A script that rebinds a
+/// registered native (`money-mul`, say) would then corrupt every later request
+/// that reused the same engine.
+///
+/// Comparing global bindings after each run catches that structurally, without
+/// needing to enumerate the forms that can cause it.
+struct PooledEngine {
+    engine: Engine,
+    baseline_globals: Vec<InternedString>,
+    runs: u32,
+}
+
+impl PooledEngine {
+    fn new() -> Result<Self, ExecutionError> {
+        let engine = get_fresh_engine()?;
+        let baseline_globals = engine.globals().clone();
+        Ok(Self {
+            engine,
+            baseline_globals,
+            runs: 0,
+        })
+    }
+
+    /// True when the last run left no new global bindings behind.
+    ///
+    /// `globals()` has a fixed length, so this compares contents rather than
+    /// length: a `struct` expansion replaces entries in place instead of
+    /// growing the vector.
+    fn is_uncontaminated(&self) -> bool {
+        *self.engine.globals() == self.baseline_globals
+    }
+}
+
+fn engine_pool() -> &'static Mutex<Vec<PooledEngine>> {
+    static ENGINE_POOL: OnceLock<Mutex<Vec<PooledEngine>>> = OnceLock::new();
+    ENGINE_POOL.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn pool_lock<T>(
+    pool: &'static Mutex<T>,
+) -> Result<std::sync::MutexGuard<'static, T>, ExecutionError> {
+    pool.lock()
+        .map_err(|_| ExecutionError::RuntimeError("Steel engine pool is poisoned".to_string()))
+}
+
 pub(crate) async fn execute_script_with_reused_engine(
     script: String,
     target_type: &str,
@@ -203,22 +265,42 @@ pub(crate) async fn execute_script_with_reused_engine(
         ExecutionError::RuntimeError(format!("Unsafe Steel script rejected: {}", e))
     })?;
 
-    static ENGINE_POOL: OnceLock<Mutex<Vec<Engine>>> = OnceLock::new();
-    let engine_pool = ENGINE_POOL.get_or_init(|| Mutex::new(Vec::new()));
-    let vm = engine_pool
-        .lock()
-        .map_err(|_| ExecutionError::RuntimeError("Steel engine pool is poisoned".to_string()))?
-        .pop()
-        .map(Ok)
-        .unwrap_or_else(get_fresh_engine)?;
-    let (result, vm) = execute_validated_script_returning_engine(vm, script, target_type, context)
-        .await?;
-    let mut engines = engine_pool
-        .lock()
-        .map_err(|_| ExecutionError::RuntimeError("Steel engine pool is poisoned".to_string()))?;
-    if engines.len() < 64 {
-        engines.push(vm);
+    let pool = engine_pool();
+    let checked_out = pool_lock(pool)?.pop();
+    let PooledEngine {
+        engine,
+        baseline_globals,
+        runs,
+    } = match checked_out {
+        Some(pooled) => pooled,
+        None => PooledEngine::new()?,
+    };
+
+    // A panic inside the run drops the engine with the `?` below rather than
+    // returning it to the pool, which is the conservative choice.
+    let (result, engine) =
+        execute_validated_script_returning_engine(engine, script, target_type, context).await?;
+
+    let pooled = PooledEngine {
+        engine,
+        baseline_globals,
+        runs: runs + 1,
+    };
+
+    if !pooled.is_uncontaminated() {
+        // Dropped, never reused. A failed run is not enough to reach here: the
+        // script has to have left a global binding behind.
+        warn!(
+            "Steel script left new global bindings on the engine; discarding it \
+             instead of returning it to the pool"
+        );
+    } else if pooled.runs < MAX_RUNS_PER_ENGINE {
+        let mut engines = pool_lock(pool)?;
+        if engines.len() < MAX_POOLED_ENGINES {
+            engines.push(pooled);
+        }
     }
+
     result
 }
 
@@ -682,6 +764,48 @@ mod tests {
             let (values, effects) = result.into_strings_and_quantity_effects();
             assert_eq!(values, vec![expected.to_string()]);
             assert!(effects.is_empty());
+        }
+    }
+
+    /// `struct` is not in `FORBIDDEN_FORMS` and expands to several `define`s,
+    /// so it reaches the engine and rebinds a registered native. Without the
+    /// contamination check the poisoned engine goes back into the pool and the
+    /// next request computes with the wrong `money-mul`.
+    #[tokio::test]
+    async fn a_script_that_rebinds_a_native_cannot_poison_the_pool() {
+        let honest = r#"(steel_get_column "test_table" "value")"#;
+        let context = || {
+            SteelContext::new(
+                HashMap::from([(
+                    ("test_table".to_string(), "value".to_string()),
+                    ScriptValue::Plain("honest".to_string()),
+                )]),
+                HashMap::new(),
+                HashMap::from([("value".to_string(), ())]).into_keys().collect(),
+                None,
+            )
+        };
+
+        // Passes validation, rebinds `steel_get_column` on whichever engine runs it.
+        let poison = "(struct steel_get_column (a))";
+        validate_script_is_read_only(poison)
+            .expect("struct passes the read-only validator, which is why the guard is needed");
+        let _ =
+            execute_script_with_reused_engine(poison.to_string(), "STRINGS", context()).await;
+
+        // Every later request must still reach the real column accessor.
+        for _ in 0..8 {
+            let values =
+                execute_script_with_reused_engine(honest.to_string(), "STRINGS", context())
+                    .await
+                    .expect("later requests must not inherit a rebound native")
+                    .into_strings_and_quantity_effects()
+                    .0;
+            assert_eq!(
+                values,
+                vec!["honest".to_string()],
+                "a pooled engine leaked a script-defined binding into a later request"
+            );
         }
     }
 
