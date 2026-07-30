@@ -90,24 +90,12 @@ const DECIMAL_FUNCTIONS: &[&str] = &[
 
 /// Effect-free builtins scripts may call.
 ///
-/// Deliberately narrow: arithmetic, comparison, boolean logic and the string and
-/// list readers a computed column plausibly needs. Nothing here can write engine
-/// state. Mutators (`vector-set!`, `vector-push!`, `hash-set!`, `set-box!`, …)
-/// are absent, which is the point — they are rejected by not appearing rather
-/// than by being listed somewhere.
+/// Deliberately limited to deterministic value operations and collection
+/// readers/builders a computed column plausibly needs. Decimal arithmetic lives
+/// in `DECIMAL_FUNCTIONS`. Nothing here can write engine state. Mutators
+/// (`vector-set!`, `vector-push!`, `hash-set!`, `set-box!`, …) are absent, which
+/// is the point — they are rejected by not appearing rather than being listed.
 const PURE_BUILTINS: &[&str] = &[
-    "+",
-    "-",
-    "*",
-    "/",
-    "=",
-    "<",
-    ">",
-    "<=",
-    ">=",
-    "abs",
-    "min",
-    "max",
     "quotient",
     "remainder",
     "modulo",
@@ -116,12 +104,26 @@ const PURE_BUILTINS: &[&str] = &[
     "inexact->exact",
     "floor",
     "ceiling",
-    "round",
     "truncate",
     "number?",
+    "complex?",
+    "real?",
+    "rational?",
+    "int?",
+    "integer?",
+    "exact-integer?",
+    "float?",
+    "nan?",
+    "positive?",
+    "negative?",
+    "exact?",
+    "inexact?",
+    "finite?",
+    "infinite?",
     "string?",
     "boolean?",
     "list?",
+    "pair?",
     "null?",
     "zero?",
     "even?",
@@ -131,20 +133,59 @@ const PURE_BUILTINS: &[&str] = &[
     "eqv?",
     "equal?",
     "string-append",
+    "to-string",
+    "string",
     "string-length",
+    "utf8-length",
     "string=?",
+    "string-ci=?",
     "string<?",
+    "string-ci<?",
+    "string<=?",
+    "string-ci<=?",
     "string>?",
+    "string-ci>?",
+    "string>=?",
+    "string-ci>=?",
     "substring",
+    "string-ref",
+    "string->list",
+    "string->vector",
+    "string->bytes",
     "string->number",
+    "string->int",
     "number->string",
+    "int->string",
     "string->symbol",
     "symbol->string",
     "string-upcase",
     "string-downcase",
+    "string-foldcase",
+    "starts-with?",
+    "ends-with?",
+    "string-contains?",
+    "string-replace",
+    "string-push",
+    "make-string",
+    "split-whitespace",
+    "split-once",
+    "split-many",
+    "string-join",
     "trim",
     "trim-start",
     "trim-end",
+    "trim-start-matches",
+    "trim-end-matches",
+    "char-upcase",
+    "char-downcase",
+    "char-foldcase",
+    "char-digit?",
+    "char-whitespace?",
+    "char->number",
+    "char->integer",
+    "integer->char",
+    "char=?",
+    "char-ci=?",
     "list",
     "car",
     "cdr",
@@ -154,7 +195,40 @@ const PURE_BUILTINS: &[&str] = &[
     "append",
     "reverse",
     "member",
+    "memq",
+    "list-contains",
+    "second",
+    "third",
+    "take",
+    "list-tail",
+    "list-drop",
+    "try-list-ref",
+    "list-chunks",
+    "list->string",
+    "list->vector",
     "empty?",
+    "hash",
+    "hash-ref",
+    "hash-try-get",
+    "hash-length",
+    "hash-contains?",
+    "hash-empty?",
+    "hash-insert",
+    "hash-remove",
+    "hash-clear",
+    "hash-union",
+    "immutable-vector",
+    "make-immutable-vector",
+    "vector-ref",
+    "vector-length",
+    "immutable-vector->list",
+    "immutable-vector->string",
+    "immutable-vector-copy",
+    "immutable-vector-append",
+    "immutable-vector-push",
+    "immutable-vector-rest",
+    "immutable-vector-take",
+    "immutable-vector-drop",
 ];
 
 /// Higher-order functions.
@@ -174,6 +248,8 @@ const HIGHER_ORDER_FUNCTIONS: &[&str] = &[
     "first",
     "rest",
     "last",
+    "list-sort",
+    "#%list-sort",
 ];
 
 /// Special forms Steel leaves in the expanded tree that carry no global effect.
@@ -349,13 +425,15 @@ fn validate_expr(expr: &ExprKind, scope: &mut Scope) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use steel_decimal::SteelDecimal;
 
     fn engine() -> Engine {
         Engine::new()
     }
 
     fn check(script: &str) -> Result<(), String> {
-        validate_script_against_whitelist(&mut engine(), script)
+        let transformed = SteelDecimal::new().transform(script);
+        validate_script_against_whitelist(&mut engine(), &transformed)
     }
 
     #[test]
@@ -374,6 +452,37 @@ mod tests {
         check("(if (> 2 1) (* 5 5) 0)").expect("conditionals must stay valid");
         check("(let ((x 5)) (* x 2))").expect("let must stay valid");
         check(r#"(string-append "a" "b")"#).expect("string building must stay valid");
+    }
+
+    #[test]
+    fn raw_decimal_operations_are_not_allowlisted() {
+        for name in [
+            "+", "-", "*", "/", "^", "**", "pow", "sqrt", "ln", "log", "log10", "exp", "sin",
+            "cos", "tan", ">", "<", "=", ">=", "<=", "abs", "min", "max", "round",
+        ] {
+            assert!(
+                !is_allowed_name(name),
+                "{name} must reach execution only through its decimal replacement"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_pure_string_list_hash_and_vector_operations() {
+        for script in [
+            r#"(starts-with? (trim " abc ") "a")"#,
+            r#"(string-join (split-whitespace "a b") "-")"#,
+            r#"(second (list "a" "b" "c"))"#,
+            r#"(list-contains (list "a" "b") "b")"#,
+            r#"(hash-ref (hash 'a "value") 'a)"#,
+            r#"(hash-contains? (hash 'a "value") 'a)"#,
+            r#"(vector-ref (immutable-vector "a" "b") 0)"#,
+            r#"(immutable-vector->list (immutable-vector "a" "b"))"#,
+            r#"(positive? 1)"#,
+            r#"(finite? 1)"#,
+        ] {
+            check(script).unwrap_or_else(|error| panic!("{script} must stay valid: {error}"));
+        }
     }
 
     /// None of these appear on the allow-list, and none need to: they are macros
@@ -402,9 +511,9 @@ mod tests {
         for script in [
             r#"(map (lambda (x) (* x 2)) (list 1 2 3))"#,
             r#"(filter (lambda (x) (> x 1)) (list 1 2 3))"#,
-            r#"(foldl + 0 (list 1 2 3))"#,
-            r#"(apply + (list 1 2 3))"#,
-            r#"(reduce + 0 (map (lambda (x) (* x x)) (range 0 4)))"#,
+            r#"(foldl string-append "" (list "a" "b"))"#,
+            r#"(apply string-append (list "a" "b"))"#,
+            r#"(reduce string-append "" (list "a" "b"))"#,
             r#"(let ((rate 2)) (map (lambda (line) (* line rate)) (list 1 2)))"#,
         ] {
             check(script).unwrap_or_else(|error| panic!("{script} must be valid: {error}"));
@@ -515,7 +624,8 @@ mod tests {
     /// on what was written: `(if #t + *)` becomes `+` before validation sees it.
     #[test]
     fn accepts_a_head_the_optimiser_folds_to_an_allowed_function() {
-        check("((if #t + *) 2 3)").expect("folds to (+ 2 3), which is allowed");
+        check(r#"((if #t string-append string-join) "a" "b")"#)
+            .expect("folds to an allowed function");
     }
 
     #[test]
