@@ -14,6 +14,7 @@ use tonic::Status;
 use crate::shared::money::require_iso_currency_code;
 use crate::shared::table_data_state::table_column_has_data_in_tx;
 use crate::steel::server::script_safety::validate_script_is_read_only;
+use crate::steel::server::script_whitelist::validate_script_before_storage;
 use crate::table_script::handlers::dependency_analyzer::DependencyAnalyzer;
 
 const SYSTEM_COLUMNS: &[&str] = &["id", "deleted", "created_at", "row_revision"];
@@ -1146,6 +1147,9 @@ pub async fn post_table_script(
     // Basic script validation first
     validate_script_basic_syntax(&request.script)?;
     validate_script_is_read_only(&request.script).map_err(Status::invalid_argument)?;
+    let steel_decimal = SteelDecimal::new();
+    let parsed_script = steel_decimal.transform(&request.script);
+    validate_script_before_storage(&parsed_script).map_err(Status::invalid_argument)?;
 
     // Start a transaction for ALL operations - critical for atomicity
     let mut tx = db_pool
@@ -1263,10 +1267,6 @@ pub async fn post_table_script(
         .validate_link_constraints(&mut tx, table_def.id, &dependencies)
         .await
         .map_err(Status::from)?;
-    // Transform the script using steel_decimal (this happens AFTER validation)
-    let steel_decimal = SteelDecimal::new();
-    let parsed_script = steel_decimal.transform(&request.script);
-
     // Insert or update the script
     let script_record = sqlx::query(
         r#"INSERT INTO table_scripts

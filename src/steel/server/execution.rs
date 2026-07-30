@@ -7,7 +7,6 @@ use super::money::{
     ScriptMoney, money_abs, money_add, money_amount, money_div, money_eq, money_gt, money_gte,
     money_lt, money_lte, money_mul, money_new, money_sub,
 };
-use super::script_safety::validate_script_is_read_only;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -183,10 +182,6 @@ pub async fn execute_script(
     target_type: &str,
     context: SteelContext,
 ) -> Result<Value, ExecutionError> {
-    validate_script_is_read_only(&script).map_err(|e| {
-        ExecutionError::RuntimeError(format!("Unsafe Steel script rejected: {}", e))
-    })?;
-
     // A fresh, isolated engine with every function (decimal math, column
     // access, variables) registered. It is intentionally not cloned from a
     // cached engine because Steel clones share global state.
@@ -208,12 +203,9 @@ const MAX_RUNS_PER_ENGINE: u32 = 10_000;
 /// A pooled engine together with the set of global bindings it had when it was
 /// built.
 ///
-/// The fingerprint is what makes reuse safe. `validate_script_is_read_only`
-/// works on surface syntax and rejects a fixed list of forms, so it cannot see
-/// bindings introduced by macro expansion — `(struct foo (a))` expands to
-/// several `define`s and passes the validator. A script that rebinds a
-/// registered native (`money-mul`, say) would then corrupt every later request
-/// that reused the same engine.
+/// Scripts are checked against the expanded-AST allow-list before storage. The
+/// fingerprint remains a defense in depth against an unexpected compiler or
+/// validation bug that lets a script introduce global names.
 ///
 /// Comparing global bindings after each run catches that structurally, without
 /// needing to enumerate the forms that can cause it.
@@ -261,10 +253,6 @@ pub(crate) async fn execute_script_with_reused_engine(
     target_type: &str,
     context: SteelContext,
 ) -> Result<Value, ExecutionError> {
-    validate_script_is_read_only(&script).map_err(|e| {
-        ExecutionError::RuntimeError(format!("Unsafe Steel script rejected: {}", e))
-    })?;
-
     let pool = engine_pool();
     let checked_out = pool_lock(pool)?.pop();
     let PooledEngine {
@@ -310,10 +298,6 @@ pub(crate) async fn execute_script_with_engine_cache(
     target_type: &str,
     context: SteelContext,
 ) -> Result<Value, ExecutionError> {
-    validate_script_is_read_only(&script).map_err(|e| {
-        ExecutionError::RuntimeError(format!("Unsafe Steel script rejected: {}", e))
-    })?;
-
     let vm = engine_caches.clone_engine_for_script(&script)?;
 
     execute_validated_script(vm, script, target_type, context).await
@@ -540,6 +524,8 @@ fn process_string_results(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::steel::server::script_safety::validate_script_is_read_only;
+    use crate::steel::server::script_whitelist::validate_script_before_storage;
     use crate::steel::server::functions::ScriptValue;
     use rust_decimal::Decimal;
 
@@ -767,46 +753,13 @@ mod tests {
         }
     }
 
-    /// `struct` is not in `FORBIDDEN_FORMS` and expands to several `define`s,
-    /// so it reaches the engine and rebinds a registered native. Without the
-    /// contamination check the poisoned engine goes back into the pool and the
-    /// next request computes with the wrong `money-mul`.
-    #[tokio::test]
-    async fn a_script_that_rebinds_a_native_cannot_poison_the_pool() {
-        let honest = r#"(steel_get_column "test_table" "value")"#;
-        let context = || {
-            SteelContext::new(
-                HashMap::from([(
-                    ("test_table".to_string(), "value".to_string()),
-                    ScriptValue::Plain("honest".to_string()),
-                )]),
-                HashMap::new(),
-                HashMap::from([("value".to_string(), ())]).into_keys().collect(),
-                None,
-            )
-        };
-
-        // Passes validation, rebinds `steel_get_column` on whichever engine runs it.
+    #[test]
+    fn a_script_that_rebinds_a_native_is_rejected_before_storage() {
         let poison = "(struct steel_get_column (a))";
         validate_script_is_read_only(poison)
             .expect("struct passes the read-only validator, which is why the guard is needed");
-        let _ =
-            execute_script_with_reused_engine(poison.to_string(), "STRINGS", context()).await;
-
-        // Every later request must still reach the real column accessor.
-        for _ in 0..8 {
-            let values =
-                execute_script_with_reused_engine(honest.to_string(), "STRINGS", context())
-                    .await
-                    .expect("later requests must not inherit a rebound native")
-                    .into_strings_and_quantity_effects()
-                    .0;
-            assert_eq!(
-                values,
-                vec!["honest".to_string()],
-                "a pooled engine leaked a script-defined binding into a later request"
-            );
-        }
+        validate_script_before_storage(poison)
+            .expect_err("unsafe scripts must never enter the trusted script store");
     }
 
     #[tokio::test]
@@ -853,15 +806,10 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn execute_script_rejects_define_before_engine_or_db_work() {
-        let error = execute_script(
-            r#"(define leaked "value")"#.to_string(),
-            "STRINGS",
-            SteelContext::default(),
-        )
-        .await
-        .expect_err("define must be rejected before execution");
+    #[test]
+    fn storage_validation_rejects_define() {
+        let error = validate_script_before_storage(r#"(define leaked "value")"#)
+            .expect_err("define must be rejected before storage");
 
         assert!(error.to_string().contains("Unsafe Steel script rejected"));
     }
@@ -926,6 +874,7 @@ mod tests {
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+    use crate::steel::server::script_safety::validate_script_is_read_only;
 
     fn run(vm: &mut Engine, src: &str) -> Result<Vec<SteelVal>, String> {
         vm.compile_and_run_raw_program(src.to_string())
