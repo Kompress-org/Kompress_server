@@ -193,10 +193,13 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
 async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
     let pool = pool.await;
 
+    let profile_a = unique_profile_name();
+    let profile_b = unique_profile_name();
+
     let req_a = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
         base_currency: String::new(),
-        profile_name: "scheam_a".into(),
+        profile_name: profile_a.into(),
         table_name: "users".into(),
         columns: vec![],
         indexes: vec![],
@@ -208,7 +211,7 @@ async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
     let req_b = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
         base_currency: String::new(),
-        profile_name: "schema_b".into(),
+        profile_name: profile_b.into(),
         table_name: "orders".into(),
         columns: vec![],
         indexes: vec![],
@@ -342,6 +345,9 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: PgPool) {
 async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     let pool = pool.await;
 
+    let profile_a = unique_profile_name();
+    let profile_b = unique_profile_name();
+
     let invalid_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
         base_currency: String::new(),
@@ -361,7 +367,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     let request1 = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
         base_currency: String::new(),
-        profile_name: "test_schema_a".into(),
+        profile_name: profile_a.clone().into(),
         table_name: "test_table".into(),
         columns: vec![],
         indexes: vec![],
@@ -373,7 +379,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     let request2 = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
         base_currency: String::new(),
-        profile_name: "test_schema_b".into(),
+        profile_name: profile_b.into(),
         table_name: "test_table".into(),
         columns: vec![],
         indexes: vec![],
@@ -386,7 +392,7 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     let request3 = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
         base_currency: String::new(),
-        profile_name: "test_schema_a".into(),
+        profile_name: profile_a.into(),
         table_name: "test_table".into(),
         columns: vec![],
         indexes: vec![],

@@ -1445,7 +1445,8 @@ mod tests {
         let columns = serde_json::json!([{
             "name": "total",
             "field_type": "decimal(12,2)",
-            "rounding": 0
+            "rounding": 0,
+            "quantity_ledger": false
         }]);
 
         let column_type = validate_target_column("invoice", "total", &columns).unwrap();

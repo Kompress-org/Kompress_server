@@ -1,0 +1,327 @@
+#!/usr/bin/env bash
+# Time-boxed, resumable cargo-mutants runner for the server crate.
+#
+# A run stops after SESSION_MINUTES. Every mutant that reached a final outcome
+# is recorded, and the next run skips it. If a run is interrupted, only the
+# mutant that was in flight is repeated.
+#
+# Usage (from server/):
+#   ./scripts/mutants_resume.sh
+#
+# Background usage:
+#   mkdir -p .mutants-run
+#   nohup ./scripts/mutants_resume.sh > .mutants-run/run.log 2>&1 &
+#
+# Options (environment variables):
+#   SESSION_MINUTES  request a graceful stop after this many minutes (default 55)
+#   MUTANTS_JOBS     concurrent cargo-mutants jobs (default 1 because all test
+#                    processes share one PostgreSQL database)
+#   SKIP_TEST_NAME   libtest test-name substring to skip (default shown below;
+#                    set to an empty string to skip nothing)
+
+set -uo pipefail
+
+SERVER_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+WORKSPACE_DIR="$(cd "$SERVER_DIR/.." && pwd)"
+STATE_DIR="$SERVER_DIR/.mutants-run"
+RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+RUN_LOG_DIR="$STATE_DIR/log/$RUN_ID"
+PLAN_LIST_TMP="$STATE_DIR/mutants.$$.tmp"
+PLAN_LIST_LOG="$RUN_LOG_DIR/mutant-list.log"
+
+mkdir -p "$RUN_LOG_DIR" "$STATE_DIR/plans"
+
+for required_command in cargo flock rg sha256sum sort; do
+  if ! command -v "$required_command" >/dev/null 2>&1; then
+    echo "[mutants-resume] required command not found: $required_command" >&2
+    exit 1
+  fi
+done
+
+# Do not allow two runners to update the same mutation plan concurrently.
+exec 9>"$STATE_DIR/runner.lock"
+if ! flock -n 9; then
+  echo "[mutants-resume] another runner is already active" >&2
+  exit 1
+fi
+
+# sqlx needs DATABASE_URL at compile time; tests read .env_test themselves.
+if [[ -f "$WORKSPACE_DIR/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  . "$WORKSPACE_DIR/.env"
+  set +a
+fi
+export RUST_MIN_STACK=16777216
+
+SESSION_MINUTES="${SESSION_MINUTES:-55}"
+MUTANTS_JOBS="${MUTANTS_JOBS:-1}"
+SKIP_TEST_NAME="${SKIP_TEST_NAME-test_delete_table_data_already_deleted}"
+
+if ! [[ "$SESSION_MINUTES" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[mutants-resume] SESSION_MINUTES must be a positive integer" >&2
+  exit 1
+fi
+if ! [[ "$MUTANTS_JOBS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[mutants-resume] MUTANTS_JOBS must be a positive integer" >&2
+  exit 1
+fi
+
+ACTIVE_PID=""
+ACTIVE_TASK=""
+TIMER_PID=""
+STOP_REQUESTED=0
+STOP_REASON=""
+
+stop_child_and_exit() {
+  local signal="$1"
+  local exit_code=130
+  [[ "$signal" == "TERM" ]] && exit_code=143
+  [[ "$signal" == "HUP" ]] && exit_code=129
+
+  trap - INT TERM HUP USR1
+  echo "[mutants-resume] received $signal; stopping${ACTIVE_TASK:+ $ACTIVE_TASK}" >&2
+  if [[ -n "$ACTIVE_PID" ]] && kill -0 "$ACTIVE_PID" 2>/dev/null; then
+    kill -TERM "$ACTIVE_PID" 2>/dev/null || true
+    wait "$ACTIVE_PID" 2>/dev/null || true
+  fi
+  [[ -n "$TIMER_PID" ]] && kill "$TIMER_PID" 2>/dev/null || true
+  exit "$exit_code"
+}
+
+request_cargo_stop() {
+  local reason="$1"
+  if ((STOP_REQUESTED != 0)); then
+    echo "[mutants-resume] stop already requested; terminating the active cargo-mutants process" >&2
+    [[ -n "$ACTIVE_PID" ]] && kill -TERM "$ACTIVE_PID" 2>/dev/null || true
+    return 0
+  fi
+  STOP_REQUESTED=1
+  STOP_REASON="$reason"
+  echo "[mutants-resume] $reason; asking cargo-mutants to stop cleanly" >&2
+  if [[ -n "$ACTIVE_PID" ]] && kill -0 "$ACTIVE_PID" 2>/dev/null; then
+    kill -INT "$ACTIVE_PID" 2>/dev/null || true
+  fi
+}
+
+handle_signal() {
+  local signal="$1"
+  if [[ "$ACTIVE_TASK" == "cargo-mutants" ]]; then
+    request_cargo_stop "received $signal"
+  else
+    stop_child_and_exit "$signal"
+  fi
+}
+
+trap 'handle_signal INT' INT
+trap 'handle_signal TERM' TERM
+trap 'handle_signal HUP' HUP
+trap 'request_cargo_stop "session time limit reached"' USR1
+
+run_foreground_task() {
+  local task="$1"
+  local log="$2"
+  shift 2
+
+  ACTIVE_TASK="$task"
+  (
+    trap - INT TERM HUP USR1
+    cd "$SERVER_DIR" && exec "$@"
+  ) >"$log" 2>&1 &
+  ACTIVE_PID=$!
+  wait "$ACTIVE_PID"
+  local rc=$?
+  ACTIVE_PID=""
+  ACTIVE_TASK=""
+  return "$rc"
+}
+
+# Generate the exact ordered mutation plan. Its hash selects an independent
+# checkpoint, so a changed mutation set cannot accidentally reuse stale state.
+if ! run_foreground_task "mutation-plan discovery" "$PLAN_LIST_LOG" \
+  cargo mutants --list \
+    --exclude 'server/src/ecb/*' \
+    --exclude 'server/src/main.rs'; then
+  echo "[mutants-resume] could not discover mutants; see $PLAN_LIST_LOG" >&2
+  exit 1
+fi
+
+# cargo-mutants writes the list to stdout, which run_foreground_task logged.
+# Separate stderr is not available through that helper, so copy only mutation
+# description lines into the plan file.
+rg '^server/src/.*:[0-9]+:[0-9]+: ' "$PLAN_LIST_LOG" > "$PLAN_LIST_TMP" || true
+if [[ ! -s "$PLAN_LIST_TMP" ]]; then
+  echo "[mutants-resume] cargo-mutants found no mutants; see $PLAN_LIST_LOG" >&2
+  exit 1
+fi
+
+mapfile -t FINGERPRINT_FILES < <(
+  cd "$WORKSPACE_DIR" &&
+    {
+      rg --files server/src server/tests
+      for file in Cargo.lock server/Cargo.toml server/.cargo/mutants.toml; do
+        [[ -f "$file" ]] && printf '%s\n' "$file"
+      done
+    } | sort -u
+)
+read -r SOURCE_HASH _ < <(
+  cd "$WORKSPACE_DIR" && sha256sum "${FINGERPRINT_FILES[@]}" | sha256sum
+)
+read -r PLAN_HASH _ < <(
+  {
+    printf 'source=%s\nskip_test=%s\ncargo_test_args=--lib --test mod\n' \
+      "$SOURCE_HASH" "$SKIP_TEST_NAME"
+    command cat "$PLAN_LIST_TMP"
+  } | sha256sum
+)
+PLAN_DIR="$STATE_DIR/plans/$PLAN_HASH"
+PLAN_FILE="$PLAN_DIR/mutants.txt"
+COMPLETED_FILE="$PLAN_DIR/completed.txt"
+CAUGHT_FILE="$PLAN_DIR/caught.txt"
+MISSED_FILE="$PLAN_DIR/missed.txt"
+TIMEOUT_FILE="$PLAN_DIR/timeout.txt"
+UNVIABLE_FILE="$PLAN_DIR/unviable.txt"
+OUTPUT_PARENT="$PLAN_DIR/output"
+SESSION_LOG="$RUN_LOG_DIR/cargo-mutants.log"
+
+mkdir -p "$PLAN_DIR" "$OUTPUT_PARENT"
+if [[ ! -f "$PLAN_FILE" ]]; then
+  mv "$PLAN_LIST_TMP" "$PLAN_FILE"
+else
+  rm -f "$PLAN_LIST_TMP"
+fi
+
+merge_unique() {
+  local destination="$1"
+  shift
+  local temporary="$destination.tmp.$$"
+  local -a readable_sources=()
+  local source
+
+  [[ -f "$destination" ]] && readable_sources+=("$destination")
+  for source in "$@"; do
+    [[ -s "$source" ]] && readable_sources+=("$source")
+  done
+  ((${#readable_sources[@]} > 0)) || return 0
+
+  sort -u "${readable_sources[@]}" > "$temporary"
+  mv "$temporary" "$destination"
+}
+
+harvest_output() {
+  local output_dir="$1"
+  [[ -d "$output_dir" ]] || return 0
+
+  merge_unique "$CAUGHT_FILE" "$output_dir/caught.txt"
+  merge_unique "$MISSED_FILE" "$output_dir/missed.txt"
+  merge_unique "$TIMEOUT_FILE" "$output_dir/timeout.txt"
+  merge_unique "$UNVIABLE_FILE" "$output_dir/unviable.txt"
+}
+
+rebuild_completed() {
+  merge_unique "$COMPLETED_FILE" \
+    "$CAUGHT_FILE" "$MISSED_FILE" "$TIMEOUT_FILE" "$UNVIABLE_FILE"
+}
+
+# Harvest before cargo-mutants rotates its output. missed and timeout outcomes
+# are deliberately included in completed.txt so --iterate will not rerun them.
+harvest_output "$OUTPUT_PARENT/mutants.out"
+harvest_output "$OUTPUT_PARENT/mutants.out.old"
+rebuild_completed
+
+TOTAL_MUTANTS=$(wc -l < "$PLAN_FILE")
+COMPLETED_MUTANTS=0
+[[ -f "$COMPLETED_FILE" ]] && COMPLETED_MUTANTS=$(wc -l < "$COMPLETED_FILE")
+
+echo "[mutants-resume] plan ${PLAN_HASH:0:12}: $COMPLETED_MUTANTS/$TOTAL_MUTANTS mutants completed"
+if ((COMPLETED_MUTANTS >= TOTAL_MUTANTS)); then
+  echo "[mutants-resume] mutation plan is already complete"
+  echo "[mutants-resume] findings: $PLAN_DIR"
+  exit 0
+fi
+
+# cargo-mutants --iterate reads this file before rotating mutants.out. Feeding it
+# every final outcome makes it skip caught, missed, timed-out, and unviable
+# mutants from previous sessions.
+CURRENT_OUTPUT="$OUTPUT_PARENT/mutants.out"
+if [[ -f "$COMPLETED_FILE" && -d "$CURRENT_OUTPUT" ]]; then
+  cp "$COMPLETED_FILE" "$CURRENT_OUTPUT/previously_caught.txt"
+fi
+
+RESET_LOG="$RUN_LOG_DIR/reset-start.log"
+if ! run_foreground_task "database reset" "$RESET_LOG" ./scripts/reset_test_db.sh; then
+  echo "[mutants-resume] database reset failed; see $RESET_LOG" >&2
+  exit 1
+fi
+
+cargo_test_args=(--lib --test mod)
+if [[ -n "$SKIP_TEST_NAME" ]]; then
+  cargo_test_args+=(-- --skip "$SKIP_TEST_NAME")
+fi
+
+RUNNER_PID=$BASHPID
+(
+  sleep "$((SESSION_MINUTES * 60))"
+  kill -USR1 "$RUNNER_PID" 2>/dev/null || true
+) &
+TIMER_PID=$!
+
+echo "[mutants-resume] running for up to about $SESSION_MINUTES minutes (Ctrl-C is safe)"
+ACTIVE_TASK="cargo-mutants"
+(
+  trap - INT TERM HUP USR1
+  cd "$SERVER_DIR" || exit 1
+  exec cargo mutants --iterate \
+    --jobs "$MUTANTS_JOBS" \
+    --output "$OUTPUT_PARENT" \
+    --exclude 'server/src/ecb/*' \
+    --exclude 'server/src/main.rs' \
+    -- "${cargo_test_args[@]}"
+) > "$SESSION_LOG" 2>&1 &
+ACTIVE_PID=$!
+CARGO_PID=$ACTIVE_PID
+wait "$CARGO_PID"
+CARGO_RC=$?
+if kill -0 "$CARGO_PID" 2>/dev/null; then
+  wait "$CARGO_PID"
+  CARGO_RC=$?
+fi
+ACTIVE_PID=""
+ACTIVE_TASK=""
+kill "$TIMER_PID" 2>/dev/null || true
+wait "$TIMER_PID" 2>/dev/null || true
+TIMER_PID=""
+
+harvest_output "$OUTPUT_PARENT/mutants.out"
+harvest_output "$OUTPUT_PARENT/mutants.out.old"
+rebuild_completed
+COMPLETED_MUTANTS=0
+[[ -f "$COMPLETED_FILE" ]] && COMPLETED_MUTANTS=$(wc -l < "$COMPLETED_FILE")
+
+echo "[mutants-resume] progress: $COMPLETED_MUTANTS/$TOTAL_MUTANTS mutants completed"
+echo "[mutants-resume] findings: $PLAN_DIR"
+echo "[mutants-resume] session log: $SESSION_LOG"
+
+if ((STOP_REQUESTED != 0)); then
+  echo "[mutants-resume] paused: $STOP_REASON; run the script again to continue"
+  exit 0
+fi
+
+case "$CARGO_RC" in
+  0|2|3)
+    if ((COMPLETED_MUTANTS >= TOTAL_MUTANTS)); then
+      echo "[mutants-resume] mutation plan complete"
+      exit 0
+    fi
+    echo "[mutants-resume] cargo-mutants stopped with work remaining; run again to continue"
+    exit 0
+    ;;
+  4)
+    echo "[mutants-resume] baseline tests failed; no incomplete mutant was checkpointed" >&2
+    exit 4
+    ;;
+  *)
+    echo "[mutants-resume] cargo-mutants failed with exit $CARGO_RC; run again to retry" >&2
+    exit "$CARGO_RC"
+    ;;
+esac

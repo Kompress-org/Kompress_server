@@ -1,0 +1,6 @@
+# cargo-mutants configuration (https://mutants.rs/)
+# Looked up from the current directory (run from this package root: server/).
+
+# Max run time for each cargo build/test command, in seconds.
+# The test suite creates Postgres schemas per test, so it needs headroom.
+timeout = 600

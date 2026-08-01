@@ -171,11 +171,11 @@ async fn test_name_sanitization(#[future] pool: PgPool) {
 #[parallel(db)]
 async fn test_create_minimal_table(#[future] pool: PgPool) {
     let pool = pool.await;
-    let profile_name = "test_minimal";
+    let profile_name = unique_profile_name();
     let req = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
         base_currency: String::new(),
-        profile_name: profile_name.into(),
+        profile_name: profile_name.clone().into(),
         table_name: "minimal".into(),
         row_display_columns: Vec::new(),
         ..Default::default()
@@ -186,7 +186,7 @@ async fn test_create_minimal_table(#[future] pool: PgPool) {
     assert!(resp.sql.contains("created_at TIMESTAMPTZ"));
     assert_table_structure_is_correct(
         &pool,
-        profile_name,
+        &profile_name,
         "minimal",
         &[
             ("id", "bigint"),
@@ -601,13 +601,13 @@ async fn test_decimal_precision_overflow(#[future] pool: PgPool) {
 #[parallel(db)]
 async fn test_repeated_profile_insertion(#[future] pool: PgPool) {
     let pool = pool.await;
-    let prof = "repeat_prof";
+    let prof = unique_profile_name();
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
             base_currency: String::new(),
-            profile_name: prof.into(),
+            profile_name: prof.clone().into(),
             table_name: "t1".into(),
             row_display_columns: Vec::new(),
             ..Default::default()
@@ -620,7 +620,7 @@ async fn test_repeated_profile_insertion(#[future] pool: PgPool) {
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
             base_currency: String::new(),
-            profile_name: prof.into(),
+            profile_name: prof.clone().into(),
             table_name: "t2".into(),
             row_display_columns: Vec::new(),
             ..Default::default()

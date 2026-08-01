@@ -9,3 +9,4 @@ tantivy_indexes/
 redundancy.md
 benchmark-results/
 scripts/__pycache__/
+.mutants-run/
