@@ -2,9 +2,5 @@
 # Passed explicitly by scripts/mutants_resume.sh because this crate is a
 # workspace member and the workspace root is the mutation source tree.
 
-# Max run time for each cargo build/test command, in seconds.
-# The test suite creates Postgres schemas per test, so it needs headroom.
-timeout = 600
-
 # Avoid copying ignored build artifacts into every mutation scratch tree.
 gitignore = true

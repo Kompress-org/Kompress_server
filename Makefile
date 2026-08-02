@@ -55,7 +55,15 @@ run_tests:
 
 # Resumable mutation run. Completed outcomes are checkpointed, so interrupting
 # with Ctrl-C and running `make mutants` again continues the same mutation plan.
+MUTANTS_MEMORY_HIGH ?= 23G
+MUTANTS_MEMORY_MAX ?= 25G
+MUTANTS_SWAP_MAX ?= 0
+
 mutants:
-	@./scripts/mutants_resume.sh
+	@systemd-run --user --scope --collect --quiet --same-dir \
+		--property=MemoryHigh=$(MUTANTS_MEMORY_HIGH) \
+		--property=MemoryMax=$(MUTANTS_MEMORY_MAX) \
+		--property=MemorySwapMax=$(MUTANTS_SWAP_MAX) \
+		./scripts/mutants_resume.sh
 
 .PHONY: test backup backup-stanza-create backup-full backup-diff backup-incr backup-check backup-info restore-latest restore-target mutants

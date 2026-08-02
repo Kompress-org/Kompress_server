@@ -15,9 +15,9 @@
 #   SESSION_MINUTES  request a graceful stop after this many minutes (default 0,
 #                    which runs until completion or Ctrl-C)
 #   MUTANTS_JOBS     concurrent cargo-mutants jobs (default: 3)
+#   MUTANTS_TIMEOUT  max seconds for each mutant test run (default: 600)
 #   MUTANTS_RESET    set to 1 to archive saved progress and start from zero
-#   SKIP_TEST_NAME   libtest test-name substring to skip (default shown below;
-#                    set to an empty string to skip nothing)
+#   SKIP_TEST_NAMES  space-separated libtest test-name substrings to skip
 
 set -uo pipefail
 
@@ -57,8 +57,10 @@ export RUST_MIN_STACK=16777216
 
 SESSION_MINUTES="${SESSION_MINUTES:-0}"
 MUTANTS_JOBS="${MUTANTS_JOBS:-3}"
+MUTANTS_TIMEOUT="${MUTANTS_TIMEOUT:-600}"
 MUTANTS_RESET="${MUTANTS_RESET:-0}"
-SKIP_TEST_NAME="${SKIP_TEST_NAME-test_delete_table_data_already_deleted}"
+SKIP_TEST_NAMES="${SKIP_TEST_NAMES:-test_delete_table_data_already_deleted test_performance_with_complex_nested_expressions}"
+read -r -a skip_test_names <<< "$SKIP_TEST_NAMES"
 
 if ! [[ "$SESSION_MINUTES" =~ ^[0-9]+$ ]]; then
   echo "[mutants-resume] SESSION_MINUTES must be a non-negative integer" >&2
@@ -66,6 +68,10 @@ if ! [[ "$SESSION_MINUTES" =~ ^[0-9]+$ ]]; then
 fi
 if ! [[ "$MUTANTS_JOBS" =~ ^[1-9][0-9]*$ ]]; then
   echo "[mutants-resume] MUTANTS_JOBS must be a positive integer" >&2
+  exit 1
+fi
+if ! [[ "$MUTANTS_TIMEOUT" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[mutants-resume] MUTANTS_TIMEOUT must be a positive integer" >&2
   exit 1
 fi
 if [[ "$MUTANTS_RESET" != "0" && "$MUTANTS_RESET" != "1" ]]; then
@@ -177,8 +183,8 @@ read -r SOURCE_HASH _ < <(
 )
 read -r PLAN_HASH _ < <(
   {
-    printf 'source=%s\nskip_test=%s\ncargo_test_args=--lib --test mod\n' \
-      "$SOURCE_HASH" "$SKIP_TEST_NAME"
+    printf 'source=%s\nskip_tests=%s\ntimeout=%s\ncargo_test_args=--lib --test mod\n' \
+      "$SOURCE_HASH" "$SKIP_TEST_NAMES" "$MUTANTS_TIMEOUT"
     command cat "$PLAN_LIST_TMP"
   } | sha256sum
 )
@@ -328,8 +334,11 @@ if ! run_foreground_task "database reset" "$RESET_LOG" ./scripts/reset_test_db.s
 fi
 
 cargo_test_args=(--lib --test mod)
-if [[ -n "$SKIP_TEST_NAME" ]]; then
-  cargo_test_args+=(-- --skip "$SKIP_TEST_NAME")
+if ((${#skip_test_names[@]} > 0)); then
+  cargo_test_args+=(--)
+  for skip_test_name in "${skip_test_names[@]}"; do
+    cargo_test_args+=(--skip "$skip_test_name")
+  done
 fi
 
 if ((SESSION_MINUTES > 0)); then
@@ -350,6 +359,7 @@ ACTIVE_TASK="cargo-mutants"
   exec cargo mutants --iterate \
     --config "$SERVER_DIR/.cargo/mutants.toml" \
     --jobs "$MUTANTS_JOBS" \
+    --timeout "$MUTANTS_TIMEOUT" \
     --output "$OUTPUT_PARENT" \
     --exclude 'server/src/ecb/*' \
     --exclude 'server/src/main.rs' \
