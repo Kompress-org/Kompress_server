@@ -14,7 +14,7 @@
 # Options (environment variables):
 #   SESSION_MINUTES  request a graceful stop after this many minutes (default 0,
 #                    which runs until completion or Ctrl-C)
-#   MUTANTS_JOBS     concurrent cargo-mutants jobs (default: 6)
+#   MUTANTS_JOBS     concurrent cargo-mutants jobs (default: 1)
 #   MUTANTS_RESET    set to 1 to archive saved progress and start from zero
 #   SKIP_TEST_NAME   libtest test-name substring to skip (default shown below;
 #                    set to an empty string to skip nothing)
@@ -56,7 +56,7 @@ fi
 export RUST_MIN_STACK=16777216
 
 SESSION_MINUTES="${SESSION_MINUTES:-0}"
-MUTANTS_JOBS="${MUTANTS_JOBS:-6}"
+MUTANTS_JOBS="${MUTANTS_JOBS:-1}"
 MUTANTS_RESET="${MUTANTS_RESET:-0}"
 SKIP_TEST_NAME="${SKIP_TEST_NAME-test_delete_table_data_already_deleted}"
 
@@ -350,6 +350,7 @@ ACTIVE_TASK="cargo-mutants"
   trap - INT TERM HUP USR1
   cd "$SERVER_DIR" || exit 1
   exec cargo mutants --iterate \
+    --config "$SERVER_DIR/.cargo/mutants.toml" \
     --jobs "$MUTANTS_JOBS" \
     --output "$OUTPUT_PARENT" \
     --exclude 'server/src/ecb/*' \
