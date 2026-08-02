@@ -53,23 +53,9 @@ run_tests:
 	@echo "Running tests..."
 	@RUST_MIN_STACK=16777216 cargo test --test mod
 
-# Default scope: the whole package except the ecb module.
-# Paths are workspace-relative (server/src/...), so the glob is server/src/ecb/*.
-# Narrow the run with MUTANTS_ARGS, e.g.:
-#   make mutants MUTANTS_ARGS="--file 'server/src/shared/*' --exclude 'server/src/ecb/*'"
-#   make mutants MUTANTS_ARGS="--file 'server/src/accounting/*' --exclude 'server/src/ecb/*'"
-# Full run is long; shard it: MUTANTS_ARGS="--exclude 'server/src/ecb/*' --shard 1/4"
-MUTANTS_ARGS ?= --exclude 'server/src/ecb/*'
-# Skip flaky tests from the baseline and every mutant run (--skip is a libtest arg).
-SKIP_TESTS ?= --skip test_delete_table_data_already_deleted
-
-mutants: reset_db
-	@echo "Running mutation tests with args: $(MUTANTS_ARGS)"
-	@RUST_MIN_STACK=16777216 cargo mutants $(MUTANTS_ARGS) -- --lib --test mod -- $(SKIP_TESTS)
-
-# Resumable file-by-file run (see scripts/mutants_resume.sh).
-# Run in the background with: nohup make mutants-resume &
-mutants-resume:
+# Resumable mutation run. Completed outcomes are checkpointed, so interrupting
+# with Ctrl-C and running `make mutants` again continues the same mutation plan.
+mutants:
 	@./scripts/mutants_resume.sh
 
-.PHONY: test backup backup-stanza-create backup-full backup-diff backup-incr backup-check backup-info restore-latest restore-target mutants mutants-resume
+.PHONY: test backup backup-stanza-create backup-full backup-diff backup-incr backup-check backup-info restore-latest restore-target mutants

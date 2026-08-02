@@ -1,21 +1,20 @@
 #!/usr/bin/env bash
-# Time-boxed, resumable cargo-mutants runner for the server crate.
+# Resumable cargo-mutants runner for the server crate.
 #
-# A run stops after SESSION_MINUTES. Every mutant that reached a final outcome
-# is recorded, and the next run skips it. If a run is interrupted, only the
-# mutant that was in flight is repeated.
+# Every mutant that reached a final outcome is recorded, and the next run skips
+# it. If a run is interrupted, only the mutant that was in flight is repeated.
 #
 # Usage (from server/):
-#   ./scripts/mutants_resume.sh
+#   make mutants
 #
 # Background usage:
 #   mkdir -p .mutants-run
-#   nohup ./scripts/mutants_resume.sh > .mutants-run/run.log 2>&1 &
+#   nohup make mutants > .mutants-run/run.log 2>&1 &
 #
 # Options (environment variables):
-#   SESSION_MINUTES  request a graceful stop after this many minutes (default 55)
-#   MUTANTS_JOBS     concurrent cargo-mutants jobs (default 1 because all test
-#                    processes share one PostgreSQL database)
+#   SESSION_MINUTES  request a graceful stop after this many minutes (default 0,
+#                    which runs until completion or Ctrl-C)
+#   MUTANTS_JOBS     concurrent cargo-mutants jobs (default: 6)
 #   SKIP_TEST_NAME   libtest test-name substring to skip (default shown below;
 #                    set to an empty string to skip nothing)
 
@@ -54,12 +53,12 @@ if [[ -f "$WORKSPACE_DIR/.env" ]]; then
 fi
 export RUST_MIN_STACK=16777216
 
-SESSION_MINUTES="${SESSION_MINUTES:-55}"
-MUTANTS_JOBS="${MUTANTS_JOBS:-1}"
+SESSION_MINUTES="${SESSION_MINUTES:-0}"
+MUTANTS_JOBS="${MUTANTS_JOBS:-6}"
 SKIP_TEST_NAME="${SKIP_TEST_NAME-test_delete_table_data_already_deleted}"
 
-if ! [[ "$SESSION_MINUTES" =~ ^[1-9][0-9]*$ ]]; then
-  echo "[mutants-resume] SESSION_MINUTES must be a positive integer" >&2
+if ! [[ "$SESSION_MINUTES" =~ ^[0-9]+$ ]]; then
+  echo "[mutants-resume] SESSION_MINUTES must be a non-negative integer" >&2
   exit 1
 fi
 if ! [[ "$MUTANTS_JOBS" =~ ^[1-9][0-9]*$ ]]; then
@@ -259,14 +258,17 @@ if [[ -n "$SKIP_TEST_NAME" ]]; then
   cargo_test_args+=(-- --skip "$SKIP_TEST_NAME")
 fi
 
-RUNNER_PID=$BASHPID
-(
-  sleep "$((SESSION_MINUTES * 60))"
-  kill -USR1 "$RUNNER_PID" 2>/dev/null || true
-) &
-TIMER_PID=$!
-
-echo "[mutants-resume] running for up to about $SESSION_MINUTES minutes (Ctrl-C is safe)"
+if ((SESSION_MINUTES > 0)); then
+  RUNNER_PID=$BASHPID
+  (
+    sleep "$((SESSION_MINUTES * 60))"
+    kill -USR1 "$RUNNER_PID" 2>/dev/null || true
+  ) &
+  TIMER_PID=$!
+  echo "[mutants-resume] running for up to about $SESSION_MINUTES minutes (Ctrl-C is safe)"
+else
+  echo "[mutants-resume] running until complete (Ctrl-C is safe; run make mutants again to continue)"
+fi
 ACTIVE_TASK="cargo-mutants"
 (
   trap - INT TERM HUP USR1
@@ -288,8 +290,10 @@ if kill -0 "$CARGO_PID" 2>/dev/null; then
 fi
 ACTIVE_PID=""
 ACTIVE_TASK=""
-kill "$TIMER_PID" 2>/dev/null || true
-wait "$TIMER_PID" 2>/dev/null || true
+if [[ -n "$TIMER_PID" ]]; then
+  kill "$TIMER_PID" 2>/dev/null || true
+  wait "$TIMER_PID" 2>/dev/null || true
+fi
 TIMER_PID=""
 
 harvest_output "$OUTPUT_PARENT/mutants.out"
