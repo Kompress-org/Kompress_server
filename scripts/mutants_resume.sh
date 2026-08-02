@@ -14,7 +14,7 @@
 # Options (environment variables):
 #   SESSION_MINUTES  request a graceful stop after this many minutes (default 0,
 #                    which runs until completion or Ctrl-C)
-#   MUTANTS_JOBS     concurrent cargo-mutants jobs (default: 1)
+#   MUTANTS_JOBS     concurrent cargo-mutants jobs (default: 3)
 #   MUTANTS_RESET    set to 1 to archive saved progress and start from zero
 #   SKIP_TEST_NAME   libtest test-name substring to skip (default shown below;
 #                    set to an empty string to skip nothing)
@@ -56,7 +56,7 @@ fi
 export RUST_MIN_STACK=16777216
 
 SESSION_MINUTES="${SESSION_MINUTES:-0}"
-MUTANTS_JOBS="${MUTANTS_JOBS:-1}"
+MUTANTS_JOBS="${MUTANTS_JOBS:-3}"
 MUTANTS_RESET="${MUTANTS_RESET:-0}"
 SKIP_TEST_NAME="${SKIP_TEST_NAME-test_delete_table_data_already_deleted}"
 
@@ -265,16 +265,14 @@ seed_preserved_outcomes() {
   fi
 }
 
-# Across changed plans, preserve only exact mutants that were already caught or
-# unviable. Missed and timed-out mutants are deliberately rerun so new tests or
-# code changes can affect them. A reset never imports outcomes from another plan.
+# Across changed plans, preserve only exact mutants that were already caught.
+# Unviable, missed, and timed-out mutants are rerun because dependency, test, or
+# environment changes can affect them. A reset never imports another plan.
 if ((PLAN_IS_NEW != 0 && MUTANTS_RESET == 0)) && [[ -n "$PREVIOUS_PLAN_DIR" ]]; then
   seed_preserved_outcomes "$PREVIOUS_PLAN_DIR/caught.txt" "$CAUGHT_FILE"
-  seed_preserved_outcomes "$PREVIOUS_PLAN_DIR/unviable.txt" "$UNVIABLE_FILE"
   PRESERVED_MUTANTS=0
   [[ -f "$CAUGHT_FILE" ]] && PRESERVED_MUTANTS=$((PRESERVED_MUTANTS + $(wc -l < "$CAUGHT_FILE")))
-  [[ -f "$UNVIABLE_FILE" ]] && PRESERVED_MUTANTS=$((PRESERVED_MUTANTS + $(wc -l < "$UNVIABLE_FILE")))
-  echo "[mutants-resume] preserved $PRESERVED_MUTANTS caught/unviable mutants from the previous plan"
+  echo "[mutants-resume] preserved $PRESERVED_MUTANTS caught mutants from the previous plan"
 fi
 
 LATEST_PLAN_TMP="$LATEST_PLAN_FILE.tmp.$$"
@@ -386,6 +384,14 @@ if [[ -n "$TIMER_PID" ]]; then
   wait "$TIMER_PID" 2>/dev/null || true
 fi
 TIMER_PID=""
+
+if rg -q 'No space left on device' "$SESSION_LOG"; then
+  FAILED_OUTPUT="$RUN_LOG_DIR/failed-mutants.out"
+  if [[ -d "$OUTPUT_PARENT/mutants.out" ]]; then
+    mv "$OUTPUT_PARENT/mutants.out" "$FAILED_OUTPUT"
+  fi
+  echo "[mutants-resume] disk-full results were not checkpointed: $FAILED_OUTPUT" >&2
+fi
 
 harvest_output "$OUTPUT_PARENT/mutants.out"
 harvest_output "$OUTPUT_PARENT/mutants.out.old"
