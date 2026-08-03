@@ -1309,9 +1309,15 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
                     description: String::new(),
                 },
                 JournalLineInput {
+                    side: JournalSide::Debit.into(),
+                    account_segments: vec!["311".to_string()],
+                    amount: "50".to_string(),
+                    description: String::new(),
+                },
+                JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account_segments: vec!["604".to_string()],
-                    amount: "120".to_string(),
+                    amount: "170".to_string(),
                     description: String::new(),
                 },
             ],
@@ -1323,7 +1329,9 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
 
     let accounts = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT id, segment, parent_account_id,
-                  debit::TEXT, credit::TEXT, total::TEXT
+                  debit::TEXT, credit::TEXT,
+                  subaccount_debit::TEXT, subaccount_credit::TEXT,
+                  total::TEXT
            FROM {}
            WHERE segment IN ('311', '105', '11')
            ORDER BY id"#,
@@ -1346,24 +1354,33 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
         accounts[2].get::<Option<i64>, _>("parent_account_id"),
         Some(accounts[1].get::<i64, _>("id"))
     );
-    for account in &accounts {
-        assert_eq!(account.get::<String, _>("debit"), "120");
+    assert_eq!(accounts[0].get::<String, _>("debit"), "170");
+    assert_eq!(accounts[0].get::<String, _>("subaccount_debit"), "120");
+    assert_eq!(accounts[0].get::<String, _>("total"), "170");
+    assert_eq!(accounts[1].get::<String, _>("debit"), "120");
+    assert_eq!(accounts[1].get::<String, _>("subaccount_debit"), "120");
+    assert_eq!(accounts[1].get::<String, _>("total"), "120");
+    assert_eq!(accounts[2].get::<String, _>("debit"), "120");
+    assert_eq!(accounts[2].get::<String, _>("subaccount_debit"), "0");
+    assert_eq!(accounts[2].get::<String, _>("total"), "120");
+    for (index, account) in accounts.iter().enumerate() {
         assert_eq!(account.get::<String, _>("credit"), "0");
-        assert_eq!(account.get::<String, _>("total"), "120");
+        assert_eq!(account.get::<String, _>("subaccount_credit"), "0");
         let account_id = account.get::<i64, _>("id");
         let quantity_entries = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
             r#"SELECT COUNT(*)::BIGINT
                FROM {}
-               WHERE name IN ($1, $2, $3)"#,
+               WHERE name IN ($1, $2, $3, $4)"#,
             profile_table(&profile_name, "quantity_ledger")
         )))
         .bind(format!("accounts:{account_id}:debit"))
         .bind(format!("accounts:{account_id}:open"))
         .bind(format!("accounts:{account_id}:total"))
+        .bind(format!("accounts:{account_id}:subaccount_debit"))
         .fetch_one(&pool)
         .await
         .expect("each account level must have its own quantity movements");
-        assert_eq!(quantity_entries, 3);
+        assert_eq!(quantity_entries, if index == 2 { 3 } else { 4 });
     }
 
     pool.close().await;

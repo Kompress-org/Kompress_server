@@ -31,7 +31,18 @@ struct TrackedLine {
     state: JournalState,
 }
 
-const TRACKED_COLUMNS: [&str; 5] = ["debit", "credit", "closed", "open", "total"];
+// Debit and credit are consolidated totals. The subaccount columns retain the
+// portion contributed by descendants, so direct activity is the difference
+// between the consolidated and subaccount amounts.
+const TRACKED_COLUMNS: [&str; 7] = [
+    "debit",
+    "credit",
+    "subaccount_debit",
+    "subaccount_credit",
+    "closed",
+    "open",
+    "total",
+];
 
 pub(crate) async fn ensure_account_path(
     tx: &mut Transaction<'_, Postgres>,
@@ -226,15 +237,18 @@ fn accumulate_line_mutation(
     };
     let side_amount = line.amount * mutation_sign;
     let state_index = match line.state {
-        JournalState::Open => 3,
-        JournalState::Closed => 2,
+        JournalState::Open => 5,
+        JournalState::Closed => 4,
     };
 
-    for account_id in account_ids {
+    for (depth, account_id) in account_ids.iter().enumerate() {
         let account_changes = changes.entry(*account_id).or_default();
         account_changes[side_index] += side_amount;
+        if depth > 0 {
+            account_changes[side_index + 2] += side_amount;
+        }
         account_changes[state_index] += signed_amount;
-        account_changes[4] += signed_amount;
+        account_changes[6] += signed_amount;
     }
     Ok(())
 }
@@ -452,7 +466,7 @@ mod tests {
     };
 
     #[test]
-    fn debit_movement_is_pushed_to_every_account_level() {
+    fn debit_movement_marks_ancestor_amounts_as_subaccount_activity() {
         let mut changes = BTreeMap::<i64, [Decimal; TRACKED_COLUMNS.len()]>::new();
         accumulate_line_mutation(
             &mut changes,
@@ -468,17 +482,23 @@ mod tests {
         .unwrap();
 
         assert_eq!(changes.len(), 3);
-        for account_id in [1, 2, 3] {
-            assert_eq!(
-                changes[&account_id],
-                [
-                    Decimal::new(100, 0),
-                    Decimal::ZERO,
-                    Decimal::ZERO,
-                    Decimal::new(100, 0),
-                    Decimal::new(100, 0),
-                ]
-            );
+        assert_eq!(
+            changes[&3],
+            [
+                Decimal::new(100, 0),
+                Decimal::ZERO,
+                Decimal::ZERO,
+                Decimal::ZERO,
+                Decimal::ZERO,
+                Decimal::new(100, 0),
+                Decimal::new(100, 0),
+            ]
+        );
+        for account_id in [1, 2] {
+            assert_eq!(changes[&account_id][0], Decimal::new(100, 0));
+            assert_eq!(changes[&account_id][2], Decimal::new(100, 0));
+            assert_eq!(changes[&account_id][5], Decimal::new(100, 0));
+            assert_eq!(changes[&account_id][6], Decimal::new(100, 0));
         }
     }
 
@@ -500,8 +520,10 @@ mod tests {
 
         for account_id in [1, 2] {
             assert_eq!(changes[&account_id][1], Decimal::new(-40, 0));
-            assert_eq!(changes[&account_id][3], Decimal::new(40, 0));
-            assert_eq!(changes[&account_id][4], Decimal::new(40, 0));
+            assert_eq!(changes[&account_id][5], Decimal::new(40, 0));
+            assert_eq!(changes[&account_id][6], Decimal::new(40, 0));
         }
+        assert_eq!(changes[&2][3], Decimal::ZERO);
+        assert_eq!(changes[&1][3], Decimal::new(-40, 0));
     }
 }

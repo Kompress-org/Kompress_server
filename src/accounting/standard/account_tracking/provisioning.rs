@@ -8,12 +8,14 @@ use crate::table_definition::managed_table::{
 
 use super::relations::ACCOUNTS_TABLE_NAME;
 
-const ACCOUNT_COLUMNS: [(&str, &str); 8] = [
+const ACCOUNT_COLUMNS: [(&str, &str); 10] = [
     ("segment", "TEXT"),
     ("parent_account_id", "BIGINT"),
     ("currency", "TEXT"),
     ("debit", "NUMERIC"),
     ("credit", "NUMERIC"),
+    ("subaccount_debit", "NUMERIC"),
+    ("subaccount_credit", "NUMERIC"),
     ("closed", "NUMERIC"),
     ("open", "NUMERIC"),
     ("total", "NUMERIC"),
@@ -87,6 +89,10 @@ pub async fn provision_accounts_system_table(
                    ALTER COLUMN debit SET NOT NULL,
                    ALTER COLUMN credit SET DEFAULT 0,
                    ALTER COLUMN credit SET NOT NULL,
+                   ALTER COLUMN subaccount_debit SET DEFAULT 0,
+                   ALTER COLUMN subaccount_debit SET NOT NULL,
+                   ALTER COLUMN subaccount_credit SET DEFAULT 0,
+                   ALTER COLUMN subaccount_credit SET NOT NULL,
                    ALTER COLUMN closed SET DEFAULT 0,
                    ALTER COLUMN closed SET NOT NULL,
                    ALTER COLUMN open SET DEFAULT 0,
@@ -102,6 +108,10 @@ pub async fn provision_accounts_system_table(
                    ADD CONSTRAINT accounts_currency_format CHECK (currency ~ '^[A-Z]{{3}}$'),
                    ADD CONSTRAINT accounts_debit_nonnegative CHECK (debit >= 0),
                    ADD CONSTRAINT accounts_credit_nonnegative CHECK (credit >= 0),
+                   ADD CONSTRAINT accounts_subaccount_debit_nonnegative
+                       CHECK (subaccount_debit >= 0),
+                   ADD CONSTRAINT accounts_subaccount_credit_nonnegative
+                       CHECK (subaccount_credit >= 0),
                    ADD CONSTRAINT accounts_sibling_unique
                        UNIQUE NULLS NOT DISTINCT (parent_account_id, segment, currency)"#,
             currency.replace('\'', "''")
