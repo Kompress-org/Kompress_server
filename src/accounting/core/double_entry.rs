@@ -8,8 +8,8 @@ use rusty_money::iso;
 #[cfg(test)]
 use crate::shared::money::money_from_strings;
 use crate::shared::money::{IsoMoney, add_money, subtract_money};
+use super::AccountPath;
 
-const MAX_ACCOUNT_CODE_LENGTH: usize = 128;
 const MAX_LINE_DESCRIPTION_LENGTH: usize = 1_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +29,7 @@ impl AccountSide {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PostingLine {
-    account_code: String,
+    account: AccountPath,
     side: AccountSide,
     money: IsoMoney,
     description: String,
@@ -37,37 +37,27 @@ pub struct PostingLine {
 
 impl PostingLine {
     pub fn debit(
-        account_code: String,
+        account: AccountPath,
         money: IsoMoney,
         description: String,
     ) -> Result<Self, String> {
-        Self::new(account_code, AccountSide::Debit, money, description)
+        Self::new(account, AccountSide::Debit, money, description)
     }
 
     pub fn credit(
-        account_code: String,
+        account: AccountPath,
         money: IsoMoney,
         description: String,
     ) -> Result<Self, String> {
-        Self::new(account_code, AccountSide::Credit, money, description)
+        Self::new(account, AccountSide::Credit, money, description)
     }
 
     fn new(
-        account_code: String,
+        account: AccountPath,
         side: AccountSide,
         money: IsoMoney,
         description: String,
     ) -> Result<Self, String> {
-        let account_code = account_code.trim().to_string();
-        if account_code.is_empty() {
-            return Err("Posting account code cannot be empty".to_string());
-        }
-        if account_code.chars().count() > MAX_ACCOUNT_CODE_LENGTH {
-            return Err(format!(
-                "Posting account code cannot exceed {} characters",
-                MAX_ACCOUNT_CODE_LENGTH
-            ));
-        }
         if description.chars().count() > MAX_LINE_DESCRIPTION_LENGTH {
             return Err(format!(
                 "Posting line description cannot exceed {} characters",
@@ -86,7 +76,7 @@ impl PostingLine {
         }
 
         Ok(Self {
-            account_code,
+            account,
             side,
             money,
             description,
@@ -94,7 +84,11 @@ impl PostingLine {
     }
 
     pub fn account_code(&self) -> &str {
-        &self.account_code
+        self.account.code()
+    }
+
+    pub fn account(&self) -> &AccountPath {
+        &self.account
     }
 
     pub fn side(&self) -> AccountSide {
@@ -201,12 +195,16 @@ mod tests {
         money_from_strings("EUR".to_string(), amount.to_string()).expect("test money must be valid")
     }
 
+    fn account(code: &str) -> AccountPath {
+        AccountPath::from_stored_code(code).expect("test account must be valid")
+    }
+
     #[test]
     fn balanced_multi_line_posting_is_accepted() {
         let posting = PostingPlan::new(vec![
-            PostingLine::debit("311".to_string(), eur("120"), String::new()).unwrap(),
-            PostingLine::credit("604".to_string(), eur("100"), String::new()).unwrap(),
-            PostingLine::credit("343".to_string(), eur("20"), String::new()).unwrap(),
+            PostingLine::debit(account("311"), eur("120"), String::new()).unwrap(),
+            PostingLine::credit(account("604"), eur("100"), String::new()).unwrap(),
+            PostingLine::credit(account("343"), eur("20"), String::new()).unwrap(),
         ])
         .validate()
         .expect("balanced posting should validate");
@@ -219,8 +217,8 @@ mod tests {
     #[test]
     fn unbalanced_posting_is_accepted_and_reports_the_difference() {
         let posting = PostingPlan::new(vec![
-            PostingLine::debit("311".to_string(), eur("120"), String::new()).unwrap(),
-            PostingLine::credit("604".to_string(), eur("100"), String::new()).unwrap(),
+            PostingLine::debit(account("311"), eur("120"), String::new()).unwrap(),
+            PostingLine::credit(account("604"), eur("100"), String::new()).unwrap(),
         ])
         .validate()
         .expect("an informational journal may be unbalanced");
@@ -231,7 +229,7 @@ mod tests {
     #[test]
     fn a_single_journal_line_is_accepted() {
         let posting = PostingPlan::new(vec![
-            PostingLine::debit("311".to_string(), eur("50"), String::new()).unwrap(),
+            PostingLine::debit(account("311"), eur("50"), String::new()).unwrap(),
         ])
         .validate()
         .expect("one line may contribute to an open journal");
@@ -243,7 +241,7 @@ mod tests {
 
     #[test]
     fn non_positive_line_is_rejected_at_construction() {
-        let error = PostingLine::debit("311".to_string(), eur("0"), String::new())
+        let error = PostingLine::debit(account("311"), eur("0"), String::new())
             .expect_err("zero posting line must fail");
 
         assert_eq!(error, "Posting amount must be greater than zero");
@@ -251,13 +249,13 @@ mod tests {
 
     #[test]
     fn posting_amount_must_already_match_currency_precision() {
-        assert!(PostingLine::debit("311".to_string(), eur("10.001"), String::new()).is_err());
-        assert!(PostingLine::debit("311".to_string(), eur("10.000"), String::new()).is_ok());
+        assert!(PostingLine::debit(account("311"), eur("10.001"), String::new()).is_err());
+        assert!(PostingLine::debit(account("311"), eur("10.000"), String::new()).is_ok());
 
         let jpy = IsoMoney::from_decimal(Decimal::new(101, 1), iso::JPY);
-        assert!(PostingLine::debit("311".to_string(), jpy, String::new()).is_err());
+        assert!(PostingLine::debit(account("311"), jpy, String::new()).is_err());
 
         let kwd = IsoMoney::from_decimal(Decimal::new(10_001, 3), iso::KWD);
-        assert!(PostingLine::debit("311".to_string(), kwd, String::new()).is_ok());
+        assert!(PostingLine::debit(account("311"), kwd, String::new()).is_ok());
     }
 }

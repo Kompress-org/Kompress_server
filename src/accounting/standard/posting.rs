@@ -11,7 +11,7 @@ use super::definition::validate_accounting_columns;
 use super::journal::{MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, refresh_journal_totals};
 use super::periods::{ensure_journal_period_mutable, utc_accounting_date};
 use super::relations::resolve_accounting_relations_for_schema_id;
-use super::{PostingLine, PostingPlan, ValidatedPosting};
+use super::{AccountPath, PostingLine, PostingPlan, ValidatedPosting};
 use common::search::JOURNAL_TABLE_NAME;
 
 #[derive(sqlx::FromRow)]
@@ -145,7 +145,7 @@ async fn load_source_posting(
         quote_identifier(profile_name),
         quote_identifier("accounts")
     );
-    let account_expression = r#"account_row."account"::TEXT"#;
+    let account_expression = r#"account_row."full_code"::TEXT"#;
     let account_join = format!(
         "LEFT JOIN {account_table} account_row ON account_row.id = source.{} AND account_row.deleted = FALSE",
         quote_identifier(&definition.account_physical_column)
@@ -195,6 +195,7 @@ async fn load_source_posting(
         .try_get::<Option<String>, _>("account_code")
         .map_err(|error| Status::internal(format!("Failed to read accounting account: {error}")))?
         .unwrap_or_default();
+    let account = AccountPath::from_stored_code(&account_code).map_err(Status::invalid_argument)?;
     let debit = row
         .try_get::<Option<Decimal>, _>("debit")
         .map_err(|error| Status::internal(format!("Failed to read accounting debit: {error}")))?;
@@ -204,12 +205,12 @@ async fn load_source_posting(
 
     let line = match (debit, credit) {
         (Some(amount), None) => PostingLine::debit(
-            account_code.clone(),
+            account.clone(),
             money_from_decimal(amount, currency).map_err(Status::invalid_argument)?,
             String::new(),
         ),
         (None, Some(amount)) => PostingLine::credit(
-            account_code,
+            account,
             money_from_decimal(amount, currency).map_err(Status::invalid_argument)?,
             String::new(),
         ),
@@ -305,6 +306,8 @@ async fn persist_posting(
         .lines()
         .first()
         .ok_or_else(|| Status::internal("Accounting posting did not contain a line"))?;
+    let account_id = super::account_tracking::ensure_account_path(tx, relations, line.account())
+        .await?;
     let line_number = sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COALESCE(MAX(line_number), 0)::INTEGER + 1
            FROM {}
@@ -319,7 +322,7 @@ async fn persist_posting(
     let line_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO {}
            (journal_entry_id, line_number, source_table_definition_id,
-            source_record_id, source_row_revision, account_code, side, amount, description)
+            source_record_id, source_row_revision, account_id, side, amount, description)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
            RETURNING id"#,
         relations.journal_lines()
@@ -329,7 +332,7 @@ async fn persist_posting(
     .bind(table_definition_id)
     .bind(source_record_id)
     .bind(source_row_revision)
-    .bind(line.account_code())
+    .bind(account_id)
     .bind(line.side().as_str())
     .bind(line.amount())
     .bind(line.description())

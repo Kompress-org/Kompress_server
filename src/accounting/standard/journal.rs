@@ -35,7 +35,7 @@ use super::relations::{
     AccountingRelations, accounting_currency, journal_lines_definition_id,
     resolve_accounting_relations, resolve_accounting_relations_in_transaction,
 };
-use super::{PostingLine, PostingPlan, ValidatedPosting};
+use super::{AccountPath, PostingLine, PostingPlan, ValidatedPosting};
 
 /// Physical column the ECB conversion evidence of a journal line points at.
 const JOURNAL_LINE_AMOUNT_COLUMN: &str = "amount";
@@ -152,6 +152,9 @@ pub async fn post_journal(
         )
         .await?;
         let line_id = reserve_journal_line_id(&mut tx, &relations).await?;
+        let account_id =
+            super::account_tracking::ensure_account_path(&mut tx, &relations, line.account())
+                .await?;
         let (euro_amount, original_amount, original_currency, evidence_id) = match conversion {
             None => (line.amount(), None, None, None),
             Some(conversion) => {
@@ -180,7 +183,7 @@ pub async fn post_journal(
 
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO {}
-               (id, journal_entry_id, line_number, account_code, side, amount, description,
+               (id, journal_entry_id, line_number, account_id, side, amount, description,
                 original_amount, original_currency, conversion_evidence_id)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
             relations.journal_lines()
@@ -188,7 +191,7 @@ pub async fn post_journal(
         .bind(line_id)
         .bind(journal_id)
         .bind(line_number)
-        .bind(line.account_code())
+        .bind(account_id)
         .bind(line.side().as_str())
         .bind(euro_amount)
         .bind(line.description())
@@ -821,13 +824,12 @@ fn validate_manual_posting(
                 money_from_strings(currency.to_string(), input.amount).map_err(|error| {
                     Status::invalid_argument(format!("Journal line {}: {}", line_number, error))
                 })?;
+            let account = AccountPath::from_segments(input.account_segments).map_err(|error| {
+                Status::invalid_argument(format!("Journal line {}: {}", line_number, error))
+            })?;
             let line = match side {
-                JournalSide::Debit => {
-                    PostingLine::debit(input.account_code, money, input.description)
-                }
-                JournalSide::Credit => {
-                    PostingLine::credit(input.account_code, money, input.description)
-                }
+                JournalSide::Debit => PostingLine::debit(account, money, input.description),
+                JournalSide::Credit => PostingLine::credit(account, money, input.description),
                 JournalSide::Unspecified => {
                     return Err(Status::invalid_argument(format!(
                         "Journal line {} side must be debit or credit",
@@ -928,19 +930,25 @@ async fn load_journal(
     let currency: String = header.try_get("currency").map_err(row_error)?;
 
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.id, line.line_number, line.side, line.account_code,
+        r#"SELECT line.id, line.line_number, line.side, account.full_code AS account_code,
                   line.amount, line.description, line.deleted,
                   line.created_at,
                   line.deleted_at,
                   COALESCE(source_table.table_name, '') AS source_table_name,
                   line.source_record_id, line.source_row_revision
            FROM {} line
+           JOIN {} account ON account.id = line.account_id
            LEFT JOIN table_definitions source_table
              ON source_table.id = line.source_table_definition_id
            WHERE line.journal_entry_id = $1
              AND ($2 OR line.deleted = FALSE)
            ORDER BY line.line_number"#,
-        relations.journal_lines()
+        relations.journal_lines(),
+        format!(
+            "{}.{}",
+            quote_identifier(profile_name),
+            quote_identifier(super::account_tracking::ACCOUNTS_TABLE_NAME)
+        )
     )))
     .bind(journal_id)
     .bind(include_deleted)
@@ -1159,6 +1167,10 @@ fn row_error(error: sqlx::Error) -> Status {
     Status::internal(format!("Failed to read journal: {}", error))
 }
 
+fn quote_identifier(identifier: &str) -> String {
+    format!(r#""{}""#, identifier.replace('"', "\"\""))
+}
+
 /// Convert a posting line into the currency the profile keeps its books in, at the rate
 /// dated the day before the accounting case as an ordinary accounting case requires.
 /// `requested` decides whether that rate is the official one or the profile's own.
@@ -1321,13 +1333,13 @@ mod tests {
             vec![
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
-                    account_code: "311".to_string(),
+                    account_segments: vec!["311".to_string()],
                     amount: "120".to_string(),
                     description: "Receivable".to_string(),
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
-                    account_code: "604".to_string(),
+                    account_segments: vec!["604".to_string()],
                     amount: "100".to_string(),
                     description: "Revenue".to_string(),
                 },
@@ -1347,6 +1359,28 @@ mod tests {
     }
 
     #[test]
+    fn manual_posting_rejects_malformed_account_segments() {
+        for account_segments in [
+            Vec::new(),
+            vec!["".to_string()],
+            vec!["A100/Region.EU".to_string()],
+            vec!["Region EU".to_string()],
+        ] {
+            let error = validate_manual_posting(
+                "EUR",
+                vec![JournalLineInput {
+                    side: JournalSide::Debit.into(),
+                    account_segments,
+                    amount: "1".to_string(),
+                    description: String::new(),
+                }],
+            )
+            .expect_err("malformed account segments must be rejected");
+            assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        }
+    }
+
+    #[test]
     fn manual_posting_rejects_non_decimal_and_unrepresentable_amounts() {
         for amount in [
             "NaN",
@@ -1361,7 +1395,7 @@ mod tests {
                 "EUR",
                 vec![JournalLineInput {
                     side: JournalSide::Debit.into(),
-                    account_code: "311".to_string(),
+                    account_segments: vec!["311".to_string()],
                     amount: amount.to_string(),
                     description: String::new(),
                 }],

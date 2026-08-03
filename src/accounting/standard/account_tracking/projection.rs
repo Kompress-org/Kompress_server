@@ -1,9 +1,11 @@
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tonic::Status;
+use sqlx::PgPool;
+use common::proto::komp_ac::accounting::{Account, EnsureAccountRequest};
 
-use super::super::relations::{AccountingRelations, accounting_currency};
+use super::super::{AccountPath, relations::{AccountingRelations, accounting_currency}};
 use crate::quantity_ledger::{
     PostQuantityEntry, QuantityChange, QuantityType, ledger::post_quantity_entry_in_transaction,
 };
@@ -23,13 +25,93 @@ enum JournalState {
 }
 
 struct TrackedLine {
-    account_code: String,
+    account_id: i64,
     side: String,
     amount: Decimal,
     state: JournalState,
 }
 
 const TRACKED_COLUMNS: [&str; 5] = ["debit", "credit", "closed", "open", "total"];
+
+pub(crate) async fn ensure_account_path(
+    tx: &mut Transaction<'_, Postgres>,
+    accounting: &AccountingRelations,
+    account: &AccountPath,
+) -> Result<i64, Status> {
+    let currency = accounting_currency(tx, accounting).await?;
+    let accounts = resolve_account_tracking_relation(tx, accounting.profile_name()).await?;
+    let mut parent_account_id = None;
+    let mut full_code = String::new();
+    for segment in account.segments() {
+        if !full_code.is_empty() {
+            full_code.push('/');
+        }
+        full_code.push_str(segment);
+        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO {} (segment, parent_account_id, full_code, currency)
+               VALUES ($1, $2, $3, $4)
+               ON CONFLICT (full_code, currency) DO UPDATE
+               SET full_code = EXCLUDED.full_code
+               RETURNING id, segment, parent_account_id"#,
+            accounts.table()
+        )))
+        .bind(segment)
+        .bind(parent_account_id)
+        .bind(&full_code)
+        .bind(&currency)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to resolve account path: {error}")))?;
+        let account_id: i64 = row.try_get("id").map_err(row_error)?;
+        let stored_segment: String = row.try_get("segment").map_err(row_error)?;
+        let stored_parent_account_id: Option<i64> =
+            row.try_get("parent_account_id").map_err(row_error)?;
+        if stored_segment != *segment || stored_parent_account_id != parent_account_id {
+            return Err(Status::failed_precondition(format!(
+                "Account '{}' conflicts with its stored hierarchy",
+                full_code
+            )));
+        }
+        parent_account_id = Some(account_id);
+    }
+    parent_account_id.ok_or_else(|| Status::internal("Validated account path was empty"))
+}
+
+pub async fn ensure_account(
+    db_pool: &PgPool,
+    request: EnsureAccountRequest,
+) -> Result<Account, Status> {
+    let path = AccountPath::from_segments(request.segments).map_err(Status::invalid_argument)?;
+    let mut tx = db_pool.begin().await.map_err(|error| {
+        Status::internal(format!("Failed to start account transaction: {error}"))
+    })?;
+    let accounting = super::super::relations::resolve_accounting_relations_in_transaction(
+        &mut tx,
+        &request.profile_name,
+    )
+    .await?;
+    let account_id = ensure_account_path(&mut tx, &accounting, &path).await?;
+    let accounts = resolve_account_tracking_relation(&mut tx, &request.profile_name).await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT id, parent_account_id, segment, full_code
+           FROM {} WHERE id = $1"#,
+        accounts.table()
+    )))
+    .bind(account_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load ensured account: {error}")))?;
+    let account = Account {
+        id: row.try_get("id").map_err(row_error)?,
+        parent_account_id: row.try_get("parent_account_id").map_err(row_error)?,
+        segment: row.try_get("segment").map_err(row_error)?,
+        full_code: row.try_get("full_code").map_err(row_error)?,
+    };
+    tx.commit().await.map_err(|error| {
+        Status::internal(format!("Failed to commit account transaction: {error}"))
+    })?;
+    Ok(account)
+}
 
 pub(crate) async fn record_inserted_journal_lines(
     tx: &mut Transaction<'_, Postgres>,
@@ -92,7 +174,7 @@ async fn apply_journal_lines(
         return Ok(());
     }
     let lines = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.account_code, line.side, line.amount,
+        r#"SELECT line.account_id, line.side, line.amount,
                   journal.closed_at IS NOT NULL AS closed
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_entry_id
@@ -113,10 +195,10 @@ async fn apply_journal_lines(
 
     let currency = accounting_currency(tx, accounting).await?;
     let accounts = resolve_account_tracking_relation(tx, accounting.profile_name()).await?;
-    let mut changes = BTreeMap::<String, [Decimal; TRACKED_COLUMNS.len()]>::new();
+    let mut changes = BTreeMap::<i64, [Decimal; TRACKED_COLUMNS.len()]>::new();
     for row in lines {
         let line = TrackedLine {
-            account_code: row.try_get("account_code").map_err(row_error)?,
+            account_id: row.try_get("account_id").map_err(row_error)?,
             side: row.try_get("side").map_err(row_error)?,
             amount: row.try_get("amount").map_err(row_error)?,
             state: if row.try_get::<bool, _>("closed").map_err(row_error)? {
@@ -125,13 +207,15 @@ async fn apply_journal_lines(
                 JournalState::Open
             },
         };
-        accumulate_line_mutation(&mut changes, &line, mutation)?;
+        let account_ids = account_ids_leaf_to_root(tx, &accounts, line.account_id).await?;
+        accumulate_line_mutation(&mut changes, &account_ids, &line, mutation)?;
     }
     post_account_changes(tx, &accounts, &currency, changes).await
 }
 
 fn accumulate_line_mutation(
-    changes: &mut BTreeMap<String, [Decimal; TRACKED_COLUMNS.len()]>,
+    changes: &mut BTreeMap<i64, [Decimal; TRACKED_COLUMNS.len()]>,
+    account_ids: &[i64],
     line: &TrackedLine,
     mutation: LineMutation,
 ) -> Result<(), Status> {
@@ -156,8 +240,8 @@ fn accumulate_line_mutation(
         JournalState::Closed => 2,
     };
 
-    for account_code in account_code_and_parents(&line.account_code) {
-        let account_changes = changes.entry(account_code.to_string()).or_default();
+    for account_id in account_ids {
+        let account_changes = changes.entry(*account_id).or_default();
         account_changes[side_index] += side_amount;
         account_changes[state_index] += signed_amount;
         account_changes[4] += signed_amount;
@@ -172,7 +256,7 @@ async fn transfer_journal_state(
     from: JournalState,
 ) -> Result<(), Status> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT account_code, side, amount
+        r#"SELECT account_id, side, amount
            FROM {}
            WHERE journal_entry_id = $1 AND deleted = FALSE
            ORDER BY id"#,
@@ -188,10 +272,10 @@ async fn transfer_journal_state(
         JournalState::Open => ("open", "closed"),
         JournalState::Closed => ("closed", "open"),
     };
-    let mut changes = BTreeMap::<String, (Decimal, Decimal)>::new();
+    let mut changes = BTreeMap::<i64, (Decimal, Decimal)>::new();
 
     for row in rows {
-        let account_code: String = row.try_get("account_code").map_err(row_error)?;
+        let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
         let side: String = row.try_get("side").map_err(row_error)?;
         let amount: Decimal = row.try_get("amount").map_err(row_error)?;
         let signed_amount = match side.as_str() {
@@ -199,14 +283,13 @@ async fn transfer_journal_state(
             "credit" => -amount,
             side => return Err(Status::internal(format!("Invalid journal line side '{side}'"))),
         };
-        for account_code in account_code_and_parents(&account_code) {
-            let account_changes = changes.entry(account_code.to_string()).or_default();
+        for account_id in account_ids_leaf_to_root(tx, &accounts, account_id).await? {
+            let account_changes = changes.entry(account_id).or_default();
             account_changes.0 -= signed_amount;
             account_changes.1 += signed_amount;
         }
     }
-    for (account_code, (from_change, to_change)) in changes {
-        let account_id = ensure_account(tx, &accounts, &account_code, &currency).await?;
+    for (account_id, (from_change, to_change)) in changes {
         post_account_change(
             tx,
             &accounts,
@@ -233,10 +316,9 @@ async fn post_account_changes(
     tx: &mut Transaction<'_, Postgres>,
     accounts: &super::relations::AccountTrackingRelation,
     currency: &str,
-    changes: BTreeMap<String, [Decimal; TRACKED_COLUMNS.len()]>,
+    changes: BTreeMap<i64, [Decimal; TRACKED_COLUMNS.len()]>,
 ) -> Result<(), Status> {
-    for (account_code, account_changes) in changes {
-        let account_id = ensure_account(tx, accounts, &account_code, currency).await?;
+    for (account_id, account_changes) in changes {
         for (column, amount) in TRACKED_COLUMNS.into_iter().zip(account_changes) {
             post_account_change(tx, accounts, account_id, column, amount, currency).await?;
         }
@@ -244,34 +326,30 @@ async fn post_account_changes(
     Ok(())
 }
 
-async fn ensure_account(
+async fn account_ids_leaf_to_root(
     tx: &mut Transaction<'_, Postgres>,
     accounts: &super::relations::AccountTrackingRelation,
-    account_code: &str,
-    currency: &str,
-) -> Result<i64, Status> {
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO {} (account, currency)
-           VALUES ($1, $2)
-           ON CONFLICT (account, currency) DO NOTHING"#,
-        accounts.table()
-    )))
-    .bind(account_code)
-    .bind(currency)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to create tracked account: {error}")))?;
-    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id FROM {}
-           WHERE account = $1 AND currency = $2
-           FOR UPDATE"#,
-        accounts.table()
-    )))
-    .bind(account_code)
-    .bind(currency)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to lock tracked account: {error}")))
+    leaf_account_id: i64,
+) -> Result<Vec<i64>, Status> {
+    let mut hierarchy = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut account_id = Some(leaf_account_id);
+    while let Some(current_id) = account_id {
+        if !visited.insert(current_id) {
+            return Err(Status::internal("Stored account hierarchy contains a cycle"));
+        }
+        hierarchy.push(current_id);
+        account_id = sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(format!(
+            "SELECT parent_account_id FROM {} WHERE id = $1",
+            accounts.table()
+        )))
+        .bind(current_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to load account parent: {error}")))?
+        .ok_or_else(|| Status::internal(format!("Account {current_id} was not found")))?;
+    }
+    Ok(hierarchy)
 }
 
 async fn post_account_change(
@@ -315,19 +393,6 @@ async fn post_account_change(
     Ok(())
 }
 
-fn account_code_and_parents(account_code: &str) -> Vec<&str> {
-    let mut hierarchy = vec![account_code];
-    let mut parent = account_code;
-    while let Some((prefix, _)) = parent.rsplit_once('/') {
-        if prefix.is_empty() {
-            break;
-        }
-        hierarchy.push(prefix);
-        parent = prefix;
-    }
-    hierarchy
-}
-
 fn row_error(error: sqlx::Error) -> Status {
     Status::internal(format!("Failed to read account movement: {error}"))
 }
@@ -343,35 +408,18 @@ mod tests {
     use rust_decimal::Decimal;
 
     use super::{
-        JournalState, LineMutation, TRACKED_COLUMNS, TrackedLine, account_code_and_parents,
+        JournalState, LineMutation, TRACKED_COLUMNS, TrackedLine,
         accumulate_line_mutation,
     };
 
     #[test]
-    fn analytic_account_includes_its_synthetic_account() {
-        assert_eq!(account_code_and_parents("311/105"), ["311/105", "311"]);
-    }
-
-    #[test]
-    fn nested_analytic_account_includes_every_parent() {
-        assert_eq!(
-            account_code_and_parents("311/105/01"),
-            ["311/105/01", "311/105", "311"]
-        );
-    }
-
-    #[test]
-    fn synthetic_account_has_no_additional_parent() {
-        assert_eq!(account_code_and_parents("311"), ["311"]);
-    }
-
-    #[test]
     fn debit_movement_is_pushed_to_every_account_level() {
-        let mut changes = BTreeMap::<String, [Decimal; TRACKED_COLUMNS.len()]>::new();
+        let mut changes = BTreeMap::<i64, [Decimal; TRACKED_COLUMNS.len()]>::new();
         accumulate_line_mutation(
             &mut changes,
+            &[3, 2, 1],
             &TrackedLine {
-                account_code: "311/105/11".to_string(),
+                account_id: 3,
                 side: "debit".to_string(),
                 amount: Decimal::new(100, 0),
                 state: JournalState::Open,
@@ -381,9 +429,9 @@ mod tests {
         .unwrap();
 
         assert_eq!(changes.len(), 3);
-        for account_code in ["311", "311/105", "311/105/11"] {
+        for account_id in [1, 2, 3] {
             assert_eq!(
-                changes[account_code],
+                changes[&account_id],
                 [
                     Decimal::new(100, 0),
                     Decimal::ZERO,
@@ -397,11 +445,12 @@ mod tests {
 
     #[test]
     fn removing_credit_reverses_every_account_level() {
-        let mut changes = BTreeMap::<String, [Decimal; TRACKED_COLUMNS.len()]>::new();
+        let mut changes = BTreeMap::<i64, [Decimal; TRACKED_COLUMNS.len()]>::new();
         accumulate_line_mutation(
             &mut changes,
+            &[2, 1],
             &TrackedLine {
-                account_code: "321/001".to_string(),
+                account_id: 2,
                 side: "credit".to_string(),
                 amount: Decimal::new(40, 0),
                 state: JournalState::Open,
@@ -410,10 +459,10 @@ mod tests {
         )
         .unwrap();
 
-        for account_code in ["321", "321/001"] {
-            assert_eq!(changes[account_code][1], Decimal::new(-40, 0));
-            assert_eq!(changes[account_code][3], Decimal::new(40, 0));
-            assert_eq!(changes[account_code][4], Decimal::new(40, 0));
+        for account_id in [1, 2] {
+            assert_eq!(changes[&account_id][1], Decimal::new(-40, 0));
+            assert_eq!(changes[&account_id][3], Decimal::new(40, 0));
+            assert_eq!(changes[&account_id][4], Decimal::new(40, 0));
         }
     }
 }

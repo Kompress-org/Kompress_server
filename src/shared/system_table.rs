@@ -17,23 +17,14 @@ pub fn is_user_maintained_system_table(table_name: &str) -> bool {
 
 pub fn validate_user_maintained_system_table_write<'a>(
     table_name: &str,
-    columns: impl Iterator<Item = &'a str>,
-    inserting: bool,
+    _columns: impl Iterator<Item = &'a str>,
+    _inserting: bool,
 ) -> Result<(), Status> {
     if table_name != ACCOUNTS_TABLE_NAME {
         return Ok(());
     }
-    let columns = columns.collect::<Vec<_>>();
-    if inserting {
-        if columns.len() == 1 && columns[0] == "account" {
-            return Ok(());
-        }
-        return Err(Status::invalid_argument(
-            "Account creation accepts only the account column",
-        ));
-    }
     Err(Status::failed_precondition(
-        "Account identity and balances cannot be edited",
+        "Accounts can only be created from parsed segments through the accounting API",
     ))
 }
 

@@ -1,6 +1,6 @@
 use crate::common::{setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
-    CloseJournalRequest, GetAccountingStatusRequest, JournalLineInput, JournalSide,
+    CloseJournalRequest, EnsureAccountRequest, GetAccountingStatusRequest, JournalLineInput, JournalSide,
     ListUnbalancedJournalsRequest, PostJournalRequest, ReopenJournalRequest, SearchJournalsRequest,
     SoftDeleteJournalLineRequest,
 };
@@ -15,7 +15,7 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::accounting::{
     SUPPORTED_ACCOUNTING_CURRENCY, close_journal, get_accounting_status, list_unbalanced_journals,
-    post_journal, provision_accounts_system_table, provision_journal_system_table, reopen_journal,
+    ensure_account, post_journal, provision_accounts_system_table, provision_journal_system_table, reopen_journal,
     search_journals, soft_delete_journal_line,
 };
 use server::indexer::IndexCommand;
@@ -78,24 +78,18 @@ async fn create_accounting_table(
     profile_name: &str,
     table_name: &str,
 ) -> std::collections::HashMap<String, String> {
-    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
     let mut account_rows = std::collections::HashMap::new();
     for account in ["311", "604"] {
-        let response = post_table_data(
+        let response = ensure_account(
             pool,
-            PostTableDataRequest {
+            EnsureAccountRequest {
                 profile_name: profile_name.to_string(),
-                table_name: "accounts".to_string(),
-                data: std::collections::HashMap::from([(
-                    "account".to_string(),
-                    text_value(account),
-                )]),
+                segments: vec![account.to_string()],
             },
-            &indexer_tx,
         )
         .await
         .expect("test account must be created");
-        account_rows.insert(account.to_string(), response.inserted_id.to_string());
+        account_rows.insert(account.to_string(), response.id.to_string());
     }
 
     post_table_definition(
@@ -158,27 +152,25 @@ async fn create_accounting_table(
 
 #[tokio::test]
 #[serial]
-async fn accounts_are_user_created_while_balances_remain_server_owned() {
+async fn accounts_are_created_from_segments_while_balances_remain_server_owned() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
 
-    post_table_data(
+    ensure_account(
         &pool,
-        PostTableDataRequest {
+        EnsureAccountRequest {
             profile_name: profile_name.clone(),
-            table_name: "accounts".to_string(),
-            data: std::collections::HashMap::from([("account".to_string(), text_value("311"))]),
+            segments: vec!["311".to_string()],
         },
-        &indexer_tx,
     )
     .await
     .expect("user must be able to create an account");
 
     let account = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT account, currency, debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
+        r#"SELECT full_code, currency, debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
            FROM "{}".accounts
-           WHERE account = '311'"#,
+           WHERE full_code = '311'"#,
         profile_name
     )))
     .fetch_one(&pool)
@@ -194,16 +186,13 @@ async fn accounts_are_user_created_while_balances_remain_server_owned() {
         PostTableDataRequest {
             profile_name,
             table_name: "accounts".to_string(),
-            data: std::collections::HashMap::from([
-                ("account".to_string(), text_value("604")),
-                ("debit".to_string(), text_value("10")),
-            ]),
+            data: std::collections::HashMap::from([("full_code".to_string(), text_value("604"))]),
         },
         &indexer_tx,
     )
     .await
-    .expect_err("users must not initialize account balances");
-    assert_eq!(error.code(), Code::InvalidArgument);
+    .expect_err("generic table writes must not create accounts");
+    assert_eq!(error.code(), Code::FailedPrecondition);
 }
 
 #[tokio::test]
@@ -289,18 +278,16 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
     assert_eq!(account_target, "accounts");
 
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
-    let account_id = post_table_data(
+    let account_id = ensure_account(
         &pool,
-        PostTableDataRequest {
+        EnsureAccountRequest {
             profile_name: profile_name.clone(),
-            table_name: "accounts".into(),
-            data: std::collections::HashMap::from([("account".into(), text_value("311"))]),
+            segments: vec!["311".to_string()],
         },
-        &indexer_tx,
     )
     .await
     .expect("account must be created")
-    .inserted_id;
+    .id;
     let source_row = post_table_data(
         &pool,
         PostTableDataRequest {
@@ -330,11 +317,12 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
     assert_eq!(loaded_source.data["account_id"], account_id.to_string());
 
     let posted_account = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.account_code
+        r#"SELECT account.full_code
            FROM "{}".journal_lines line
+           JOIN "{}".accounts account ON account.id = line.account_id
            JOIN "{}".general_ledger journal ON journal.id = line.journal_entry_id
            WHERE journal.journal_name = 'OPENING'"#,
-        profile_name, profile_name
+        profile_name, profile_name, profile_name
     )))
     .fetch_one(&pool)
     .await
@@ -538,7 +526,7 @@ async fn journals_are_registered_read_only_system_tables() {
             currency: "EUR".to_string(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
-                account_code: "311".to_string(),
+                account_segments: vec!["311".to_string()],
                 amount: "1".to_string(),
                 description: String::new(),
             }],
@@ -571,8 +559,7 @@ async fn journals_are_registered_read_only_system_tables() {
     )
     .await
     .expect("journal line must be readable through the generic table API");
-    assert_eq!(line.row_display_columns, ["account_code"]);
-    assert_eq!(line.row_display_values, ["311"]);
+    assert_eq!(line.row_display_columns, ["account_id"]);
 
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(1);
     for table_name in ["general_ledger", "journal_lines"] {
@@ -608,7 +595,7 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
             currency: "EUR".to_string(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
-                account_code: "311".to_string(),
+                account_segments: vec!["311".to_string()],
                 amount: "1".to_string(),
                 description: String::new(),
             }],
@@ -626,7 +613,7 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
             currency: "EUR".to_string(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
-                account_code: "311".to_string(),
+                account_segments: vec!["311".to_string()],
                 amount: "1".to_string(),
                 description: String::new(),
             }],
@@ -708,19 +695,19 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
             lines: vec![
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
-                    account_code: "311".to_string(),
+                    account_segments: vec!["311".to_string()],
                     amount: "120".to_string(),
                     description: "Receivable".to_string(),
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
-                    account_code: "604".to_string(),
+                    account_segments: vec!["604".to_string()],
                     amount: "100".to_string(),
                     description: "Revenue".to_string(),
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
-                    account_code: "343".to_string(),
+                    account_segments: vec!["343".to_string()],
                     amount: "20".to_string(),
                     description: "VAT".to_string(),
                 },
@@ -816,7 +803,7 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
             journal_name: String::new(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Credit.into(),
-                account_code: "343".to_string(),
+                account_segments: vec!["343".to_string()],
                 amount: "20".to_string(),
                 description: "Replacement VAT line".to_string(),
             }],
@@ -845,7 +832,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
             journal_name: "Sales 2026".to_string(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
-                account_code: "311".to_string(),
+                account_segments: vec!["311".to_string()],
                 amount: "120".to_string(),
                 description: "Receivable".to_string(),
             }],
@@ -904,7 +891,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
             journal_name: "Sales 2026".to_string(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
-                account_code: "311".to_string(),
+                account_segments: vec!["311".to_string()],
                 amount: "1".to_string(),
                 description: String::new(),
             }],
@@ -927,13 +914,13 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
             lines: vec![
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
-                    account_code: "604".to_string(),
+                    account_segments: vec!["604".to_string()],
                     amount: "100".to_string(),
                     description: "Revenue".to_string(),
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
-                    account_code: "343".to_string(),
+                    account_segments: vec!["343".to_string()],
                     amount: "20".to_string(),
                     description: "VAT".to_string(),
                 },
@@ -969,13 +956,13 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
             lines: vec![
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
-                    account_code: "311".to_string(),
+                    account_segments: vec!["311".to_string()],
                     amount: "10".to_string(),
                     description: String::new(),
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
-                    account_code: "604".to_string(),
+                    account_segments: vec!["604".to_string()],
                     amount: "0".to_string(),
                     description: String::new(),
                 },
@@ -999,7 +986,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
             journal_name: String::new(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
-                account_code: "311".to_string(),
+                account_segments: vec!["311".to_string()],
                 amount: "1".to_string(),
                 description: String::new(),
             }],
@@ -1036,7 +1023,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
             journal_name: "Close test".to_string(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
-                account_code: "311".to_string(),
+                account_segments: vec!["311".to_string()],
                 amount: "120".to_string(),
                 description: "Receivable".to_string(),
             }],
@@ -1072,7 +1059,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
             journal_name: String::new(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Credit.into(),
-                account_code: "604".to_string(),
+                account_segments: vec!["604".to_string()],
                 amount: "120".to_string(),
                 description: "Revenue".to_string(),
             }],
@@ -1125,7 +1112,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
             journal_name: String::new(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
-                account_code: "311".to_string(),
+                account_segments: vec!["311".to_string()],
                 amount: "1".to_string(),
                 description: String::new(),
             }],
@@ -1205,13 +1192,13 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
             lines: vec![
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
-                    account_code: "311".to_string(),
+                    account_segments: vec!["311".to_string()],
                     amount: "120".to_string(),
                     description: String::new(),
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
-                    account_code: "604".to_string(),
+                    account_segments: vec!["604".to_string()],
                     amount: "120".to_string(),
                     description: String::new(),
                 },
@@ -1225,7 +1212,7 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
     let receivable = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
            FROM {}
-           WHERE account = '311' AND currency = 'EUR'"#,
+           WHERE full_code = '311' AND currency = 'EUR'"#,
         profile_table(&profile_name, "accounts")
     )))
     .fetch_one(&pool)
@@ -1240,7 +1227,7 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
     let revenue = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
            FROM {}
-           WHERE account = '604' AND currency = 'EUR'"#,
+           WHERE full_code = '604' AND currency = 'EUR'"#,
         profile_table(&profile_name, "accounts")
     )))
     .fetch_one(&pool)
@@ -1264,19 +1251,19 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
     .expect("balanced journal must close");
 
     let states = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT account, closed::TEXT, open::TEXT, total::TEXT
+        r#"SELECT full_code, closed::TEXT, open::TEXT, total::TEXT
            FROM {}
-           ORDER BY account"#,
+           ORDER BY full_code"#,
         profile_table(&profile_name, "accounts")
     )))
     .fetch_all(&pool)
     .await
     .expect("closed account projections must be readable");
-    assert_eq!(states[0].get::<String, _>("account"), "311");
+    assert_eq!(states[0].get::<String, _>("full_code"), "311");
     assert_eq!(states[0].get::<String, _>("closed"), "120");
     assert_eq!(states[0].get::<String, _>("open"), "0");
     assert_eq!(states[0].get::<String, _>("total"), "120");
-    assert_eq!(states[1].get::<String, _>("account"), "604");
+    assert_eq!(states[1].get::<String, _>("full_code"), "604");
     assert_eq!(states[1].get::<String, _>("closed"), "-120");
     assert_eq!(states[1].get::<String, _>("open"), "0");
     assert_eq!(states[1].get::<String, _>("total"), "-120");
@@ -1313,13 +1300,17 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
             lines: vec![
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
-                    account_code: "311/105/11".to_string(),
+                    account_segments: vec![
+                        "311".to_string(),
+                        "105".to_string(),
+                        "11".to_string(),
+                    ],
                     amount: "120".to_string(),
                     description: String::new(),
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
-                    account_code: "604".to_string(),
+                    account_segments: vec!["604".to_string()],
                     amount: "120".to_string(),
                     description: String::new(),
                 },
@@ -1331,10 +1322,11 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
     .expect("journal using an analytic account must post");
 
     let accounts = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id, account, debit::TEXT, credit::TEXT, total::TEXT
+        r#"SELECT id, segment, parent_account_id, full_code,
+                  debit::TEXT, credit::TEXT, total::TEXT
            FROM {}
-           WHERE account IN ('311', '311/105', '311/105/11')
-           ORDER BY account"#,
+           WHERE full_code IN ('311', '311/105', '311/105/11')
+           ORDER BY full_code"#,
         profile_table(&profile_name, "accounts")
     )))
     .fetch_all(&pool)
@@ -1342,7 +1334,19 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
     .expect("analytic and synthetic account projections must be readable");
 
     assert_eq!(accounts.len(), 3);
-    for account in accounts {
+    assert_eq!(accounts[0].get::<String, _>("segment"), "311");
+    assert_eq!(accounts[0].get::<Option<i64>, _>("parent_account_id"), None);
+    assert_eq!(accounts[1].get::<String, _>("segment"), "105");
+    assert_eq!(
+        accounts[1].get::<Option<i64>, _>("parent_account_id"),
+        Some(accounts[0].get::<i64, _>("id"))
+    );
+    assert_eq!(accounts[2].get::<String, _>("segment"), "11");
+    assert_eq!(
+        accounts[2].get::<Option<i64>, _>("parent_account_id"),
+        Some(accounts[1].get::<i64, _>("id"))
+    );
+    for account in &accounts {
         assert_eq!(account.get::<String, _>("debit"), "120");
         assert_eq!(account.get::<String, _>("credit"), "0");
         assert_eq!(account.get::<String, _>("total"), "120");
@@ -1389,7 +1393,7 @@ async fn robust_close_recalculates_totals_from_actual_active_lines() {
             journal_name: "TOTALS0001".to_string(),
             lines: vec![JournalLineInput {
                 side: JournalSide::Debit.into(),
-                account_code: "311".to_string(),
+                account_segments: vec!["311".to_string()],
                 amount: "10".to_string(),
                 description: String::new(),
             }],

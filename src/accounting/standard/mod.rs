@@ -6,7 +6,7 @@ mod posting;
 mod provisioning;
 mod relations;
 
-use super::core::{PostingLine, PostingPlan, ValidatedPosting};
+use super::core::{AccountPath, PostingLine, PostingPlan, ValidatedPosting};
 
 pub use definition::{clone_accounting_definitions, register_accounting_definition};
 pub use journal::{
@@ -23,4 +23,4 @@ pub use relations::{
     CUSTOM_EXCHANGE_RATES_TABLE_NAME, GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME,
 };
 
-pub use account_tracking::{ACCOUNTS_TABLE_NAME, provision_accounts_system_table};
+pub use account_tracking::{ACCOUNTS_TABLE_NAME, ensure_account, provision_accounts_system_table};

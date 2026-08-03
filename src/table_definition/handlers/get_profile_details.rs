@@ -106,8 +106,8 @@ pub async fn get_profile_details(
                     behavior.read_only = true;
                 }
             } else if table_name == ACCOUNTS_TABLE_NAME {
-                for (column_name, behavior) in &mut column_behaviors {
-                    behavior.read_only = column_name != "account";
+                for behavior in column_behaviors.values_mut() {
+                    behavior.read_only = true;
                 }
             }
 

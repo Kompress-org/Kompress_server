@@ -5,8 +5,9 @@ mod provisioning;
 mod relations;
 
 pub(crate) use projection::{
-    record_inserted_journal_lines, record_journal_closed, record_journal_reopened,
+    ensure_account_path, record_inserted_journal_lines, record_journal_closed, record_journal_reopened,
     record_removed_journal_lines,
 };
+pub use projection::ensure_account;
 pub use provisioning::provision_accounts_system_table;
 pub use relations::ACCOUNTS_TABLE_NAME;

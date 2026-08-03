@@ -59,13 +59,13 @@ fn balanced_lines() -> Vec<JournalLineInput> {
     vec![
         JournalLineInput {
             side: JournalSide::Debit.into(),
-            account_code: "221".to_string(),
+            account_segments: vec!["221".to_string()],
             amount: "1000".to_string(),
             description: "cash".to_string(),
         },
         JournalLineInput {
             side: JournalSide::Credit.into(),
-            account_code: "311".to_string(),
+            account_segments: vec!["311".to_string()],
             amount: "1000".to_string(),
             description: "receivable".to_string(),
         },
@@ -218,13 +218,17 @@ async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
             lines: vec![
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
-                    account_code: "311/105/11".to_string(),
+                    account_segments: vec![
+                        "311".to_string(),
+                        "105".to_string(),
+                        "11".to_string(),
+                    ],
                     amount: "120".to_string(),
                     description: String::new(),
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
-                    account_code: "604".to_string(),
+                    account_segments: vec!["604".to_string()],
                     amount: "120".to_string(),
                     description: String::new(),
                 },

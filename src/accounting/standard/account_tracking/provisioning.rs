@@ -8,8 +8,10 @@ use crate::table_definition::managed_table::{
 
 use super::relations::ACCOUNTS_TABLE_NAME;
 
-const ACCOUNT_COLUMNS: [(&str, &str); 7] = [
-    ("account", "TEXT"),
+const ACCOUNT_COLUMNS: [(&str, &str); 9] = [
+    ("segment", "TEXT"),
+    ("parent_account_id", "BIGINT"),
+    ("full_code", "TEXT"),
     ("currency", "TEXT"),
     ("debit", "NUMERIC"),
     ("credit", "NUMERIC"),
@@ -62,6 +64,11 @@ pub async fn provision_accounts_system_table(
         quote_identifier(profile_name),
         quote_identifier(ACCOUNTS_TABLE_NAME)
     );
+    let journal_lines = format!(
+        "{}.{}",
+        quote_identifier(profile_name),
+        quote_identifier(super::super::relations::JOURNAL_LINES_TABLE_NAME)
+    );
     let currency = sqlx::query_scalar::<_, Option<String>>(
         r#"SELECT accounting_currency FROM schemas WHERE id = $1"#,
     )
@@ -74,7 +81,8 @@ pub async fn provision_accounts_system_table(
         tx,
         format!(
             r#"ALTER TABLE {table}
-                   ALTER COLUMN account SET NOT NULL,
+                   ALTER COLUMN segment SET NOT NULL,
+                   ALTER COLUMN full_code SET NOT NULL,
                    ALTER COLUMN currency SET DEFAULT '{}',
                    ALTER COLUMN currency SET NOT NULL,
                    ALTER COLUMN debit SET DEFAULT 0,
@@ -88,16 +96,33 @@ pub async fn provision_accounts_system_table(
                    ALTER COLUMN total SET DEFAULT 0,
                    ALTER COLUMN total SET NOT NULL,
                    ADD CONSTRAINT accounts_deleted_false CHECK (deleted = FALSE),
-                   ADD CONSTRAINT accounts_account_present CHECK (
-                       length(btrim(account)) > 0 AND account = btrim(account)
+                   ADD CONSTRAINT accounts_segment_present CHECK (
+                       length(segment) > 0
                    ),
+                   ADD CONSTRAINT accounts_full_code_present CHECK (
+                       length(full_code) > 0
+                   ),
+                   ADD CONSTRAINT accounts_parent_fk
+                       FOREIGN KEY (parent_account_id) REFERENCES {table}(id),
                    ADD CONSTRAINT accounts_currency_format CHECK (currency ~ '^[A-Z]{{3}}$'),
                    ADD CONSTRAINT accounts_debit_nonnegative CHECK (debit >= 0),
                    ADD CONSTRAINT accounts_credit_nonnegative CHECK (credit >= 0),
-                   ADD CONSTRAINT accounts_identity_unique UNIQUE (account, currency)"#,
+                   ADD CONSTRAINT accounts_identity_unique UNIQUE (full_code, currency),
+                   ADD CONSTRAINT accounts_sibling_unique
+                       UNIQUE NULLS NOT DISTINCT (parent_account_id, segment, currency)"#,
             currency.replace('\'', "''")
         ),
         "apply account tracking behavior",
+    )
+    .await?;
+    execute_ddl(
+        tx,
+        format!(
+            r#"ALTER TABLE {journal_lines}
+                   ADD CONSTRAINT journal_lines_account_fk
+                       FOREIGN KEY (account_id) REFERENCES {table}(id)"#
+        ),
+        "link journal lines to accounts",
     )
     .await?;
     backfill_accounts(tx, profile_name).await?;
@@ -167,10 +192,14 @@ fn managed_accounts_table(
         table_name: ACCOUNTS_TABLE_NAME.to_string(),
         stored_columns,
         columns,
-        indexes: vec!["account".to_string(), "currency".to_string()],
+        indexes: vec![
+            "full_code".to_string(),
+            "parent_account_id".to_string(),
+            "currency".to_string(),
+        ],
         links: Vec::new(),
         account_reference: false,
-        row_display_columns: vec!["account".to_string()],
+        row_display_columns: vec!["full_code".to_string()],
         table_kind: ManagedTableKind::System,
     })
 }

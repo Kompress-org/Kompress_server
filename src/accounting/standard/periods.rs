@@ -235,7 +235,7 @@ pub async fn close_accounting_period(
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"WITH RECURSIVE activity_hierarchy AS (
-               SELECT line.account_code,
+               SELECT line.account_id,
                       '{base}' AS currency,
                       COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS period_debit,
                       COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS period_credit
@@ -243,27 +243,26 @@ pub async fn close_accounting_period(
                JOIN {ledger} journal ON journal.id = line.journal_entry_id
                WHERE journal.accounting_date BETWEEN $2 AND $3
                  AND line.deleted = FALSE
-               GROUP BY line.account_code
+               GROUP BY line.account_id
 
                UNION ALL
 
-               SELECT left(
-                          account_code,
-                          char_length(account_code) - strpos(reverse(account_code), '/')
-                      ),
-                      currency, period_debit, period_credit
-               FROM activity_hierarchy
-               WHERE strpos(account_code, '/') > 1
+               SELECT account.parent_account_id,
+                      hierarchy.currency, hierarchy.period_debit, hierarchy.period_credit
+               FROM activity_hierarchy hierarchy
+               JOIN {accounts} account ON account.id = hierarchy.account_id
+               WHERE account.parent_account_id IS NOT NULL
            ),
            activity AS (
-               SELECT account_code, currency,
+               SELECT account.full_code AS account_code, hierarchy.currency,
                       SUM(period_debit) AS period_debit,
                       SUM(period_credit) AS period_credit
-               FROM activity_hierarchy
-               GROUP BY account_code, currency
+               FROM activity_hierarchy hierarchy
+               JOIN {accounts} account ON account.id = hierarchy.account_id
+               GROUP BY account.full_code, hierarchy.currency
            ),
            opening_hierarchy AS (
-               SELECT line.account_code,
+               SELECT line.account_id,
                       '{base}' AS currency,
                       COALESCE(SUM(
                           CASE WHEN line.side = 'debit' THEN line.amount ELSE -line.amount END
@@ -273,17 +272,15 @@ pub async fn close_accounting_period(
                WHERE $4::BIGINT IS NULL
                  AND journal.accounting_date < $2
                  AND line.deleted = FALSE
-               GROUP BY line.account_code
+               GROUP BY line.account_id
 
                UNION ALL
 
-               SELECT left(
-                          account_code,
-                          char_length(account_code) - strpos(reverse(account_code), '/')
-                      ),
-                      currency, opening_balance
-               FROM opening_hierarchy
-               WHERE strpos(account_code, '/') > 1
+               SELECT account.parent_account_id,
+                      hierarchy.currency, hierarchy.opening_balance
+               FROM opening_hierarchy hierarchy
+               JOIN {accounts} account ON account.id = hierarchy.account_id
+               WHERE account.parent_account_id IS NOT NULL
            ),
            opening AS (
                SELECT account_code, currency, closing_balance AS opening_balance
@@ -292,9 +289,10 @@ pub async fn close_accounting_period(
 
                UNION ALL
 
-               SELECT account_code, currency, SUM(opening_balance)
-               FROM opening_hierarchy
-               GROUP BY account_code, currency
+               SELECT account.full_code, hierarchy.currency, SUM(hierarchy.opening_balance)
+               FROM opening_hierarchy hierarchy
+               JOIN {accounts} account ON account.id = hierarchy.account_id
+               GROUP BY account.full_code, hierarchy.currency
            ),
            accounts AS (
                SELECT account_code, currency FROM activity
@@ -323,6 +321,11 @@ pub async fn close_accounting_period(
             AND opening.currency = accounts.currency"#,
         lines = relations.journal_lines(),
         ledger = relations.general_ledger(),
+        accounts = format!(
+            "{}.{}",
+            quote_identifier(relations.profile_name()),
+            quote_identifier(super::account_tracking::ACCOUNTS_TABLE_NAME)
+        ),
         base = accounting_currency.replace('\'', "''")
     )))
     .bind(request.period_id)
@@ -961,6 +964,10 @@ fn decimal_text(row: &sqlx::postgres::PgRow, column: &str) -> Result<String, Sta
 
 fn period_row_error(error: sqlx::Error) -> Status {
     Status::internal(format!("Failed to read accounting period: {error}"))
+}
+
+fn quote_identifier(identifier: &str) -> String {
+    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }
 
 #[cfg(test)]

@@ -702,7 +702,7 @@ fn foreign_posting(
         use_custom_rate,
         lines: vec![JournalLineInput {
             side: JournalSide::Debit as i32,
-            account_code: "501".to_string(),
+            account_segments: vec!["501".to_string()],
             amount: "100".to_string(),
             description: String::new(),
         }],

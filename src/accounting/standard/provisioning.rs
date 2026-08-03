@@ -41,7 +41,7 @@ const LINE_COLUMNS: [(&str, &str); 13] = [
     ("source_table_definition_id", "BIGINT"),
     ("source_record_id", "BIGINT"),
     ("source_row_revision", "BIGINT"),
-    ("account_code", "TEXT"),
+    ("account_id", "BIGINT"),
     ("side", "TEXT"),
     ("amount", "NUMERIC"),
     ("description", "TEXT"),
@@ -179,7 +179,7 @@ pub async fn provision_journal_system_table(
             schema_id,
             profile_name,
             JOURNAL_LINES_TABLE_NAME,
-            &["account_code".to_string()],
+            &["account_id".to_string()],
             &LINE_COLUMNS,
         )?,
     )
@@ -245,7 +245,7 @@ pub async fn provision_journal_system_table(
             r#"ALTER TABLE {lines}
                    ALTER COLUMN journal_entry_id SET NOT NULL,
                    ALTER COLUMN line_number SET NOT NULL,
-                   ALTER COLUMN account_code SET NOT NULL,
+                   ALTER COLUMN account_id SET NOT NULL,
                    ALTER COLUMN side SET NOT NULL,
                    ALTER COLUMN amount SET NOT NULL,
                    ALTER COLUMN description SET DEFAULT '',
@@ -278,7 +278,6 @@ pub async fn provision_journal_system_table(
                    ADD CONSTRAINT journal_lines_line_number_positive CHECK (line_number > 0),
                    ADD CONSTRAINT journal_lines_source_record_positive CHECK (source_record_id > 0),
                    ADD CONSTRAINT journal_lines_source_revision_positive CHECK (source_row_revision > 0),
-                   ADD CONSTRAINT journal_lines_account_code_present CHECK (length(btrim(account_code)) > 0),
                    ADD CONSTRAINT journal_lines_side_valid CHECK (side IN ('debit', 'credit')),
                    ADD CONSTRAINT journal_lines_amount_positive CHECK (amount > 0),
                    ADD CONSTRAINT journal_lines_number_unique UNIQUE (journal_entry_id, line_number),
@@ -329,7 +328,7 @@ pub async fn provision_journal_system_table(
         ),
         (
             format!(
-                "CREATE INDEX journal_lines_account_code ON {lines} (account_code, journal_entry_id)"
+                "CREATE INDEX journal_lines_account_id ON {lines} (account_id, journal_entry_id)"
             ),
             "index journal account codes",
         ),
