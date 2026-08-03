@@ -131,6 +131,7 @@ pub async fn post_journal(
     let first_line_number = next_line_number(&mut tx, &relations, journal_id).await?;
     let lines_definition_id = journal_lines_definition_id(&mut tx, &relations).await?;
     let accounting_currency = accounting_currency(&mut tx, &relations).await?;
+    let mut inserted_line_ids = Vec::with_capacity(posting.lines().len());
     for (index, line) in posting.lines().iter().enumerate() {
         let line_offset =
             i32::try_from(index).map_err(|_| Status::out_of_range("Journal has too many lines"))?;
@@ -197,9 +198,15 @@ pub async fn post_journal(
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("post journal line", error))?;
+        inserted_line_ids.push(line_id);
     }
     refresh_journal_totals(&mut tx, &relations, journal_id).await?;
-    super::account_tracking::refresh_journal_accounts(&mut tx, &relations, journal_id).await?;
+    super::account_tracking::record_inserted_journal_lines(
+        &mut tx,
+        &relations,
+        &inserted_line_ids,
+    )
+    .await?;
 
     enqueue_search_index_job(
         &mut tx,
@@ -276,7 +283,7 @@ pub async fn close_journal(
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("close journal", error))?;
-        super::account_tracking::refresh_journal_accounts(&mut tx, &relations, request.journal_id)
+        super::account_tracking::record_journal_closed(&mut tx, &relations, request.journal_id)
             .await?;
     }
 
@@ -335,7 +342,7 @@ pub async fn reopen_journal(
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("reopen journal", error))?;
-        super::account_tracking::refresh_journal_accounts(&mut tx, &relations, request.journal_id)
+        super::account_tracking::record_journal_reopened(&mut tx, &relations, request.journal_id)
             .await?;
     }
 
@@ -566,7 +573,7 @@ pub async fn soft_delete_journal_line(
         r#"UPDATE {}
            SET deleted = TRUE,
                deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP)
-           WHERE id = $1 AND journal_entry_id = $2
+           WHERE id = $1 AND journal_entry_id = $2 AND deleted = FALSE
            RETURNING id"#,
         relations.journal_lines()
     )))
@@ -582,8 +589,12 @@ pub async fn soft_delete_journal_line(
         )));
     }
     refresh_journal_totals(&mut tx, &relations, request.journal_id).await?;
-    super::account_tracking::refresh_journal_accounts(&mut tx, &relations, request.journal_id)
-        .await?;
+    super::account_tracking::record_removed_journal_lines(
+        &mut tx,
+        &relations,
+        &[request.journal_line_id],
+    )
+    .await?;
 
     enqueue_search_index_job(
         &mut tx,
@@ -654,26 +665,32 @@ pub async fn soft_delete_source_lines(
         ensure_journal_period_mutable(tx, &relations, journal_id).await?;
     }
 
-    let rows_affected = sqlx::query(sqlx::AssertSqlSafe(format!(
+    let removed_line_ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"UPDATE {}
            SET deleted = TRUE,
                deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP)
            WHERE source_table_definition_id = $1
              AND source_record_id = $2
-             AND deleted = FALSE"#,
+             AND deleted = FALSE
+           RETURNING id"#,
         relations.journal_lines()
     )))
     .bind(table_definition_id)
     .bind(source_record_id)
-    .execute(&mut **tx)
+    .fetch_all(&mut **tx)
     .await
-    .map_err(|error| journal_mutation_error("soft-delete source journal lines", error))?
-    .rows_affected();
+    .map_err(|error| journal_mutation_error("soft-delete source journal lines", error))?;
+
+    super::account_tracking::record_removed_journal_lines(
+        tx,
+        &relations,
+        &removed_line_ids,
+    )
+    .await?;
 
     for journal in affected_journals {
         let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
         refresh_journal_totals(tx, &relations, journal_id).await?;
-        super::account_tracking::refresh_journal_accounts(tx, &relations, journal_id).await?;
         enqueue_search_index_job(
             tx,
             relations.profile_name(),
@@ -687,7 +704,8 @@ pub async fn soft_delete_source_lines(
         })?;
     }
 
-    Ok(rows_affected)
+    u64::try_from(removed_line_ids.len())
+        .map_err(|_| Status::out_of_range("Removed journal line count overflow"))
 }
 
 pub(super) async fn refresh_journal_totals(

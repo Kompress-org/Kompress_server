@@ -1297,6 +1297,76 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
 
 #[tokio::test]
 #[serial]
+async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+
+    post_journal(
+        &pool,
+        PostJournalRequest {
+            use_custom_rate: false,
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: String::new(),
+            journal_name: "Analytic".to_string(),
+            lines: vec![
+                JournalLineInput {
+                    side: JournalSide::Debit.into(),
+                    account_code: "311/105/11".to_string(),
+                    amount: "120".to_string(),
+                    description: String::new(),
+                },
+                JournalLineInput {
+                    side: JournalSide::Credit.into(),
+                    account_code: "604".to_string(),
+                    amount: "120".to_string(),
+                    description: String::new(),
+                },
+            ],
+            accounting_date: String::new(),
+        },
+    )
+    .await
+    .expect("journal using an analytic account must post");
+
+    let accounts = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT id, account, debit::TEXT, credit::TEXT, total::TEXT
+           FROM {}
+           WHERE account IN ('311', '311/105', '311/105/11')
+           ORDER BY account"#,
+        profile_table(&profile_name, "accounts")
+    )))
+    .fetch_all(&pool)
+    .await
+    .expect("analytic and synthetic account projections must be readable");
+
+    assert_eq!(accounts.len(), 3);
+    for account in accounts {
+        assert_eq!(account.get::<String, _>("debit"), "120");
+        assert_eq!(account.get::<String, _>("credit"), "0");
+        assert_eq!(account.get::<String, _>("total"), "120");
+        let account_id = account.get::<i64, _>("id");
+        let quantity_entries = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            r#"SELECT COUNT(*)::BIGINT
+               FROM {}
+               WHERE name IN ($1, $2, $3)"#,
+            profile_table(&profile_name, "quantity_ledger")
+        )))
+        .bind(format!("accounts:{account_id}:debit"))
+        .bind(format!("accounts:{account_id}:open"))
+        .bind(format!("accounts:{account_id}:total"))
+        .fetch_one(&pool)
+        .await
+        .expect("each account level must have its own quantity movements");
+        assert_eq!(quantity_entries, 3);
+    }
+
+    pool.close().await;
+}
+
+#[tokio::test]
+#[serial]
 async fn robust_close_recalculates_totals_from_actual_active_lines() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;

@@ -195,6 +195,100 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
 
 #[tokio::test]
 #[serial_test::serial]
+async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
+    let (pool, profile_name) = setup_accounting_db().await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('analytic-period-closer', 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must be created");
+    let journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            use_custom_rate: false,
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: String::new(),
+            journal_name: "ANALYTIC".to_string(),
+            accounting_date: "2027-01-15".to_string(),
+            lines: vec![
+                JournalLineInput {
+                    side: JournalSide::Debit.into(),
+                    account_code: "311/105/11".to_string(),
+                    amount: "120".to_string(),
+                    description: String::new(),
+                },
+                JournalLineInput {
+                    side: JournalSide::Credit.into(),
+                    account_code: "604".to_string(),
+                    amount: "120".to_string(),
+                    description: String::new(),
+                },
+            ],
+        },
+    )
+    .await
+    .expect("journal using an analytic account must post");
+    close_journal(
+        &pool,
+        CloseJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: journal.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("journal must close");
+    let period = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
+            period_type: AccountingPeriodType::Month as i32,
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .expect("period must configure");
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: period.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("period must close");
+
+    let balances = list_period_balances(
+        &pool,
+        ListPeriodBalancesRequest {
+            period_id: period.id,
+        },
+    )
+    .await
+    .expect("period balances must load");
+    for account_code in ["311", "311/105", "311/105/11"] {
+        let balance = balances
+            .balances
+            .iter()
+            .find(|balance| balance.account_code == account_code)
+            .expect("analytic and synthetic balances must both exist");
+        assert_eq!(balance.period_debit, "120");
+        assert_eq!(balance.period_credit, "0");
+        assert_eq!(balance.closing_balance, "120");
+    }
+
+    pool.close().await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn closed_period_can_reopen_but_approved_period_is_final() {
     let (pool, profile_name) = setup_accounting_db().await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(

@@ -124,7 +124,7 @@ async fn backfill_accounts(
         ))
     })?;
     for journal_id in journal_ids {
-        super::projection::refresh_journal_accounts(tx, &accounting, journal_id).await?;
+        super::projection::record_existing_journal_lines(tx, &accounting, journal_id).await?;
     }
     Ok(())
 }

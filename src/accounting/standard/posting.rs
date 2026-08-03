@@ -316,11 +316,12 @@ async fn persist_posting(
     .await
     .map_err(|error| Status::internal(format!("Failed to number journal line: {error}")))?;
 
-    sqlx::query(sqlx::AssertSqlSafe(format!(
+    let line_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO {}
            (journal_entry_id, line_number, source_table_definition_id,
             source_record_id, source_row_revision, account_code, side, amount, description)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)"#,
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+           RETURNING id"#,
         relations.journal_lines()
     )))
     .bind(journal_id)
@@ -332,11 +333,11 @@ async fn persist_posting(
     .bind(line.side().as_str())
     .bind(line.amount())
     .bind(line.description())
-    .execute(&mut **tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|error| journal_mutation_error("create accounting journal line", error))?;
     refresh_journal_totals(tx, relations, journal_id).await?;
-    super::account_tracking::refresh_journal_accounts(tx, relations, journal_id).await?;
+    super::account_tracking::record_inserted_journal_lines(tx, relations, &[line_id]).await?;
     enqueue_search_index_job(
         tx,
         relations.profile_name(),

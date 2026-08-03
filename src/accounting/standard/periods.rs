@@ -234,7 +234,7 @@ pub async fn close_accounting_period(
     })?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"WITH activity AS (
+        r#"WITH RECURSIVE activity_hierarchy AS (
                SELECT line.account_code,
                       '{base}' AS currency,
                       COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS period_debit,
@@ -244,14 +244,25 @@ pub async fn close_accounting_period(
                WHERE journal.accounting_date BETWEEN $2 AND $3
                  AND line.deleted = FALSE
                GROUP BY line.account_code
-           ),
-           opening AS (
-               SELECT account_code, currency, closing_balance AS opening_balance
-               FROM accounting_period_balances
-               WHERE period_id = $4
 
                UNION ALL
 
+               SELECT left(
+                          account_code,
+                          char_length(account_code) - strpos(reverse(account_code), '/')
+                      ),
+                      currency, period_debit, period_credit
+               FROM activity_hierarchy
+               WHERE strpos(account_code, '/') > 1
+           ),
+           activity AS (
+               SELECT account_code, currency,
+                      SUM(period_debit) AS period_debit,
+                      SUM(period_credit) AS period_credit
+               FROM activity_hierarchy
+               GROUP BY account_code, currency
+           ),
+           opening_hierarchy AS (
                SELECT line.account_code,
                       '{base}' AS currency,
                       COALESCE(SUM(
@@ -263,6 +274,27 @@ pub async fn close_accounting_period(
                  AND journal.accounting_date < $2
                  AND line.deleted = FALSE
                GROUP BY line.account_code
+
+               UNION ALL
+
+               SELECT left(
+                          account_code,
+                          char_length(account_code) - strpos(reverse(account_code), '/')
+                      ),
+                      currency, opening_balance
+               FROM opening_hierarchy
+               WHERE strpos(account_code, '/') > 1
+           ),
+           opening AS (
+               SELECT account_code, currency, closing_balance AS opening_balance
+               FROM accounting_period_balances
+               WHERE period_id = $4
+
+               UNION ALL
+
+               SELECT account_code, currency, SUM(opening_balance)
+               FROM opening_hierarchy
+               GROUP BY account_code, currency
            ),
            accounts AS (
                SELECT account_code, currency FROM activity
