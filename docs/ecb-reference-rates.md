@@ -168,7 +168,7 @@ komp_ac.ecb.EcbService/PreviewEcbConversion
 ```
 
 It accepts an exact decimal amount, a three-letter currency code, accounting
-context, anchor date, the profile whose rates apply, and which rate to use. It
+context, conversion basis date, the profile whose rates apply, and which rate to use. It
 calls the ECB-only `convert_to_eur` path by default and the separate
 `convert_to_eur_with_custom_rate` path only when requested. It performs no
 rounding and writes no conversion evidence. Preview with the same
@@ -233,7 +233,7 @@ grpcurl -plaintext \
 
 `has_exchange` is true when at least one evidence row for that cell used an
 ECB observation. `evidence` contains the original and EUR amounts, context,
-anchor date, committed `row_revision`, rate date, units per EUR, observation
+conversion basis date, committed `row_revision`, rate date, units per EUR, observation
 and payload hashes, import batch, ECB endpoint, and timestamps. Decimal amounts
 and dates are returned as strings to preserve their exact representation.
 

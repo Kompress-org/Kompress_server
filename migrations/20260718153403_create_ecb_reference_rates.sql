@@ -145,7 +145,7 @@ CREATE TABLE ecb_conversion_evidence (
             'financial_statement',
             'decisive_date'
         )),
-    anchor_date DATE NOT NULL,
+    conversion_basis_date DATE NOT NULL,
     determination_method TEXT NOT NULL
         CHECK (determination_method IN (
             'ecb_reference_rate',

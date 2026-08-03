@@ -20,27 +20,29 @@ pub async fn preview_ecb_conversion(
     }
     let amount = parse_decimal_exact(&request.original_amount)
         .map_err(|_| Status::invalid_argument("original_amount must be an exact decimal string"))?;
-    if request.anchor_date != request.anchor_date.trim() {
+    if request.conversion_basis_date != request.conversion_basis_date.trim() {
         return Err(Status::invalid_argument(
-            "anchor_date cannot have leading or trailing whitespace",
+            "conversion_basis_date cannot have leading or trailing whitespace",
         ));
     }
-    let anchor_date_text = request.anchor_date.as_str();
-    let anchor_date = Date::strptime("%Y-%m-%d", anchor_date_text)
+    let conversion_basis_date_text = request.conversion_basis_date.as_str();
+    let conversion_basis_date = Date::strptime("%Y-%m-%d", conversion_basis_date_text)
         .ok()
-        .filter(|date| date.to_string() == anchor_date_text)
-        .ok_or_else(|| Status::invalid_argument("anchor_date must use YYYY-MM-DD"))?;
+        .filter(|date| date.to_string() == conversion_basis_date_text)
+        .ok_or_else(|| {
+            Status::invalid_argument("conversion_basis_date must use YYYY-MM-DD")
+        })?;
     let proto_context = ProtoConversionContext::try_from(request.conversion_context)
         .map_err(|_| Status::invalid_argument("conversion_context is invalid"))?;
     let context = match proto_context {
         ProtoConversionContext::OrdinaryTransaction => EcbConversionContext::OrdinaryTransaction {
-            transaction_date: anchor_date,
+            transaction_date: conversion_basis_date,
         },
         ProtoConversionContext::FinancialStatement => EcbConversionContext::FinancialStatement {
-            statement_date: anchor_date,
+            statement_date: conversion_basis_date,
         },
         ProtoConversionContext::DecisiveDate => EcbConversionContext::DecisiveDate {
-            decisive_date: anchor_date,
+            decisive_date: conversion_basis_date,
         },
         ProtoConversionContext::Unspecified => {
             return Err(Status::invalid_argument("conversion_context is required"));
@@ -95,7 +97,7 @@ pub async fn preview_ecb_conversion(
         original_currency: conversion.original_currency().code().to_string(),
         eur_amount: conversion.eur_money().amount().to_string(),
         conversion_context: proto_context as i32,
-        anchor_date: anchor_date.to_string(),
+        conversion_basis_date: conversion_basis_date.to_string(),
         determination_method: conversion.determination_method().to_string(),
         rounding_method: conversion.rounding_method().to_string(),
         rate_date: conversion.rate_date().map(|date| date.to_string()),

@@ -550,7 +550,7 @@ async fn preview_answers_for_whichever_rate_the_posting_will_ask_for() {
         original_amount: "100".to_string(),
         original_currency: "USD".to_string(),
         conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
-        anchor_date: date(MONDAY).to_string(),
+        conversion_basis_date: date(MONDAY).to_string(),
     };
 
     let official = preview_ecb_conversion(&pool, request(false)).await.unwrap();
@@ -580,7 +580,7 @@ async fn official_preview_does_not_require_custom_rate_configuration() {
             original_amount: "100".to_string(),
             original_currency: "USD".to_string(),
             conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
-            anchor_date: date(MONDAY).to_string(),
+            conversion_basis_date: date(MONDAY).to_string(),
         },
     )
     .await

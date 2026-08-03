@@ -55,7 +55,7 @@ pub enum EcbConversionContext {
 }
 
 impl EcbConversionContext {
-    pub fn anchor_date(self) -> Date {
+    pub fn conversion_basis_date(self) -> Date {
         match self {
             Self::OrdinaryTransaction { transaction_date } => transaction_date,
             Self::FinancialStatement { statement_date } => statement_date,

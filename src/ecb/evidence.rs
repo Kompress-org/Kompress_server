@@ -85,7 +85,7 @@ async fn save_conversion_evidence_on_connection(
         r#"INSERT INTO ecb_conversion_evidence (
                table_definition_id, record_id, row_revision, column_physical_name,
                original_amount, original_currency, eur_amount,
-               conversion_context, anchor_date, determination_method,
+               conversion_context, conversion_basis_date, determination_method,
                rounding_method, rate_date, units_per_eur, rate_observation_id,
                custom_rate_table_definition_id, custom_rate_record_id,
                custom_rate_row_revision, custom_rate_note
@@ -102,7 +102,7 @@ async fn save_conversion_evidence_on_connection(
     .bind(conversion.original_currency().code())
     .bind(*conversion.eur_money().amount())
     .bind(conversion.context().database_name())
-    .bind(conversion.context().anchor_date().to_sqlx())
+    .bind(conversion.context().conversion_basis_date().to_sqlx())
     .bind(conversion.determination_method())
     .bind(conversion.rounding_method())
     .bind(conversion.rate_date().map(|date| date.to_sqlx()))
@@ -188,13 +188,15 @@ async fn validate_conversion(
             "EUR amount does not match the ECB rate".to_string(),
         ));
     }
-    let anchor_date = conversion.context().anchor_date();
+    let conversion_basis_date = conversion.context().conversion_basis_date();
     let rate_date_is_valid = match conversion.context() {
         super::EcbConversionContext::OrdinaryTransaction { .. } => {
-            observation.rate_date < anchor_date
+            observation.rate_date < conversion_basis_date
         }
         super::EcbConversionContext::FinancialStatement { .. }
-        | super::EcbConversionContext::DecisiveDate { .. } => observation.rate_date <= anchor_date,
+        | super::EcbConversionContext::DecisiveDate { .. } => {
+            observation.rate_date <= conversion_basis_date
+        }
     };
     if !rate_date_is_valid {
         return Err(EcbError::InvalidEvidence(

@@ -50,20 +50,20 @@ pub async fn latest_verified_coverage(pool: &PgPool) -> Result<Option<Date>, Ecb
 }
 
 /// The ECB observation published on `rate_date`, which the caller has already derived
-/// from the conversion context. `anchor_date` is carried only so a failure names the
-/// accounting date the user asked about rather than the publication date behind it.
+/// from the conversion context. `conversion_basis_date` is carried only so a failure names the
+/// basis date the user asked about rather than the publication date derived from it.
 pub async fn ecb_observation_on(
     pool: &PgPool,
     rate_date: Date,
     currency: EcbCurrency,
-    anchor_date: Date,
+    conversion_basis_date: Date,
 ) -> Result<EcbRateObservation, EcbError> {
     require_coverage(pool, rate_date).await?;
     load_observation(pool, currency, rate_date)
         .await?
         .ok_or_else(|| EcbError::UnsupportedCurrencyForDate {
             currency: currency.code().to_string(),
-            date: anchor_date,
+            date: conversion_basis_date,
         })
 }
 

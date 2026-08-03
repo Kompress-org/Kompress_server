@@ -94,7 +94,7 @@ pub async fn list_ecb_conversion_evidence(
                   evidence.original_currency,
                   evidence.eur_amount,
                   evidence.conversion_context,
-                  evidence.anchor_date,
+                  evidence.conversion_basis_date,
                   evidence.determination_method,
                   evidence.rounding_method,
                   evidence.rate_date,
@@ -185,8 +185,8 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
         original_currency,
         eur_amount: eur_money.amount().to_string(),
         conversion_context: row.try_get("conversion_context").map_err(row_read_error)?,
-        anchor_date: row
-            .try_get::<jiff_sqlx::Date, _>("anchor_date")
+        conversion_basis_date: row
+            .try_get::<jiff_sqlx::Date, _>("conversion_basis_date")
             .map_err(row_read_error)?
             .to_jiff()
             .to_string(),

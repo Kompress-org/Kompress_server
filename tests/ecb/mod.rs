@@ -224,7 +224,7 @@ async fn robust_database_enforces_ecb_append_only_records() {
         r#"INSERT INTO ecb_conversion_evidence (
                table_definition_id, record_id, row_revision, column_physical_name,
                original_amount, original_currency, eur_amount,
-               conversion_context, anchor_date, determination_method, rounding_method
+               conversion_context, conversion_basis_date, determination_method, rounding_method
            )
            VALUES ($1, 1, 1, 'column_0', 10, 'EUR', 10,
                    'decisive_date', $2, 'already_eur', 'none')
@@ -535,7 +535,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
             original_amount: "not-a-number".to_string(),
             original_currency: "USD".to_string(),
             conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
-            anchor_date: "2026-07-06".to_string(),
+            conversion_basis_date: "2026-07-06".to_string(),
         },
     )
     .await
@@ -550,7 +550,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
             original_amount: "100".to_string(),
             original_currency: "USD".to_string(),
             conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
-            anchor_date: "2026-7-6".to_string(),
+            conversion_basis_date: "2026-7-6".to_string(),
         },
     )
     .await
@@ -566,7 +566,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
                 original_amount: original_amount.to_string(),
                 original_currency: "USD".to_string(),
                 conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
-                anchor_date: "2026-07-06".to_string(),
+                conversion_basis_date: "2026-07-06".to_string(),
             },
         )
         .await
@@ -583,7 +583,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
                 original_amount: "100".to_string(),
                 original_currency: original_currency.to_string(),
                 conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
-                anchor_date: "2026-07-06".to_string(),
+                conversion_basis_date: "2026-07-06".to_string(),
             },
         )
         .await
@@ -591,7 +591,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
     }
 
-    for anchor_date in [" 2026-07-06", "2026-07-06 "] {
+    for conversion_basis_date in [" 2026-07-06", "2026-07-06 "] {
         let error = preview_ecb_conversion(
             &pool,
             PreviewEcbConversionRequest {
@@ -600,7 +600,7 @@ async fn preview_rejects_malformed_amounts_and_dates() {
                 original_amount: "100".to_string(),
                 original_currency: "USD".to_string(),
                 conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
-                anchor_date: anchor_date.to_string(),
+                conversion_basis_date: conversion_basis_date.to_string(),
             },
         )
         .await
@@ -626,7 +626,7 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
             original_amount: "100".to_string(),
             original_currency: "USD".to_string(),
             conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
-            anchor_date: monday.to_string(),
+            conversion_basis_date: monday.to_string(),
         },
     )
     .await
