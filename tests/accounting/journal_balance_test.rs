@@ -295,6 +295,7 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
             table_name: "journal_rows".into(),
             data: std::collections::HashMap::from([
                 ("name".into(), text_value("OPENING")),
+                ("tax_point_date".into(), text_value("2026-01-01")),
                 ("account_id".into(), text_value(&account_id.to_string())),
                 ("debit".into(), text_value("10")),
             ]),
@@ -315,19 +316,22 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
     .await
     .expect("accounting row must load through the forms data path");
     assert_eq!(loaded_source.data["account_id"], account_id.to_string());
+    assert_eq!(loaded_source.data["tax_point_date"], "2026-01-01");
 
-    let posted_account = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT account.segment
-           FROM "{}".journal_lines line
-           JOIN "{}".accounts account ON account.id = line.account_id
-           JOIN "{}".general_ledger journal ON journal.id = line.journal_entry_id
-           WHERE journal.journal_name = 'OPENING'"#,
-        profile_name, profile_name, profile_name
-    )))
-    .fetch_one(&pool)
-    .await
-    .expect("automatic journal line must exist");
-    assert_eq!(posted_account, "311");
+    let posted_line =
+        sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(format!(
+            r#"SELECT account.segment, journal.accounting_date::TEXT
+               FROM "{}".journal_lines line
+               JOIN "{}".accounts account ON account.id = line.account_id
+               JOIN "{}".general_ledger journal ON journal.id = line.journal_entry_id
+               WHERE journal.journal_name = 'OPENING'"#,
+            profile_name, profile_name, profile_name
+        )))
+        .fetch_one(&pool)
+        .await
+        .expect("automatic journal line must exist");
+    assert_eq!(posted_line.0, "311");
+    assert_eq!(posted_line.1, "2026-01-01");
 }
 
 #[tokio::test]
@@ -338,6 +342,41 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
     let accounts = create_accounting_table(&pool, &profile_name, "journal_rows").await;
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
 
+    let missing_date_error = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "journal_rows".to_string(),
+            data: std::collections::HashMap::from([
+                ("name".to_string(), text_value("MISSING-DATE")),
+                ("account_id".to_string(), text_value(&accounts["311"])),
+                ("debit".to_string(), text_value("120.00")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect_err("tax point date must be required");
+    assert_eq!(missing_date_error.code(), Code::InvalidArgument);
+
+    let invalid_date_error = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "journal_rows".to_string(),
+            data: std::collections::HashMap::from([
+                ("name".to_string(), text_value("INVALID-DATE")),
+                ("tax_point_date".to_string(), text_value("2026-02-30")),
+                ("account_id".to_string(), text_value(&accounts["311"])),
+                ("debit".to_string(), text_value("120.00")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect_err("tax point date must be a valid Jiff date");
+    assert_eq!(invalid_date_error.code(), Code::InvalidArgument);
+
     for (account, side) in [("311", "debit"), ("604", "credit")] {
         post_table_data(
             &pool,
@@ -346,6 +385,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
                 table_name: "journal_rows".to_string(),
                 data: std::collections::HashMap::from([
                     ("name".to_string(), text_value("INV2026001")),
+                    ("tax_point_date".to_string(), text_value("2026-01-15")),
                     ("account_id".to_string(), text_value(&accounts[account])),
                     (side.to_string(), text_value("120.00")),
                 ]),
@@ -356,14 +396,16 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
         .expect("accounting row must create one journal line");
     }
 
-    let journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id FROM "{}".general_ledger WHERE journal_name = $1"#,
-        profile_name
-    )))
-    .bind("INV2026001")
-    .fetch_one(&pool)
-    .await
-    .expect("journal must exist");
+    let (journal_id, accounting_date) =
+        sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
+            r#"SELECT id, accounting_date::TEXT FROM "{}".general_ledger WHERE journal_name = $1"#,
+            profile_name
+        )))
+        .bind("INV2026001")
+        .fetch_one(&pool)
+        .await
+        .expect("journal must exist");
+    assert_eq!(accounting_date, "2026-01-15");
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
            VALUES ('automatic-accounting-closer', 'accountant', 'Europe/Bratislava', 'SK')
@@ -394,6 +436,7 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
             table_name: "journal_rows".to_string(),
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("INV2026001")),
+                ("tax_point_date".to_string(), text_value("2026-01-15")),
                 ("account_id".to_string(), text_value(&accounts["604"])),
                 ("credit".to_string(), text_value("1.00")),
             ]),

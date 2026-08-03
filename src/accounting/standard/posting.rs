@@ -1,5 +1,7 @@
 //! Automatic posting for the standard accounting workflow.
 
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
@@ -10,7 +12,7 @@ use crate::shared::money::money_from_decimal;
 use super::account_tracking::{load_account_paths, resolve_account_tracking_relation};
 use super::definition::validate_accounting_columns;
 use super::journal::{MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, refresh_journal_totals};
-use super::periods::{ensure_journal_period_mutable, utc_accounting_date};
+use super::periods::ensure_journal_period_mutable;
 use super::relations::resolve_accounting_relations_for_schema_id;
 use super::{AccountPath, PostingLine, PostingPlan, ValidatedPosting};
 use common::search::JOURNAL_TABLE_NAME;
@@ -19,6 +21,7 @@ use common::search::JOURNAL_TABLE_NAME;
 struct AccountingDefinition {
     name_physical_column: String,
     account_physical_column: String,
+    tax_point_date_physical_column: String,
     debit_physical_column: String,
     credit_physical_column: String,
 }
@@ -36,6 +39,7 @@ pub async fn post_after_insert(
     let definition = sqlx::query_as::<_, AccountingDefinition>(
         r#"SELECT accounting.name_physical_column,
                   accounting.account_physical_column,
+                  accounting.tax_point_date_physical_column,
                   accounting.debit_physical_column,
                   accounting.credit_physical_column
            FROM table_accounting_definitions accounting
@@ -56,6 +60,7 @@ pub async fn post_after_insert(
     validate_accounting_columns(
         &definition.name_physical_column,
         &definition.account_physical_column,
+        &definition.tax_point_date_physical_column,
         &definition.debit_physical_column,
         &definition.credit_physical_column,
     )
@@ -67,7 +72,7 @@ pub async fn post_after_insert(
         ))
     })?;
     let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
-    let (journal_name, posting) = load_source_posting(
+    let (journal_name, tax_point_date, posting) = load_source_posting(
         tx,
         relations.profile_name(),
         qualified_table,
@@ -76,7 +81,14 @@ pub async fn post_after_insert(
         &definition,
     )
     .await?;
-    let journal_id = resolve_mutable_journal(tx, &relations, &journal_name, currency).await?;
+    let journal_id = resolve_mutable_journal(
+        tx,
+        &relations,
+        &journal_name,
+        currency,
+        tax_point_date,
+    )
+    .await?;
 
     persist_posting(
         tx,
@@ -154,7 +166,7 @@ async fn load_source_posting(
     source_record_id: i64,
     currency: &str,
     definition: &AccountingDefinition,
-) -> Result<(String, ValidatedPosting), Status> {
+) -> Result<(String, Date, ValidatedPosting), Status> {
     let account_table = format!(
         "{}.{}",
         quote_identifier(profile_name),
@@ -165,12 +177,15 @@ async fn load_source_posting(
         quote_identifier(&definition.account_physical_column)
     );
     let sql = format!(
-        r#"SELECT source.{name} AS journal_name, account_row.id AS account_id,
+        r#"SELECT source.{name} AS journal_name,
+                  source.{tax_point_date} AS tax_point_date,
+                  account_row.id AS account_id,
                   {debit} AS debit, {credit} AS credit
            FROM {qualified_table} source
            {account_join}
            WHERE source.id = $1 AND source.deleted = FALSE"#,
         name = quote_identifier(&definition.name_physical_column),
+        tax_point_date = quote_identifier(&definition.tax_point_date_physical_column),
         debit = format!(
             "source.{}",
             quote_identifier(&definition.debit_physical_column)
@@ -204,6 +219,11 @@ async fn load_source_posting(
             MAX_JOURNAL_NAME_LENGTH
         )));
     }
+    let tax_point_date = row
+        .try_get::<Option<jiff_sqlx::Date>, _>("tax_point_date")
+        .map_err(|error| Status::internal(format!("Failed to read tax point date: {error}")))?
+        .ok_or_else(|| Status::invalid_argument("Tax point date is required"))?
+        .to_jiff();
     // The source row already references the account by id; rebuild its path so
     // the posting plan carries the same segments a gRPC caller would have sent.
     let account_id = row
@@ -244,7 +264,7 @@ async fn load_source_posting(
     let posting = PostingPlan::new(vec![line])
         .validate()
         .map_err(Status::invalid_argument)?;
-    Ok((journal_name, posting))
+    Ok((journal_name, tax_point_date, posting))
 }
 
 async fn resolve_mutable_journal(
@@ -252,6 +272,7 @@ async fn resolve_mutable_journal(
     relations: &super::relations::AccountingRelations,
     journal_name: &str,
     currency: &str,
+    tax_point_date: Date,
 ) -> Result<i64, Status> {
     let inserted_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO {} (journal_name, currency, description, accounting_date)
@@ -262,12 +283,17 @@ async fn resolve_mutable_journal(
     )))
     .bind(journal_name)
     .bind(currency)
-    .bind(jiff_sqlx::ToSqlx::to_sqlx(utc_accounting_date()))
+    .bind(tax_point_date.to_sqlx())
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to create accounting journal: {error}")))?;
     if let Some(journal_id) = inserted_id {
-        ensure_journal_period_mutable(tx, relations, journal_id).await?;
+        let accounting_date = ensure_journal_period_mutable(tx, relations, journal_id).await?;
+        if accounting_date != tax_point_date {
+            return Err(Status::internal(
+                "Created journal accounting date differs from its tax point date",
+            ));
+        }
         return Ok(journal_id);
     }
 
@@ -304,7 +330,13 @@ async fn resolve_mutable_journal(
             journal_name, stored_currency, currency
         )));
     }
-    ensure_journal_period_mutable(tx, relations, journal_id).await?;
+    let accounting_date = ensure_journal_period_mutable(tx, relations, journal_id).await?;
+    if accounting_date != tax_point_date {
+        return Err(Status::failed_precondition(format!(
+            "Journal '{}' has accounting date {}, but the source row has tax point date {}",
+            journal_name, accounting_date, tax_point_date
+        )));
+    }
     Ok(journal_id)
 }
 

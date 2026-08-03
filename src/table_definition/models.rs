@@ -40,6 +40,7 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
 
 pub const ACCOUNTING_FIELD_TYPE: &str = "accounting";
 pub const ACCOUNTING_NAME_COLUMN: &str = "name";
+pub const ACCOUNTING_TAX_POINT_DATE_COLUMN: &str = "tax_point_date";
 pub const ACCOUNTING_DEBIT_COLUMN: &str = "debit";
 pub const ACCOUNTING_CREDIT_COLUMN: &str = "credit";
 
@@ -179,6 +180,11 @@ pub fn expand_generated_columns(
             // named `account` or a link to a table named `account`.
             for (name, companion_type, rounding) in [
                 (ACCOUNTING_NAME_COLUMN, "text", MoneyRounding::None.into()),
+                (
+                    ACCOUNTING_TAX_POINT_DATE_COLUMN,
+                    "date",
+                    MoneyRounding::None.into(),
+                ),
                 (ACCOUNTING_DEBIT_COLUMN, "money", column.rounding),
                 (ACCOUNTING_CREDIT_COLUMN, "money", column.rounding),
             ] {
@@ -360,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn accounting_expands_to_name_debit_and_credit() {
+    fn accounting_expands_to_name_tax_point_date_debit_and_credit() {
         let expanded = expand_generated_columns(vec![column("accounting", "accounting")]).unwrap();
         let fields = expanded
             .iter()
@@ -369,7 +375,12 @@ mod tests {
 
         assert_eq!(
             fields,
-            vec![("name", "text"), ("debit", "money"), ("credit", "money"),]
+            vec![
+                ("name", "text"),
+                ("tax_point_date", "date"),
+                ("debit", "money"),
+                ("credit", "money"),
+            ]
         );
     }
 

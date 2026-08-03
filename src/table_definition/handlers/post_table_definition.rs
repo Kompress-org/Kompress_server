@@ -12,6 +12,7 @@ use crate::table_definition::managed_table::{
 };
 use crate::table_definition::models::{
     ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN, ACCOUNTING_NAME_COLUMN,
+    ACCOUNTING_TAX_POINT_DATE_COLUMN,
     expand_generated_columns, has_accounting_column, map_field_type,
     validate_quantity_ledger_column,
 };
@@ -199,6 +200,7 @@ pub(crate) fn prepare_table_definition(
         requested_column_names.extend(
             [
                 ACCOUNTING_NAME_COLUMN,
+                ACCOUNTING_TAX_POINT_DATE_COLUMN,
                 ACCOUNTING_DEBIT_COLUMN,
                 ACCOUNTING_CREDIT_COLUMN,
             ]
@@ -254,7 +256,7 @@ pub(crate) fn prepare_table_definition(
             field_type: col_def.field_type.clone(),
             rounding,
             currency,
-            required: false,
+            required: accounting && col_name == ACCOUNTING_TAX_POINT_DATE_COLUMN,
             quantity_ledger: col_def.quantity_ledger,
         });
         stored_columns.push(ColumnDefinition {
@@ -498,6 +500,7 @@ pub(crate) async fn execute_table_definition(
             created_table.table_definition_id,
             physical_column(ACCOUNTING_NAME_COLUMN)?,
             "account_id",
+            physical_column(ACCOUNTING_TAX_POINT_DATE_COLUMN)?,
             physical_column(ACCOUNTING_DEBIT_COLUMN)?,
             physical_column(ACCOUNTING_CREDIT_COLUMN)?,
         )
@@ -663,6 +666,13 @@ mod tests {
 
         assert!(prepared.accounting);
         assert!(prepared.links.is_empty());
+        let tax_point_date = prepared
+            .columns
+            .iter()
+            .find(|column| column.display_name == ACCOUNTING_TAX_POINT_DATE_COLUMN)
+            .expect("ACCOUNTING must generate a tax point date");
+        assert_eq!(tax_point_date.field_type, "date");
+        assert!(tax_point_date.required);
     }
 
     #[test]

@@ -11,12 +11,14 @@ use tonic::Status;
 pub(super) fn validate_accounting_columns(
     name_physical_column: &str,
     account_physical_column: &str,
+    tax_point_date_physical_column: &str,
     debit_physical_column: &str,
     credit_physical_column: &str,
 ) -> Result<(), String> {
     let columns = [
         name_physical_column,
         account_physical_column,
+        tax_point_date_physical_column,
         debit_physical_column,
         credit_physical_column,
     ];
@@ -36,12 +38,14 @@ pub async fn register_accounting_definition(
     table_definition_id: i64,
     name_physical_column: &str,
     account_physical_column: &str,
+    tax_point_date_physical_column: &str,
     debit_physical_column: &str,
     credit_physical_column: &str,
 ) -> Result<(), Status> {
     validate_accounting_columns(
         name_physical_column,
         account_physical_column,
+        tax_point_date_physical_column,
         debit_physical_column,
         credit_physical_column,
     )
@@ -50,12 +54,13 @@ pub async fn register_accounting_definition(
     sqlx::query(
         r#"INSERT INTO table_accounting_definitions (
                table_definition_id, name_physical_column, account_physical_column,
-               debit_physical_column, credit_physical_column
-           ) VALUES ($1, $2, $3, $4, $5)"#,
+               tax_point_date_physical_column, debit_physical_column, credit_physical_column
+           ) VALUES ($1, $2, $3, $4, $5, $6)"#,
     )
     .bind(table_definition_id)
     .bind(name_physical_column)
     .bind(account_physical_column)
+    .bind(tax_point_date_physical_column)
     .bind(debit_physical_column)
     .bind(credit_physical_column)
     .execute(&mut **tx)
@@ -74,6 +79,7 @@ pub async fn clone_accounting_definitions(
     for (source_id, target_id) in table_id_map {
         let definition = sqlx::query(
             r#"SELECT name_physical_column, account_physical_column,
+                      tax_point_date_physical_column,
                       debit_physical_column, credit_physical_column
                FROM table_accounting_definitions
                WHERE table_definition_id = $1"#,
@@ -89,11 +95,14 @@ pub async fn clone_accounting_definitions(
         };
         let name_physical_column = definition.get::<String, _>("name_physical_column");
         let account_physical_column = definition.get::<String, _>("account_physical_column");
+        let tax_point_date_physical_column =
+            definition.get::<String, _>("tax_point_date_physical_column");
         let debit_physical_column = definition.get::<String, _>("debit_physical_column");
         let credit_physical_column = definition.get::<String, _>("credit_physical_column");
         validate_accounting_columns(
             &name_physical_column,
             &account_physical_column,
+            &tax_point_date_physical_column,
             &debit_physical_column,
             &credit_physical_column,
         )
@@ -103,13 +112,14 @@ pub async fn clone_accounting_definitions(
         sqlx::query(
             r#"INSERT INTO table_accounting_definitions (
                    table_definition_id, name_physical_column, account_physical_column,
-                   debit_physical_column, credit_physical_column
+                   tax_point_date_physical_column, debit_physical_column, credit_physical_column
                )
-               VALUES ($1, $2, $3, $4, $5)"#,
+               VALUES ($1, $2, $3, $4, $5, $6)"#,
         )
         .bind(*target_id)
         .bind(name_physical_column)
         .bind(account_physical_column)
+        .bind(tax_point_date_physical_column)
         .bind(debit_physical_column)
         .bind(credit_physical_column)
         .execute(&mut **tx)
@@ -127,6 +137,6 @@ mod tests {
 
     #[test]
     fn rejects_duplicate_columns() {
-        assert!(validate_accounting_columns("1", "1", "3", "4").is_err());
+        assert!(validate_accounting_columns("1", "1", "2", "3", "4").is_err());
     }
 }
