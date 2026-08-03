@@ -32,7 +32,7 @@ use super::periods::{
 };
 use super::provisioning::SUPPORTED_ACCOUNTING_CURRENCY;
 use super::relations::{
-    AccountingRelations, accounting_base_currency, journal_lines_definition_id,
+    AccountingRelations, accounting_currency, journal_lines_definition_id,
     resolve_accounting_relations, resolve_accounting_relations_in_transaction,
 };
 use super::{PostingLine, PostingPlan, ValidatedPosting};
@@ -130,7 +130,7 @@ pub async fn post_journal(
     let posting = validate_manual_posting(&journal_currency, lines)?;
     let first_line_number = next_line_number(&mut tx, &relations, journal_id).await?;
     let lines_definition_id = journal_lines_definition_id(&mut tx, &relations).await?;
-    let base_currency = accounting_base_currency(&mut tx, &relations).await?;
+    let accounting_currency = accounting_currency(&mut tx, &relations).await?;
     for (index, line) in posting.lines().iter().enumerate() {
         let line_offset =
             i32::try_from(index).map_err(|_| Status::out_of_range("Journal has too many lines"))?;
@@ -145,7 +145,7 @@ pub async fn post_journal(
             db_pool,
             relations.profile_name(),
             &line.money(),
-            &base_currency,
+            &accounting_currency,
             transaction_date,
             use_custom_rate,
         )
@@ -1149,16 +1149,16 @@ async fn convert_posting_line_to_base(
     db_pool: &PgPool,
     profile_name: &str,
     money: &IsoMoney,
-    base_currency: &str,
+    accounting_currency: &str,
     transaction_date: Date,
     use_custom_rate: bool,
 ) -> Result<Option<EurConversion>, Status> {
-    if money.currency().iso_alpha_code == base_currency {
+    if money.currency().iso_alpha_code == accounting_currency {
         return Ok(None);
     }
-    if base_currency != SUPPORTED_ACCOUNTING_CURRENCY {
+    if accounting_currency != SUPPORTED_ACCOUNTING_CURRENCY {
         return Err(Status::failed_precondition(format!(
-            "Profile keeps its books in {base_currency}, so a {} accounting case cannot be \
+            "Profile keeps its books in {accounting_currency}, so a {} accounting case cannot be \
              converted: ECB reference rates are quoted against {SUPPORTED_ACCOUNTING_CURRENCY}",
             money.currency().iso_alpha_code
         )));

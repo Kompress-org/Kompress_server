@@ -34,10 +34,8 @@ pub(crate) struct PreparedTableDefinition {
     sql_columns: Vec<SqlColumnDefinition>,
     indexes: Vec<String>,
     links: Vec<(String, bool)>,
-    base_currency: Option<String>,
-    /// Currency the profile keeps its books in. Unrelated to `base_currency`, which
-    /// describes this table's own MONEY columns: tables may hold money in any
-    /// currency, and amounts convert to this one when they reach the ledger.
+    /// Currency the profile keeps its books in. Individual MONEY columns may use
+    /// any currency, and amounts convert to this one when they reach the ledger.
     accounting_currency: Option<String>,
     row_display_columns: Vec<String>,
     accounting: bool,
@@ -157,7 +155,6 @@ pub(crate) fn validate_table_identifier(
 pub(crate) fn prepare_table_definition(
     request: PostTableDefinitionRequest,
 ) -> Result<PreparedTableDefinition, Status> {
-    let base_currency = request.base_currency.clone();
     let accounting_currency = request.accounting_currency.clone();
     let mut row_display_columns = request.row_display_columns.clone();
     let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
@@ -213,7 +210,6 @@ pub(crate) fn prepare_table_definition(
     let mut seen_columns = HashSet::new();
     let mut stored_columns = Vec::new();
     let mut sql_columns = Vec::new();
-    let mut has_money = false;
     for (idx, col_def) in columns.into_iter().enumerate() {
         let col_name = validate_table_identifier(&col_def.name, "Column name")?;
 
@@ -226,7 +222,6 @@ pub(crate) fn prepare_table_definition(
 
         map_field_type(&col_def.field_type)?;
         let is_money = col_def.field_type.eq_ignore_ascii_case("money");
-        has_money |= is_money;
         let rounding = MoneyRounding::try_from(col_def.rounding)
             .map_err(|_| Status::invalid_argument("Invalid money rounding value"))?;
         if !is_money && rounding != MoneyRounding::None {
@@ -235,12 +230,30 @@ pub(crate) fn prepare_table_definition(
                 col_name
             )));
         }
+        let currency = if is_money {
+            if col_def.currency.is_empty() {
+                return Err(Status::invalid_argument(format!(
+                    "Currency is required for MONEY column '{}'",
+                    col_name
+                )));
+            }
+            Some(normalize_currency_code(&col_def.currency)?)
+        } else {
+            if !col_def.currency.is_empty() {
+                return Err(Status::invalid_argument(format!(
+                    "Currency can only be applied to MONEY column '{}'",
+                    col_name
+                )));
+            }
+            None
+        };
         sql_columns.push(SqlColumnDefinition {
             ordinal: (idx + 1) as i32,
             display_name: col_name.clone(),
             physical_name: (idx + 1).to_string(),
             field_type: col_def.field_type.clone(),
             rounding,
+            currency,
             required: false,
             quantity_ledger: col_def.quantity_ledger,
         });
@@ -249,6 +262,7 @@ pub(crate) fn prepare_table_definition(
             field_type: col_def.field_type,
             rounding: rounding.into(),
             quantity_ledger: col_def.quantity_ledger,
+            currency: col_def.currency,
         });
     }
 
@@ -276,22 +290,6 @@ pub(crate) fn prepare_table_definition(
         }
     }
 
-    let base_currency = if has_money {
-        if base_currency.is_empty() {
-            return Err(Status::invalid_argument(
-                "Base currency is required when the table has MONEY columns",
-            ));
-        } else {
-            Some(normalize_currency_code(&base_currency)?)
-        }
-    } else {
-        if !base_currency.is_empty() {
-            return Err(Status::invalid_argument(
-                "Base currency can only be set when the table has MONEY columns",
-            ));
-        }
-        None
-    };
     let accounting_currency = if accounting_currency.is_empty() {
         None
     } else {
@@ -349,7 +347,6 @@ pub(crate) fn prepare_table_definition(
         sql_columns,
         indexes,
         links,
-        base_currency,
         accounting_currency,
         row_display_columns,
         accounting,
@@ -399,7 +396,6 @@ pub(crate) async fn execute_table_definition(
         sql_columns,
         indexes,
         links,
-        base_currency,
         accounting_currency,
         row_display_columns,
         accounting,
@@ -443,16 +439,16 @@ pub(crate) async fn execute_table_definition(
     let schema_id = match schema_id {
         Some(schema_id) => schema_id,
         None => {
-            let schema_id = sqlx::query!(
-                "INSERT INTO schemas (name) VALUES ($1)
+            let schema_id = sqlx::query_scalar::<_, i64>(
+                "INSERT INTO schemas (name, accounting_currency) VALUES ($1, $2)
                  ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
                  RETURNING id",
-                &profile_name
             )
+            .bind(&profile_name)
+            .bind(accounting_currency.as_deref())
             .fetch_one(&mut **tx)
             .await
-            .map_err(|e| Status::internal(format!("Schema error: {}", e)))?
-            .id;
+            .map_err(|e| Status::internal(format!("Schema error: {}", e)))?;
             schema_id
         }
     };
@@ -478,7 +474,6 @@ pub(crate) async fn execute_table_definition(
         indexes,
         links: resolved_links,
         account_reference: accounting,
-        base_currency,
         row_display_columns,
         table_kind: ManagedTableKind::Dynamic,
     };
@@ -533,6 +528,7 @@ mod tests {
                 field_type: "money".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
+                currency: "EUR".to_string(),
             }],
             ..Default::default()
         }
@@ -541,18 +537,18 @@ mod tests {
     #[test]
     fn money_definition_uses_unconstrained_numeric_and_currency() {
         let prepared = prepare_table_definition(PostTableDefinitionRequest {
-            base_currency: "EUR".into(),
             columns: vec![ColumnDefinition {
                 name: "total".into(),
                 field_type: "money".into(),
                 rounding: MoneyRounding::HalfUp.into(),
                 quantity_ledger: false,
+                currency: "EUR".to_string(),
             }],
             ..money_request()
         })
         .unwrap();
 
-        assert_eq!(prepared.base_currency.as_deref(), Some("EUR"));
+        assert_eq!(prepared.sql_columns[0].currency.as_deref(), Some("EUR"));
         assert_eq!(
             map_field_type(&prepared.sql_columns[0].field_type).unwrap(),
             "NUMERIC"
@@ -563,14 +559,40 @@ mod tests {
     #[test]
     fn accounting_currency_is_independent_of_the_tables_own_money_currency() {
         let prepared = prepare_table_definition(PostTableDefinitionRequest {
-            base_currency: "USD".into(),
             accounting_currency: "EUR".into(),
+            columns: vec![ColumnDefinition {
+                currency: "USD".into(),
+                ..money_request().columns[0].clone()
+            }],
             ..money_request()
         })
         .unwrap();
 
-        assert_eq!(prepared.base_currency.as_deref(), Some("USD"));
+        assert_eq!(prepared.sql_columns[0].currency.as_deref(), Some("USD"));
         assert_eq!(prepared.accounting_currency.as_deref(), Some("EUR"));
+    }
+
+    #[test]
+    fn money_columns_in_one_table_can_use_different_currencies() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            columns: vec![
+                ColumnDefinition {
+                    name: "receivable".into(),
+                    currency: "EUR".into(),
+                    ..money_request().columns[0].clone()
+                },
+                ColumnDefinition {
+                    name: "settlement".into(),
+                    currency: "USD".into(),
+                    ..money_request().columns[0].clone()
+                },
+            ],
+            ..money_request()
+        })
+        .unwrap();
+
+        assert_eq!(prepared.sql_columns[0].currency.as_deref(), Some("EUR"));
+        assert_eq!(prepared.sql_columns[1].currency.as_deref(), Some("USD"));
     }
 
     #[test]
@@ -582,13 +604,13 @@ mod tests {
                 field_type: "TEXT".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
+                currency: String::new(),
             }],
             ..money_request()
         })
         .unwrap();
 
         assert_eq!(prepared.accounting_currency.as_deref(), Some("EUR"));
-        assert_eq!(prepared.base_currency, None);
     }
 
     #[test]
@@ -607,10 +629,18 @@ mod tests {
 
     #[test]
     fn money_definition_requires_currency() {
-        let error = prepare_table_definition(money_request()).err().unwrap();
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            columns: vec![ColumnDefinition {
+                currency: String::new(),
+                ..money_request().columns[0].clone()
+            }],
+            ..money_request()
+        })
+        .err()
+        .unwrap();
         assert_eq!(
             error.message(),
-            "Base currency is required when the table has MONEY columns"
+            "Currency is required for MONEY column 'total'"
         );
     }
 
@@ -620,12 +650,12 @@ mod tests {
             profile_name: "default".into(),
             table_name: "journal_rows".into(),
             row_display_columns: vec!["name".into()],
-            base_currency: "EUR".into(),
             columns: vec![ColumnDefinition {
                 name: "accounting".into(),
                 field_type: "accounting".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
+                currency: "EUR".to_string(),
             }],
             ..Default::default()
         })
@@ -641,12 +671,12 @@ mod tests {
             profile_name: "default".into(),
             table_name: "journal_rows".into(),
             row_display_columns: vec!["name".into()],
-            base_currency: "EUR".into(),
             columns: vec![ColumnDefinition {
                 name: "accounting".into(),
                 field_type: "accounting".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
+                currency: "EUR".to_string(),
             }],
             links: vec![common::proto::komp_ac::table_definition::TableLink {
                 linked_table_name: "accounts".into(),
@@ -673,6 +703,7 @@ mod tests {
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
+                currency: String::new(),
             }],
             ..Default::default()
         })
@@ -693,12 +724,14 @@ mod tests {
                     field_type: "text".into(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
+                    currency: String::new(),
                 },
                 ColumnDefinition {
                     name: "name".into(),
                     field_type: "text".into(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
+                    currency: String::new(),
                 },
             ],
             ..Default::default()
@@ -720,6 +753,7 @@ mod tests {
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
+                currency: String::new(),
             }],
             ..Default::default()
         })
@@ -739,6 +773,7 @@ mod tests {
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
+                currency: String::new(),
             }],
             ..Default::default()
         })
@@ -758,6 +793,7 @@ mod tests {
                 field_type: "bigint".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
+                currency: String::new(),
             }],
             ..Default::default()
         })
@@ -793,6 +829,7 @@ mod tests {
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
+                currency: String::new(),
             }],
             ..Default::default()
         })

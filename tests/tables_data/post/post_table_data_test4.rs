@@ -32,20 +32,22 @@ async fn create_financial_table(
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "product_name".into(),
                 field_type: "text".into(),
+                currency: String::new(),
             },
             // Standard money column
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "price".into(),
                 field_type: "decimal(19, 4)".into(),
+                currency: String::new(),
             },
             // Column for things like exchange rates or precise factors
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "rate".into(),
                 field_type: "decimal(10, 5)".into(),
+                currency: String::new(),
             },
         ],
         indexes: vec![],

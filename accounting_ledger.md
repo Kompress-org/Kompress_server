@@ -111,7 +111,7 @@ Important constraints:
 - original_currency must match ^[A-Z]{3}$ when present.
 
 Currency is deliberately absent here. Every line inherits its parent journal's currency.
-The profile's book currency is stored as base_currency on the general_ledger table definition.
+The profile's book currency is stored as `accounting_currency` on the profile.
 When a journal line arrives in a currency other than the book currency, the amount stored in
 the amount column is the converted euro value (using ECB reference rates), while the original
 amount, currency, and conversion evidence are retained in the three evidence columns.

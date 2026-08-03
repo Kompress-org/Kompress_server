@@ -38,6 +38,8 @@ def column(
     rounding: bool = False,
 ) -> dict[str, Any]:
     result: dict[str, Any] = {"name": name, "field_type": field_type}
+    if field_type.upper() == "MONEY":
+        result["currency"] = "EUR"
     if rounding:
         result["rounding"] = "MONEY_ROUNDING_HALF_UP"
     return result
@@ -51,7 +53,6 @@ TABLES: list[dict[str, Any]] = [
     {
         "table_name": "employee",
         "row_display_column": "name",
-        "base_currency": "EUR",
         "columns": [
             column("code", "TEXT"), column("name", "TEXT"), column("role", "TEXT"),
             column("email", "TEXT"), column("hourly_cost", "MONEY", rounding=True),
@@ -60,7 +61,6 @@ TABLES: list[dict[str, Any]] = [
     {
         "table_name": "customer",
         "row_display_column": "name",
-        "base_currency": "EUR",
         "columns": [
             column("code", "TEXT"), column("name", "TEXT"), column("city", "TEXT"),
             column("ico", "TEXT"), column("email", "TEXT"),
@@ -78,7 +78,6 @@ TABLES: list[dict[str, Any]] = [
     {
         "table_name": "product",
         "row_display_column": "name",
-        "base_currency": "EUR",
         "columns": [
             column("sku", "TEXT"), column("name", "TEXT"), column("kind", "TEXT"),
             column("unit", "TEXT"), column("purchase_price", "MONEY", rounding=True),
@@ -89,7 +88,6 @@ TABLES: list[dict[str, Any]] = [
     {
         "table_name": "lead",
         "row_display_column": "company_name",
-        "base_currency": "EUR",
         "links": [link("employee")],
         "columns": [
             column("code", "TEXT"), column("company_name", "TEXT"), column("contact_name", "TEXT"),
@@ -101,7 +99,6 @@ TABLES: list[dict[str, Any]] = [
     {
         "table_name": "sales_order",
         "row_display_column": "number",
-        "base_currency": "EUR",
         "links": [link("customer"), link("employee")],
         "columns": [
             column("number", "TEXT"), column("order_date", "DATE"), column("status", "TEXT"),
@@ -114,7 +111,6 @@ TABLES: list[dict[str, Any]] = [
     {
         "table_name": "sales_order_line",
         "row_display_column": "description",
-        "base_currency": "EUR",
         "links": [link("sales_order"), link("product")],
         "columns": [
             column("description", "TEXT"), column("quantity", "DECIMAL(12,3)"),
@@ -132,7 +128,6 @@ TABLES: list[dict[str, Any]] = [
     {
         "table_name": "sales_invoice",
         "row_display_column": "number",
-        "base_currency": "EUR",
         "links": [link("sales_order"), link("customer")],
         "columns": [
             column("number", "TEXT"), column("issue_date", "DATE"), column("due_date", "DATE"),
@@ -146,7 +141,6 @@ TABLES: list[dict[str, Any]] = [
     {
         "table_name": "customer_payment",
         "row_display_column": "reference",
-        "base_currency": "EUR",
         "links": [link("sales_invoice")],
         "columns": [
             column("reference", "TEXT"), column("payment_date", "DATE"),
@@ -156,7 +150,6 @@ TABLES: list[dict[str, Any]] = [
     {
         "table_name": "purchase_order",
         "row_display_column": "number",
-        "base_currency": "EUR",
         "links": [link("supplier"), link("employee")],
         "columns": [
             column("number", "TEXT"), column("order_date", "DATE"), column("status", "TEXT"),
@@ -168,7 +161,6 @@ TABLES: list[dict[str, Any]] = [
     {
         "table_name": "purchase_order_line",
         "row_display_column": "description",
-        "base_currency": "EUR",
         "links": [link("purchase_order"), link("product")],
         "columns": [
             column("description", "TEXT"), column("quantity", "DECIMAL(12,3)"),
@@ -181,7 +173,6 @@ TABLES: list[dict[str, Any]] = [
     {
         "table_name": "supplier_invoice",
         "row_display_column": "number",
-        "base_currency": "EUR",
         "links": [link("purchase_order"), link("supplier")],
         "columns": [
             column("number", "TEXT"), column("issue_date", "DATE"), column("due_date", "DATE"),
@@ -195,7 +186,6 @@ TABLES: list[dict[str, Any]] = [
     {
         "table_name": "supplier_payment",
         "row_display_column": "reference",
-        "base_currency": "EUR",
         "links": [link("supplier_invoice")],
         "columns": [
             column("reference", "TEXT"), column("payment_date", "DATE"),
@@ -205,7 +195,6 @@ TABLES: list[dict[str, Any]] = [
     {
         "table_name": "stock_movement",
         "row_display_column": "reference",
-        "base_currency": "EUR",
         "links": [link("product"), link("employee")],
         "columns": [
             column("reference", "TEXT"), column("movement_date", "DATE"), column("kind", "TEXT"),
@@ -218,7 +207,6 @@ TABLES: list[dict[str, Any]] = [
     {
         "table_name": "stock_position",
         "row_display_column": "label",
-        "base_currency": "EUR",
         "links": [link("product")],
         "columns": [
             column("label", "TEXT"), column("incoming_quantity", "DECIMAL(12,3)"),
@@ -230,7 +218,6 @@ TABLES: list[dict[str, Any]] = [
     {
         "table_name": "expense",
         "row_display_column": "description",
-        "base_currency": "EUR",
         "links": [link("employee"), link("supplier", False)],
         "columns": [
             column("expense_date", "DATE"), column("category", "TEXT"), column("description", "TEXT"),
@@ -241,7 +228,6 @@ TABLES: list[dict[str, Any]] = [
     {
         "table_name": "time_entry",
         "row_display_column": "description",
-        "base_currency": "EUR",
         "links": [link("employee"), link("customer")],
         "columns": [
             column("work_date", "DATE"), column("description", "TEXT"),
@@ -464,7 +450,11 @@ class Bootstrap:
                 self.state["tables"][name] = existing[name]
                 self.save()
                 continue
-            request = {"profile_name": self.args.profile, **definition}
+            request = {
+                "profile_name": self.args.profile,
+                "accounting_currency": "EUR",
+                **definition,
+            }
             self.grpc.call(
                 "table_definition.proto",
                 "komp_ac.table_definition.TableDefinition/PostTableDefinition",

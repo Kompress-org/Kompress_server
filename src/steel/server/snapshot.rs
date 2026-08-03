@@ -24,9 +24,12 @@ pub async fn prepare_script_context(
     value_overrides: &HashMap<(String, i64, String), String>,
 ) -> Result<SteelContext, Status> {
     let target = sqlx::query_as::<_, (String, Option<String>)>(
-        r#"SELECT script.target_column_type, owner.base_currency
+        r#"SELECT script.target_column_type, target_column.currency
            FROM table_scripts script
            JOIN table_definitions owner ON owner.id = script.table_definitions_id
+           JOIN table_definition_columns target_column
+             ON target_column.table_definition_id = owner.id
+            AND target_column.display_name = script.target_column
            WHERE script.id = $1"#,
     )
     .bind(script_id)
@@ -35,7 +38,7 @@ pub async fn prepare_script_context(
     .map_err(|error| Status::internal(format!("Failed to load script target: {}", error)))?;
     let target_money_currency = if target.0.eq_ignore_ascii_case("money") {
         Some(target.1.ok_or_else(|| {
-            Status::failed_precondition("Money script target has no base currency")
+            Status::failed_precondition("Money script target has no currency")
         })?)
     } else {
         None
@@ -44,7 +47,7 @@ pub async fn prepare_script_context(
     let dependencies = sqlx::query(
         r#"SELECT target.table_name, dependency.dependency_type,
                   dependency.context_info, column_meta.physical_name,
-                  column_meta.field_type, target.base_currency
+                  column_meta.field_type, column_meta.currency
            FROM script_dependencies dependency
            JOIN table_definitions target ON target.id = dependency.target_table_id
            LEFT JOIN table_definition_columns column_meta
@@ -73,8 +76,8 @@ pub async fn prepare_script_context(
         let field_type: Option<String> = dependency
             .try_get("field_type")
             .map_err(internal_row_error)?;
-        let base_currency: Option<String> = dependency
-            .try_get("base_currency")
+        let currency: Option<String> = dependency
+            .try_get("currency")
             .map_err(internal_row_error)?;
 
         match dependency_type.as_str() {
@@ -103,7 +106,7 @@ pub async fn prepare_script_context(
                             table, column
                         ))
                     })?;
-                    script_value(value, field_type.as_deref(), base_currency.as_deref())?
+                    script_value(value, field_type.as_deref(), currency.as_deref())?
                 } else {
                     let foreign_key = format!("{}_id", table);
                     let row_id = row_data
@@ -125,7 +128,7 @@ pub async fn prepare_script_context(
                     if let Some(value) =
                         value_overrides.get(&(table.clone(), row_id, column.clone()))
                     {
-                        script_value(value, field_type.as_deref(), base_currency.as_deref())?
+                        script_value(value, field_type.as_deref(), currency.as_deref())?
                     } else {
                         let physical_column: Option<String> = dependency
                             .try_get("physical_name")
@@ -143,9 +146,9 @@ pub async fn prepare_script_context(
                             .as_deref()
                             .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
                         {
-                            let currency = base_currency.as_deref().ok_or_else(|| {
+                            let currency = currency.as_deref().ok_or_else(|| {
                                 Status::failed_precondition(
-                                    "Money script input has no base currency",
+                                    "Money script input has no currency",
                                 )
                             })?;
                             let sql = format!(
@@ -222,7 +225,7 @@ pub async fn prepare_script_context(
                                         table, row_id
                                     ))
                                 })?;
-                            script_value(&value, field_type.as_deref(), base_currency.as_deref())?
+                            script_value(&value, field_type.as_deref(), currency.as_deref())?
                         }
                     }
                 };
@@ -252,7 +255,7 @@ pub async fn prepare_script_context(
                     column.as_deref(),
                     &path,
                     field_type.as_deref(),
-                    base_currency.as_deref(),
+                    currency.as_deref(),
                 )
                 .await?;
                 aggregate_values.insert(
@@ -289,7 +292,7 @@ async fn prepare_aggregate_value(
     column: Option<&str>,
     path: &[RelationshipHop],
     field_type: Option<&str>,
-    base_currency: Option<&str>,
+    currency: Option<&str>,
 ) -> Result<ScriptValue, Status> {
     let physical_column = match (operation, column) {
         ("count_rows" | "exists", None) => None,
@@ -336,7 +339,7 @@ async fn prepare_aggregate_value(
         column,
         path,
         field_type,
-        base_currency,
+        currency,
         physical_column.as_deref(),
     )
     .await
@@ -353,7 +356,7 @@ pub(crate) async fn aggregate_dependency_value(
     column: Option<&str>,
     path: &[RelationshipHop],
     field_type: Option<&str>,
-    base_currency: Option<&str>,
+    currency: Option<&str>,
     physical_column: Option<&str>,
 ) -> Result<ScriptValue, Status> {
     let is_money_aggregate = field_type
@@ -409,9 +412,9 @@ pub(crate) async fn aggregate_dependency_value(
     }
 
     let money_currency = if is_money_aggregate {
-        let currency_code = base_currency.ok_or_else(|| {
+        let currency_code = currency.ok_or_else(|| {
             Status::failed_precondition(format!(
-                "Money aggregate input '{}.{}' has no base currency",
+                "Money aggregate input '{}.{}' has no currency",
                 target_table,
                 column.unwrap_or_default()
             ))
@@ -631,11 +634,11 @@ fn reachable_rows_sql(
 fn script_value(
     value: &str,
     field_type: Option<&str>,
-    base_currency: Option<&str>,
+    currency: Option<&str>,
 ) -> Result<ScriptValue, Status> {
     if field_type.is_some_and(|field_type| field_type.eq_ignore_ascii_case("money")) {
-        let currency = base_currency.ok_or_else(|| {
-            Status::failed_precondition("Money script input has no base currency")
+        let currency = currency.ok_or_else(|| {
+            Status::failed_precondition("Money script input has no currency")
         })?;
         let amount = parse_decimal_exact(value).map_err(|_| {
             Status::failed_precondition(format!("Invalid stored money amount: {}", value))

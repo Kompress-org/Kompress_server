@@ -46,7 +46,7 @@ pub async fn get_table_data_for_timezone(
 
     // Lookup table_definition
     let table_def = sqlx::query(
-        r#"SELECT id, columns, row_display_columns, base_currency FROM table_definitions
+        r#"SELECT id, columns, row_display_columns FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2"#,
     )
     .bind(schema_id)
@@ -65,10 +65,6 @@ pub async fn get_table_data_for_timezone(
     let row_display_columns: Vec<String> = table_def
         .try_get("row_display_columns")
         .map_err(|e| Status::internal(format!("Row display columns read error: {}", e)))?;
-    let base_currency: Option<String> = table_def
-        .try_get("base_currency")
-        .map_err(|e| Status::internal(format!("Base currency read error: {}", e)))?;
-
     // Parse user-defined columns from JSON
     let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(stored_columns_json)
         .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
@@ -185,9 +181,11 @@ pub async fn get_table_data_for_timezone(
         let value = if mapping
             .is_some_and(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
         {
-            let currency = base_currency
-                .as_deref()
-                .ok_or_else(|| Status::internal("MONEY table is missing its base currency"))?;
+            let currency = mapping
+                .and_then(|mapping| mapping.currency.as_deref())
+                .ok_or_else(|| {
+                    Status::internal(format!("MONEY column '{}' is missing its currency", column_name))
+                })?;
             row.try_get::<Option<Decimal>, _>(column_name.as_str())
                 .map_err(|e| {
                     Status::internal(format!("Failed to get money column {}: {}", column_name, e))

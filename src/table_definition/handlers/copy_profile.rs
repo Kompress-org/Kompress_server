@@ -19,7 +19,6 @@ struct SourceTable {
     columns: Value,
     indexes: Value,
     deleted: bool,
-    base_currency: Option<String>,
     row_display_columns: Vec<String>,
 }
 
@@ -30,6 +29,7 @@ struct ColumnMapping {
     field_type: String,
     sql_type: String,
     rounding: String,
+    currency: Option<String>,
 }
 
 struct Link {
@@ -132,8 +132,8 @@ async fn execute_copy_profile(
     for table in &source_tables {
         let new_id = sqlx::query(
             r#"
-            INSERT INTO table_definitions (deleted, table_name, columns, indexes, schema_id, base_currency, row_display_columns)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            INSERT INTO table_definitions (deleted, table_name, columns, indexes, schema_id, row_display_columns)
+            VALUES ($1, $2, $3, $4, $5, $6)
             RETURNING id
             "#,
         )
@@ -142,7 +142,6 @@ async fn execute_copy_profile(
         .bind(table.columns.clone())
         .bind(table.indexes.clone())
         .bind(target_schema_id)
-        .bind(&table.base_currency)
         .bind(&table.row_display_columns)
         .fetch_one(&mut **tx)
         .await
@@ -337,8 +336,8 @@ async fn get_or_create_target_schema(
 
     let target_schema_id = sqlx::query(
         r#"
-        INSERT INTO schemas (name, description, is_active)
-        SELECT $1, description, is_active
+        INSERT INTO schemas (name, description, is_active, accounting_currency)
+        SELECT $1, description, is_active, accounting_currency
         FROM schemas
         WHERE id = $2
         RETURNING id
@@ -354,11 +353,7 @@ async fn get_or_create_target_schema(
     ensure_physical_schema(tx, target_profile_name).await?;
     // A copied profile keeps the books of the profile it was copied from.
     let source_accounting_currency = sqlx::query_scalar::<_, Option<String>>(
-        r#"SELECT base_currency
-           FROM table_definitions
-           WHERE schema_id = $1
-             AND table_name = 'general_ledger'
-             AND table_kind = 'system'"#,
+        r#"SELECT accounting_currency FROM schemas WHERE id = $1"#,
     )
     .bind(source_schema_id)
     .fetch_optional(&mut **tx)
@@ -470,7 +465,7 @@ async fn load_source_tables(
 ) -> Result<Vec<SourceTable>, Status> {
     let rows = sqlx::query(
         r#"
-        SELECT id, table_name, columns, indexes, deleted, base_currency, row_display_columns
+        SELECT id, table_name, columns, indexes, deleted, row_display_columns
         FROM table_definitions
         WHERE schema_id = $1 AND table_kind = 'dynamic'
         ORDER BY id
@@ -489,7 +484,6 @@ async fn load_source_tables(
             columns: row.get("columns"),
             indexes: row.get("indexes"),
             deleted: row.get("deleted"),
-            base_currency: row.get("base_currency"),
             row_display_columns: row.get("row_display_columns"),
         })
         .collect())
@@ -501,7 +495,7 @@ async fn load_column_mappings(
 ) -> Result<Vec<ColumnMapping>, Status> {
     let rows = sqlx::query(
         r#"
-        SELECT ordinal, physical_name, display_name, field_type, rounding
+        SELECT ordinal, physical_name, display_name, field_type, rounding, currency
         FROM table_definition_columns
         WHERE table_definition_id = $1
         ORDER BY ordinal
@@ -522,6 +516,7 @@ async fn load_column_mappings(
                 sql_type: map_field_type(&field_type)?,
                 field_type,
                 rounding: row.get("rounding"),
+                currency: row.get("currency"),
             })
         })
         .collect()
@@ -537,9 +532,9 @@ async fn copy_column_mappings(
             r#"
             INSERT INTO table_definition_columns (
                 table_definition_id, ordinal, physical_name, display_name, field_type,
-                rounding
+                rounding, currency
             )
-            VALUES ($1, $2, $3, $4, $5, $6)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             "#,
         )
         .bind(target_table_id)
@@ -548,6 +543,7 @@ async fn copy_column_mappings(
         .bind(&column.display_name)
         .bind(&column.field_type)
         .bind(&column.rounding)
+        .bind(&column.currency)
         .execute(&mut **tx)
         .await
         .map_err(|e| Status::internal(format!("Failed to copy column mapping: {}", e)))?;

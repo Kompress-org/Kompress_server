@@ -58,18 +58,17 @@ async fn create_advanced_data_type_table(
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_text".into(), field_type: "text".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_bool".into(), field_type: "boolean".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_timestamp".into(), field_type: "instant".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_bigint".into(), field_type: "bigint".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_money".into(), field_type: "decimal(19,4)".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_date".into(), field_type: "date".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_decimal".into(), field_type: "decimal(10,2)".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_real_bigint".into(), field_type: "bigint".into() },
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_text".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_bool".into(), field_type: "boolean".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_timestamp".into(), field_type: "instant".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_money".into(), field_type: "decimal(19,4)".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_date".into(), field_type: "date".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_decimal".into(), field_type: "decimal(10,2)".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_real_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
         ],
         indexes: vec![],
         links: vec![],
@@ -90,12 +89,11 @@ async fn create_foreign_key_test_tables(
     // Create category table first (no dependencies)
     let category_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: category_table.into(),
         columns: vec![
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "description".into(), field_type: "text".into() },
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "description".into(), field_type: "text".into(), currency: String::new(),},
         ],
         indexes: vec![],
         links: vec![],
@@ -106,12 +104,11 @@ async fn create_foreign_key_test_tables(
     // Create product table with required link to category
     let product_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: product_table.into(),
         columns: vec![
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "decimal(10,2)".into() },
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "decimal(10,2)".into(), currency: String::new(),},
         ],
         indexes: vec![],
         links: vec![
@@ -124,12 +121,11 @@ async fn create_foreign_key_test_tables(
     // Create order table with required link to product and optional link to category
     let order_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: order_table.into(),
         columns: vec![
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "quantity".into(), field_type: "int".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "notes".into(), field_type: "text".into() },
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "quantity".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "notes".into(), field_type: "text".into(), currency: String::new(),},
         ],
         indexes: vec![],
         links: vec![
@@ -153,15 +149,14 @@ async fn create_integer_robustness_tables(
     // Table with both INTEGER and BIGINT columns
     let mixed_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: mixed_table.into(),
         columns: vec![
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "small_int".into(), field_type: "int".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "big_int".into(), field_type: "bigint".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "another_int".into(), field_type: "int".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "another_bigint".into(), field_type: "bigint".into() },
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "small_int".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "big_int".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "another_int".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "another_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
         ],
         indexes: vec![],
         links: vec![],
@@ -172,13 +167,12 @@ async fn create_integer_robustness_tables(
     // Table with only BIGINT columns
     let bigint_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: bigint_table.into(),
         columns: vec![
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "value1".into(), field_type: "bigint".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "value2".into(), field_type: "bigint".into() },
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "value1".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "value2".into(), field_type: "bigint".into(), currency: String::new(),},
         ],
         indexes: vec![],
         links: vec![],
@@ -189,13 +183,12 @@ async fn create_integer_robustness_tables(
     // Table with only INTEGER columns
     let integer_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: integer_table.into(),
         columns: vec![
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "value1".into(), field_type: "int".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "value2".into(), field_type: "int".into() },
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "value1".into(), field_type: "int".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "value2".into(), field_type: "int".into(), currency: String::new(),},
         ],
         indexes: vec![],
         links: vec![],
@@ -213,14 +206,13 @@ async fn create_financial_update_table(
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "product_name".into(), field_type: "text".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "decimal(19, 4)".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "rate".into(), field_type: "decimal(10, 5)".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "discount".into(), field_type: "decimal(5, 3)".into() },
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "product_name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "decimal(19, 4)".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "rate".into(), field_type: "decimal(10, 5)".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "discount".into(), field_type: "decimal(5, 3)".into(), currency: String::new(),},
         ],
         indexes: vec![],
         links: vec![],

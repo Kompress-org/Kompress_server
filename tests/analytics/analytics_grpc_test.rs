@@ -398,7 +398,6 @@ async fn create_runtime_table(pool: &PgPool, profile_name: &str, table_name: &st
             ],
             indexes: Vec::new(),
             profile_name: profile_name.to_string(),
-            base_currency: String::new(),
             row_display_columns: Vec::new(),
         },
     )
@@ -412,6 +411,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         name: name.to_string(),
         field_type: field_type.to_string(),
         rounding: 0,
+        currency: String::new(),
     }
 }
 

@@ -62,7 +62,6 @@ async fn create_adresar_table(
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
@@ -71,30 +70,35 @@ async fn create_adresar_table(
                 rounding: 0,
                 name: "firma".into(),
                 field_type: "text".into(),
+                currency: String::new(),
             },
             TableColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "kz".into(),
                 field_type: "text".into(),
+                currency: String::new(),
             },
             TableColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "ulica".into(),
                 field_type: "text".into(),
+                currency: String::new(),
             },
             TableColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "mesto".into(),
                 field_type: "text".into(),
+                currency: String::new(),
             },
             TableColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "telefon".into(),
                 field_type: "text".into(),
+                currency: String::new(),
             },
         ],
         indexes: vec![],

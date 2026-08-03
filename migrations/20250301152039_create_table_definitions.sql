@@ -17,7 +17,6 @@ CREATE TABLE table_definitions (
     columns JSONB NOT NULL,
     indexes JSONB NOT NULL,
     table_kind TEXT NOT NULL DEFAULT 'dynamic' CHECK (table_kind IN ('dynamic', 'system')),
-    base_currency TEXT,
     row_display_columns TEXT[] NOT NULL DEFAULT '{}'
         CHECK (NOT ('id' = ANY (row_display_columns))),
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,

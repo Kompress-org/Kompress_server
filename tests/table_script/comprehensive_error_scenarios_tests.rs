@@ -163,60 +163,70 @@ async fn test_comprehensive_error_scenarios(
             rounding: 0,
             name: "valid_numeric".into(),
             field_type: "NUMERIC(10, 2)".into(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "valid_integer".into(),
             field_type: "INTEGER".into(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "text_col".into(),
             field_type: "TEXT".into(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "boolean_col".into(),
             field_type: "BOOLEAN".into(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "bigint_col".into(),
             field_type: "BIGINT".into(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "date_col".into(),
             field_type: "DATE".into(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "timestamp_col".into(),
             field_type: "TIMESTAMPTZ".into(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "bigint_target".into(),
             field_type: "BIGINT".into(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "date_target".into(),
             field_type: "DATE".into(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "timestamp_target".into(),
             field_type: "TIMESTAMPTZ".into(),
+            currency: String::new(),
         },
     ];
 
@@ -261,6 +271,7 @@ async fn test_malformed_script_scenarios(#[case] script: &str, #[case] descripti
         rounding: 0,
         name: "result".into(),
         field_type: "NUMERIC(10, 2)".into(),
+        currency: String::new(),
     }];
     let table_id = create_test_table(&pool, schema_id, "malformed_test", columns).await;
 
@@ -292,6 +303,7 @@ async fn test_advanced_validation_scenarios(#[case] script: &str, #[case] descri
         rounding: 0,
         name: "result".into(),
         field_type: "NUMERIC(10, 2)".into(),
+        currency: String::new(),
     }];
     let table_id = create_test_table(&pool, schema_id, "advanced_test", columns).await;
 
@@ -344,12 +356,14 @@ async fn test_circular_dependency_is_recorded() {
             rounding: 0,
             name: "value_b".into(),
             field_type: "NUMERIC(10, 2)".into(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "result_b".into(),
             field_type: "NUMERIC(10, 2)".into(),
+            currency: String::new(),
         },
     ];
     let table_b_id = create_test_table(&pool, schema_id, "table_b", table_b_columns).await;
@@ -361,12 +375,14 @@ async fn test_circular_dependency_is_recorded() {
             rounding: 0,
             name: "value_a".into(),
             field_type: "NUMERIC(10, 2)".into(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "result_a".into(),
             field_type: "NUMERIC(10, 2)".into(),
+            currency: String::new(),
         },
     ];
     let table_a_id = create_test_table(&pool, schema_id, "table_a", table_a_columns).await;
@@ -421,6 +437,7 @@ async fn test_edge_case_identifiers(#[case] identifier: String, #[case] descript
         rounding: 0,
         name: "result".into(),
         field_type: "NUMERIC(10, 2)".into(),
+        currency: String::new(),
     }];
     let table_id = create_test_table(&pool, schema_id, "identifier_test", columns).await;
 
@@ -464,6 +481,7 @@ async fn test_sql_injection_prevention() {
         rounding: 0,
         name: "result".into(),
         field_type: "NUMERIC(10, 2)".into(),
+        currency: String::new(),
     }];
     let table_id = create_test_table(&pool, schema_id, "injection_test", columns).await;
 
@@ -521,12 +539,14 @@ async fn test_performance_with_deeply_nested_expressions() {
             rounding: 0,
             name: "x".into(),
             field_type: "NUMERIC(15, 8)".into(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "performance_result".into(),
             field_type: "NUMERIC(25, 12)".into(),
+            currency: String::new(),
         },
     ];
     let table_id = create_test_table(&pool, schema_id, "performance_test", columns).await;
@@ -581,24 +601,28 @@ async fn test_concurrent_script_creation() {
             rounding: 0,
             name: "value".into(),
             field_type: "NUMERIC(10, 2)".into(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "result1".into(),
             field_type: "NUMERIC(10, 2)".into(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "result2".into(),
             field_type: "NUMERIC(10, 2)".into(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "result3".into(),
             field_type: "NUMERIC(10, 2)".into(),
+            currency: String::new(),
         },
     ];
     let table_id = create_test_table(&pool, schema_id, "concurrent_test", columns).await;
@@ -669,12 +693,14 @@ async fn test_error_message_localization_and_clarity() {
             rounding: 0,
             name: "text_col".into(),
             field_type: "TEXT".into(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "result".into(),
             field_type: "NUMERIC(10, 2)".into(),
+            currency: String::new(),
         },
     ];
     let table_id = create_test_table(&pool, schema_id, "error_clarity_test", columns).await;

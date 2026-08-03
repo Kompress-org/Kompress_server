@@ -604,8 +604,8 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
     .await;
 
     let table_definition_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO table_definitions (schema_id, table_name, columns, indexes, base_currency)
-           SELECT id, 'invoice', '[]'::JSONB, '[]'::JSONB, 'EUR'
+        r#"INSERT INTO table_definitions (schema_id, table_name, columns, indexes)
+           SELECT id, 'invoice', '[]'::JSONB, '[]'::JSONB
            FROM schemas WHERE name = $1
            RETURNING id"#,
     )
@@ -615,9 +615,9 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
     .unwrap();
     sqlx::query(
         r#"INSERT INTO table_definition_columns (
-               table_definition_id, ordinal, physical_name, display_name, field_type, rounding
+               table_definition_id, ordinal, physical_name, display_name, field_type, rounding, currency
            )
-           VALUES ($1, 0, 'column_0', 'total_eur', 'money', 'none')"#,
+           VALUES ($1, 0, 'column_0', 'total_eur', 'money', 'none', 'EUR')"#,
     )
     .bind(table_definition_id)
     .execute(&pool)

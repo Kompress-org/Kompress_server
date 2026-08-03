@@ -27,6 +27,7 @@ pub(crate) struct ManagedColumnDefinition {
     pub(crate) physical_name: String,
     pub(crate) field_type: String,
     pub(crate) rounding: MoneyRounding,
+    pub(crate) currency: Option<String>,
     pub(crate) required: bool,
     pub(crate) quantity_ledger: bool,
 }
@@ -41,7 +42,6 @@ pub(crate) struct ManagedTableDefinition {
     pub(crate) indexes: Vec<String>,
     pub(crate) links: Vec<(i64, bool)>,
     pub(crate) account_reference: bool,
-    pub(crate) base_currency: Option<String>,
     pub(crate) row_display_columns: Vec<String>,
     pub(crate) table_kind: ManagedTableKind,
 }
@@ -65,9 +65,8 @@ pub(crate) async fn create_managed_table(
 
     let table_definition_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO table_definitions
-           (schema_id, table_name, columns, indexes, table_kind, base_currency,
-            row_display_columns)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
+           (schema_id, table_name, columns, indexes, table_kind, row_display_columns)
+           VALUES ($1, $2, $3, $4, $5, $6)
            RETURNING id"#,
     )
     .bind(definition.schema_id)
@@ -75,7 +74,6 @@ pub(crate) async fn create_managed_table(
     .bind(stored_columns_json)
     .bind(stored_indexes_json)
     .bind(definition.table_kind.as_str())
-    .bind(&definition.base_currency)
     .bind(&definition.row_display_columns)
     .fetch_one(&mut **tx)
     .await
@@ -92,8 +90,8 @@ pub(crate) async fn create_managed_table(
         sqlx::query(
             r#"INSERT INTO table_definition_columns (
                    table_definition_id, ordinal, physical_name, display_name,
-                   field_type, rounding
-               ) VALUES ($1, $2, $3, $4, $5, $6)"#,
+                   field_type, rounding, currency
+               ) VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
         )
         .bind(table_definition_id)
         .bind(column.ordinal)
@@ -104,6 +102,7 @@ pub(crate) async fn create_managed_table(
             MoneyRounding::None => "none",
             MoneyRounding::HalfUp => "half_up",
         })
+        .bind(&column.currency)
         .execute(&mut **tx)
         .await
         .map_err(|error| Status::internal(format!("Failed to save column mapping: {error}")))?;

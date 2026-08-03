@@ -120,7 +120,6 @@ async fn existing_table(
     // Use post_table_definition instead of manual table creation
     let table_def_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         columns: vec![TableColumnDefinition {
@@ -128,6 +127,7 @@ async fn existing_table(
             rounding: 0,
             name: "test_data".into(),
             field_type: "text".into(),
+            currency: String::new(),
         }],
         indexes: vec![],
         links: vec![],
@@ -220,7 +220,6 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
 
     let category_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: category_table.clone(),
         columns: vec![TableColumnDefinition {
@@ -228,6 +227,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
             rounding: 0,
             name: "name".into(),
             field_type: "text".into(),
+            currency: String::new(),
         }],
         links: vec![],
         indexes: vec![],
@@ -237,7 +237,6 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
 
     let product_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: product_table.clone(),
         columns: vec![TableColumnDefinition {
@@ -245,6 +244,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
             rounding: 0,
             name: "name".into(),
             field_type: "text".into(),
+            currency: String::new(),
         }],
         links: vec![TableLink {
             linked_table_name: category_table.clone(),

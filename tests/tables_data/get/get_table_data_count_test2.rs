@@ -11,12 +11,12 @@ async fn test_schema_with_special_characters(#[future] pool: PgPool) {
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
         columns: vec![
             ColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".to_string(),
                 field_type: "text".to_string(),
+                currency: String::new(),
             }
         ],
         indexes: vec![],
@@ -69,12 +69,12 @@ async fn test_large_dataset_count(#[future] pool: PgPool) {
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
         columns: vec![
             ColumnDefinition { quantity_ledger: false, rounding: 0, name: "value".to_string(),
                 field_type: "int".to_string(),
+                currency: String::new(),
             }
         ],
         indexes: vec![],
@@ -138,12 +138,12 @@ async fn test_mixed_deleted_states(#[future] pool: PgPool) {
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
         columns: vec![
             ColumnDefinition { quantity_ledger: false, rounding: 0, name: "status".to_string(),
                 field_type: "text".to_string(),
+                currency: String::new(),
             }
         ],
         indexes: vec![],
@@ -220,12 +220,12 @@ async fn test_case_sensitivity_in_names(#[future] pool: PgPool) {
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
         columns: vec![
             ColumnDefinition { quantity_ledger: false, rounding: 0, name: "data".to_string(),
                 field_type: "text".to_string(),
+                currency: String::new(),
             }
         ],
         indexes: vec![],
@@ -286,12 +286,12 @@ async fn test_concurrent_count_requests(#[future] pool: PgPool) {
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
         columns: vec![
             ColumnDefinition { quantity_ledger: false, rounding: 0, name: "counter".to_string(),
                 field_type: "int".to_string(),
+                currency: String::new(),
             }
         ],
         indexes: vec![],
@@ -361,12 +361,12 @@ async fn test_table_without_physical_existence(#[future] pool: PgPool) {
     // Create table definition but then manually drop the physical table
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
         columns: vec![
             ColumnDefinition { quantity_ledger: false, rounding: 0, name: "data".to_string(),
                 field_type: "text".to_string(),
+                currency: String::new(),
             }
         ],
         indexes: vec![],
@@ -419,21 +419,24 @@ async fn test_numeric_column_types_count(#[future] pool: PgPool) {
     // Use table definition handler to create the table with various numeric types
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
         columns: vec![
             ColumnDefinition { quantity_ledger: false, rounding: 0, name: "big_number".to_string(),
                 field_type: "bigint".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition { quantity_ledger: false, rounding: 0, name: "small_number".to_string(),
                 field_type: "int".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition { quantity_ledger: false, rounding: 0, name: "decimal_number".to_string(),
                 field_type: "decimal(10,2)".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition { quantity_ledger: false, rounding: 0, name: "timestamp_col".to_string(),
                 field_type: "instant".to_string(),
+                currency: String::new(),
             }
         ],
         indexes: vec![],
@@ -511,15 +514,16 @@ async fn test_indexed_columns_count(#[future] pool: PgPool) {
     // Use table definition handler to create the table with indexes
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.to_string(),
         columns: vec![
             ColumnDefinition { quantity_ledger: false, rounding: 0, name: "searchable_field".to_string(),
                 field_type: "text".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition { quantity_ledger: false, rounding: 0, name: "category".to_string(),
                 field_type: "text".to_string(),
+                currency: String::new(),
             }
         ],
         indexes: vec!["searchable_field".to_string(), "category".to_string()],

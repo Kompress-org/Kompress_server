@@ -157,6 +157,7 @@ async fn test_steel_decimal_literal_operations(
         rounding: 0,
         name: "result".to_string(),
         field_type: "NUMERIC(30, 15)".to_string(),
+        currency: String::new(),
     }];
     let table_id = create_test_table(&pool, schema_id, "literal_test", columns).await;
 
@@ -197,12 +198,14 @@ async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case]
             rounding: 0,
             name: "test_value".to_string(),
             field_type: column_type.to_string(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "result".to_string(),
             field_type: "NUMERIC(30, 15)".to_string(),
+            currency: String::new(),
         },
     ];
     let table_id = create_test_table(&pool, schema_id, "column_test", columns).await;
@@ -254,30 +257,35 @@ async fn test_complex_financial_calculation(
             rounding: 0,
             name: "principal".to_string(),
             field_type: "NUMERIC(16, 2)".to_string(),
+            currency: String::new(),
         }, // Principal amount
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "annual_rate".to_string(),
             field_type: "NUMERIC(6, 5)".to_string(),
+            currency: String::new(),
         }, // Interest rate
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "years".to_string(),
             field_type: "INTEGER".to_string(),
+            currency: String::new(),
         }, // Time period
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "compounding_periods".to_string(),
             field_type: "INTEGER".to_string(),
+            currency: String::new(),
         }, // Compounding frequency
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "compound_interest".to_string(),
             field_type: "NUMERIC(20, 8)".to_string(),
+            currency: String::new(),
         }, // Result
     ];
 
@@ -321,24 +329,28 @@ async fn test_scientific_precision_calculations() {
             rounding: 0,
             name: "measurement_a".to_string(),
             field_type: "NUMERIC(25, 15)".to_string(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "measurement_b".to_string(),
             field_type: "NUMERIC(25, 15)".to_string(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "coefficient".to_string(),
             field_type: "NUMERIC(10, 8)".to_string(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "scientific_result".to_string(),
             field_type: "NUMERIC(30, 18)".to_string(),
+            currency: String::new(),
         },
     ];
 
@@ -384,12 +396,14 @@ async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] 
             rounding: 0,
             name: "boundary_value".to_string(),
             field_type: numeric_type.to_string(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "result".to_string(),
             field_type: "NUMERIC(30, 15)".to_string(),
+            currency: String::new(),
         },
     ];
 
@@ -424,24 +438,28 @@ async fn test_mixed_integer_and_numeric_operations() {
             rounding: 0,
             name: "integer_quantity".to_string(),
             field_type: "INTEGER".to_string(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "numeric_price".to_string(),
             field_type: "NUMERIC(10, 4)".to_string(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "numeric_tax_rate".to_string(),
             field_type: "NUMERIC(5, 4)".to_string(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "total_with_tax".to_string(),
             field_type: "NUMERIC(15, 4)".to_string(),
+            currency: String::new(),
         },
     ];
 
@@ -489,12 +507,14 @@ async fn test_mathematical_edge_cases(
             rounding: 0,
             name: "test_value".to_string(),
             field_type: "NUMERIC(15, 6)".to_string(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "result".to_string(),
             field_type: "NUMERIC(20, 8)".to_string(),
+            currency: String::new(),
         },
     ];
 
@@ -556,18 +576,21 @@ async fn test_comparison_operations_with_valid_types() {
             rounding: 0,
             name: "value_a".to_string(),
             field_type: "NUMERIC(10, 2)".to_string(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "value_b".to_string(),
             field_type: "INTEGER".to_string(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "comparison_result".to_string(),
             field_type: "BOOLEAN".to_string(),
+            currency: String::new(),
         },
     ];
 
@@ -610,24 +633,28 @@ async fn test_nested_mathematical_expressions() {
             rounding: 0,
             name: "x".to_string(),
             field_type: "NUMERIC(15, 8)".to_string(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "y".to_string(),
             field_type: "NUMERIC(15, 8)".to_string(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "z".to_string(),
             field_type: "INTEGER".to_string(),
+            currency: String::new(),
         },
         ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "nested_result".to_string(),
             field_type: "NUMERIC(25, 12)".to_string(),
+            currency: String::new(),
         },
     ];
 

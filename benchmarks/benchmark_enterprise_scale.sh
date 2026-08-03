@@ -322,11 +322,10 @@ create_table() {
             '{
                 profileName: $profile,
                 tableName: $table,
-                columns: $columns,
+                columns: [$columns[] | if .fieldType == "MONEY" then . + {currency: "EUR"} else . end],
                 links: $links,
                 indexes: $indexes,
                 rowDisplayColumns: (if $display == "id" then [] else [$display] end),
-                baseCurrency: (if any($columns[]; .fieldType == "MONEY") then "EUR" else "" end),
                 accountingCurrency: "EUR"
             }'
     )"

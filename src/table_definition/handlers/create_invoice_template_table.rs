@@ -244,23 +244,16 @@ fn table_request_for_scope(
             field_type: "text".to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
+            currency: String::new(),
         });
     }
 
-    let has_money = columns
-        .iter()
-        .any(|column| column.field_type.eq_ignore_ascii_case("money"));
     Ok(PostTableDefinitionRequest {
         table_name: table_name.to_string(),
         links,
         columns,
         indexes: Vec::new(),
         profile_name: request.profile_name.clone(),
-        base_currency: if has_money {
-            request.base_currency.clone()
-        } else {
-            String::new()
-        },
         accounting_currency: String::new(),
         row_display_columns: if parent_table_name.is_some() {
             Vec::new()
@@ -592,7 +585,6 @@ mod tests {
             profile_name: "sales".to_string(),
             table_name: "retail_invoice".to_string(),
             typst_source: typst_source.to_string(),
-            base_currency: String::new(),
             row_display_columns: Vec::new(),
         }
     }

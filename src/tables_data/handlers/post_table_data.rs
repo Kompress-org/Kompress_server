@@ -54,7 +54,6 @@ const BULK_POST_SLOW_ROW_LOG_MS: u128 = 250;
 struct TableDefinitionDataRecord {
     id: i64,
     columns: serde_json::Value,
-    base_currency: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -296,7 +295,7 @@ async fn post_table_data_attempt(
 
     let phase_start = Instant::now();
     let table_def = sqlx::query_as::<_, TableDefinitionDataRecord>(
-        r#"SELECT id, columns, base_currency FROM table_definitions
+        r#"SELECT id, columns FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2"#,
     )
     .bind(schema_id)
@@ -625,10 +624,9 @@ async fn post_table_data_attempt(
             .get(target_column.as_str())
             .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
         {
-            let currency = table_def
-                .base_currency
-                .as_deref()
-                .ok_or_else(|| Status::internal("MONEY table is missing its base currency"))?;
+            let currency = mapping.currency.as_deref().ok_or_else(|| {
+                Status::internal(format!("MONEY column '{}' is missing its currency", target_column))
+            })?;
             let rounding = stored_rounding(&mapping.rounding)?;
             (
                 *round_money(
@@ -881,16 +879,15 @@ async fn post_table_data_attempt(
                     .get(col.as_str())
                     .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
                 {
-                    if let Some(currency) = table_def.base_currency.as_deref() {
-                        let rounding = stored_rounding(&mapping.rounding)?;
-                        *round_money(
-                            money_from_decimal(decimal_val, currency).map_err(Status::internal)?,
-                            rounding,
-                        )
-                        .amount()
-                    } else {
-                        decimal_val
-                    }
+                    let currency = mapping.currency.as_deref().ok_or_else(|| {
+                        Status::internal(format!("MONEY column '{}' is missing its currency", col))
+                    })?;
+                    let rounding = stored_rounding(&mapping.rounding)?;
+                    *round_money(
+                        money_from_decimal(decimal_val, currency).map_err(Status::internal)?,
+                        rounding,
+                    )
+                    .amount()
                 } else {
                     decimal_val
                 };
@@ -1018,7 +1015,10 @@ async fn post_table_data_attempt(
         &qualified_table,
         inserted_id,
         row_revision,
-        table_def.base_currency.as_deref(),
+        column_mappings
+            .iter()
+            .find(|mapping| mapping.display_name == "debit")
+            .and_then(|mapping| mapping.currency.as_deref()),
     )
     .await?;
     enqueue_search_index_job(

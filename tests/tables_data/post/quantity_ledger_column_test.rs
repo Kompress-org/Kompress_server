@@ -126,12 +126,14 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
                     field_type: "text".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
+                    currency: String::new(),
                 },
                 ColumnDefinition {
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: true,
+                    currency: String::new(),
                 },
             ],
             ..Default::default()
@@ -260,12 +262,14 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                     field_type: "text".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
+                    currency: String::new(),
                 },
                 ColumnDefinition {
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: true,
+                    currency: String::new(),
                 },
             ],
             ..Default::default()
@@ -284,12 +288,14 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
+                    currency: String::new(),
                 },
                 ColumnDefinition {
                     name: "processed".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
+                    currency: String::new(),
                 },
             ],
             links: vec![TableLink {
@@ -473,12 +479,14 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     field_type: "text".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
+                    currency: String::new(),
                 },
                 ColumnDefinition {
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: true,
+                    currency: String::new(),
                 },
             ],
             ..Default::default()
@@ -497,12 +505,14 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
+                    currency: String::new(),
                 },
                 ColumnDefinition {
                     name: "processed".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
+                    currency: String::new(),
                 },
             ],
             links: vec![TableLink {

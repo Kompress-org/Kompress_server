@@ -23,11 +23,11 @@ async fn test_field_type_mapping_various_casing(#[future] pool: PgPool) {
         let tbl = format!("ftm_{}", i);
         let req = PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: tbl.clone(),
             columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "col".into(),
                 field_type: input.into(),
+                currency: String::new(),
             }],
             row_display_columns: Vec::new(),
             ..Default::default()
@@ -70,11 +70,11 @@ async fn test_fail_on_invalid_index_names(#[future] pool: PgPool) {
     for (idx, expected_error) in test_cases {
         let req = PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: "idx_bad".into(),
             columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "good".into(),
                 field_type: "text".into(),
+                currency: String::new(),
             }],
             indexes: vec![idx.into()],
             row_display_columns: Vec::new(),
@@ -108,7 +108,6 @@ async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
     for (name, expected_msg) in cases {
         let req = PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: name.into(),
             row_display_columns: Vec::new(),
@@ -143,11 +142,11 @@ async fn test_name_sanitization(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "My-Table!123".into(), // Invalid characters
         columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "user_name".into(),
             field_type: "text".into(),
+            currency: String::new(),
         }],
         row_display_columns: Vec::new(),
         ..Default::default()
@@ -174,7 +173,6 @@ async fn test_create_minimal_table(#[future] pool: PgPool) {
     let profile_name = unique_profile_name();
     let req = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.clone().into(),
         table_name: "minimal".into(),
         row_display_columns: Vec::new(),
@@ -217,11 +215,11 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
     // Create customers table
     let customers_req = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: customers_table.clone(),
         columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(),
             field_type: "text".into(),
+            currency: String::new(),
         }],
         row_display_columns: Vec::new(),
         ..Default::default()
@@ -233,11 +231,11 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
     // Create suppliers table
     let suppliers_req = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: suppliers_table.clone(),
         columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(),
             field_type: "text".into(),
+            currency: String::new(),
         }],
         row_display_columns: Vec::new(),
         ..Default::default()
@@ -249,11 +247,11 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
     // Create orders table that links to both
     let orders_req = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: orders_table.clone(),
         columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "amount".into(),
             field_type: "text".into(),
+            currency: String::new(),
         }],
         links: vec![
             TableLink {
@@ -322,7 +320,6 @@ async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
     // Create the prerequisite table
     let prereq_req = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: customers_table.clone(),
         columns: vec![],
@@ -337,7 +334,6 @@ async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
     // Now, test the duplicate link scenario
     let req = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: format!("dup_links_{}", unique_id),
         columns: vec![],
@@ -372,7 +368,6 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
         &pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: "selfref".into(),
             row_display_columns: Vec::new(),
@@ -385,7 +380,6 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
         &pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: "selfref_child".into(),
             links: vec![TableLink {
@@ -422,11 +416,11 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
         &pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            base_currency: String::new(),
             profile_name: profile_a.clone(),
             table_name: "foo".into(),
             columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "col".into(),
                 field_type: "text".into(),
+                currency: String::new(),
             }],
             row_display_columns: Vec::new(),
             ..Default::default()
@@ -440,11 +434,11 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
         &pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            base_currency: String::new(),
             profile_name: profile_b.clone(),
             table_name: "foo".into(),
             columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "col".into(),
                 field_type: "text".into(),
+                currency: String::new(),
             }],
             row_display_columns: Vec::new(),
             ..Default::default()
@@ -457,11 +451,11 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
         &pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            base_currency: String::new(),
             profile_name: profile_b,
             table_name: "bar".into(),
             columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "col".into(),
                 field_type: "text".into(),
+                currency: String::new(),
             }],
             row_display_columns: Vec::new(),
             ..Default::default()
@@ -475,11 +469,11 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
         &pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            base_currency: String::new(),
             profile_name: profile_a,
             table_name: "linker".into(),
             columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "col".into(),
                 field_type: "text".into(),
+                currency: String::new(),
             }],
             links: vec![TableLink {
                 linked_table_name: "bar".into(),
@@ -502,11 +496,11 @@ async fn test_sql_injection_sanitization(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "users; DROP TABLE users;".into(), // SQL injection attempt
         columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "col_drop".into(),
             field_type: "text".into(),
+            currency: String::new(),
         }],
         row_display_columns: Vec::new(),
         ..Default::default()
@@ -533,11 +527,11 @@ async fn test_reserved_column_shadowing(#[future] pool: PgPool) {
     for col in &["id", "deleted", "created_at"] {
         let req = PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            base_currency: String::new(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("tbl_{}", col),
             columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: (*col).into(),
                 field_type: "text".into(),
+                currency: String::new(),
             }],
             row_display_columns: Vec::new(),
             ..Default::default()
@@ -556,11 +550,11 @@ async fn test_long_identifier_length(#[future] pool: PgPool) {
     let long = "a".repeat(64);
     let req = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: long.clone(),
         columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: long.clone(),
             field_type: "text".into(),
+            currency: String::new(),
         }],
         row_display_columns: Vec::new(),
         ..Default::default()
@@ -577,11 +571,11 @@ async fn test_decimal_precision_overflow(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: test_profile_name(&pool).await,
         table_name: "dp_overflow".into(),
         columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "amount".into(),
             field_type: "decimal(9999999999,1)".into(),
+            currency: String::new(),
         }],
         row_display_columns: Vec::new(),
         ..Default::default()
@@ -606,7 +600,6 @@ async fn test_repeated_profile_insertion(#[future] pool: PgPool) {
         &pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            base_currency: String::new(),
             profile_name: prof.clone().into(),
             table_name: "t1".into(),
             row_display_columns: Vec::new(),
@@ -619,7 +612,6 @@ async fn test_repeated_profile_insertion(#[future] pool: PgPool) {
         &pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            base_currency: String::new(),
             profile_name: prof.clone().into(),
             table_name: "t2".into(),
             row_display_columns: Vec::new(),

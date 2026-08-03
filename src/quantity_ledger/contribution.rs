@@ -272,8 +272,8 @@ async fn resolve_target(
     }
 
     let row = sqlx::query(
-        r#"SELECT target.id, target.table_name, target.columns, target.base_currency,
-                  column_meta.physical_name
+        r#"SELECT target.id, target.table_name, target.columns,
+                  column_meta.physical_name, column_meta.currency
            FROM table_definition_links link
            JOIN table_definitions target ON target.id = link.linked_table_id
            JOIN schemas profile ON profile.id = target.schema_id
@@ -303,7 +303,7 @@ async fn resolve_target(
     let table_definition_id: i64 = row.try_get("id").map_err(internal_row_error)?;
     let table_name: String = row.try_get("table_name").map_err(internal_row_error)?;
     let columns: serde_json::Value = row.try_get("columns").map_err(internal_row_error)?;
-    let base_currency: Option<String> = row.try_get("base_currency").map_err(internal_row_error)?;
+    let currency: Option<String> = row.try_get("currency").map_err(internal_row_error)?;
     let physical_column: String = row.try_get("physical_name").map_err(internal_row_error)?;
     let columns: Vec<ColumnDefinition> = serde_json::from_value(columns).map_err(|error| {
         Status::internal(format!(
@@ -328,7 +328,7 @@ async fn resolve_target(
     validate_effect_amount(column, effect.amount)?;
     let (quantity_type, unit) = quantity_metadata(
         column,
-        base_currency.as_deref(),
+        currency.as_deref(),
         effect.money_currency.as_deref(),
     )?;
     let target = ResolvedTarget {
@@ -373,7 +373,7 @@ async fn resolve_stored_target(
 
 fn quantity_metadata(
     column: &ColumnDefinition,
-    base_currency: Option<&str>,
+    column_currency: Option<&str>,
     effect_currency: Option<&str>,
 ) -> Result<(QuantityType, String), Status> {
     let field_type = column.field_type.to_ascii_lowercase();
@@ -394,8 +394,8 @@ fn quantity_metadata(
         return Ok((QuantityType::Decimal, "unit".to_string()));
     }
     if field_type == "money" {
-        let currency = base_currency.ok_or_else(|| {
-            Status::failed_precondition("Money quantity target has no base currency")
+        let currency = column_currency.ok_or_else(|| {
+            Status::failed_precondition("Money quantity target has no currency")
         })?;
         if effect_currency.is_some_and(|effect_currency| effect_currency != currency) {
             return Err(Status::failed_precondition(format!(

@@ -62,12 +62,14 @@ async fn setup_quantity_tables(pool: &PgPool, indexer_tx: &mpsc::Sender<IndexCom
                     field_type: "text".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
+                    currency: String::new(),
                 },
                 ColumnDefinition {
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: true,
+                    currency: String::new(),
                 },
             ],
             ..Default::default()
@@ -86,12 +88,14 @@ async fn setup_quantity_tables(pool: &PgPool, indexer_tx: &mpsc::Sender<IndexCom
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
+                    currency: String::new(),
                 },
                 ColumnDefinition {
                     name: "processed".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
+                    currency: String::new(),
                 },
             ],
             links: vec![TableLink {

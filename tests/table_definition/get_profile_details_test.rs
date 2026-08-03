@@ -34,7 +34,6 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
         pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            base_currency: String::new(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![
@@ -43,12 +42,14 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
                     rounding: 0,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
+                    currency: String::new(),
                 },
                 ColumnDefinition {
                     quantity_ledger: false,
                     rounding: 0,
                     name: "computed".to_string(),
                     field_type: "text".to_string(),
+                    currency: String::new(),
                 },
             ],
             indexes: vec!["name".to_string()],
@@ -203,6 +204,7 @@ async fn managed_accounting_table_names_are_reserved() {
                     name: "custom".to_string(),
                     field_type: "text".to_string(),
                     ..Default::default()
+                    currency: String::new(),
                 }],
                 row_display_columns: vec!["custom".to_string()],
                 ..Default::default()
@@ -289,7 +291,6 @@ async fn get_profile_details_describes_generated_phone_columns() {
         &pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            base_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: "contacts".to_string(),
             columns: vec![ColumnDefinition {
@@ -297,6 +298,7 @@ async fn get_profile_details_describes_generated_phone_columns() {
                 rounding: 0,
                 name: "work_phone".to_string(),
                 field_type: "phone".to_string(),
+                currency: String::new(),
             }],
             indexes: vec![],
             links: vec![],
@@ -351,7 +353,6 @@ async fn get_profile_details_describes_generated_iban_columns() {
         &pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            base_currency: String::new(),
             profile_name: profile_name.clone(),
             table_name: "bank_accounts".to_string(),
             columns: vec![ColumnDefinition {
@@ -359,6 +360,7 @@ async fn get_profile_details_describes_generated_iban_columns() {
                 rounding: 0,
                 name: "account".to_string(),
                 field_type: "iban".to_string(),
+                currency: String::new(),
             }],
             indexes: vec![],
             links: vec![],

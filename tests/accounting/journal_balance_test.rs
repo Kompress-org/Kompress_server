@@ -109,8 +109,8 @@ async fn create_accounting_table(
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),
                 rounding: MoneyRounding::None.into(),
+                currency: "EUR".to_string(),
             }],
-            base_currency: "EUR".to_string(),
             row_display_columns: vec!["name".to_string()],
             ..Default::default()
         },
@@ -223,8 +223,8 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
                 name: "accounting".into(),
                 field_type: "accounting".into(),
                 rounding: MoneyRounding::None.into(),
+                currency: "EUR".to_string(),
             }],
-            base_currency: "EUR".into(),
             row_display_columns: vec!["name".into()],
             ..Default::default()
         },

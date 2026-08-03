@@ -2,7 +2,7 @@ use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
-use super::super::relations::{AccountingRelations, accounting_base_currency};
+use super::super::relations::{AccountingRelations, accounting_currency};
 use crate::quantity_ledger::{
     PostQuantityEntry, QuantityChange, QuantityType, ledger::post_quantity_entry_in_transaction,
 };
@@ -19,7 +19,7 @@ pub(crate) async fn refresh_journal_accounts(
     let accounts = resolve_account_tracking_relation(tx, accounting.profile_name()).await?;
     // Journal line amounts are stored in the profile's accounting currency regardless
     // of the currency each accounting case arrived in, so tracked balances follow it.
-    let currency = accounting_base_currency(tx, accounting).await?;
+    let currency = accounting_currency(tx, accounting).await?;
     let account_codes = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         r#"SELECT DISTINCT account_code
            FROM {}

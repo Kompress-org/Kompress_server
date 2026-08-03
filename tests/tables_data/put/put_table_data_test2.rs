@@ -32,16 +32,15 @@ async fn create_data_type_test_table(
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_text".into(), field_type: "text".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_bool".into(), field_type: "boolean".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_timestamp".into(), field_type: "instant(6)".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_bigint".into(), field_type: "bigint".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_money".into(), field_type: "decimal(19,4)".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_decimal".into(), field_type: "decimal(10,2)".into() },
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_text".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_bool".into(), field_type: "boolean".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_timestamp".into(), field_type: "instant(6)".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_money".into(), field_type: "decimal(19,4)".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_decimal".into(), field_type: "decimal(10,2)".into(), currency: String::new(),},
         ],
         indexes: vec![],
         links: vec![],
@@ -59,13 +58,12 @@ async fn create_financial_table(
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "product_name".into(), field_type: "text".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "decimal(19, 4)".into() },
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "rate".into(), field_type: "decimal(10, 5)".into() },
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "product_name".into(), field_type: "text".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "decimal(19, 4)".into(), currency: String::new(),},
+            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "rate".into(), field_type: "decimal(10, 5)".into(), currency: String::new(),},
         ],
         indexes: vec![],
         links: vec![],

@@ -1069,7 +1069,7 @@ async fn validate_money_expression(
     target_currency: Option<&str>,
 ) -> Result<(), Status> {
     let table_rows = sqlx::query(
-        "SELECT table_name, columns, base_currency FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE",
+        "SELECT table_name, columns FROM table_definitions WHERE schema_id = $1 AND deleted = FALSE",
     )
     .bind(schema_id)
     .fetch_all(db_pool)
@@ -1083,16 +1083,13 @@ async fn validate_money_expression(
         let columns: Value = row.try_get("columns").map_err(|error| {
             Status::internal(format!("Failed to read money column metadata: {}", error))
         })?;
-        let currency: Option<String> = row.try_get("base_currency").map_err(|error| {
-            Status::internal(format!("Failed to read money currency metadata: {}", error))
-        })?;
         for column in serde_json::from_value::<Vec<ColumnDefinition>>(columns)
             .map_err(|error| Status::internal(format!("Invalid column metadata: {}", error)))?
         {
             let value_type = if column.field_type.eq_ignore_ascii_case("money") {
-                ScriptValueType::Money(currency.clone().ok_or_else(|| {
+                ScriptValueType::Money((!column.currency.is_empty()).then_some(column.currency.clone()).ok_or_else(|| {
                     Status::failed_precondition(format!(
-                        "Money column '{}.{}' has no base currency",
+                        "Money column '{}.{}' has no currency",
                         table, column.name
                     ))
                 })?)
@@ -1116,7 +1113,7 @@ async fn validate_money_expression(
 
     if target_type.eq_ignore_ascii_case("money") {
         let expected_currency = target_currency.ok_or_else(|| {
-            Status::failed_precondition("Money target table has no base currency")
+            Status::failed_precondition("Money target column has no currency")
         })?;
         match result_type {
             ScriptValueType::Money(currency) if currency == expected_currency => Ok(()),
@@ -1161,7 +1158,7 @@ pub async fn post_table_script(
     // Fetch the table definition
     let table_def = sqlx::query!(
         r#"
-        SELECT td.id, td.table_name, td.columns, td.schema_id, td.base_currency,
+        SELECT td.id, td.table_name, td.columns, td.schema_id,
                s.name AS schema_name
         FROM table_definitions td
         JOIN schemas s ON s.id = td.schema_id
@@ -1182,6 +1179,11 @@ pub async fn post_table_script(
         &table_def.columns,
     )
     .map_err(Status::invalid_argument)?;
+    let target_currency = serde_json::from_value::<Vec<ColumnDefinition>>(table_def.columns.clone())
+        .map_err(|error| Status::internal(format!("Invalid column metadata: {}", error)))?
+        .into_iter()
+        .find(|column| column.name == request.target_column)
+        .and_then(|column| (!column.currency.is_empty()).then_some(column.currency));
 
     let target_physical_column = sqlx::query_scalar::<_, Option<String>>(
         r#"
@@ -1234,7 +1236,7 @@ pub async fn post_table_script(
         table_def.schema_id,
         &request.script,
         &column_type,
-        table_def.base_currency.as_deref(),
+        target_currency.as_deref(),
     )
     .await?;
 

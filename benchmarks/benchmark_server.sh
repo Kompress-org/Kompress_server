@@ -309,7 +309,6 @@ create_table() {
     local links="$3"
     local indexes="$4"
     local row_display_column="$5"
-    local base_currency="$6"
     local request
 
     request="$(
@@ -320,15 +319,13 @@ create_table() {
             --argjson links "$links" \
             --argjson indexes "$indexes" \
             --arg display "$row_display_column" \
-            --arg currency "$base_currency" \
             '{
                 profileName: $profile,
                 tableName: $table,
-                columns: $columns,
+                columns: [$columns[] | if .fieldType == "MONEY" then . + {currency: "EUR"} else . end],
                 links: $links,
                 indexes: $indexes,
                 rowDisplayColumns: (if $display == "id" then [] else [$display] end),
-                baseCurrency: $currency,
                 accountingCurrency: "EUR"
             }'
     )"

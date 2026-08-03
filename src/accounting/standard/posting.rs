@@ -30,7 +30,7 @@ pub async fn post_after_insert(
     qualified_table: &str,
     source_record_id: i64,
     source_row_revision: i64,
-    base_currency: Option<&str>,
+    source_currency: Option<&str>,
 ) -> Result<Option<i64>, Status> {
     let definition = sqlx::query_as::<_, AccountingDefinition>(
         r#"SELECT accounting.name_physical_column,
@@ -59,9 +59,9 @@ pub async fn post_after_insert(
         &definition.credit_physical_column,
     )
     .map_err(|error| Status::internal(format!("Invalid table accounting definition: {error}")))?;
-    let currency = base_currency.ok_or_else(|| {
+    let currency = source_currency.ok_or_else(|| {
         Status::failed_precondition(format!(
-            "Accounting-enabled table '{}' has no base currency",
+            "Accounting-enabled table '{}' has no currency on its debit column",
             table_name
         ))
     })?;
@@ -98,7 +98,7 @@ pub async fn repost_after_update(
     qualified_table: &str,
     source_record_id: i64,
     source_row_revision: i64,
-    base_currency: Option<&str>,
+    source_currency: Option<&str>,
 ) -> Result<Option<i64>, Status> {
     let accounting_enabled = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
@@ -127,7 +127,7 @@ pub async fn repost_after_update(
         qualified_table,
         source_record_id,
         source_row_revision,
-        base_currency,
+        source_currency,
     )
     .await
 }

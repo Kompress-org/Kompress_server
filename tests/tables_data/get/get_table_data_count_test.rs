@@ -29,7 +29,6 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
     // Use the table definition handler to create the table properly
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         columns: vec![ColumnDefinition {
@@ -37,6 +36,7 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
             rounding: 0,
             name: "firma".to_string(),
             field_type: "text".to_string(),
+            currency: String::new(),
         }],
         indexes: vec![],
         links: vec![],
@@ -228,7 +228,6 @@ async fn test_empty_table_count(#[future] pool: PgPool) {
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.clone(),
         table_name: "adresar".to_string(),
         columns: vec![ColumnDefinition {
@@ -236,6 +235,7 @@ async fn test_empty_table_count(#[future] pool: PgPool) {
             rounding: 0,
             name: "name".to_string(),
             field_type: "text".to_string(),
+            currency: String::new(),
         }],
         indexes: vec![],
         links: vec![],

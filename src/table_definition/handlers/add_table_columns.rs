@@ -18,7 +18,6 @@ struct ExistingTableDefinition {
     id: i64,
     columns: serde_json::Value,
     indexes: serde_json::Value,
-    base_currency: Option<String>,
     table_kind: String,
 }
 
@@ -27,6 +26,7 @@ struct PreparedColumn {
     field_type: String,
     sql_type: String,
     rounding: MoneyRounding,
+    currency: Option<String>,
     quantity_ledger: bool,
 }
 
@@ -37,6 +37,7 @@ struct SqlColumnAddition {
     field_type: String,
     sql_type: String,
     rounding: MoneyRounding,
+    currency: Option<String>,
     quantity_ledger: bool,
 }
 
@@ -45,7 +46,6 @@ struct PreparedAddColumns {
     table_name: String,
     columns: Vec<PreparedColumn>,
     indexes: Vec<String>,
-    base_currency: Option<String>,
 }
 
 pub async fn add_table_columns(
@@ -81,7 +81,6 @@ async fn save_added_columns(
 }
 
 fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddColumns, Status> {
-    let base_currency = request.base_currency.clone();
     let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
     if is_reserved_schema(&profile_name) {
         return Err(Status::invalid_argument(
@@ -116,7 +115,6 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
     let requested_columns = expand_generated_columns(request.columns)?;
     let mut seen_columns = HashSet::new();
     let mut columns = Vec::with_capacity(requested_columns.len());
-    let mut has_money = false;
     for column in requested_columns {
         let display_name = validate_table_identifier(&column.name, "Column name")?;
         if !seen_columns.insert(display_name.clone()) {
@@ -127,7 +125,6 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
         }
 
         let is_money = column.field_type.eq_ignore_ascii_case("money");
-        has_money |= is_money;
         let rounding = MoneyRounding::try_from(column.rounding)
             .map_err(|_| Status::invalid_argument("Invalid money rounding value"))?;
         if !is_money && rounding != MoneyRounding::None {
@@ -136,25 +133,32 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
                 display_name
             )));
         }
+        let currency = if is_money {
+            if column.currency.is_empty() {
+                return Err(Status::invalid_argument(format!(
+                    "Currency is required for MONEY column '{}'",
+                    display_name
+                )));
+            }
+            Some(normalize_currency_code(&column.currency)?)
+        } else {
+            if !column.currency.is_empty() {
+                return Err(Status::invalid_argument(format!(
+                    "Currency can only be applied to MONEY column '{}'",
+                    display_name
+                )));
+            }
+            None
+        };
         columns.push(PreparedColumn {
             display_name,
             field_type: column.field_type.clone(),
             sql_type: map_field_type(&column.field_type)?,
             rounding,
+            currency,
             quantity_ledger: column.quantity_ledger,
         });
     }
-
-    let base_currency = if base_currency.is_empty() {
-        None
-    } else {
-        if !has_money {
-            return Err(Status::invalid_argument(
-                "Base currency can only be set when adding MONEY columns",
-            ));
-        }
-        Some(normalize_currency_code(&base_currency)?)
-    };
 
     let mut seen_indexes = HashSet::new();
     let mut indexes = Vec::with_capacity(request.indexes.len());
@@ -181,7 +185,6 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
         table_name,
         columns,
         indexes,
-        base_currency,
     })
 }
 
@@ -200,7 +203,7 @@ async fn execute_add_columns(
 
     let table_def = sqlx::query_as::<_, ExistingTableDefinition>(
         r#"
-        SELECT id, columns, indexes, base_currency, table_kind
+        SELECT id, columns, indexes, table_kind
         FROM table_definitions
         WHERE schema_id = $1 AND table_name = $2
         "#,
@@ -217,32 +220,6 @@ async fn execute_add_columns(
             "System tables can only be modified through their dedicated backend APIs",
         ));
     }
-
-    let adds_money = prepared
-        .columns
-        .iter()
-        .any(|column| column.field_type.eq_ignore_ascii_case("money"));
-    let base_currency = match (
-        &table_def.base_currency,
-        &prepared.base_currency,
-        adds_money,
-    ) {
-        (Some(existing), Some(requested), _) if existing != requested => {
-            return Err(Status::invalid_argument(format!(
-                "Table base currency is already {}",
-                existing
-            )));
-        }
-        (Some(existing), _, _) => Some(existing.clone()),
-        (None, Some(requested), true) => Some(requested.clone()),
-        (None, None, true) => {
-            return Err(Status::invalid_argument(
-                "Base currency is required when adding the first MONEY column",
-            ));
-        }
-        (None, Some(_), false) => unreachable!(),
-        (None, None, false) => None,
-    };
 
     let mut stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
@@ -286,6 +263,7 @@ async fn execute_add_columns(
                 field_type: column.field_type,
                 sql_type: column.sql_type,
                 rounding: column.rounding,
+                currency: column.currency,
                 quantity_ledger: column.quantity_ledger,
             }
         })
@@ -297,6 +275,7 @@ async fn execute_add_columns(
             field_type: column.field_type.clone(),
             rounding: column.rounding.into(),
             quantity_ledger: column.quantity_ledger,
+            currency: column.currency.clone().unwrap_or_default(),
         });
     }
     stored_indexes.extend(prepared.indexes.iter().cloned());
@@ -316,13 +295,12 @@ async fn execute_add_columns(
     sqlx::query(
         r#"
         UPDATE table_definitions
-        SET columns = $1, indexes = $2, base_currency = $3
-        WHERE id = $4
+        SET columns = $1, indexes = $2
+        WHERE id = $3
         "#,
     )
     .bind(columns_json)
     .bind(indexes_json)
-    .bind(base_currency)
     .bind(table_def.id)
     .execute(&mut **tx)
     .await
@@ -333,9 +311,9 @@ async fn execute_add_columns(
             r#"
             INSERT INTO table_definition_columns (
                 table_definition_id, ordinal, physical_name, display_name, field_type,
-                rounding
+                rounding, currency
             )
-            VALUES ($1, $2, $3, $4, $5, $6)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             "#,
         )
         .bind(table_def.id)
@@ -347,6 +325,7 @@ async fn execute_add_columns(
             MoneyRounding::None => "none",
             MoneyRounding::HalfUp => "half_up",
         })
+        .bind(&column.currency)
         .execute(&mut **tx)
         .await
         .map_err(|e| Status::internal(format!("Failed to save column mapping: {}", e)))?;

@@ -193,6 +193,11 @@ pub fn expand_generated_columns(
                     field_type: companion_type.to_string(),
                     rounding,
                     quantity_ledger: false,
+                    currency: if companion_type == "money" {
+                        column.currency.clone()
+                    } else {
+                        String::new()
+                    },
                 });
             }
             continue;
@@ -221,6 +226,7 @@ pub fn expand_generated_columns(
                 field_type: companion_type.to_string(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
+                currency: String::new(),
             });
         }
     }
@@ -336,6 +342,7 @@ mod tests {
             field_type: field_type.to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
+            currency: String::new(),
         }
     }
 

@@ -112,6 +112,7 @@ fn catalog_table(table: &AnalyticsTableMetadata) -> AnalyticsTable {
         field_type: column.field_type.clone(),
         is_system: false,
         rounding: column.rounding.clone(),
+        currency: column.currency.clone().unwrap_or_default(),
     }));
     columns.extend(
         table
@@ -134,7 +135,6 @@ fn catalog_table(table: &AnalyticsTableMetadata) -> AnalyticsTable {
                 required: link.required,
             })
             .collect(),
-        base_currency: table.base_currency.clone().unwrap_or_default(),
     }
 }
 
@@ -144,6 +144,7 @@ fn system_column(name: &str, field_type: &str) -> AnalyticsCatalogColumn {
         field_type: field_type.to_string(),
         is_system: true,
         rounding: String::new(),
+        currency: String::new(),
     }
 }
 

@@ -81,7 +81,7 @@ pub fn divide_money(money: IsoMoney, scalar: Decimal) -> Result<IsoMoney, String
 pub fn normalize_currency_code(currency_code: &str) -> Result<String, Status> {
     if currency_code != currency_code.trim() {
         return Err(Status::invalid_argument(
-            "Base currency cannot have leading or trailing whitespace",
+            "Currency cannot have leading or trailing whitespace",
         ));
     }
 
@@ -91,7 +91,7 @@ pub fn normalize_currency_code(currency_code: &str) -> Result<String, Status> {
             .all(|character| character.is_ascii_uppercase())
     {
         return Err(Status::invalid_argument(
-            "Base currency must be a canonical uppercase ISO-4217 code",
+            "Currency must be a canonical uppercase ISO-4217 code",
         ));
     }
 

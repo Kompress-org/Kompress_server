@@ -22,7 +22,7 @@ struct RequestedAggregate {
     path: Vec<RelationshipHop>,
     physical_name: Option<String>,
     field_type: Option<String>,
-    base_currency: Option<String>,
+    currency: Option<String>,
 }
 
 struct RequestedColumnDependency {
@@ -30,7 +30,7 @@ struct RequestedColumnDependency {
     column: String,
     physical_name: String,
     field_type: String,
-    base_currency: Option<String>,
+    currency: Option<String>,
 }
 
 pub async fn hydrate_script_dependencies(
@@ -68,7 +68,7 @@ pub async fn hydrate_script_dependencies(
     let dependency_rows = sqlx::query(
         r#"SELECT target.table_name AS target_table, dependency.dependency_type,
                   dependency.context_info, column_meta.physical_name,
-                  column_meta.field_type, target.base_currency
+                  column_meta.field_type, column_meta.currency
            FROM table_scripts script
            JOIN script_dependencies dependency ON dependency.script_id = script.id
            JOIN table_definitions target ON target.id = dependency.target_table_id
@@ -105,8 +105,8 @@ pub async fn hydrate_script_dependencies(
         let field_type: Option<String> = row.try_get("field_type").map_err(|error| {
             Status::internal(format!("Invalid aggregate field type: {}", error))
         })?;
-        let base_currency: Option<String> = row
-            .try_get("base_currency")
+        let currency: Option<String> = row
+            .try_get("currency")
             .map_err(|error| Status::internal(format!("Invalid aggregate currency: {}", error)))?;
         let context: ScriptDependencyContext = serde_json::from_value(context)
             .map_err(|error| Status::internal(format!("Invalid dependency context: {}", error)))?;
@@ -132,7 +132,7 @@ pub async fn hydrate_script_dependencies(
                         column,
                         physical_name,
                         field_type,
-                        base_currency,
+                        currency,
                     });
                 }
             }
@@ -160,7 +160,7 @@ pub async fn hydrate_script_dependencies(
                         path,
                         physical_name,
                         field_type,
-                        base_currency,
+                        currency,
                     });
                 }
             }
@@ -182,7 +182,7 @@ pub async fn hydrate_script_dependencies(
             aggregate.column.as_deref(),
             &aggregate.path,
             aggregate.field_type.as_deref(),
-            aggregate.base_currency.as_deref(),
+            aggregate.currency.as_deref(),
             aggregate.physical_name.as_deref(),
         )
         .await?;
@@ -197,7 +197,7 @@ pub async fn hydrate_script_dependencies(
             via_table: aggregate.via_table,
             value,
             field_type: aggregate.field_type.unwrap_or_default(),
-            base_currency: aggregate.base_currency.unwrap_or_default(),
+            currency: aggregate.currency.unwrap_or_default(),
         });
     }
     transaction
@@ -284,7 +284,7 @@ async fn hydrate_column_values(
         for (index, column) in columns.into_iter().enumerate() {
             let value_name = format!("value_{}", index);
             let value = if column.field_type.eq_ignore_ascii_case("money") {
-                let currency = column.base_currency.as_deref().ok_or_else(|| {
+                let currency = column.currency.as_deref().ok_or_else(|| {
                     Status::failed_precondition(format!(
                         "Money dependency '{}.{}' has no base currency",
                         column.target_table, column.column
@@ -315,7 +315,7 @@ async fn hydrate_column_values(
                 column: column.column,
                 value,
                 field_type: column.field_type,
-                base_currency: column.base_currency.unwrap_or_default(),
+                currency: column.currency.unwrap_or_default(),
             });
         }
     }

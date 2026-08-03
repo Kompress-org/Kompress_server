@@ -120,12 +120,14 @@ async fn test_reject_bigint_target_column() {
                 rounding: 0,
                 name: "name".to_string(),
                 field_type: "TEXT".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "big_number".to_string(),
                 field_type: "BIGINT".to_string(),
+                currency: String::new(),
             },
         ],
     )
@@ -167,12 +169,14 @@ async fn test_reject_date_target_column() {
                 rounding: 0,
                 name: "name".to_string(),
                 field_type: "TEXT".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "event_date".to_string(),
                 field_type: "DATE".to_string(),
+                currency: String::new(),
             },
         ],
     )
@@ -214,12 +218,14 @@ async fn test_reject_timestamptz_target_column() {
                 rounding: 0,
                 name: "name".to_string(),
                 field_type: "TEXT".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "created_time".to_string(),
                 field_type: "TIMESTAMPTZ".to_string(),
+                currency: String::new(),
             },
         ],
     )
@@ -261,18 +267,21 @@ async fn test_reject_text_in_mathematical_operations() {
                 rounding: 0,
                 name: "description".to_string(),
                 field_type: "TEXT".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "amount".to_string(),
                 field_type: "NUMERIC(10, 2)".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "result".to_string(),
                 field_type: "NUMERIC(10, 2)".to_string(),
+                currency: String::new(),
             },
         ],
     )
@@ -316,18 +325,21 @@ async fn test_reject_boolean_in_mathematical_operations() {
                 rounding: 0,
                 name: "is_active".to_string(),
                 field_type: "BOOLEAN".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "amount".to_string(),
                 field_type: "NUMERIC(10, 2)".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "result".to_string(),
                 field_type: "NUMERIC(10, 2)".to_string(),
+                currency: String::new(),
             },
         ],
     )
@@ -371,12 +383,14 @@ async fn test_reject_bigint_in_mathematical_operations() {
                 rounding: 0,
                 name: "big_value".to_string(),
                 field_type: "BIGINT".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "result".to_string(),
                 field_type: "NUMERIC(10, 2)".to_string(),
+                currency: String::new(),
             },
         ],
     )
@@ -420,24 +434,28 @@ async fn test_allow_valid_script_with_allowed_types() {
                 rounding: 0,
                 name: "name".to_string(),
                 field_type: "TEXT".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "count".to_string(),
                 field_type: "INTEGER".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "amount".to_string(),
                 field_type: "NUMERIC(10, 2)".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "computed_value".to_string(),
                 field_type: "TEXT".to_string(),
+                currency: String::new(),
             },
         ],
     )
@@ -480,18 +498,21 @@ async fn test_allow_integer_and_numeric_in_math_operations() {
                 rounding: 0,
                 name: "quantity".to_string(),
                 field_type: "INTEGER".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "price".to_string(),
                 field_type: "NUMERIC(10, 2)".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "total".to_string(),
                 field_type: "NUMERIC(12, 2)".to_string(),
+                currency: String::new(),
             },
         ],
     )
@@ -553,12 +574,14 @@ async fn test_script_without_table_links_should_fail() {
                 rounding: 0,
                 name: "value_a".to_string(),
                 field_type: "INTEGER".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "result".to_string(),
                 field_type: "INTEGER".to_string(),
+                currency: String::new(),
             },
         ],
     )
@@ -573,6 +596,7 @@ async fn test_script_without_table_links_should_fail() {
             rounding: 0,
             name: "value_b".to_string(),
             field_type: "INTEGER".to_string(),
+            currency: String::new(),
         }],
     )
     .await;
@@ -615,12 +639,14 @@ async fn test_script_with_table_links_should_succeed() {
                 rounding: 0,
                 name: "value_a".to_string(),
                 field_type: "INTEGER".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "result".to_string(),
                 field_type: "INTEGER".to_string(),
+                currency: String::new(),
             },
         ],
     )
@@ -635,6 +661,7 @@ async fn test_script_with_table_links_should_succeed() {
             rounding: 0,
             name: "value_b".to_string(),
             field_type: "INTEGER".to_string(),
+            currency: String::new(),
         }],
     )
     .await;

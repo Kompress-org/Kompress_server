@@ -124,7 +124,7 @@ async fn put_table_data_attempt(
     )?;
 
     let table_def = sqlx::query!(
-        "SELECT id, columns, base_currency FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
+        "SELECT id, columns FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
         schema_id,
         table_name
     )
@@ -336,10 +336,13 @@ async fn put_table_data_attempt(
             .get(col_name)
             .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
         {
-            let currency = table_def
-                .base_currency
-                .as_deref()
-                .ok_or_else(|| Status::internal("MONEY table is missing its base currency"))?;
+            let currency = column_mappings
+                .iter()
+                .find(|mapping| mapping.display_name == *col_name)
+                .and_then(|mapping| mapping.currency.as_deref())
+                .ok_or_else(|| {
+                    Status::internal(format!("MONEY column '{}' is missing its currency", col_name))
+                })?;
             current_row
                 .try_get::<Option<Decimal>, _>(col_name.as_str())
                 .map_err(|e| {
@@ -512,8 +515,8 @@ async fn put_table_data_attempt(
                             .find(|mapping| mapping.display_name == target_column)
                             .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
                         {
-                            let currency = table_def.base_currency.as_deref().ok_or_else(|| {
-                                Status::internal("MONEY table is missing its base currency")
+                            let currency = mapping.currency.as_deref().ok_or_else(|| {
+                                Status::internal(format!("MONEY column '{}' is missing its currency", target_column))
                             })?;
                             let rounding = stored_rounding(&mapping.rounding)?;
                             round_money(
@@ -603,8 +606,8 @@ async fn put_table_data_attempt(
                             .find(|mapping| mapping.display_name == target_column)
                             .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
                         {
-                            let currency = table_def.base_currency.as_deref().ok_or_else(|| {
-                                Status::internal("MONEY table is missing its base currency")
+                            let currency = mapping.currency.as_deref().ok_or_else(|| {
+                                Status::internal(format!("MONEY column '{}' is missing its currency", target_column))
                             })?;
                             let rounding = stored_rounding(&mapping.rounding)?;
                             round_money(
@@ -890,8 +893,8 @@ async fn put_table_data_attempt(
                     .find(|mapping| mapping.display_name == col)
                     .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
                 {
-                    let currency = table_def.base_currency.as_deref().ok_or_else(|| {
-                        Status::internal("MONEY table is missing its base currency")
+                    let currency = mapping.currency.as_deref().ok_or_else(|| {
+                        Status::internal(format!("MONEY column '{}' is missing its currency", col))
                     })?;
                     *round_money(
                         money_from_decimal(decimal_val, currency).map_err(Status::internal)?,
@@ -1028,7 +1031,10 @@ async fn put_table_data_attempt(
         &qualified_table,
         updated_id,
         row_revision,
-        table_def.base_currency.as_deref(),
+        column_mappings
+            .iter()
+            .find(|mapping| mapping.display_name == "debit")
+            .and_then(|mapping| mapping.currency.as_deref()),
     )
     .await?;
     enqueue_search_index_job(

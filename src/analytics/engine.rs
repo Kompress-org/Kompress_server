@@ -431,12 +431,12 @@ mod tests {
         let table = AnalyticsTableMetadata {
             id: 1,
             table_name: "invoices".to_string(),
-            base_currency: None,
             columns: vec![AnalyticsColumnMetadata {
                 physical_name: "1".to_string(),
                 display_name: "invoice_total".to_string(),
                 field_type: "Integer".to_string(),
                 rounding: "none".to_string(),
+                currency: None,
             }],
             links: Vec::new(),
         };

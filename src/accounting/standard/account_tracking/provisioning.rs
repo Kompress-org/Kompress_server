@@ -63,9 +63,7 @@ pub async fn provision_accounts_system_table(
         quote_identifier(ACCOUNTS_TABLE_NAME)
     );
     let currency = sqlx::query_scalar::<_, Option<String>>(
-        r#"SELECT base_currency
-           FROM table_definitions
-           WHERE schema_id = $1 AND table_name = 'general_ledger'"#,
+        r#"SELECT accounting_currency FROM schemas WHERE id = $1"#,
     )
     .bind(schema_id)
     .fetch_one(&mut **tx)
@@ -142,6 +140,7 @@ fn managed_accounts_table(
             field_type: (*field_type).to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
+            currency: String::new(),
         })
         .collect::<Vec<_>>();
     let columns = ACCOUNT_COLUMNS
@@ -155,6 +154,7 @@ fn managed_accounts_table(
                 physical_name: (*name).to_string(),
                 field_type: (*field_type).to_string(),
                 rounding: MoneyRounding::None,
+                currency: None,
                 required: false,
                 quantity_ledger: false,
             })
@@ -170,7 +170,6 @@ fn managed_accounts_table(
         indexes: vec!["account".to_string(), "currency".to_string()],
         links: Vec::new(),
         account_reference: false,
-        base_currency: None,
         row_display_columns: vec!["account".to_string()],
         table_kind: ManagedTableKind::System,
     })

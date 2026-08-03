@@ -76,6 +76,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: P
                 name: "price".to_string(),
                 field_type: "int".to_string(),
                 rounding: MoneyRounding::None.into(),
+                currency: String::new(),
             }],
             ..Default::default()
         },
@@ -95,12 +96,14 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: P
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
+                    currency: String::new(),
                 },
                 ColumnDefinition {
                     quantity_ledger: false,
                     name: "total".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
+                    currency: String::new(),
                 },
             ],
             links: vec![TableLink {

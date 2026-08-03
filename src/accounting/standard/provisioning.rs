@@ -132,6 +132,12 @@ pub async fn provision_journal_system_table(
     }
     let accounting_currency =
         require_supported_accounting_currency(accounting_currency, profile_name)?;
+    sqlx::query("UPDATE schemas SET accounting_currency = $1 WHERE id = $2")
+        .bind(&accounting_currency)
+        .bind(schema_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to store accounting currency: {error}")))?;
 
     let profile_schema = quote_identifier(profile_name);
     let control_schema = quote_identifier(&profile.1);
@@ -164,7 +170,6 @@ pub async fn provision_journal_system_table(
             GENERAL_LEDGER_TABLE_NAME,
             &["journal_name".to_string()],
             &LEDGER_COLUMNS,
-            Some(accounting_currency.clone()),
         )?,
     )
     .await?;
@@ -176,7 +181,6 @@ pub async fn provision_journal_system_table(
             JOURNAL_LINES_TABLE_NAME,
             &["account_code".to_string()],
             &LINE_COLUMNS,
-            None,
         )?,
     )
     .await?;
@@ -188,7 +192,6 @@ pub async fn provision_journal_system_table(
             CUSTOM_EXCHANGE_RATES_TABLE_NAME,
             &["currency".to_string()],
             &CUSTOM_RATE_COLUMNS,
-            None,
         )?,
     )
     .await?;
@@ -388,7 +391,6 @@ fn managed_accounting_table(
     table_name: &str,
     row_display_columns: &[String],
     columns: &[(&str, &str)],
-    base_currency: Option<String>,
 ) -> Result<ManagedTableDefinition, Status> {
     let stored_columns = columns
         .iter()
@@ -397,6 +399,7 @@ fn managed_accounting_table(
             field_type: (*field_type).to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
+            currency: String::new(),
         })
         .collect::<Vec<_>>();
     let columns = columns
@@ -410,6 +413,7 @@ fn managed_accounting_table(
                 physical_name: (*name).to_string(),
                 field_type: (*field_type).to_string(),
                 rounding: MoneyRounding::None,
+                currency: None,
                 required: table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME && *name != "note",
                 quantity_ledger: false,
             })
@@ -425,7 +429,6 @@ fn managed_accounting_table(
         indexes: Vec::new(),
         links: Vec::new(),
         account_reference: false,
-        base_currency,
         row_display_columns: row_display_columns.to_vec(),
         table_kind: ManagedTableKind::System,
     })

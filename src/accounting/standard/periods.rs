@@ -15,7 +15,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use super::relations::{
-    AccountingRelations, accounting_base_currency, resolve_accounting_relations,
+    AccountingRelations, accounting_currency, resolve_accounting_relations,
     resolve_accounting_relations_in_transaction,
 };
 
@@ -202,7 +202,7 @@ pub async fn close_accounting_period(
         }
     }
     let relations = resolve_accounting_relations_for_schema(&mut tx, schema_id).await?;
-    let base_currency = accounting_base_currency(&mut tx, &relations).await?;
+    let accounting_currency = accounting_currency(&mut tx, &relations).await?;
 
     let open_journals = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)::BIGINT
@@ -291,7 +291,7 @@ pub async fn close_accounting_period(
             AND opening.currency = accounts.currency"#,
         lines = relations.journal_lines(),
         ledger = relations.general_ledger(),
-        base = base_currency.replace('\'', "''")
+        base = accounting_currency.replace('\'', "''")
     )))
     .bind(request.period_id)
     .bind(period_start.to_sqlx())

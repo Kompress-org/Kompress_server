@@ -48,28 +48,23 @@ impl AccountingRelations {
 }
 
 /// Currency the profile keeps its books in. A profile is one accounting entity, so it
-/// has exactly one, recorded on the general ledger definition when accounting is
+/// has exactly one, recorded on the profile when accounting is
 /// provisioned. Business tables may quote other currencies; those convert on posting.
-pub(crate) async fn accounting_base_currency(
+pub(crate) async fn accounting_currency(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
 ) -> Result<String, Status> {
     sqlx::query_scalar::<_, Option<String>>(
-        r#"SELECT base_currency
-           FROM table_definitions
-           WHERE schema_id = $1
-             AND table_name = $2
-             AND table_kind = 'system'"#,
+        r#"SELECT accounting_currency FROM schemas WHERE id = $1"#,
     )
     .bind(relations.schema_id())
-    .bind(GENERAL_LEDGER_TABLE_NAME)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to resolve accounting currency: {error}")))?
     .flatten()
     .ok_or_else(|| {
         Status::failed_precondition(format!(
-            "Profile '{}' has no accounting currency recorded on its general ledger",
+            "Profile '{}' has no accounting currency recorded",
             relations.profile_name()
         ))
     })

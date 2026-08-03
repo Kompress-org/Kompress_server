@@ -67,7 +67,6 @@ async fn table_definition(
         &pool,
         PostTableDefinitionRequest {
             accounting_currency: "EUR".into(),
-            base_currency: String::new(),
             profile_name: schema_name.clone(),
             table_name: table_name.clone(),
             columns: vec![
@@ -76,24 +75,28 @@ async fn table_definition(
                     rounding: 0,
                     name: "name".into(),
                     field_type: "text".into(),
+                    currency: String::new(),
                 },
                 TableColumnDefinition {
                     quantity_ledger: false,
                     rounding: 0,
                     name: "age".into(),
                     field_type: "int".into(),
+                    currency: String::new(),
                 },
                 TableColumnDefinition {
                     quantity_ledger: false,
                     rounding: 0,
                     name: "email".into(),
                     field_type: "text".into(),
+                    currency: String::new(),
                 },
                 TableColumnDefinition {
                     quantity_ledger: false,
                     rounding: 0,
                     name: "is_active".into(),
                     field_type: "boolean".into(),
+                    currency: String::new(),
                 },
             ],
             indexes: vec![],

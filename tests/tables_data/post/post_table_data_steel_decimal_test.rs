@@ -72,7 +72,6 @@ async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) 
     // Create table definition
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
         columns: vec![
@@ -81,24 +80,28 @@ async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) 
                 rounding: 0,
                 name: "price".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "quantity".to_string(),
                 field_type: "int".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "total".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "percentage".to_string(),
                 field_type: "decimal(5, 2)".to_string(),
+                currency: String::new(),
             },
         ],
         indexes: vec![],
@@ -453,7 +456,6 @@ async fn test_advanced_math_functions(pool: PgPool) {
     // Create a table with advanced math requirements
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: "test_advanced_math".to_string(),
         table_name: "calculations".to_string(),
         columns: vec![
@@ -462,18 +464,21 @@ async fn test_advanced_math_functions(pool: PgPool) {
                 rounding: 0,
                 name: "input".to_string(),
                 field_type: "decimal(10, 4)".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "square_root".to_string(),
                 field_type: "decimal(10, 4)".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "power_result".to_string(),
                 field_type: "decimal(10, 4)".to_string(),
+                currency: String::new(),
             },
         ],
         indexes: vec![],
@@ -561,7 +566,6 @@ async fn test_financial_calculations(pool: PgPool) {
     // Create financial calculation table
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
-        base_currency: String::new(),
         profile_name: "test_financial".to_string(),
         table_name: "finance".to_string(),
         columns: vec![
@@ -570,30 +574,35 @@ async fn test_financial_calculations(pool: PgPool) {
                 rounding: 0,
                 name: "principal".to_string(),
                 field_type: "decimal(12, 2)".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "rate".to_string(),
                 field_type: "decimal(6, 4)".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "time".to_string(),
                 field_type: "decimal(4, 1)".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "compound_result".to_string(),
                 field_type: "decimal(12, 2)".to_string(),
+                currency: String::new(),
             },
             ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "percentage_result".to_string(),
                 field_type: "decimal(10, 2)".to_string(),
+                currency: String::new(),
             },
         ],
         indexes: vec![],

@@ -9,6 +9,7 @@ pub struct AnalyticsColumnMetadata {
     pub display_name: String,
     pub field_type: String,
     pub rounding: String,
+    pub currency: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -21,7 +22,6 @@ pub struct AnalyticsLinkMetadata {
 pub struct AnalyticsTableMetadata {
     pub id: i64,
     pub table_name: String,
-    pub base_currency: Option<String>,
     pub columns: Vec<AnalyticsColumnMetadata>,
     pub links: Vec<AnalyticsLinkMetadata>,
 }
@@ -30,7 +30,6 @@ pub struct AnalyticsTableMetadata {
 struct TableRow {
     id: i64,
     table_name: String,
-    base_currency: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -40,6 +39,7 @@ struct ColumnRow {
     display_name: String,
     field_type: String,
     rounding: String,
+    currency: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -70,7 +70,7 @@ pub async fn load_profile_catalog(
 
     let table_rows = sqlx::query_as::<_, TableRow>(
         r#"
-        SELECT id, table_name, base_currency
+        SELECT id, table_name
         FROM table_definitions
         WHERE schema_id = $1 AND deleted = FALSE
         ORDER BY table_name
@@ -87,7 +87,7 @@ pub async fn load_profile_catalog(
     } else {
         sqlx::query_as::<_, ColumnRow>(
             r#"
-            SELECT table_definition_id, physical_name, display_name, field_type, rounding
+            SELECT table_definition_id, physical_name, display_name, field_type, rounding, currency
             FROM table_definition_columns
             WHERE table_definition_id = ANY($1)
             ORDER BY table_definition_id, ordinal
@@ -131,6 +131,7 @@ pub async fn load_profile_catalog(
                 display_name: row.display_name,
                 field_type: row.field_type,
                 rounding: row.rounding,
+                currency: row.currency,
             });
     }
 
@@ -150,7 +151,6 @@ pub async fn load_profile_catalog(
         .map(|row| AnalyticsTableMetadata {
             id: row.id,
             table_name: row.table_name,
-            base_currency: row.base_currency,
             columns: columns_by_table.remove(&row.id).unwrap_or_default(),
             links: links_by_table.remove(&row.id).unwrap_or_default(),
         })

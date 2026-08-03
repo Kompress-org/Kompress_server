@@ -6,6 +6,7 @@ CREATE TABLE table_definition_columns (
     display_name TEXT NOT NULL,
     field_type TEXT NOT NULL,
     rounding TEXT NOT NULL DEFAULT 'none',
+    currency TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE (table_definition_id, ordinal),
     UNIQUE (table_definition_id, physical_name),

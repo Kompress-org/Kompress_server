@@ -108,6 +108,7 @@ fn managed_quantity_ledger_table(
             field_type: (*field_type).to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
+            currency: String::new(),
         })
         .collect::<Vec<_>>();
     let columns = QUANTITY_LEDGER_COLUMNS
@@ -121,6 +122,7 @@ fn managed_quantity_ledger_table(
                 physical_name: (*name).to_string(),
                 field_type: (*field_type).to_string(),
                 rounding: MoneyRounding::None,
+                currency: None,
                 required: false,
                 quantity_ledger: false,
             })
@@ -136,7 +138,6 @@ fn managed_quantity_ledger_table(
         indexes: Vec::new(),
         links: Vec::new(),
         account_reference: false,
-        base_currency: None,
         row_display_columns: vec!["name".to_string()],
         table_kind: ManagedTableKind::System,
     })
