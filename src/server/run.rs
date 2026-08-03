@@ -103,7 +103,7 @@ pub async fn run_server(
         db_pool: db_pool.clone(),
     };
     let analytics_service = AnalyticsServiceImpl::new(analytics_runtime);
-    let _analytics_graphs = analytics_graphs::spawn();
+    let _web = web::spawn();
     let _ecb_importer = if std::env::var_os("DISABLE_ECB_IMPORTER").is_some() {
         None
     } else {
