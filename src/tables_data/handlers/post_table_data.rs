@@ -1008,6 +1008,7 @@ async fn post_table_data_attempt(
             Status::internal(format!("Failed to read inserted row revision: {}", error))
         })?;
     crate::accounting::post_after_insert(
+        db_pool,
         &mut tx,
         schema_id,
         table_def.id,

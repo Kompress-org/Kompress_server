@@ -3,7 +3,7 @@
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
-use sqlx::{Postgres, Row, Transaction};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
@@ -11,9 +11,14 @@ use crate::shared::money::money_from_decimal;
 
 use super::account_tracking::{load_account_paths, resolve_account_tracking_relation};
 use super::definition::validate_accounting_columns;
-use super::journal::{MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, refresh_journal_totals};
+use super::journal::{
+    MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, prepare_journal_amount,
+    refresh_journal_totals, reserve_journal_line_id,
+};
 use super::periods::ensure_journal_period_mutable;
-use super::relations::resolve_accounting_relations_for_schema_id;
+use super::relations::{
+    accounting_currency, journal_lines_definition_id, resolve_accounting_relations_for_schema_id,
+};
 use super::{AccountPath, PostingLine, PostingPlan, ValidatedPosting};
 use common::search::JOURNAL_TABLE_NAME;
 
@@ -27,6 +32,7 @@ struct AccountingDefinition {
 }
 
 pub async fn post_after_insert(
+    db_pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     table_definition_id: i64,
@@ -72,7 +78,7 @@ pub async fn post_after_insert(
         ))
     })?;
     let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
-    let (journal_name, tax_point_date, posting) = load_source_posting(
+    let (journal_name, tax_point_date, account_id, posting) = load_source_posting(
         tx,
         relations.profile_name(),
         qualified_table,
@@ -81,22 +87,27 @@ pub async fn post_after_insert(
         &definition,
     )
     .await?;
+    let accounting_currency = accounting_currency(tx, &relations).await?;
     let journal_id = resolve_mutable_journal(
         tx,
         &relations,
         &journal_name,
-        currency,
+        &accounting_currency,
         tax_point_date,
     )
     .await?;
 
     persist_posting(
+        db_pool,
         tx,
         &relations,
         journal_id,
         table_definition_id,
         source_record_id,
         source_row_revision,
+        account_id,
+        &accounting_currency,
+        tax_point_date,
         &posting,
     )
     .await?;
@@ -104,6 +115,7 @@ pub async fn post_after_insert(
 }
 
 pub async fn repost_after_update(
+    db_pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     table_definition_id: i64,
@@ -133,6 +145,7 @@ pub async fn repost_after_update(
 
     super::journal::soft_delete_source_lines(tx, table_definition_id, source_record_id).await?;
     post_after_insert(
+        db_pool,
         tx,
         schema_id,
         table_definition_id,
@@ -166,7 +179,7 @@ async fn load_source_posting(
     source_record_id: i64,
     currency: &str,
     definition: &AccountingDefinition,
-) -> Result<(String, Date, ValidatedPosting), Status> {
+) -> Result<(String, Date, i64, ValidatedPosting), Status> {
     let account_table = format!(
         "{}.{}",
         quote_identifier(profile_name),
@@ -180,6 +193,7 @@ async fn load_source_posting(
         r#"SELECT source.{name} AS journal_name,
                   source.{tax_point_date} AS tax_point_date,
                   account_row.id AS account_id,
+                  account_row.denomination_currency AS account_denomination_currency,
                   {debit} AS debit, {credit} AS credit
            FROM {qualified_table} source
            {account_join}
@@ -230,6 +244,17 @@ async fn load_source_posting(
         .try_get::<Option<i64>, _>("account_id")
         .map_err(|error| Status::internal(format!("Failed to read accounting account: {error}")))?
         .ok_or_else(|| Status::invalid_argument("Accounting row must reference an account"))?;
+    let account_denomination_currency = row
+        .try_get::<Option<String>, _>("account_denomination_currency")
+        .map_err(|error| {
+            Status::internal(format!("Failed to read account denomination currency: {error}"))
+        })?
+        .ok_or_else(|| Status::invalid_argument("Accounting row must reference an account"))?;
+    if account_denomination_currency != currency {
+        return Err(Status::failed_precondition(format!(
+            "Account {account_id} accepts {account_denomination_currency}, but the source table posts {currency}"
+        )));
+    }
     let account = resolve_posted_account(tx, profile_name, account_id).await?;
     let debit = row
         .try_get::<Option<Decimal>, _>("debit")
@@ -264,14 +289,14 @@ async fn load_source_posting(
     let posting = PostingPlan::new(vec![line])
         .validate()
         .map_err(Status::invalid_argument)?;
-    Ok((journal_name, tax_point_date, posting))
+    Ok((journal_name, tax_point_date, account_id, posting))
 }
 
 async fn resolve_mutable_journal(
     tx: &mut Transaction<'_, Postgres>,
     relations: &super::relations::AccountingRelations,
     journal_name: &str,
-    currency: &str,
+    accounting_currency: &str,
     tax_point_date: Date,
 ) -> Result<i64, Status> {
     let inserted_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
@@ -282,7 +307,7 @@ async fn resolve_mutable_journal(
         relations.general_ledger()
     )))
     .bind(journal_name)
-    .bind(currency)
+    .bind(accounting_currency)
     .bind(tax_point_date.to_sqlx())
     .fetch_optional(&mut **tx)
     .await
@@ -324,10 +349,10 @@ async fn resolve_mutable_journal(
     let stored_currency: String = journal
         .try_get("currency")
         .map_err(|error| Status::internal(format!("Failed to read journal currency: {error}")))?;
-    if stored_currency != currency {
+    if stored_currency != accounting_currency {
         return Err(Status::failed_precondition(format!(
-            "Journal '{}' uses {}, but table posting uses {}",
-            journal_name, stored_currency, currency
+            "Journal '{}' uses {}, but the profile accounting currency is {}",
+            journal_name, stored_currency, accounting_currency
         )));
     }
     let accounting_date = ensure_journal_period_mutable(tx, relations, journal_id).await?;
@@ -341,20 +366,22 @@ async fn resolve_mutable_journal(
 }
 
 async fn persist_posting(
+    db_pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
     relations: &super::relations::AccountingRelations,
     journal_id: i64,
     table_definition_id: i64,
     source_record_id: i64,
     source_row_revision: i64,
+    account_id: i64,
+    accounting_currency: &str,
+    conversion_basis_date: Date,
     posting: &ValidatedPosting,
 ) -> Result<(), Status> {
     let line = posting
         .lines()
         .first()
         .ok_or_else(|| Status::internal("Accounting posting did not contain a line"))?;
-    let account_id = super::account_tracking::ensure_account_path(tx, relations, line.account())
-        .await?;
     let line_number = sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COALESCE(MAX(line_number), 0)::INTEGER + 1
            FROM {}
@@ -366,14 +393,29 @@ async fn persist_posting(
     .await
     .map_err(|error| Status::internal(format!("Failed to number journal line: {error}")))?;
 
-    let line_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+    let line_id = reserve_journal_line_id(tx, relations).await?;
+    let journal_lines_definition_id = journal_lines_definition_id(tx, relations).await?;
+    let prepared_amount = prepare_journal_amount(
+        db_pool,
+        tx,
+        relations,
+        journal_lines_definition_id,
+        line_id,
+        &line.money(),
+        accounting_currency,
+        conversion_basis_date,
+        false,
+    )
+    .await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO {}
-           (journal_entry_id, line_number, source_table_definition_id,
-            source_record_id, source_row_revision, account_id, side, amount, description)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-           RETURNING id"#,
+           (id, journal_entry_id, line_number, source_table_definition_id,
+            source_record_id, source_row_revision, account_id, side, amount, description,
+            original_amount, original_currency, conversion_evidence_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
         relations.journal_lines()
     )))
+    .bind(line_id)
     .bind(journal_id)
     .bind(line_number)
     .bind(table_definition_id)
@@ -381,9 +423,12 @@ async fn persist_posting(
     .bind(source_row_revision)
     .bind(account_id)
     .bind(line.side().as_str())
-    .bind(line.amount())
+    .bind(prepared_amount.amount)
     .bind(line.description())
-    .fetch_one(&mut **tx)
+    .bind(prepared_amount.original_amount)
+    .bind(prepared_amount.original_currency)
+    .bind(prepared_amount.conversion_evidence_id)
+    .execute(&mut **tx)
     .await
     .map_err(|error| journal_mutation_error("create accounting journal line", error))?;
     refresh_journal_totals(tx, relations, journal_id).await?;

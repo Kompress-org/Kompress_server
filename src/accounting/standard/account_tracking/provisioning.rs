@@ -11,7 +11,7 @@ use super::relations::ACCOUNTS_TABLE_NAME;
 const ACCOUNT_COLUMNS: [(&str, &str); 10] = [
     ("segment", "TEXT"),
     ("parent_account_id", "BIGINT"),
-    ("currency", "TEXT"),
+    ("denomination_currency", "TEXT"),
     ("debit", "NUMERIC"),
     ("credit", "NUMERIC"),
     ("subaccount_debit", "NUMERIC"),
@@ -83,8 +83,8 @@ pub async fn provision_accounts_system_table(
         format!(
             r#"ALTER TABLE {table}
                    ALTER COLUMN segment SET NOT NULL,
-                   ALTER COLUMN currency SET DEFAULT '{}',
-                   ALTER COLUMN currency SET NOT NULL,
+                   ALTER COLUMN denomination_currency SET DEFAULT '{}',
+                   ALTER COLUMN denomination_currency SET NOT NULL,
                    ALTER COLUMN debit SET DEFAULT 0,
                    ALTER COLUMN debit SET NOT NULL,
                    ALTER COLUMN credit SET DEFAULT 0,
@@ -105,7 +105,8 @@ pub async fn provision_accounts_system_table(
                    ),
                    ADD CONSTRAINT accounts_parent_fk
                        FOREIGN KEY (parent_account_id) REFERENCES {table}(id),
-                   ADD CONSTRAINT accounts_currency_format CHECK (currency ~ '^[A-Z]{{3}}$'),
+                   ADD CONSTRAINT accounts_denomination_currency_format
+                       CHECK (denomination_currency ~ '^[A-Z]{{3}}$'),
                    ADD CONSTRAINT accounts_debit_nonnegative CHECK (debit >= 0),
                    ADD CONSTRAINT accounts_credit_nonnegative CHECK (credit >= 0),
                    ADD CONSTRAINT accounts_subaccount_debit_nonnegative
@@ -113,7 +114,9 @@ pub async fn provision_accounts_system_table(
                    ADD CONSTRAINT accounts_subaccount_credit_nonnegative
                        CHECK (subaccount_credit >= 0),
                    ADD CONSTRAINT accounts_sibling_unique
-                       UNIQUE NULLS NOT DISTINCT (parent_account_id, segment, currency)"#,
+                       UNIQUE NULLS NOT DISTINCT (
+                           parent_account_id, segment, denomination_currency
+                       )"#,
             currency.replace('\'', "''")
         ),
         "apply account tracking behavior",
@@ -199,7 +202,7 @@ fn managed_accounts_table(
         indexes: vec![
             "segment".to_string(),
             "parent_account_id".to_string(),
-            "currency".to_string(),
+            "denomination_currency".to_string(),
         ],
         links: Vec::new(),
         account_reference: false,

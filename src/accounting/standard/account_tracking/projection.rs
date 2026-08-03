@@ -6,6 +6,7 @@ use sqlx::PgPool;
 use common::proto::komp_ac::accounting::{Account, EnsureAccountRequest};
 
 use super::super::{AccountPath, relations::{AccountingRelations, accounting_currency}};
+use crate::shared::money::normalize_currency_code;
 use crate::quantity_ledger::{
     PostQuantityEntry, QuantityChange, QuantityType, ledger::post_quantity_entry_in_transaction,
 };
@@ -48,16 +49,24 @@ pub(crate) async fn ensure_account_path(
     tx: &mut Transaction<'_, Postgres>,
     accounting: &AccountingRelations,
     account: &AccountPath,
+    denomination_currency: &str,
 ) -> Result<i64, Status> {
-    let currency = accounting_currency(tx, accounting).await?;
+    let accounting_currency = accounting_currency(tx, accounting).await?;
+    let denomination_currency = normalize_currency_code(denomination_currency)?;
     let accounts = resolve_account_tracking_relation(&mut **tx, accounting.profile_name()).await?;
     let mut parent_account_id = None;
     // One upsert per level, carrying the resolved id down as the next parent.
     // accounts_sibling_unique is the account's identity, so conflicting on it
     // resolves an existing node and inserts a missing one in the same step.
-    for segment in account.segments() {
+    let leaf_index = account.segments().len() - 1;
+    for (index, segment) in account.segments().iter().enumerate() {
+        let currency = if index == leaf_index {
+            &denomination_currency
+        } else {
+            &accounting_currency
+        };
         let account_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-            r#"INSERT INTO {} (segment, parent_account_id, currency)
+            r#"INSERT INTO {} (segment, parent_account_id, denomination_currency)
                VALUES ($1, $2, $3)
                ON CONFLICT ON CONSTRAINT accounts_sibling_unique DO UPDATE
                SET segment = EXCLUDED.segment
@@ -66,7 +75,7 @@ pub(crate) async fn ensure_account_path(
         )))
         .bind(segment)
         .bind(parent_account_id)
-        .bind(&currency)
+        .bind(currency)
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| Status::internal(format!("Failed to resolve account path: {error}")))?;
@@ -88,7 +97,19 @@ pub async fn ensure_account(
         &request.profile_name,
     )
     .await?;
-    let account_id = ensure_account_path(&mut tx, &accounting, &path).await?;
+    let accounting_currency = accounting_currency(&mut tx, &accounting).await?;
+    let denomination_currency = if request.denomination_currency.is_empty() {
+        accounting_currency
+    } else {
+        normalize_currency_code(&request.denomination_currency)?
+    };
+    let account_id = ensure_account_path(
+        &mut tx,
+        &accounting,
+        &path,
+        &denomination_currency,
+    )
+    .await?;
     let accounts = resolve_account_tracking_relation(&mut *tx, &request.profile_name).await?;
     let parent_account_id = sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(format!(
         "SELECT parent_account_id FROM {} WHERE id = $1",
@@ -107,6 +128,7 @@ pub async fn ensure_account(
             .cloned()
             .ok_or_else(|| Status::internal("Validated account path was empty"))?,
         segments,
+        denomination_currency,
     };
     tx.commit().await.map_err(|error| {
         Status::internal(format!("Failed to commit account transaction: {error}"))

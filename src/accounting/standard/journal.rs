@@ -45,6 +45,13 @@ pub(super) const MAX_JOURNAL_NAME_LENGTH: usize = 10;
 const DEFAULT_JOURNAL_PAGE_SIZE: i32 = 50;
 const MAX_JOURNAL_PAGE_SIZE: i32 = 500;
 
+pub(super) struct PreparedJournalAmount {
+    pub(super) amount: Decimal,
+    pub(super) original_amount: Option<Decimal>,
+    pub(super) original_currency: Option<String>,
+    pub(super) conversion_evidence_id: Option<i64>,
+}
+
 pub async fn post_journal(
     db_pool: &PgPool,
     request: PostJournalRequest,
@@ -96,7 +103,8 @@ pub async fn post_journal(
     let mut tx = db_pool.begin().await.map_err(|error| {
         Status::internal(format!("Failed to start journal transaction: {}", error))
     })?;
-    let (journal_id, journal_currency, transaction_date) = match journal_id {
+    let accounting_currency = accounting_currency(&mut tx, &relations).await?;
+    let (journal_id, posting_currency, transaction_date) = match journal_id {
         None => {
             ensure_accounting_date_mutable(&mut tx, relations.schema_id(), create_accounting_date)
                 .await?;
@@ -107,7 +115,7 @@ pub async fn post_journal(
                 relations.general_ledger()
             )))
             .bind(&journal_name)
-            .bind(&currency)
+            .bind(&accounting_currency)
             .bind(&description)
             .bind(create_accounting_date.to_sqlx())
             .fetch_one(&mut *tx)
@@ -119,19 +127,23 @@ pub async fn post_journal(
             let journal_currency = lock_mutable_journal(&mut tx, &relations, journal_id).await?;
             let accounting_date =
                 ensure_journal_period_mutable(&mut tx, &relations, journal_id).await?;
-            if !currency.is_empty() && currency != journal_currency {
+            if journal_currency != accounting_currency {
                 return Err(Status::failed_precondition(format!(
-                    "Journal {} uses {}, but the request specifies {}",
-                    journal_id, journal_currency, currency
+                    "Journal {} uses {}, but the profile accounting currency is {}",
+                    journal_id, journal_currency, accounting_currency
                 )));
             }
-            (journal_id, journal_currency, accounting_date)
+            let posting_currency = if currency.is_empty() {
+                accounting_currency.clone()
+            } else {
+                currency
+            };
+            (journal_id, posting_currency, accounting_date)
         }
     };
-    let posting = validate_manual_posting(&journal_currency, lines)?;
+    let posting = validate_manual_posting(&posting_currency, lines)?;
     let first_line_number = next_line_number(&mut tx, &relations, journal_id).await?;
     let lines_definition_id = journal_lines_definition_id(&mut tx, &relations).await?;
-    let accounting_currency = accounting_currency(&mut tx, &relations).await?;
     let mut inserted_line_ids = Vec::with_capacity(posting.lines().len());
     for (index, line) in posting.lines().iter().enumerate() {
         let line_offset =
@@ -141,46 +153,28 @@ pub async fn post_journal(
             .ok_or_else(|| Status::out_of_range("Journal line number overflow"))?;
 
         // Books are kept in euros. A line arriving in another currency is converted at
-        // the rate this posting asked for, dated the day before the accounting case, and
-        // the original amount plus its evidence are retained alongside the euro figure.
-        let conversion = convert_posting_line_to_base(
+        // the rate applicable to this accounting case, and the original amount plus its
+        // evidence are retained alongside the euro figure.
+        let line_id = reserve_journal_line_id(&mut tx, &relations).await?;
+        let prepared_amount = prepare_journal_amount(
             db_pool,
-            relations.profile_name(),
+            &mut tx,
+            &relations,
+            lines_definition_id,
+            line_id,
             &line.money(),
             &accounting_currency,
             transaction_date,
             use_custom_rate,
         )
         .await?;
-        let line_id = reserve_journal_line_id(&mut tx, &relations).await?;
-        let account_id =
-            super::account_tracking::ensure_account_path(&mut tx, &relations, line.account())
-                .await?;
-        let (euro_amount, original_amount, original_currency, evidence_id) = match conversion {
-            None => (line.amount(), None, None, None),
-            Some(conversion) => {
-                let evidence_id = save_conversion_evidence_in_transaction(
-                    &mut tx,
-                    &PostedValueReference {
-                        table_definition_id: lines_definition_id,
-                        record_id: line_id,
-                        row_revision: 1,
-                        column_physical_name: JOURNAL_LINE_AMOUNT_COLUMN.to_string(),
-                    },
-                    &conversion,
-                )
-                .await
-                .map_err(conversion_evidence_error)?;
-                let euro_amount =
-                    *round_money(conversion.eur_money(), MoneyRounding::HalfUp).amount();
-                (
-                    euro_amount,
-                    Some(*conversion.original_money().amount()),
-                    Some(conversion.original_currency().code().to_string()),
-                    Some(evidence_id),
-                )
-            }
-        };
+        let account_id = super::account_tracking::ensure_account_path(
+            &mut tx,
+            &relations,
+            line.account(),
+            line.currency_code(),
+        )
+        .await?;
 
         sqlx::query(sqlx::AssertSqlSafe(format!(
             r#"INSERT INTO {}
@@ -194,11 +188,11 @@ pub async fn post_journal(
         .bind(line_number)
         .bind(account_id)
         .bind(line.side().as_str())
-        .bind(euro_amount)
+        .bind(prepared_amount.amount)
         .bind(line.description())
-        .bind(original_amount)
-        .bind(original_currency)
-        .bind(evidence_id)
+        .bind(prepared_amount.original_amount)
+        .bind(prepared_amount.original_currency)
+        .bind(prepared_amount.conversion_evidence_id)
         .execute(&mut *tx)
         .await
         .map_err(|error| journal_mutation_error("post journal line", error))?;
@@ -1213,9 +1207,57 @@ async fn convert_posting_line_to_base(
     Ok(Some(conversion))
 }
 
+pub(super) async fn prepare_journal_amount(
+    db_pool: &PgPool,
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
+    journal_lines_definition_id: i64,
+    line_id: i64,
+    money: &IsoMoney,
+    accounting_currency: &str,
+    conversion_basis_date: Date,
+    use_custom_rate: bool,
+) -> Result<PreparedJournalAmount, Status> {
+    let conversion = convert_posting_line_to_base(
+        db_pool,
+        relations.profile_name(),
+        money,
+        accounting_currency,
+        conversion_basis_date,
+        use_custom_rate,
+    )
+    .await?;
+    let Some(conversion) = conversion else {
+        return Ok(PreparedJournalAmount {
+            amount: *money.amount(),
+            original_amount: None,
+            original_currency: None,
+            conversion_evidence_id: None,
+        });
+    };
+    let conversion_evidence_id = save_conversion_evidence_in_transaction(
+        tx,
+        &PostedValueReference {
+            table_definition_id: journal_lines_definition_id,
+            record_id: line_id,
+            row_revision: 1,
+            column_physical_name: JOURNAL_LINE_AMOUNT_COLUMN.to_string(),
+        },
+        &conversion,
+    )
+    .await
+    .map_err(conversion_evidence_error)?;
+    Ok(PreparedJournalAmount {
+        amount: *round_money(conversion.eur_money(), MoneyRounding::HalfUp).amount(),
+        original_amount: Some(*conversion.original_money().amount()),
+        original_currency: Some(conversion.original_currency().code().to_string()),
+        conversion_evidence_id: Some(conversion_evidence_id),
+    })
+}
+
 /// Claim the identifier of the line before inserting it, so its conversion evidence
 /// can be written first and the stored row is complete at revision 1.
-async fn reserve_journal_line_id(
+pub(super) async fn reserve_journal_line_id(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     relations: &AccountingRelations,
 ) -> Result<i64, Status> {

@@ -9,6 +9,8 @@ use common::proto::komp_ac::table_definition::{
 };
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
 use common::search::JOURNAL_TABLE_NAME;
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 use prost_types::Value;
 use prost_types::value::Kind;
 use rust_decimal::Decimal;
@@ -73,6 +75,55 @@ fn text_value(value: &str) -> Value {
     }
 }
 
+async fn import_ecb_rate(
+    pool: &PgPool,
+    rate_date: Date,
+    currency: &str,
+    units_per_eur: Decimal,
+) {
+    let payload_hash = "a".repeat(64);
+    let batch_id = sqlx::query_scalar::<_, i64>(
+        r#"INSERT INTO ecb_import_batches (requested_from, requested_through, endpoint)
+           VALUES ($1, $1, 'test')
+           RETURNING id"#,
+    )
+    .bind(rate_date.to_sqlx())
+    .fetch_one(pool)
+    .await
+    .expect("ECB import batch must be created");
+    sqlx::query(
+        r#"INSERT INTO ecb_reference_rate_observations (
+               rate_date, currency, units_per_eur, source_payload_hash,
+               observation_hash, import_batch_id
+           )
+           VALUES ($1, $2, $3, $4, $5, $6)"#,
+    )
+    .bind(rate_date.to_sqlx())
+    .bind(currency)
+    .bind(units_per_eur)
+    .bind(&payload_hash)
+    .bind(format!("{:064x}", batch_id))
+    .bind(batch_id)
+    .execute(pool)
+    .await
+    .expect("ECB observation must be created");
+    sqlx::query(
+        r#"UPDATE ecb_import_batches
+           SET status = 'succeeded',
+               completed_at = CURRENT_TIMESTAMP,
+               verified_through_date = requested_through,
+               source_payload_hash = $2,
+               observation_count = 1,
+               inserted_observation_count = 1
+           WHERE id = $1"#,
+    )
+    .bind(batch_id)
+    .bind(payload_hash)
+    .execute(pool)
+    .await
+    .expect("ECB import batch must be completed");
+}
+
 async fn create_accounting_table(
     pool: &PgPool,
     profile_name: &str,
@@ -85,6 +136,7 @@ async fn create_accounting_table(
             EnsureAccountRequest {
                 profile_name: profile_name.to_string(),
                 segments: vec![account.to_string()],
+                denomination_currency: String::new(),
             },
         )
         .await
@@ -162,13 +214,14 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
         EnsureAccountRequest {
             profile_name: profile_name.clone(),
             segments: vec!["311".to_string()],
+            denomination_currency: String::new(),
         },
     )
     .await
     .expect("user must be able to create an account");
 
     let account = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT segment, currency, debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
+        r#"SELECT segment, denomination_currency, debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
            FROM "{}".accounts
            WHERE segment = '311' AND parent_account_id IS NULL"#,
         profile_name
@@ -176,7 +229,7 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
     .fetch_one(&pool)
     .await
     .expect("created account must be readable");
-    assert_eq!(account.get::<String, _>("currency"), "EUR");
+    assert_eq!(account.get::<String, _>("denomination_currency"), "EUR");
     for column in ["debit", "credit", "closed", "open", "total"] {
         assert_eq!(account.get::<String, _>(column), "0");
     }
@@ -193,6 +246,105 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
     .await
     .expect_err("generic table writes must not create accounts");
     assert_eq!(error.code(), Code::FailedPrecondition);
+}
+
+#[tokio::test]
+#[serial]
+async fn foreign_account_posting_projects_only_converted_accounting_currency() {
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    let account = ensure_account(
+        &pool,
+        EnsureAccountRequest {
+            profile_name: profile_name.clone(),
+            segments: vec!["221".to_string(), "CZK".to_string()],
+            denomination_currency: "CZK".to_string(),
+        },
+    )
+    .await
+    .expect("CZK-denominated account must be created");
+    assert_eq!(account.denomination_currency, "CZK");
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            accounting_currency: "EUR".to_string(),
+            profile_name: profile_name.clone(),
+            table_name: "czk_bank_rows".to_string(),
+            columns: vec![ColumnDefinition {
+                quantity_ledger: false,
+                name: "accounting".to_string(),
+                field_type: "accounting".to_string(),
+                rounding: MoneyRounding::None.into(),
+                currency: "CZK".to_string(),
+            }],
+            row_display_columns: vec!["name".to_string()],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("CZK accounting source table must be created");
+
+    let rate_date = Date::new(2026, 7, 3).expect("valid Friday");
+    import_ecb_rate(&pool, rate_date, "CZK", dec!(25)).await;
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "czk_bank_rows".to_string(),
+            data: std::collections::HashMap::from([
+                ("name".to_string(), text_value("CZKREC")),
+                ("tax_point_date".to_string(), text_value("2026-07-06")),
+                ("account_id".to_string(), text_value(&account.id.to_string())),
+                ("debit".to_string(), text_value("2500")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("CZK source amount must be converted and posted");
+
+    let journal_line = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT journal.currency, line.amount, line.original_amount,
+                  line.original_currency, evidence.conversion_basis_date::TEXT,
+                  evidence.rate_date::TEXT, evidence.units_per_eur
+           FROM "{profile_name}".journal_lines line
+           JOIN "{profile_name}".general_ledger journal
+             ON journal.id = line.journal_entry_id
+           JOIN ecb_conversion_evidence evidence
+             ON evidence.id = line.conversion_evidence_id
+           WHERE journal.journal_name = 'CZKREC'"#
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("converted journal line and evidence must exist");
+    assert_eq!(journal_line.get::<String, _>("currency"), "EUR");
+    assert_eq!(journal_line.get::<Decimal, _>("amount"), dec!(100));
+    assert_eq!(journal_line.get::<Decimal, _>("original_amount"), dec!(2500));
+    assert_eq!(journal_line.get::<String, _>("original_currency"), "CZK");
+    assert_eq!(journal_line.get::<String, _>("conversion_basis_date"), "2026-07-06");
+    assert_eq!(journal_line.get::<String, _>("rate_date"), "2026-07-03");
+    assert_eq!(journal_line.get::<Decimal, _>("units_per_eur"), dec!(25));
+
+    let projections = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT segment, denomination_currency, debit, subaccount_debit
+           FROM "{profile_name}".accounts
+           WHERE segment IN ('221', 'CZK')
+           ORDER BY parent_account_id NULLS FIRST"#
+    )))
+    .fetch_all(&pool)
+    .await
+    .expect("account projections must exist");
+    assert_eq!(projections.len(), 2);
+    assert_eq!(projections[0].get::<String, _>("segment"), "221");
+    assert_eq!(projections[0].get::<String, _>("denomination_currency"), "EUR");
+    assert_eq!(projections[0].get::<Decimal, _>("debit"), dec!(100));
+    assert_eq!(projections[0].get::<Decimal, _>("subaccount_debit"), dec!(100));
+    assert_eq!(projections[1].get::<String, _>("segment"), "CZK");
+    assert_eq!(projections[1].get::<String, _>("denomination_currency"), "CZK");
+    assert_eq!(projections[1].get::<Decimal, _>("debit"), dec!(100));
+    assert_eq!(projections[1].get::<Decimal, _>("subaccount_debit"), Decimal::ZERO);
 }
 
 #[tokio::test]
@@ -283,6 +435,7 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
         EnsureAccountRequest {
             profile_name: profile_name.clone(),
             segments: vec!["311".to_string()],
+            denomination_currency: String::new(),
         },
     )
     .await
@@ -1255,7 +1408,7 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
     let receivable = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
            FROM {}
-           WHERE segment = '311' AND parent_account_id IS NULL AND currency = 'EUR'"#,
+           WHERE segment = '311' AND parent_account_id IS NULL AND denomination_currency = 'EUR'"#,
         profile_table(&profile_name, "accounts")
     )))
     .fetch_one(&pool)
@@ -1270,7 +1423,7 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
     let revenue = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
            FROM {}
-           WHERE segment = '604' AND parent_account_id IS NULL AND currency = 'EUR'"#,
+           WHERE segment = '604' AND parent_account_id IS NULL AND denomination_currency = 'EUR'"#,
         profile_table(&profile_name, "accounts")
     )))
     .fetch_one(&pool)
