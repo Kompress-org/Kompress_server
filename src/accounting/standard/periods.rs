@@ -294,10 +294,41 @@ pub async fn close_accounting_period(
                JOIN {accounts} account ON account.id = hierarchy.account_id
                WHERE account.parent_account_id IS NOT NULL
            ),
+           mapped_opening_hierarchy AS (
+               SELECT paths.id AS account_id, balance.currency,
+                      balance.closing_balance AS opening_balance
+               FROM accounting_period_balances balance
+               JOIN accounting_periods previous ON previous.id = balance.period_id
+               JOIN accounting_period_account_mappings mapping
+                 ON mapping.target_period_id = $1
+                AND mapping.source_account_segments = balance.account_segments
+               JOIN account_paths paths ON paths.segments = mapping.target_account_segments
+               WHERE balance.period_id = $4
+                 AND previous.schema_id <> $5
+
+               UNION ALL
+
+               SELECT account.parent_account_id, mapped.currency,
+                      mapped.opening_balance
+               FROM mapped_opening_hierarchy mapped
+               JOIN {accounts} account ON account.id = mapped.account_id
+               WHERE account.parent_account_id IS NOT NULL
+           ),
            opening AS (
-               SELECT account_segments, currency, closing_balance AS opening_balance
-               FROM accounting_period_balances
-               WHERE period_id = $4
+               SELECT balance.account_segments, balance.currency,
+                      balance.closing_balance AS opening_balance
+               FROM accounting_period_balances balance
+               JOIN accounting_periods previous ON previous.id = balance.period_id
+               WHERE balance.period_id = $4
+                 AND previous.schema_id = $5
+
+               UNION ALL
+
+               SELECT paths.segments, mapped.currency,
+                      SUM(mapped.opening_balance) AS opening_balance
+               FROM mapped_opening_hierarchy mapped
+               JOIN account_paths paths ON paths.id = mapped.account_id
+               GROUP BY paths.segments, mapped.currency
 
                UNION ALL
 
@@ -344,6 +375,7 @@ pub async fn close_accounting_period(
     .bind(period_start.to_sqlx())
     .bind(period_end.to_sqlx())
     .bind(previous_period_id)
+    .bind(schema_id)
     .execute(&mut *tx)
     .await
     .map_err(|error| {

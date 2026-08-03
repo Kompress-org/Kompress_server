@@ -154,7 +154,7 @@ pub(crate) async fn resolve_accounting_relations_in_transaction(
     Ok(AccountingRelations::new(profile.0, profile.1))
 }
 
-pub(super) async fn resolve_accounting_relations_for_schema_id(
+pub(crate) async fn resolve_accounting_relations_for_schema_id(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
 ) -> Result<AccountingRelations, Status> {

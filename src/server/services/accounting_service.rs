@@ -3,10 +3,13 @@ use common::proto::komp_ac::accounting::{
     Account, AccountingPeriod, AccountingStatus, ApproveProfileRequest, CloseAccountingPeriodRequest,
     CloseJournalRequest, ConfigureAccountingPeriodRequest, EnsureAccountRequest, GetAccountingPeriodRequest,
     GetAccountingStatusRequest, GetJournalRequest, GetProfileApprovalRequest, Journal,
-    ListAccountingPeriodsRequest, ListAccountingPeriodsResponse, ListPeriodBalancesRequest,
-    ListPeriodBalancesResponse, ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse,
-    PostJournalRequest, ProfileApproval, ReopenAccountingPeriodRequest, ReopenJournalRequest,
-    SearchJournalsRequest, SearchJournalsResponse, SoftDeleteJournalLineRequest,
+    ListAccountingPeriodsRequest, ListAccountingPeriodsResponse, ListOpeningBalanceAccountsRequest,
+    ListOpeningBalanceAccountsResponse, ListPeriodBalancesRequest, ListPeriodBalancesResponse,
+    ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse, MapOpeningBalanceAccountRequest,
+    OpeningBalanceAccountMapping, PostJournalRequest, ProfileApproval,
+    ReopenAccountingPeriodRequest, ReopenJournalRequest, SearchJournalsRequest,
+    SearchJournalsResponse, SoftDeleteJournalLineRequest, UnmapOpeningBalanceAccountRequest,
+    UnmapOpeningBalanceAccountResponse,
 };
 use sqlx::PgPool;
 use tokio::sync::mpsc;
@@ -15,8 +18,10 @@ use tonic::{Request, Response, Status};
 use crate::accounting::{
     approve_profile, close_accounting_period, close_journal, configure_accounting_period, ensure_account,
     get_accounting_period, get_accounting_status, get_journal, get_profile_approval,
-    list_accounting_periods, list_period_balances, list_unbalanced_journals, post_journal,
+    list_accounting_periods, list_opening_balance_accounts, list_period_balances,
+    list_unbalanced_journals, map_opening_balance_account, post_journal,
     reopen_accounting_period, reopen_journal, search_journals, soft_delete_journal_line,
+    unmap_opening_balance_account,
 };
 use crate::auth::logic::jwt::Claims;
 use crate::indexer::{IndexCommand, IndexCommandData, notify_indexer};
@@ -37,6 +42,20 @@ fn authorize_accountant<T>(request: &Request<T>) -> Result<Uuid, Status> {
     } else {
         Err(Status::permission_denied(
             "Only accountant role can modify accounting state",
+        ))
+    }
+}
+
+fn authorize_admin<T>(request: &Request<T>) -> Result<Uuid, Status> {
+    let claims = request
+        .extensions()
+        .get::<Claims>()
+        .ok_or(Status::unauthenticated("Missing authentication claims"))?;
+    if claims.role == "admin" {
+        Ok(claims.sub)
+    } else {
+        Err(Status::permission_denied(
+            "Only admin role can map opening balance accounts",
         ))
     }
 }
@@ -215,11 +234,44 @@ impl Accounting for AccountingServiceImpl {
         let response = list_period_balances(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
+
+    async fn map_opening_balance_account(
+        &self,
+        request: Request<MapOpeningBalanceAccountRequest>,
+    ) -> Result<Response<OpeningBalanceAccountMapping>, Status> {
+        let created_by_user_id = authorize_admin(&request)?;
+        let mapping = map_opening_balance_account(
+            &self.db_pool,
+            request.into_inner(),
+            created_by_user_id,
+        )
+        .await?;
+        Ok(Response::new(mapping))
+    }
+
+    async fn unmap_opening_balance_account(
+        &self,
+        request: Request<UnmapOpeningBalanceAccountRequest>,
+    ) -> Result<Response<UnmapOpeningBalanceAccountResponse>, Status> {
+        authorize_admin(&request)?;
+        let response =
+            unmap_opening_balance_account(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn list_opening_balance_accounts(
+        &self,
+        request: Request<ListOpeningBalanceAccountsRequest>,
+    ) -> Result<Response<ListOpeningBalanceAccountsResponse>, Status> {
+        let response =
+            list_opening_balance_accounts(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{authorize_accountant, authorize_deleted_journal_read};
+    use super::{authorize_accountant, authorize_admin, authorize_deleted_journal_read};
     use crate::auth::logic::jwt::Claims;
     use common::proto::komp_ac::accounting::GetJournalRequest;
     use time::OffsetDateTime;
@@ -246,6 +298,18 @@ mod tests {
     fn other_roles_may_not_modify_journals() {
         let error = authorize_accountant(&request_with_role("admin"))
             .expect_err("non-accountant must be rejected");
+        assert_eq!(error.code(), Code::PermissionDenied);
+    }
+
+    #[test]
+    fn admin_may_map_opening_balance_accounts() {
+        assert!(authorize_admin(&request_with_role("admin")).is_ok());
+    }
+
+    #[test]
+    fn accountant_may_not_map_opening_balance_accounts() {
+        let error = authorize_admin(&request_with_role("accountant"))
+            .expect_err("non-admin must be rejected");
         assert_eq!(error.code(), Code::PermissionDenied);
     }
 
