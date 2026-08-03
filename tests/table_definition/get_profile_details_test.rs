@@ -196,8 +196,8 @@ async fn managed_accounting_table_names_are_reserved() {
                     quantity_ledger: false,
                     name: "custom".to_string(),
                     field_type: "text".to_string(),
-                    ..Default::default()
                     currency: String::new(),
+                    ..Default::default()
                 }],
                 row_display_columns: vec!["custom".to_string()],
                 ..Default::default()

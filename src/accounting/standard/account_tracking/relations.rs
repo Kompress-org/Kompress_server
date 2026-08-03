@@ -1,6 +1,6 @@
 //! PostgreSQL relation for the standard account-balance projection.
 
-use sqlx::{Postgres, Transaction};
+use sqlx::Postgres;
 use tonic::Status;
 
 pub const ACCOUNTS_TABLE_NAME: &str = "accounts";
@@ -33,10 +33,13 @@ impl AccountTrackingRelation {
     }
 }
 
-pub(crate) async fn resolve_account_tracking_relation(
-    tx: &mut Transaction<'_, Postgres>,
+pub(crate) async fn resolve_account_tracking_relation<'e, E>(
+    executor: E,
     profile_name: &str,
-) -> Result<AccountTrackingRelation, Status> {
+) -> Result<AccountTrackingRelation, Status>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
     let profile_name = sqlx::query_scalar::<_, String>(
         r#"SELECT schema_meta.name
            FROM schemas schema_meta
@@ -47,7 +50,7 @@ pub(crate) async fn resolve_account_tracking_relation(
     )
     .bind(profile_name)
     .bind(ACCOUNTS_TABLE_NAME)
-    .fetch_optional(&mut **tx)
+    .fetch_optional(executor)
     .await
     .map_err(|error| Status::internal(format!("Account tracking lookup failed: {error}")))?
     .ok_or_else(|| {

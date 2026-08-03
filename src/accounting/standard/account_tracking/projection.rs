@@ -39,39 +39,26 @@ pub(crate) async fn ensure_account_path(
     account: &AccountPath,
 ) -> Result<i64, Status> {
     let currency = accounting_currency(tx, accounting).await?;
-    let accounts = resolve_account_tracking_relation(tx, accounting.profile_name()).await?;
+    let accounts = resolve_account_tracking_relation(&mut **tx, accounting.profile_name()).await?;
     let mut parent_account_id = None;
-    let mut full_code = String::new();
+    // One upsert per level, carrying the resolved id down as the next parent.
+    // accounts_sibling_unique is the account's identity, so conflicting on it
+    // resolves an existing node and inserts a missing one in the same step.
     for segment in account.segments() {
-        if !full_code.is_empty() {
-            full_code.push('/');
-        }
-        full_code.push_str(segment);
-        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"INSERT INTO {} (segment, parent_account_id, full_code, currency)
-               VALUES ($1, $2, $3, $4)
-               ON CONFLICT (full_code, currency) DO UPDATE
-               SET full_code = EXCLUDED.full_code
-               RETURNING id, segment, parent_account_id"#,
+        let account_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO {} (segment, parent_account_id, currency)
+               VALUES ($1, $2, $3)
+               ON CONFLICT ON CONSTRAINT accounts_sibling_unique DO UPDATE
+               SET segment = EXCLUDED.segment
+               RETURNING id"#,
             accounts.table()
         )))
         .bind(segment)
         .bind(parent_account_id)
-        .bind(&full_code)
         .bind(&currency)
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| Status::internal(format!("Failed to resolve account path: {error}")))?;
-        let account_id: i64 = row.try_get("id").map_err(row_error)?;
-        let stored_segment: String = row.try_get("segment").map_err(row_error)?;
-        let stored_parent_account_id: Option<i64> =
-            row.try_get("parent_account_id").map_err(row_error)?;
-        if stored_segment != *segment || stored_parent_account_id != parent_account_id {
-            return Err(Status::failed_precondition(format!(
-                "Account '{}' conflicts with its stored hierarchy",
-                full_code
-            )));
-        }
         parent_account_id = Some(account_id);
     }
     parent_account_id.ok_or_else(|| Status::internal("Validated account path was empty"))
@@ -91,21 +78,24 @@ pub async fn ensure_account(
     )
     .await?;
     let account_id = ensure_account_path(&mut tx, &accounting, &path).await?;
-    let accounts = resolve_account_tracking_relation(&mut tx, &request.profile_name).await?;
-    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id, parent_account_id, segment, full_code
-           FROM {} WHERE id = $1"#,
+    let accounts = resolve_account_tracking_relation(&mut *tx, &request.profile_name).await?;
+    let parent_account_id = sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(format!(
+        "SELECT parent_account_id FROM {} WHERE id = $1",
         accounts.table()
     )))
     .bind(account_id)
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to load ensured account: {error}")))?;
+    let segments = path.segments().to_vec();
     let account = Account {
-        id: row.try_get("id").map_err(row_error)?,
-        parent_account_id: row.try_get("parent_account_id").map_err(row_error)?,
-        segment: row.try_get("segment").map_err(row_error)?,
-        full_code: row.try_get("full_code").map_err(row_error)?,
+        id: account_id,
+        parent_account_id,
+        segment: segments
+            .last()
+            .cloned()
+            .ok_or_else(|| Status::internal("Validated account path was empty"))?,
+        segments,
     };
     tx.commit().await.map_err(|error| {
         Status::internal(format!("Failed to commit account transaction: {error}"))
@@ -194,7 +184,7 @@ async fn apply_journal_lines(
     }
 
     let currency = accounting_currency(tx, accounting).await?;
-    let accounts = resolve_account_tracking_relation(tx, accounting.profile_name()).await?;
+    let accounts = resolve_account_tracking_relation(&mut **tx, accounting.profile_name()).await?;
     let mut changes = BTreeMap::<i64, [Decimal; TRACKED_COLUMNS.len()]>::new();
     for row in lines {
         let line = TrackedLine {
@@ -267,7 +257,7 @@ async fn transfer_journal_state(
     .await
     .map_err(|error| Status::internal(format!("Failed to load journal state movements: {error}")))?;
     let currency = accounting_currency(tx, accounting).await?;
-    let accounts = resolve_account_tracking_relation(tx, accounting.profile_name()).await?;
+    let accounts = resolve_account_tracking_relation(&mut **tx, accounting.profile_name()).await?;
     let (from_column, to_column) = match from {
         JournalState::Open => ("open", "closed"),
         JournalState::Closed => ("closed", "open"),
@@ -324,6 +314,55 @@ async fn post_account_changes(
         }
     }
     Ok(())
+}
+
+/// Root-to-leaf segments for every account in the profile, keyed by id.
+///
+/// Read paths address accounts by id; this rebuilds the display path for them
+/// in one pass. A chart of accounts is small enough to resolve in memory, which
+/// keeps the parent walk in Rust instead of a recursive CTE at each call site.
+pub(crate) async fn load_account_paths<'e, E>(
+    executor: E,
+    accounts: &super::relations::AccountTrackingRelation,
+) -> Result<BTreeMap<i64, Vec<String>>, Status>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT id, segment, parent_account_id FROM {} WHERE deleted = FALSE",
+        accounts.table()
+    )))
+    .fetch_all(executor)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load account hierarchy: {error}")))?;
+
+    let mut nodes = BTreeMap::new();
+    for row in rows {
+        let id: i64 = row.try_get("id").map_err(row_error)?;
+        let segment: String = row.try_get("segment").map_err(row_error)?;
+        let parent_account_id: Option<i64> = row.try_get("parent_account_id").map_err(row_error)?;
+        nodes.insert(id, (segment, parent_account_id));
+    }
+
+    let mut paths = BTreeMap::new();
+    for &id in nodes.keys() {
+        let mut segments = Vec::new();
+        let mut visited = BTreeSet::new();
+        let mut current = Some(id);
+        while let Some(node_id) = current {
+            if !visited.insert(node_id) {
+                return Err(Status::internal("Stored account hierarchy contains a cycle"));
+            }
+            let (segment, parent_account_id) = nodes
+                .get(&node_id)
+                .ok_or_else(|| Status::internal(format!("Account {node_id} was not found")))?;
+            segments.push(segment.clone());
+            current = *parent_account_id;
+        }
+        segments.reverse();
+        paths.insert(id, segments);
+    }
+    Ok(paths)
 }
 
 async fn account_ids_leaf_to_root(

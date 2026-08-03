@@ -41,19 +41,23 @@ ALTER TABLE accounting_periods
         daterange(period_start, period_end, '[]') WITH &&
     );
 
+-- Frozen per-account totals for a closed period. Accounts live in per-profile
+-- schemas, so this global table cannot reference them by id; it stores the
+-- account's root-to-leaf path instead, which also keeps a closed period's
+-- numbers stable if the live account hierarchy is later restructured.
 CREATE TABLE accounting_period_balances (
     period_id BIGINT NOT NULL REFERENCES accounting_periods(id) ON DELETE CASCADE,
-    account_code TEXT NOT NULL,
+    account_segments TEXT[] NOT NULL,
     currency TEXT NOT NULL,
     opening_balance NUMERIC NOT NULL,
     period_debit NUMERIC NOT NULL CHECK (period_debit >= 0),
     period_credit NUMERIC NOT NULL CHECK (period_credit >= 0),
     closing_balance NUMERIC NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (period_id, account_code, currency),
-    CHECK (account_code = btrim(account_code) AND length(account_code) > 0),
+    PRIMARY KEY (period_id, account_segments, currency),
+    CHECK (cardinality(account_segments) > 0),
     CHECK (currency ~ '^[A-Z]{3}$')
 );
 
 CREATE INDEX accounting_period_balances_account_idx
-    ON accounting_period_balances (account_code, currency);
+    ON accounting_period_balances (account_segments, currency);

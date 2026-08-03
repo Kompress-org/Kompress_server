@@ -8,10 +8,9 @@ use crate::table_definition::managed_table::{
 
 use super::relations::ACCOUNTS_TABLE_NAME;
 
-const ACCOUNT_COLUMNS: [(&str, &str); 9] = [
+const ACCOUNT_COLUMNS: [(&str, &str); 8] = [
     ("segment", "TEXT"),
     ("parent_account_id", "BIGINT"),
-    ("full_code", "TEXT"),
     ("currency", "TEXT"),
     ("debit", "NUMERIC"),
     ("credit", "NUMERIC"),
@@ -82,7 +81,6 @@ pub async fn provision_accounts_system_table(
         format!(
             r#"ALTER TABLE {table}
                    ALTER COLUMN segment SET NOT NULL,
-                   ALTER COLUMN full_code SET NOT NULL,
                    ALTER COLUMN currency SET DEFAULT '{}',
                    ALTER COLUMN currency SET NOT NULL,
                    ALTER COLUMN debit SET DEFAULT 0,
@@ -99,15 +97,11 @@ pub async fn provision_accounts_system_table(
                    ADD CONSTRAINT accounts_segment_present CHECK (
                        length(segment) > 0
                    ),
-                   ADD CONSTRAINT accounts_full_code_present CHECK (
-                       length(full_code) > 0
-                   ),
                    ADD CONSTRAINT accounts_parent_fk
                        FOREIGN KEY (parent_account_id) REFERENCES {table}(id),
                    ADD CONSTRAINT accounts_currency_format CHECK (currency ~ '^[A-Z]{{3}}$'),
                    ADD CONSTRAINT accounts_debit_nonnegative CHECK (debit >= 0),
                    ADD CONSTRAINT accounts_credit_nonnegative CHECK (credit >= 0),
-                   ADD CONSTRAINT accounts_identity_unique UNIQUE (full_code, currency),
                    ADD CONSTRAINT accounts_sibling_unique
                        UNIQUE NULLS NOT DISTINCT (parent_account_id, segment, currency)"#,
             currency.replace('\'', "''")
@@ -193,13 +187,13 @@ fn managed_accounts_table(
         stored_columns,
         columns,
         indexes: vec![
-            "full_code".to_string(),
+            "segment".to_string(),
             "parent_account_id".to_string(),
             "currency".to_string(),
         ],
         links: Vec::new(),
         account_reference: false,
-        row_display_columns: vec!["full_code".to_string()],
+        row_display_columns: vec!["segment".to_string()],
         table_kind: ManagedTableKind::System,
     })
 }

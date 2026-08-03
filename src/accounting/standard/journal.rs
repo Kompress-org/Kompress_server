@@ -35,6 +35,7 @@ use super::relations::{
     AccountingRelations, accounting_currency, journal_lines_definition_id,
     resolve_accounting_relations, resolve_accounting_relations_in_transaction,
 };
+use super::account_tracking::{load_account_paths, resolve_account_tracking_relation};
 use super::{AccountPath, PostingLine, PostingPlan, ValidatedPosting};
 
 /// Physical column the ECB conversion evidence of a journal line points at.
@@ -930,7 +931,7 @@ async fn load_journal(
     let currency: String = header.try_get("currency").map_err(row_error)?;
 
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.id, line.line_number, line.side, account.full_code AS account_code,
+        r#"SELECT line.id, line.line_number, line.side, account.id AS account_id,
                   line.amount, line.description, line.deleted,
                   line.created_at,
                   line.deleted_at,
@@ -955,6 +956,9 @@ async fn load_journal(
     .fetch_all(db_pool)
     .await
     .map_err(|error| Status::internal(format!("Failed to load journal lines: {}", error)))?;
+
+    let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
+    let account_paths = load_account_paths(db_pool, &accounts).await?;
 
     let mut lines = Vec::with_capacity(rows.len());
     for row in rows {
@@ -981,7 +985,13 @@ async fn load_journal(
             id: row.try_get("id").map_err(row_error)?,
             line_number: row.try_get("line_number").map_err(row_error)?,
             side: side.into(),
-            account_code: row.try_get("account_code").map_err(row_error)?,
+            account_segments: {
+                let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
+                account_paths
+                    .get(&account_id)
+                    .cloned()
+                    .ok_or_else(|| Status::internal(format!("Account {account_id} was not found")))?
+            },
             amount: amount.amount().to_string(),
             description: row.try_get("description").map_err(row_error)?,
             deleted,
@@ -1363,7 +1373,6 @@ mod tests {
         for account_segments in [
             Vec::new(),
             vec!["".to_string()],
-            vec!["A100/Region.EU".to_string()],
             vec!["Region EU".to_string()],
         ] {
             let error = validate_manual_posting(

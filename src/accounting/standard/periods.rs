@@ -234,7 +234,19 @@ pub async fn close_accounting_period(
     })?;
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"WITH RECURSIVE activity_hierarchy AS (
+        r#"WITH RECURSIVE account_paths AS (
+               SELECT id, ARRAY[segment] AS segments
+               FROM {accounts}
+               WHERE parent_account_id IS NULL AND deleted = FALSE
+
+               UNION ALL
+
+               SELECT child.id, parent.segments || child.segment
+               FROM {accounts} child
+               JOIN account_paths parent ON parent.id = child.parent_account_id
+               WHERE child.deleted = FALSE
+           ),
+           activity_hierarchy AS (
                SELECT line.account_id,
                       '{base}' AS currency,
                       COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS period_debit,
@@ -254,12 +266,12 @@ pub async fn close_accounting_period(
                WHERE account.parent_account_id IS NOT NULL
            ),
            activity AS (
-               SELECT account.full_code AS account_code, hierarchy.currency,
+               SELECT paths.segments AS account_segments, hierarchy.currency,
                       SUM(period_debit) AS period_debit,
                       SUM(period_credit) AS period_credit
                FROM activity_hierarchy hierarchy
-               JOIN {accounts} account ON account.id = hierarchy.account_id
-               GROUP BY account.full_code, hierarchy.currency
+               JOIN account_paths paths ON paths.id = hierarchy.account_id
+               GROUP BY paths.segments, hierarchy.currency
            ),
            opening_hierarchy AS (
                SELECT line.account_id,
@@ -283,42 +295,42 @@ pub async fn close_accounting_period(
                WHERE account.parent_account_id IS NOT NULL
            ),
            opening AS (
-               SELECT account_code, currency, closing_balance AS opening_balance
+               SELECT account_segments, currency, closing_balance AS opening_balance
                FROM accounting_period_balances
                WHERE period_id = $4
 
                UNION ALL
 
-               SELECT account.full_code, hierarchy.currency, SUM(hierarchy.opening_balance)
+               SELECT paths.segments, hierarchy.currency, SUM(hierarchy.opening_balance)
                FROM opening_hierarchy hierarchy
-               JOIN {accounts} account ON account.id = hierarchy.account_id
-               GROUP BY account.full_code, hierarchy.currency
+               JOIN account_paths paths ON paths.id = hierarchy.account_id
+               GROUP BY paths.segments, hierarchy.currency
            ),
-           accounts AS (
-               SELECT account_code, currency FROM activity
+           balance_keys AS (
+               SELECT account_segments, currency FROM activity
                UNION
-               SELECT account_code, currency FROM opening
+               SELECT account_segments, currency FROM opening
            )
            INSERT INTO accounting_period_balances (
-               period_id, account_code, currency,
+               period_id, account_segments, currency,
                opening_balance, period_debit, period_credit, closing_balance
            )
            SELECT $1,
-                  accounts.account_code,
-                  accounts.currency,
+                  balance_keys.account_segments,
+                  balance_keys.currency,
                   COALESCE(opening.opening_balance, 0),
                   COALESCE(activity.period_debit, 0),
                   COALESCE(activity.period_credit, 0),
                   COALESCE(opening.opening_balance, 0)
                       + COALESCE(activity.period_debit, 0)
                       - COALESCE(activity.period_credit, 0)
-           FROM accounts
+           FROM balance_keys
            LEFT JOIN activity
-             ON activity.account_code = accounts.account_code
-            AND activity.currency = accounts.currency
+             ON activity.account_segments = balance_keys.account_segments
+            AND activity.currency = balance_keys.currency
            LEFT JOIN opening
-             ON opening.account_code = accounts.account_code
-            AND opening.currency = accounts.currency"#,
+             ON opening.account_segments = balance_keys.account_segments
+            AND opening.currency = balance_keys.currency"#,
         lines = relations.journal_lines(),
         ledger = relations.general_ledger(),
         accounts = format!(
@@ -633,11 +645,11 @@ pub async fn list_period_balances(
     }
 
     let rows = sqlx::query(
-        r#"SELECT period_id, account_code, currency,
+        r#"SELECT period_id, account_segments, currency,
                   opening_balance, period_debit, period_credit, closing_balance
            FROM accounting_period_balances
            WHERE period_id = $1
-           ORDER BY account_code, currency"#,
+           ORDER BY account_segments, currency"#,
     )
     .bind(request.period_id)
     .fetch_all(db_pool)
@@ -649,7 +661,7 @@ pub async fn list_period_balances(
         let currency: String = row.try_get("currency").map_err(period_row_error)?;
         balances.push(PeriodBalance {
             period_id: row.try_get("period_id").map_err(period_row_error)?,
-            account_code: row.try_get("account_code").map_err(period_row_error)?,
+            account_segments: row.try_get("account_segments").map_err(period_row_error)?,
             currency: currency.clone(),
             opening_balance: decimal_text(&row, "opening_balance")?,
             period_debit: decimal_text(&row, "period_debit")?,

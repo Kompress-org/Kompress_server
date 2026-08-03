@@ -168,9 +168,9 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
     .expect("user must be able to create an account");
 
     let account = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT full_code, currency, debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
+        r#"SELECT segment, currency, debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
            FROM "{}".accounts
-           WHERE full_code = '311'"#,
+           WHERE segment = '311' AND parent_account_id IS NULL"#,
         profile_name
     )))
     .fetch_one(&pool)
@@ -186,7 +186,7 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
         PostTableDataRequest {
             profile_name,
             table_name: "accounts".to_string(),
-            data: std::collections::HashMap::from([("full_code".to_string(), text_value("604"))]),
+            data: std::collections::HashMap::from([("segment".to_string(), text_value("604"))]),
         },
         &indexer_tx,
     )
@@ -317,7 +317,7 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
     assert_eq!(loaded_source.data["account_id"], account_id.to_string());
 
     let posted_account = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT account.full_code
+        r#"SELECT account.segment
            FROM "{}".journal_lines line
            JOIN "{}".accounts account ON account.id = line.account_id
            JOIN "{}".general_ledger journal ON journal.id = line.journal_entry_id
@@ -384,8 +384,8 @@ async fn accounting_table_rows_create_one_line_and_finished_journal_is_immutable
     .expect("balanced journal must finish");
     assert!(journal.closed);
     assert_eq!(journal.lines.len(), 2);
-    assert_eq!(journal.lines[0].account_code, "311");
-    assert_eq!(journal.lines[1].account_code, "604");
+    assert_eq!(journal.lines[0].account_segments, ["311"]);
+    assert_eq!(journal.lines[1].account_segments, ["604"]);
 
     let error = post_table_data(
         &pool,
@@ -1212,7 +1212,7 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
     let receivable = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
            FROM {}
-           WHERE full_code = '311' AND currency = 'EUR'"#,
+           WHERE segment = '311' AND parent_account_id IS NULL AND currency = 'EUR'"#,
         profile_table(&profile_name, "accounts")
     )))
     .fetch_one(&pool)
@@ -1227,7 +1227,7 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
     let revenue = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
            FROM {}
-           WHERE full_code = '604' AND currency = 'EUR'"#,
+           WHERE segment = '604' AND parent_account_id IS NULL AND currency = 'EUR'"#,
         profile_table(&profile_name, "accounts")
     )))
     .fetch_one(&pool)
@@ -1251,19 +1251,19 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
     .expect("balanced journal must close");
 
     let states = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT full_code, closed::TEXT, open::TEXT, total::TEXT
+        r#"SELECT segment, closed::TEXT, open::TEXT, total::TEXT
            FROM {}
-           ORDER BY full_code"#,
+           ORDER BY segment"#,
         profile_table(&profile_name, "accounts")
     )))
     .fetch_all(&pool)
     .await
     .expect("closed account projections must be readable");
-    assert_eq!(states[0].get::<String, _>("full_code"), "311");
+    assert_eq!(states[0].get::<String, _>("segment"), "311");
     assert_eq!(states[0].get::<String, _>("closed"), "120");
     assert_eq!(states[0].get::<String, _>("open"), "0");
     assert_eq!(states[0].get::<String, _>("total"), "120");
-    assert_eq!(states[1].get::<String, _>("full_code"), "604");
+    assert_eq!(states[1].get::<String, _>("segment"), "604");
     assert_eq!(states[1].get::<String, _>("closed"), "-120");
     assert_eq!(states[1].get::<String, _>("open"), "0");
     assert_eq!(states[1].get::<String, _>("total"), "-120");
@@ -1322,11 +1322,11 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
     .expect("journal using an analytic account must post");
 
     let accounts = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id, segment, parent_account_id, full_code,
+        r#"SELECT id, segment, parent_account_id,
                   debit::TEXT, credit::TEXT, total::TEXT
            FROM {}
-           WHERE full_code IN ('311', '311/105', '311/105/11')
-           ORDER BY full_code"#,
+           WHERE segment IN ('311', '105', '11')
+           ORDER BY id"#,
         profile_table(&profile_name, "accounts")
     )))
     .fetch_all(&pool)

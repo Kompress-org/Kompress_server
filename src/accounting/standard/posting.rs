@@ -7,6 +7,7 @@ use tonic::Status;
 use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
 use crate::shared::money::money_from_decimal;
 
+use super::account_tracking::{load_account_paths, resolve_account_tracking_relation};
 use super::definition::validate_accounting_columns;
 use super::journal::{MAX_JOURNAL_NAME_LENGTH, journal_mutation_error, refresh_journal_totals};
 use super::periods::{ensure_journal_period_mutable, utc_accounting_date};
@@ -132,6 +133,20 @@ pub async fn repost_after_update(
     .await
 }
 
+/// Rebuild a posted account's path from the id the source row references.
+async fn resolve_posted_account(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    account_id: i64,
+) -> Result<AccountPath, Status> {
+    let accounts = resolve_account_tracking_relation(&mut **tx, profile_name).await?;
+    let segments = load_account_paths(&mut **tx, &accounts)
+        .await?
+        .remove(&account_id)
+        .ok_or_else(|| Status::internal(format!("Account {account_id} was not found")))?;
+    AccountPath::from_segments(segments).map_err(Status::invalid_argument)
+}
+
 async fn load_source_posting(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
@@ -145,19 +160,17 @@ async fn load_source_posting(
         quote_identifier(profile_name),
         quote_identifier("accounts")
     );
-    let account_expression = r#"account_row."full_code"::TEXT"#;
     let account_join = format!(
         "LEFT JOIN {account_table} account_row ON account_row.id = source.{} AND account_row.deleted = FALSE",
         quote_identifier(&definition.account_physical_column)
     );
     let sql = format!(
-        r#"SELECT source.{name} AS journal_name, {account} AS account_code,
+        r#"SELECT source.{name} AS journal_name, account_row.id AS account_id,
                   {debit} AS debit, {credit} AS credit
            FROM {qualified_table} source
            {account_join}
            WHERE source.id = $1 AND source.deleted = FALSE"#,
         name = quote_identifier(&definition.name_physical_column),
-        account = account_expression,
         debit = format!(
             "source.{}",
             quote_identifier(&definition.debit_physical_column)
@@ -191,11 +204,13 @@ async fn load_source_posting(
             MAX_JOURNAL_NAME_LENGTH
         )));
     }
-    let account_code = row
-        .try_get::<Option<String>, _>("account_code")
+    // The source row already references the account by id; rebuild its path so
+    // the posting plan carries the same segments a gRPC caller would have sent.
+    let account_id = row
+        .try_get::<Option<i64>, _>("account_id")
         .map_err(|error| Status::internal(format!("Failed to read accounting account: {error}")))?
-        .unwrap_or_default();
-    let account = AccountPath::from_stored_code(&account_code).map_err(Status::invalid_argument)?;
+        .ok_or_else(|| Status::invalid_argument("Accounting row must reference an account"))?;
+    let account = resolve_posted_account(tx, profile_name, account_id).await?;
     let debit = row
         .try_get::<Option<Decimal>, _>("debit")
         .map_err(|error| Status::internal(format!("Failed to read accounting debit: {error}")))?;

@@ -151,7 +151,7 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     let cash = balances
         .balances
         .iter()
-        .find(|balance| balance.account_code == "221")
+        .find(|balance| balance.account_segments == ["221"])
         .expect("cash balance must exist");
     assert_eq!(cash.opening_balance, "0");
     assert_eq!(cash.period_debit, "1000");
@@ -277,11 +277,11 @@ async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
     )
     .await
     .expect("period balances must load");
-    for account_code in ["311", "311/105", "311/105/11"] {
+    for account_segments in [vec!["311"], vec!["311", "105"], vec!["311", "105", "11"]] {
         let balance = balances
             .balances
             .iter()
-            .find(|balance| balance.account_code == account_code)
+            .find(|balance| balance.account_segments == account_segments)
             .expect("analytic and synthetic balances must both exist");
         assert_eq!(balance.period_debit, "120");
         assert_eq!(balance.period_credit, "0");
@@ -596,7 +596,7 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
     let cash = balances
         .balances
         .iter()
-        .find(|balance| balance.account_code == "221")
+        .find(|balance| balance.account_segments == ["221"])
         .expect("cash balance must exist");
     assert_eq!(cash.opening_balance, "1000");
     assert_eq!(cash.period_debit, "1000");

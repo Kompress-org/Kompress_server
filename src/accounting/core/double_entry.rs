@@ -83,10 +83,6 @@ impl PostingLine {
         })
     }
 
-    pub fn account_code(&self) -> &str {
-        self.account.code()
-    }
-
     pub fn account(&self) -> &AccountPath {
         &self.account
     }
@@ -195,8 +191,8 @@ mod tests {
         money_from_strings("EUR".to_string(), amount.to_string()).expect("test money must be valid")
     }
 
-    fn account(code: &str) -> AccountPath {
-        AccountPath::from_stored_code(code).expect("test account must be valid")
+    fn account(segment: &str) -> AccountPath {
+        AccountPath::from_segments(vec![segment.to_string()]).expect("test account must be valid")
     }
 
     #[test]
