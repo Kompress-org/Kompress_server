@@ -82,9 +82,14 @@ pub(super) async fn create_period_balance_snapshot(
                     "Previous period {previous_period_id} was not found"
                 ))
             })?;
-            if previous_schema_id == schema_id {
-                load_same_profile_openings(tx, previous_period_id, &mut balances).await?;
-            } else {
+            let by_mapping = super::opening_balances::uses_explicit_mappings(
+                tx,
+                period_id,
+                schema_id,
+                previous_schema_id,
+            )
+            .await?;
+            if by_mapping {
                 load_mapped_openings(
                     tx,
                     period_id,
@@ -93,6 +98,8 @@ pub(super) async fn create_period_balance_snapshot(
                     &mut balances,
                 )
                 .await?;
+            } else {
+                load_same_profile_openings(tx, previous_period_id, &mut balances).await?;
             }
         }
         None => {

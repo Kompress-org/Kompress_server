@@ -310,3 +310,307 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     assert_eq!(receivable.period_credit, "2000");
     assert_eq!(receivable.closing_balance, "8500");
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
+    let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    provision_profile(&pool, &profile_name, false).await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('monthly-opening-accountant', 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must be created");
+    let admin_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('monthly-opening-admin', 'admin', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("admin must be created");
+
+    let january = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
+            previous_period_id: None,
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .expect("January must be configured");
+    let february = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-02-01".to_string(),
+            previous_period_id: Some(january.id),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .expect("February must follow January");
+    post_closed(
+        &pool,
+        &profile_name,
+        "JANOPEN",
+        "2027-01-15",
+        lines("311", "602", "10000"),
+        accountant_id,
+    )
+    .await;
+    ensure_account(
+        &pool,
+        EnsureAccountRequest {
+            profile_name: profile_name.clone(),
+            segments: vec!["315".to_string()],
+            denomination_currency: String::new(),
+        },
+    )
+    .await
+    .expect("target account must exist");
+
+    let mapping = map_opening_balance_account(
+        &pool,
+        MapOpeningBalanceAccountRequest {
+            target_period_id: february.id,
+            source_account_segments: vec!["311".to_string()],
+            target_account_segments: vec!["315".to_string()],
+        },
+        admin_id,
+    )
+    .await
+    .expect("same-profile months may map opening balances");
+    assert_eq!(mapping.opening_balance, "10000");
+    assert_eq!(mapping.status, i32::from(OpeningBalanceStatus::Provisional));
+
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: january.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("January must close");
+    post_closed(
+        &pool,
+        &profile_name,
+        "FEBPAY",
+        "2027-02-15",
+        lines("221", "315", "2000"),
+        accountant_id,
+    )
+    .await;
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: february.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("February must close from the mapped January balance");
+
+    let balances = list_period_balances(
+        &pool,
+        ListPeriodBalancesRequest {
+            period_id: february.id,
+        },
+    )
+    .await
+    .expect("February balances must load");
+    let receivable = balances
+        .balances
+        .iter()
+        .find(|balance| balance.account_segments == ["315"])
+        .expect("mapped target account must be present");
+    assert_eq!(receivable.opening_balance, "10000");
+    assert_eq!(receivable.period_credit, "2000");
+    assert_eq!(receivable.closing_balance, "8000");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn unmapped_source_accounts_report_balances_left_behind() {
+    let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    provision_profile(&pool, &profile_name, false).await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('unmapped-opening-accountant', 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must be created");
+    let admin_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('unmapped-opening-admin', 'admin', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("admin must be created");
+
+    let january = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
+            previous_period_id: None,
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .expect("January must be configured");
+    let february = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-02-01".to_string(),
+            previous_period_id: Some(january.id),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .expect("February must follow January");
+    post_closed(
+        &pool,
+        &profile_name,
+        "JANOPEN",
+        "2027-01-15",
+        vec![
+            JournalLineInput {
+                side: JournalSide::Debit.into(),
+                account_segments: vec!["311".to_string(), "10".to_string()],
+                amount: "10000".to_string(),
+                description: "receivable".to_string(),
+            },
+            JournalLineInput {
+                side: JournalSide::Credit.into(),
+                account_segments: vec!["602".to_string()],
+                amount: "10000".to_string(),
+                description: "revenue".to_string(),
+            },
+        ],
+        accountant_id,
+    )
+    .await;
+    ensure_account(
+        &pool,
+        EnsureAccountRequest {
+            profile_name: profile_name.clone(),
+            segments: vec!["315".to_string()],
+            denomination_currency: String::new(),
+        },
+    )
+    .await
+    .expect("target account must exist");
+
+    let inheriting = list_opening_balance_accounts(
+        &pool,
+        ListOpeningBalanceAccountsRequest {
+            target_period_id: february.id,
+        },
+    )
+    .await
+    .expect("February must list while it still inherits by account path");
+    assert!(
+        inheriting.unmapped_source_accounts.is_empty(),
+        "inheriting every balance by path can leave nothing behind"
+    );
+
+    map_opening_balance_account(
+        &pool,
+        MapOpeningBalanceAccountRequest {
+            target_period_id: february.id,
+            source_account_segments: vec!["311".to_string()],
+            target_account_segments: vec!["315".to_string()],
+        },
+        admin_id,
+    )
+    .await
+    .expect("the receivable parent must map");
+
+    let provisional = list_opening_balance_accounts(
+        &pool,
+        ListOpeningBalanceAccountsRequest {
+            target_period_id: february.id,
+        },
+    )
+    .await
+    .expect("February must list once it carries balances by mapping");
+    assert_eq!(
+        provisional
+            .unmapped_source_accounts
+            .iter()
+            .map(|account| account.source_account_segments.clone())
+            .collect::<Vec<_>>(),
+        vec![vec!["602".to_string()]],
+        "the mapped parent covers 311/10, so only revenue is left behind"
+    );
+    let revenue = &provisional.unmapped_source_accounts[0];
+    assert_eq!(revenue.closing_balance, "-10000");
+    assert_eq!(revenue.currency, "EUR");
+    assert_eq!(revenue.source_period_id, january.id);
+    assert_eq!(revenue.status, i32::from(OpeningBalanceStatus::Provisional));
+
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: january.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("January must close");
+    let frozen = list_opening_balance_accounts(
+        &pool,
+        ListOpeningBalanceAccountsRequest {
+            target_period_id: february.id,
+        },
+    )
+    .await
+    .expect("February must list against the frozen January snapshot");
+    assert_eq!(frozen.unmapped_source_accounts.len(), 1);
+    assert_eq!(frozen.unmapped_source_accounts[0].closing_balance, "-10000");
+    assert_eq!(
+        frozen.unmapped_source_accounts[0].status,
+        i32::from(OpeningBalanceStatus::Final),
+    );
+
+    map_opening_balance_account(
+        &pool,
+        MapOpeningBalanceAccountRequest {
+            target_period_id: february.id,
+            source_account_segments: vec!["602".to_string()],
+            target_account_segments: vec!["602".to_string()],
+        },
+        admin_id,
+    )
+    .await
+    .expect("revenue must map");
+    let complete = list_opening_balance_accounts(
+        &pool,
+        ListOpeningBalanceAccountsRequest {
+            target_period_id: february.id,
+        },
+    )
+    .await
+    .expect("February must list once every balance is carried");
+    assert!(
+        complete.unmapped_source_accounts.is_empty(),
+        "nothing is left behind once every source balance is mapped"
+    );
+}

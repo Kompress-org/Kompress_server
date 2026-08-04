@@ -1,9 +1,9 @@
-//! Explicit cross-profile account mappings for live opening balances.
+//! Explicit account mappings for live opening balances.
 
 use common::proto::komp_ac::accounting::{
     ListOpeningBalanceAccountsRequest, ListOpeningBalanceAccountsResponse,
     MapOpeningBalanceAccountRequest, OpeningBalanceAccountMapping, OpeningBalanceStatus,
-    UnmapOpeningBalanceAccountRequest, UnmapOpeningBalanceAccountResponse,
+    UnmapOpeningBalanceAccountRequest, UnmapOpeningBalanceAccountResponse, UnmappedSourceAccount,
 };
 use futures::future::BoxFuture;
 use jiff::civil::Date;
@@ -45,11 +45,6 @@ pub async fn map_opening_balance_account(
         Status::failed_precondition("Target period has no configured previous period")
     })?;
     let source = load_period_context(&mut tx, source_period_id).await?;
-    if source.schema_id == target.schema_id {
-        return Err(Status::failed_precondition(
-            "Accounts in consecutive periods of the same profile carry automatically",
-        ));
-    }
     if source.currency != target.currency {
         return Err(Status::failed_precondition(format!(
             "Source profile currency {} does not match target profile currency {}",
@@ -166,36 +161,110 @@ pub async fn list_opening_balance_accounts(
     request: ListOpeningBalanceAccountsRequest,
 ) -> Result<ListOpeningBalanceAccountsResponse, Status> {
     validate_period_id(request.target_period_id)?;
+    let mut tx = db_pool.begin().await.map_err(internal_start)?;
+    let target = load_period_context(&mut tx, request.target_period_id).await?;
     let rows = sqlx::query_scalar::<_, Vec<String>>(
         r#"SELECT target_account_segments
            FROM accounting_period_account_mappings
            WHERE target_period_id = $1
            ORDER BY target_account_segments"#,
     )
-    .bind(request.target_period_id)
-    .fetch_all(db_pool)
+    .bind(target.id)
+    .fetch_all(&mut *tx)
     .await
     .map_err(internal_mapping_read)?;
-    if rows.is_empty() {
-        let exists = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM accounting_periods WHERE id = $1)",
-        )
-        .bind(request.target_period_id)
-        .fetch_one(db_pool)
-        .await
-        .map_err(|error| Status::internal(format!("Failed to inspect target period: {error}")))?;
-        if !exists {
-            return Err(Status::not_found(format!(
-                "Period {} was not found",
-                request.target_period_id
-            )));
-        }
-    }
+    let unmapped_source_accounts = load_unmapped_source_accounts(&mut tx, &target).await?;
+    tx.commit().await.map_err(internal_commit)?;
+
     let mut mappings = Vec::with_capacity(rows.len());
     for target_segments in rows {
-        mappings.push(load_mapping(db_pool, request.target_period_id, &target_segments).await?);
+        mappings.push(load_mapping(db_pool, target.id, &target_segments).await?);
     }
-    Ok(ListOpeningBalanceAccountsResponse { mappings })
+    Ok(ListOpeningBalanceAccountsResponse {
+        mappings,
+        unmapped_source_accounts,
+    })
+}
+
+/// Predecessor accounts whose balance no mapping carries forward.
+///
+/// Only meaningful once the target period carries balances by explicit mapping.
+/// While it still inherits by account path every predecessor balance arrives on
+/// its own, so nothing can be left behind and the list is empty.
+async fn load_unmapped_source_accounts(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &PeriodContext,
+) -> Result<Vec<UnmappedSourceAccount>, Status> {
+    let Some(source_period_id) = target.previous_period_id else {
+        return Ok(Vec::new());
+    };
+    let source = load_period_context(tx, source_period_id).await?;
+    if !uses_explicit_mappings(tx, target.id, target.schema_id, source.schema_id).await? {
+        return Ok(Vec::new());
+    }
+    let mapped_sources = sqlx::query_scalar::<_, Vec<String>>(
+        r#"SELECT source_account_segments
+           FROM accounting_period_account_mappings
+           WHERE target_period_id = $1"#,
+    )
+    .bind(target.id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(internal_mapping_read)?;
+
+    let mut unmapped = Vec::new();
+    for segments in leaf_account_paths(tx, &source).await? {
+        // Mapping an account carries its descendants with it, because a stored
+        // balance already totals everything beneath it.
+        if mapped_sources
+            .iter()
+            .any(|mapped_source| segments.starts_with(mapped_source))
+        {
+            continue;
+        }
+        let (balance, source_is_final) = ending_balance(tx, source.clone(), segments.clone()).await?;
+        if balance.is_zero() {
+            continue;
+        }
+        unmapped.push(UnmappedSourceAccount {
+            source_period_id: source.id,
+            source_profile_name: source.profile_name.clone(),
+            source_account_segments: segments,
+            currency: source.currency.clone(),
+            closing_balance: decimal_text(balance),
+            status: if source_is_final {
+                OpeningBalanceStatus::Final.into()
+            } else {
+                OpeningBalanceStatus::Provisional.into()
+            },
+        });
+    }
+    Ok(unmapped)
+}
+
+/// Accounts with no children, which are the only ones that hold a balance of
+/// their own. Reporting ancestors too would repeat the same money, since every
+/// stored balance already totals the accounts beneath it.
+async fn leaf_account_paths(
+    tx: &mut Transaction<'_, Postgres>,
+    period: &PeriodContext,
+) -> Result<Vec<Vec<String>>, Status> {
+    let accounts = super::account_tracking::resolve_account_tracking_relation(
+        &mut **tx,
+        &period.profile_name,
+    )
+    .await?;
+    let paths = super::account_tracking::load_account_paths(&mut **tx, &accounts).await?;
+    let mut sorted: Vec<Vec<String>> = paths.into_values().collect();
+    sorted.sort();
+    // Sorting puts an account's descendants immediately after it, so an account
+    // has children exactly when the next path extends it.
+    Ok((0..sorted.len())
+        .filter(|&index| {
+            !matches!(sorted.get(index + 1), Some(next) if next.starts_with(&sorted[index]))
+        })
+        .map(|index| sorted[index].clone())
+        .collect())
 }
 
 async fn load_mapping(
@@ -285,9 +354,9 @@ fn ending_balance<'a>(
         let (debit, credit) = period_activity(tx, &period, &account_segments, true).await?;
         let opening = if let Some(previous_period_id) = period.previous_period_id {
             let previous = load_period_context(tx, previous_period_id).await?;
-            let previous_segments = if previous.schema_id == period.schema_id {
-                Some(account_segments.clone())
-            } else {
+            let by_mapping =
+                uses_explicit_mappings(tx, period.id, period.schema_id, previous.schema_id).await?;
+            let previous_segments = if by_mapping {
                 sqlx::query_scalar::<_, Vec<String>>(
                     r#"SELECT source_account_segments
                        FROM accounting_period_account_mappings
@@ -298,6 +367,8 @@ fn ending_balance<'a>(
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(internal_mapping_read)?
+            } else {
+                Some(account_segments.clone())
             };
             match previous_segments {
                 Some(previous_segments) => ending_balance(tx, previous, previous_segments).await?.0,
@@ -308,6 +379,43 @@ fn ending_balance<'a>(
         };
         Ok((opening + debit - credit, false))
     })
+}
+
+/// Whether a period takes its opening balances from explicit mappings rather
+/// than inheriting them by account path.
+///
+/// A predecessor in another profile leaves no choice, since the two profiles
+/// have unrelated account trees. Within one profile the period inherits by path
+/// until the first mapping is recorded, and from then on carries only what is
+/// mapped. The period close and every live balance preview must agree on this,
+/// so both read it from here.
+pub(super) async fn uses_explicit_mappings(
+    tx: &mut Transaction<'_, Postgres>,
+    target_period_id: i64,
+    target_schema_id: i64,
+    source_schema_id: i64,
+) -> Result<bool, Status> {
+    if source_schema_id != target_schema_id {
+        return Ok(true);
+    }
+    has_opening_balance_mappings(tx, target_period_id).await
+}
+
+async fn has_opening_balance_mappings(
+    tx: &mut Transaction<'_, Postgres>,
+    target_period_id: i64,
+) -> Result<bool, Status> {
+    sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM accounting_period_account_mappings
+               WHERE target_period_id = $1
+           )"#,
+    )
+    .bind(target_period_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(internal_mapping_read)
 }
 
 async fn period_activity(
