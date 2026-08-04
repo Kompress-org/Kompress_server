@@ -4,6 +4,7 @@ use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{Postgres, QueryBuilder, Transaction};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use tonic::Status;
 
@@ -46,14 +47,16 @@ pub(super) async fn create_period_balance_snapshot(
     .await?;
     let account_paths =
         super::account_tracking::load_account_paths(&mut **tx, &accounts).await?;
-    let known_paths = account_paths.values().cloned().collect::<BTreeSet<_>>();
+    let known_paths: BTreeSet<&Vec<String>> = account_paths.values().collect();
     let mut balances = BTreeMap::<BalanceKey, SnapshotAmounts>::new();
 
-    for (account_id, debit, credit) in load_period_activity(
+    for (account_id, debit, credit) in load_activity(
         tx,
         relations,
-        period_start,
-        period_end,
+        ActivityRange::Period {
+            start: period_start,
+            end: period_end,
+        },
         currency,
     )
     .await?
@@ -97,7 +100,7 @@ pub(super) async fn create_period_balance_snapshot(
         }
         None => {
             for (account_id, debit, credit) in
-                load_activity_before(tx, relations, period_start, currency).await?
+                load_activity(tx, relations, ActivityRange::Before(period_start), currency).await?
             {
                 let path = account_paths.get(&account_id).ok_or_else(|| {
                     Status::internal(format!(
@@ -113,9 +116,8 @@ pub(super) async fn create_period_balance_snapshot(
     let mut rows = Vec::with_capacity(balances.len());
     for ((account_segments, currency), amounts) in balances {
         let closing = subtract_money(
-            add_money(amounts.opening.clone(), amounts.debit.clone())
-                .map_err(money_calculation_error)?,
-            amounts.credit.clone(),
+            add_money(amounts.opening, amounts.debit).map_err(money_calculation_error)?,
+            amounts.credit,
         )
         .map_err(money_calculation_error)?;
         rows.push(SnapshotRow {
@@ -130,63 +132,58 @@ pub(super) async fn create_period_balance_snapshot(
     insert_snapshot_rows(tx, period_id, &rows).await
 }
 
-async fn load_period_activity(
-    tx: &mut Transaction<'_, Postgres>,
-    relations: &AccountingRelations,
-    period_start: Date,
-    period_end: Date,
-    currency: &str,
-) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
-    let rows = sqlx::query_as::<_, (i64, Decimal, Decimal)>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.account_id,
-                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0),
-                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0)
-           FROM {} line
-           JOIN {} journal ON journal.id = line.journal_entry_id
-           WHERE journal.accounting_date BETWEEN $1 AND $2
-             AND line.deleted = FALSE
-           GROUP BY line.account_id"#,
-        relations.journal_lines(),
-        relations.general_ledger(),
-    )))
-    .bind(period_start.to_sqlx())
-    .bind(period_end.to_sqlx())
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to aggregate period activity: {error}")))?;
-    rows.into_iter()
-        .map(|(account_id, debit, credit)| {
-            Ok((
-                account_id,
-                money_from_decimal(debit, currency).map_err(money_read_error)?,
-                money_from_decimal(credit, currency).map_err(money_read_error)?,
-            ))
-        })
-        .collect()
+/// Which journal entries an activity aggregation covers.
+#[derive(Clone, Copy)]
+enum ActivityRange {
+    /// Entries dated inside the period, inclusive on both ends.
+    Period { start: Date, end: Date },
+    /// Entries dated strictly before the period, used to derive an opening balance
+    /// when there is no previous period to carry forward from.
+    Before(Date),
 }
 
-async fn load_activity_before(
+impl ActivityRange {
+    fn predicate(&self) -> &'static str {
+        match self {
+            Self::Period { .. } => "BETWEEN $1 AND $2",
+            Self::Before(_) => "< $1",
+        }
+    }
+
+    fn context(&self) -> &'static str {
+        match self {
+            Self::Period { .. } => "period activity",
+            Self::Before(_) => "opening activity",
+        }
+    }
+}
+
+async fn load_activity(
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
-    period_start: Date,
+    range: ActivityRange,
     currency: &str,
 ) -> Result<Vec<(i64, IsoMoney, IsoMoney)>, Status> {
-    let rows = sqlx::query_as::<_, (i64, Decimal, Decimal)>(sqlx::AssertSqlSafe(format!(
+    let predicate = range.predicate();
+    let query = sqlx::query_as::<_, (i64, Decimal, Decimal)>(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_id,
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0),
                   COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0)
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_entry_id
-           WHERE journal.accounting_date < $1
+           WHERE journal.accounting_date {predicate}
              AND line.deleted = FALSE
            GROUP BY line.account_id"#,
         relations.journal_lines(),
         relations.general_ledger(),
-    )))
-    .bind(period_start.to_sqlx())
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to aggregate opening activity: {error}")))?;
+    )));
+    let query = match range {
+        ActivityRange::Period { start, end } => query.bind(start.to_sqlx()).bind(end.to_sqlx()),
+        ActivityRange::Before(start) => query.bind(start.to_sqlx()),
+    };
+    let rows = query.fetch_all(&mut **tx).await.map_err(|error| {
+        Status::internal(format!("Failed to aggregate {}: {error}", range.context()))
+    })?;
     rows.into_iter()
         .map(|(account_id, debit, credit)| {
             Ok((
@@ -223,7 +220,7 @@ async fn load_mapped_openings(
     tx: &mut Transaction<'_, Postgres>,
     target_period_id: i64,
     previous_period_id: i64,
-    known_target_paths: &BTreeSet<Vec<String>>,
+    known_target_paths: &BTreeSet<&Vec<String>>,
     balances: &mut BTreeMap<BalanceKey, SnapshotAmounts>,
 ) -> Result<(), Status> {
     let previous_rows = sqlx::query_as::<_, (Vec<String>, String, Decimal)>(
@@ -264,7 +261,7 @@ async fn load_mapped_openings(
         }
         if let Some(source_balances) = previous_balances.get(&source_segments) {
             for closing in source_balances {
-                add_opening_to_ancestors(balances, &target_segments, closing.clone())?;
+                add_opening_to_ancestors(balances, &target_segments, *closing)?;
             }
         }
     }
@@ -285,9 +282,9 @@ fn add_activity_to_ancestors(
             debit.currency().iso_alpha_code,
         )?;
         amounts.debit =
-            add_money(amounts.debit.clone(), debit.clone()).map_err(money_calculation_error)?;
+            add_money(amounts.debit, debit).map_err(money_calculation_error)?;
         amounts.credit =
-            add_money(amounts.credit.clone(), credit.clone()).map_err(money_calculation_error)?;
+            add_money(amounts.credit, credit).map_err(money_calculation_error)?;
     }
     Ok(())
 }
@@ -298,7 +295,7 @@ fn add_opening_to_ancestors(
     opening: IsoMoney,
 ) -> Result<(), Status> {
     for depth in 1..=account_path.len() {
-        add_opening_at_path(balances, &account_path[..depth], opening.clone())?;
+        add_opening_at_path(balances, &account_path[..depth], opening)?;
     }
     Ok(())
 }
@@ -314,7 +311,7 @@ fn add_opening_at_path(
         opening.currency().iso_alpha_code,
     )?;
     amounts.opening =
-        add_money(amounts.opening.clone(), opening).map_err(money_calculation_error)?;
+        add_money(amounts.opening, opening).map_err(money_calculation_error)?;
     Ok(())
 }
 
@@ -323,20 +320,17 @@ fn amounts_for<'a>(
     account_path: &[String],
     currency: &str,
 ) -> Result<&'a mut SnapshotAmounts, Status> {
-    let key = (account_path.to_vec(), currency.to_string());
-    if !balances.contains_key(&key) {
-        balances.insert(key.clone(), zero_amounts(currency)?);
+    match balances.entry((account_path.to_vec(), currency.to_string())) {
+        Entry::Occupied(entry) => Ok(entry.into_mut()),
+        Entry::Vacant(entry) => Ok(entry.insert(zero_amounts(currency)?)),
     }
-    balances
-        .get_mut(&key)
-        .ok_or_else(|| Status::internal("Failed to initialize account balance"))
 }
 
 fn zero_amounts(currency: &str) -> Result<SnapshotAmounts, Status> {
     let zero = money_from_decimal(Decimal::ZERO, currency).map_err(money_read_error)?;
     Ok(SnapshotAmounts {
-        opening: zero.clone(),
-        debit: zero.clone(),
+        opening: zero,
+        debit: zero,
         credit: zero,
     })
 }
@@ -405,7 +399,7 @@ mod tests {
         add_opening_to_ancestors(
             &mut balances,
             &["721".to_string(), "10".to_string()],
-            expected.clone(),
+            expected,
         )
         .unwrap();
 
