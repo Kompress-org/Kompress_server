@@ -140,9 +140,17 @@ pub async fn close_accounting_period(
     let mut tx = db_pool.begin().await.map_err(|error| {
         Status::internal(format!("Failed to start period close transaction: {error}"))
     })?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            Status::internal(format!(
+                "Failed to make period close transaction serializable: {error}"
+            ))
+        })?;
     let schema_id = period_schema_id(&mut tx, request.period_id).await?;
     lock_schema_periods_exclusive(&mut tx, schema_id).await?;
-    super::opening_balances::lock_opening_balance_mappings(&mut tx, request.period_id).await?;
+    super::balance_carry_forward::lock_opening_balance_mappings(&mut tx, request.period_id).await?;
     let period = sqlx::query(
         r#"SELECT id, schema_id, period_start, period_end, status, previous_period_id
            FROM accounting_periods

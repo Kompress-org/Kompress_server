@@ -1,16 +1,20 @@
-//! Explicit account mappings for live opening balances.
+//! Carry closing account balances from one accounting period into the next.
+//!
+//! Consecutive periods in one profile carry by identical account path until an
+//! explicit mapping is configured. Periods in different profiles always use
+//! explicit mappings. Preview and period closing share the same calculations
+//! so a balance reported as uncovered cannot be silently omitted at close.
 
 use common::proto::komp_ac::accounting::{
     ListOpeningBalanceAccountsRequest, ListOpeningBalanceAccountsResponse,
     MapOpeningBalanceAccountRequest, OpeningBalanceAccountMapping, OpeningBalanceStatus,
     UnmapOpeningBalanceAccountRequest, UnmapOpeningBalanceAccountResponse, UnmappedSourceBalance,
 };
-use futures::future::BoxFuture;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -28,6 +32,12 @@ struct PeriodContext {
     previous_period_id: Option<i64>,
     profile_name: String,
     currency: String,
+}
+
+enum OpeningCarry {
+    None,
+    SamePath,
+    Mapped(Vec<(Vec<String>, Vec<String>)>),
 }
 
 pub async fn map_opening_balance_account(
@@ -213,26 +223,16 @@ async fn load_unmapped_source_balances(
     .await
     .map_err(internal_mapping_read)?;
 
-    let aggregate_balances = account_aggregate_balances(tx, &source).await?;
-    let direct_balances = direct_account_balances(&aggregate_balances)?;
+    let aggregate_balances = account_aggregate_balances(tx, source.clone()).await?;
+    let aggregates_by_currency = BTreeMap::from([(source.currency.clone(), aggregate_balances)]);
+    let uncovered_balances = uncovered_direct_balances(&aggregates_by_currency, &mapped_sources)?;
     let mut unmapped = Vec::new();
-    for (segments, balance) in direct_balances {
-        // Mapping an account carries its descendants with it, because a stored
-        // balance already totals everything beneath it.
-        if mapped_sources
-            .iter()
-            .any(|mapped_source| segments.starts_with(mapped_source))
-        {
-            continue;
-        }
-        if balance.is_zero() {
-            continue;
-        }
+    for (segments, currency, balance) in uncovered_balances {
         unmapped.push(UnmappedSourceBalance {
             source_period_id: source.id,
             source_profile_name: source.profile_name.clone(),
             source_account_segments: segments,
-            currency: source.currency.clone(),
+            currency,
             unmapped_balance: decimal_text(balance),
             status: if source.status == "closed" {
                 OpeningBalanceStatus::Final.into()
@@ -245,41 +245,162 @@ async fn load_unmapped_source_balances(
 }
 
 /// Aggregate closing balance for every account path, including descendants.
+///
+/// Open periods are calculated with one grouped activity query per period and
+/// rolled up in Rust. This avoids recursively querying once per account path.
 async fn account_aggregate_balances(
+    tx: &mut Transaction<'_, Postgres>,
+    period: PeriodContext,
+) -> Result<BTreeMap<Vec<String>, Decimal>, Status> {
+    let mut cursor = period;
+    let mut open_periods = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut aggregate_balances = BTreeMap::new();
+
+    loop {
+        if !visited.insert(cursor.id) {
+            return Err(Status::internal(format!(
+                "Accounting period chain contains a cycle at period {}",
+                cursor.id
+            )));
+        }
+        if cursor.status == "closed" {
+            aggregate_balances = load_closed_aggregate_balances(tx, &cursor).await?;
+            break;
+        }
+
+        let Some(previous_period_id) = cursor.previous_period_id else {
+            open_periods.push((cursor, OpeningCarry::None));
+            break;
+        };
+        let previous = load_period_context(tx, previous_period_id).await?;
+        let by_mapping =
+            uses_explicit_mappings(tx, cursor.id, cursor.schema_id, previous.schema_id).await?;
+        if by_mapping {
+            let mappings = load_account_mappings(tx, cursor.id).await?;
+            let has_mappings = !mappings.is_empty();
+            open_periods.push((cursor, OpeningCarry::Mapped(mappings)));
+            if !has_mappings {
+                break;
+            }
+        } else {
+            open_periods.push((cursor, OpeningCarry::SamePath));
+        }
+        cursor = previous;
+    }
+
+    for (period, carry) in open_periods.into_iter().rev() {
+        aggregate_balances = calculate_open_period_balances(
+            tx,
+            &period,
+            carry,
+            &aggregate_balances,
+        )
+        .await?;
+    }
+    Ok(aggregate_balances)
+}
+
+async fn load_closed_aggregate_balances(
     tx: &mut Transaction<'_, Postgres>,
     period: &PeriodContext,
 ) -> Result<BTreeMap<Vec<String>, Decimal>, Status> {
-    if period.status == "closed" {
-        return sqlx::query_as::<_, (Vec<String>, Decimal)>(
-            r#"SELECT account_segments, closing_balance
-               FROM accounting_period_balances
-               WHERE period_id = $1 AND currency = $2
-               ORDER BY account_segments"#,
-        )
-        .bind(period.id)
-        .bind(&period.currency)
-        .fetch_all(&mut **tx)
-        .await
-        .map(|rows| rows.into_iter().collect())
-        .map_err(|error| {
-            Status::internal(format!("Failed to load source account balances: {error}"))
-        });
-    }
+    sqlx::query_as::<_, (Vec<String>, Decimal)>(
+        r#"SELECT account_segments, closing_balance
+           FROM accounting_period_balances
+           WHERE period_id = $1 AND currency = $2
+           ORDER BY account_segments"#,
+    )
+    .bind(period.id)
+    .bind(&period.currency)
+    .fetch_all(&mut **tx)
+    .await
+    .map(|rows| rows.into_iter().collect())
+    .map_err(|error| Status::internal(format!("Failed to load source account balances: {error}")))
+}
 
+async fn load_account_mappings(
+    tx: &mut Transaction<'_, Postgres>,
+    target_period_id: i64,
+) -> Result<Vec<(Vec<String>, Vec<String>)>, Status> {
+    sqlx::query_as(
+        r#"SELECT source_account_segments, target_account_segments
+           FROM accounting_period_account_mappings
+           WHERE target_period_id = $1"#,
+    )
+    .bind(target_period_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(internal_mapping_read)
+}
+
+async fn calculate_open_period_balances(
+    tx: &mut Transaction<'_, Postgres>,
+    period: &PeriodContext,
+    carry: OpeningCarry,
+    previous_aggregates: &BTreeMap<Vec<String>, Decimal>,
+) -> Result<BTreeMap<Vec<String>, Decimal>, Status> {
+    let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
     let accounts = super::account_tracking::resolve_account_tracking_relation(
         &mut **tx,
         &period.profile_name,
     )
     .await?;
-    let paths = super::account_tracking::load_account_paths(&mut **tx, &accounts).await?;
-    let mut sorted: Vec<Vec<String>> = paths.into_values().collect();
-    sorted.sort();
-    let mut balances = BTreeMap::new();
-    for segments in sorted {
-        let (balance, _) = ending_balance(tx, period.clone(), segments.clone()).await?;
-        balances.insert(segments, balance);
+    let account_paths = super::account_tracking::load_account_paths(&mut **tx, &accounts).await?;
+    let mut direct_balances = account_paths
+        .values()
+        .cloned()
+        .map(|segments| (segments, Decimal::ZERO))
+        .collect::<BTreeMap<_, _>>();
+
+    let rows = sqlx::query_as::<_, (i64, Decimal)>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT line.account_id,
+                  COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
+                  - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0)
+           FROM {} line
+           JOIN {} journal ON journal.id = line.journal_entry_id
+           WHERE journal.accounting_date BETWEEN $1 AND $2
+             AND journal.closed_at IS NOT NULL
+             AND line.deleted = FALSE
+           GROUP BY line.account_id"#,
+        relations.journal_lines(),
+        relations.general_ledger(),
+    )))
+    .bind(period.start.to_sqlx())
+    .bind(period.end.to_sqlx())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!("Failed to aggregate source period activity: {error}"))
+    })?;
+    for (account_id, balance) in rows {
+        let segments = account_paths.get(&account_id).ok_or_else(|| {
+            Status::internal(format!(
+                "Account {account_id} from source period activity is missing from the account hierarchy"
+            ))
+        })?;
+        add_decimal_balance(&mut direct_balances, segments, balance)?;
     }
-    Ok(balances)
+
+    match carry {
+        OpeningCarry::None => {}
+        OpeningCarry::SamePath => {
+            for (segments, opening) in direct_account_balances(previous_aggregates)? {
+                add_decimal_balance(&mut direct_balances, &segments, opening)?;
+            }
+        }
+        OpeningCarry::Mapped(mappings) => {
+            for (source_segments, target_segments) in mappings {
+                let opening = previous_aggregates
+                    .get(&source_segments)
+                    .copied()
+                    .unwrap_or(Decimal::ZERO);
+                add_decimal_balance(&mut direct_balances, &target_segments, opening)?;
+            }
+        }
+    }
+
+    roll_up_direct_balances(&direct_balances)
 }
 
 /// Removes immediate-child aggregates so a parent reports only value posted
@@ -294,9 +415,12 @@ fn direct_account_balances(
             continue;
         }
         let parent_segments = &child_segments[..child_segments.len() - 1];
-        let Some(parent_balance) = direct_balances.get_mut(parent_segments) else {
-            continue;
-        };
+        let parent_balance = direct_balances.get_mut(parent_segments).ok_or_else(|| {
+            Status::internal(format!(
+                "Aggregate account balance {:?} is missing its parent {:?}",
+                child_segments, parent_segments
+            ))
+        })?;
         *parent_balance = parent_balance.checked_sub(*child_balance).ok_or_else(|| {
             Status::internal(format!(
                 "Account balance overflow while separating direct balance for {:?}",
@@ -305,6 +429,56 @@ fn direct_account_balances(
         })?;
     }
     Ok(direct_balances)
+}
+
+fn uncovered_direct_balances(
+    aggregates_by_currency: &BTreeMap<String, BTreeMap<Vec<String>, Decimal>>,
+    mapped_sources: &[Vec<String>],
+) -> Result<Vec<(Vec<String>, String, Decimal)>, Status> {
+    let mut uncovered = Vec::new();
+    for (currency, aggregate_balances) in aggregates_by_currency {
+        for (segments, balance) in direct_account_balances(aggregate_balances)? {
+            if balance.is_zero()
+                || mapped_sources
+                    .iter()
+                    .any(|mapped_source| segments.starts_with(mapped_source))
+            {
+                continue;
+            }
+            uncovered.push((segments, currency.clone(), balance));
+        }
+    }
+    Ok(uncovered)
+}
+
+fn add_decimal_balance(
+    balances: &mut BTreeMap<Vec<String>, Decimal>,
+    segments: &[String],
+    amount: Decimal,
+) -> Result<(), Status> {
+    let balance = balances.get_mut(segments).ok_or_else(|| {
+        Status::internal(format!("Account {:?} is missing from the account hierarchy", segments))
+    })?;
+    *balance = balance.checked_add(amount).ok_or_else(|| {
+        Status::internal(format!("Account balance overflow for {:?}", segments))
+    })?;
+    Ok(())
+}
+
+fn roll_up_direct_balances(
+    direct_balances: &BTreeMap<Vec<String>, Decimal>,
+) -> Result<BTreeMap<Vec<String>, Decimal>, Status> {
+    let mut aggregate_balances = direct_balances
+        .keys()
+        .cloned()
+        .map(|segments| (segments, Decimal::ZERO))
+        .collect::<BTreeMap<_, _>>();
+    for (segments, balance) in direct_balances {
+        for depth in 1..=segments.len() {
+            add_decimal_balance(&mut aggregate_balances, &segments[..depth], *balance)?;
+        }
+    }
+    Ok(aggregate_balances)
 }
 
 async fn load_mapping(
@@ -366,59 +540,177 @@ async fn load_mapping(
     })
 }
 
-fn ending_balance<'a>(
-    tx: &'a mut Transaction<'_, Postgres>,
+async fn ending_balance(
+    tx: &mut Transaction<'_, Postgres>,
     period: PeriodContext,
     account_segments: Vec<String>,
-) -> BoxFuture<'a, Result<(Decimal, bool), Status>> {
-    Box::pin(async move {
-        if period.status == "closed" {
-            let balance = sqlx::query_scalar::<_, Decimal>(
+) -> Result<(Decimal, bool), Status> {
+    let source_is_final = period.status == "closed";
+    let mut cursor = period;
+    let mut segments = account_segments;
+    let mut open_periods = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut balance = Decimal::ZERO;
+
+    loop {
+        if !visited.insert(cursor.id) {
+            return Err(Status::internal(format!(
+                "Accounting period chain contains a cycle at period {}",
+                cursor.id
+            )));
+        }
+        if cursor.status == "closed" {
+            balance = sqlx::query_scalar::<_, Decimal>(
                 r#"SELECT closing_balance
                    FROM accounting_period_balances
                    WHERE period_id = $1
                      AND account_segments = $2
                      AND currency = $3"#,
             )
-            .bind(period.id)
-            .bind(&account_segments)
-            .bind(&period.currency)
+            .bind(cursor.id)
+            .bind(&segments)
+            .bind(&cursor.currency)
             .fetch_optional(&mut **tx)
             .await
             .map_err(|error| Status::internal(format!("Failed to read closing balance: {error}")))?
             .unwrap_or(Decimal::ZERO);
-            return Ok((balance, true));
+            break;
         }
 
-        ensure_account_exists(tx, &period, &account_segments).await?;
-        let (debit, credit) = period_activity(tx, &period, &account_segments, true).await?;
-        let opening = if let Some(previous_period_id) = period.previous_period_id {
-            let previous = load_period_context(tx, previous_period_id).await?;
-            let by_mapping =
-                uses_explicit_mappings(tx, period.id, period.schema_id, previous.schema_id).await?;
-            let previous_segments = if by_mapping {
-                sqlx::query_scalar::<_, Vec<String>>(
-                    r#"SELECT source_account_segments
-                       FROM accounting_period_account_mappings
-                       WHERE target_period_id = $1 AND target_account_segments = $2"#,
-                )
-                .bind(period.id)
-                .bind(&account_segments)
-                .fetch_optional(&mut **tx)
-                .await
-                .map_err(internal_mapping_read)?
-            } else {
-                Some(account_segments.clone())
-            };
-            match previous_segments {
-                Some(previous_segments) => ending_balance(tx, previous, previous_segments).await?.0,
-                None => Decimal::ZERO,
-            }
-        } else {
-            Decimal::ZERO
+        open_periods.push((cursor.clone(), segments.clone()));
+        let Some(previous_period_id) = cursor.previous_period_id else {
+            break;
         };
-        Ok((opening + debit - credit, false))
-    })
+        let previous = load_period_context(tx, previous_period_id).await?;
+        let by_mapping =
+            uses_explicit_mappings(tx, cursor.id, cursor.schema_id, previous.schema_id).await?;
+        let previous_segments = if by_mapping {
+            sqlx::query_scalar::<_, Vec<String>>(
+                r#"SELECT source_account_segments
+                   FROM accounting_period_account_mappings
+                   WHERE target_period_id = $1 AND target_account_segments = $2"#,
+            )
+            .bind(cursor.id)
+            .bind(&segments)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(internal_mapping_read)?
+        } else {
+            Some(segments.clone())
+        };
+        let Some(previous_segments) = previous_segments else {
+            break;
+        };
+        cursor = previous;
+        segments = previous_segments;
+    }
+
+    for (period, segments) in open_periods.into_iter().rev() {
+        ensure_account_exists(tx, &period, &segments).await?;
+        let (debit, credit) = period_activity(tx, &period, &segments, true).await?;
+        balance = balance + debit - credit;
+    }
+    Ok((balance, source_is_final))
+}
+
+/// Produces the complete opening-balance rows that a closing period snapshot
+/// must receive from its predecessor. Explicit transfers are rejected while
+/// any nonzero predecessor balance remains uncovered.
+pub(super) async fn closing_opening_balances(
+    tx: &mut Transaction<'_, Postgres>,
+    target_period_id: i64,
+    target_schema_id: i64,
+    previous_period_id: i64,
+    known_target_paths: &BTreeSet<Vec<String>>,
+) -> Result<Vec<(Vec<String>, String, Decimal)>, Status> {
+    let previous = load_period_context(tx, previous_period_id).await?;
+    let by_mapping = uses_explicit_mappings(
+        tx,
+        target_period_id,
+        target_schema_id,
+        previous.schema_id,
+    )
+    .await?;
+    let previous_rows = sqlx::query_as::<_, (Vec<String>, String, Decimal)>(
+        r#"SELECT account_segments, currency, closing_balance
+           FROM accounting_period_balances
+           WHERE period_id = $1"#,
+    )
+    .bind(previous_period_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to load predecessor balances for carry-forward: {error}"
+        ))
+    })?;
+    if !by_mapping {
+        return Ok(previous_rows);
+    }
+
+    let mappings = load_account_mappings(tx, target_period_id).await?;
+    let mapped_sources = mappings
+        .iter()
+        .map(|(source_segments, _)| source_segments.clone())
+        .collect::<Vec<_>>();
+    let mut aggregates_by_currency = BTreeMap::new();
+    let mut previous_balances = BTreeMap::new();
+    for (segments, currency, balance) in previous_rows {
+        aggregates_by_currency
+            .entry(currency.clone())
+            .or_insert_with(BTreeMap::new)
+            .insert(segments.clone(), balance);
+        previous_balances.insert((segments, currency), balance);
+    }
+    let uncovered = uncovered_direct_balances(&aggregates_by_currency, &mapped_sources)?;
+    if let Some((segments, currency, balance)) = uncovered.first() {
+        return Err(Status::failed_precondition(format!(
+            "Period {target_period_id} cannot close because predecessor period \
+             {previous_period_id} has {} unmapped nonzero balance(s); first uncovered balance is \
+             {:?} {} {}. List opening-balance accounts and map or close out every uncovered balance",
+            uncovered.len(),
+            segments,
+            balance.normalize(),
+            currency,
+        )));
+    }
+
+    let mut carried = BTreeMap::<(Vec<String>, String), Decimal>::new();
+    for (source_segments, target_segments) in mappings {
+        if !known_target_paths.contains(&target_segments) {
+            return Err(Status::failed_precondition(format!(
+                "Mapped target account {:?} no longer exists",
+                target_segments
+            )));
+        }
+        for ((segments, currency), balance) in &previous_balances {
+            if segments != &source_segments {
+                continue;
+            }
+            for depth in 1..=target_segments.len() {
+                let target_path = target_segments[..depth].to_vec();
+                if !known_target_paths.contains(&target_path) {
+                    return Err(Status::internal(format!(
+                        "Mapped target account {:?} is missing ancestor {:?}",
+                        target_segments, target_path
+                    )));
+                }
+                let current = carried
+                    .entry((target_path, currency.clone()))
+                    .or_insert(Decimal::ZERO);
+                *current = current.checked_add(*balance).ok_or_else(|| {
+                    Status::internal(format!(
+                        "Opening balance overflow while carrying {:?}",
+                        source_segments
+                    ))
+                })?;
+            }
+        }
+    }
+    Ok(carried
+        .into_iter()
+        .map(|((segments, currency), balance)| (segments, currency, balance))
+        .collect())
 }
 
 /// Whether a period takes its opening balances from explicit mappings rather
@@ -429,7 +721,7 @@ fn ending_balance<'a>(
 /// until the first mapping is recorded, and from then on carries only what is
 /// mapped. The period close and every live balance preview must agree on this,
 /// so both read it from here.
-pub(super) async fn uses_explicit_mappings(
+async fn uses_explicit_mappings(
     tx: &mut Transaction<'_, Postgres>,
     target_period_id: i64,
     target_schema_id: i64,
@@ -661,4 +953,54 @@ fn internal_commit(error: sqlx::Error) -> Status {
 
 fn internal_mapping_read(error: sqlx::Error) -> Status {
     Status::internal(format!("Failed to read account mappings: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn path(segments: &[&str]) -> Vec<String> {
+        segments.iter().map(|segment| (*segment).to_string()).collect()
+    }
+
+    #[test]
+    fn direct_balances_separate_parent_from_child() {
+        let aggregates = BTreeMap::from([
+            (path(&["311"]), Decimal::new(13_000, 0)),
+            (path(&["311", "10"]), Decimal::new(10_000, 0)),
+        ]);
+
+        let direct = direct_account_balances(&aggregates).unwrap();
+
+        assert_eq!(direct[&path(&["311"])], Decimal::new(3_000, 0));
+        assert_eq!(direct[&path(&["311", "10"])], Decimal::new(10_000, 0));
+    }
+
+    #[test]
+    fn direct_balances_separate_three_hierarchy_levels() {
+        let aggregates = BTreeMap::from([
+            (path(&["311"]), Decimal::new(12_000, 0)),
+            (path(&["311", "10"]), Decimal::new(7_000, 0)),
+            (path(&["311", "10", "01"]), Decimal::new(2_000, 0)),
+        ]);
+
+        let direct = direct_account_balances(&aggregates).unwrap();
+
+        assert_eq!(direct[&path(&["311"])], Decimal::new(5_000, 0));
+        assert_eq!(direct[&path(&["311", "10"])], Decimal::new(5_000, 0));
+        assert_eq!(direct[&path(&["311", "10", "01"])], Decimal::new(2_000, 0));
+    }
+
+    #[test]
+    fn direct_balances_reject_a_child_without_its_parent() {
+        let aggregates = BTreeMap::from([(
+            path(&["311", "10"]),
+            Decimal::new(10_000, 0),
+        )]);
+
+        let error = direct_account_balances(&aggregates).unwrap_err();
+
+        assert_eq!(error.code(), tonic::Code::Internal);
+        assert!(error.message().contains("missing its parent"));
+    }
 }

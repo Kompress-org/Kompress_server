@@ -44,7 +44,7 @@ pub(super) async fn create_period_balance_snapshot(
     )
     .await?;
     let account_paths = super::account_tracking::load_account_paths(&mut **tx, &accounts).await?;
-    let known_paths: BTreeSet<&Vec<String>> = account_paths.values().collect();
+    let known_paths: BTreeSet<Vec<String>> = account_paths.values().cloned().collect();
     let mut balances = BTreeMap::<BalanceKey, SnapshotAmounts>::new();
 
     for (account_id, debit, credit) in load_activity(
@@ -68,38 +68,17 @@ pub(super) async fn create_period_balance_snapshot(
 
     match previous_period_id {
         Some(previous_period_id) => {
-            let previous_schema_id = sqlx::query_scalar::<_, i64>(
-                "SELECT schema_id FROM accounting_periods WHERE id = $1",
-            )
-            .bind(previous_period_id)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|error| {
-                Status::internal(format!("Failed to load previous period profile: {error}"))
-            })?
-            .ok_or_else(|| {
-                Status::failed_precondition(format!(
-                    "Previous period {previous_period_id} was not found"
-                ))
-            })?;
-            let by_mapping = super::opening_balances::uses_explicit_mappings(
+            let openings = super::balance_carry_forward::closing_opening_balances(
                 tx,
                 period_id,
                 schema_id,
-                previous_schema_id,
+                previous_period_id,
+                &known_paths,
             )
             .await?;
-            if by_mapping {
-                load_mapped_openings(
-                    tx,
-                    period_id,
-                    previous_period_id,
-                    &known_paths,
-                    &mut balances,
-                )
-                .await?;
-            } else {
-                load_same_profile_openings(tx, previous_period_id, &mut balances).await?;
+            for (account_segments, currency, opening) in openings {
+                let opening = money_from_decimal(opening, &currency).map_err(money_read_error)?;
+                add_opening_at_path(&mut balances, &account_segments, opening)?;
             }
         }
         None => {
@@ -197,81 +176,6 @@ async fn load_activity(
             ))
         })
         .collect()
-}
-
-async fn load_same_profile_openings(
-    tx: &mut Transaction<'_, Postgres>,
-    previous_period_id: i64,
-    balances: &mut BTreeMap<BalanceKey, SnapshotAmounts>,
-) -> Result<(), Status> {
-    let rows = sqlx::query_as::<_, (Vec<String>, String, Decimal)>(
-        r#"SELECT account_segments, currency, closing_balance
-           FROM accounting_period_balances
-           WHERE period_id = $1"#,
-    )
-    .bind(previous_period_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to load previous balances: {error}")))?;
-    for (account_segments, currency, opening) in rows {
-        let opening = money_from_decimal(opening, &currency).map_err(money_read_error)?;
-        add_opening_at_path(balances, &account_segments, opening)?;
-    }
-    Ok(())
-}
-
-async fn load_mapped_openings(
-    tx: &mut Transaction<'_, Postgres>,
-    target_period_id: i64,
-    previous_period_id: i64,
-    known_target_paths: &BTreeSet<&Vec<String>>,
-    balances: &mut BTreeMap<BalanceKey, SnapshotAmounts>,
-) -> Result<(), Status> {
-    let previous_rows = sqlx::query_as::<_, (Vec<String>, String, Decimal)>(
-        r#"SELECT account_segments, currency, closing_balance
-           FROM accounting_period_balances
-           WHERE period_id = $1"#,
-    )
-    .bind(previous_period_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| {
-        Status::internal(format!(
-            "Failed to load mapped predecessor balances: {error}"
-        ))
-    })?;
-    let mut previous_balances = BTreeMap::<Vec<String>, Vec<IsoMoney>>::new();
-    for (segments, currency, closing) in previous_rows {
-        previous_balances
-            .entry(segments)
-            .or_default()
-            .push(money_from_decimal(closing, &currency).map_err(money_read_error)?);
-    }
-    let mappings = sqlx::query_as::<_, (Vec<String>, Vec<String>)>(
-        r#"SELECT source_account_segments, target_account_segments
-           FROM accounting_period_account_mappings
-           WHERE target_period_id = $1
-           ORDER BY target_account_segments"#,
-    )
-    .bind(target_period_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| Status::internal(format!("Failed to load account mappings: {error}")))?;
-
-    for (source_segments, target_segments) in mappings {
-        if !known_target_paths.contains(&target_segments) {
-            return Err(Status::failed_precondition(format!(
-                "Mapped target account {:?} no longer exists",
-                target_segments
-            )));
-        }
-        if let Some(source_balances) = previous_balances.get(&source_segments) {
-            for closing in source_balances {
-                add_opening_to_ancestors(balances, &target_segments, *closing)?;
-            }
-        }
-    }
-    Ok(())
 }
 
 fn add_activity_to_ancestors(

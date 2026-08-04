@@ -284,6 +284,28 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     assert_eq!(june.current_balance, "8500");
     assert_eq!(june.status, i32::from(OpeningBalanceStatus::Final));
 
+    ensure_account(
+        &pool,
+        EnsureAccountRequest {
+            profile_name: target_profile.clone(),
+            segments: vec!["602".to_string()],
+            denomination_currency: String::new(),
+        },
+    )
+    .await
+    .expect("balancing target account must exist");
+    map_opening_balance_account(
+        &pool,
+        MapOpeningBalanceAccountRequest {
+            target_period_id: target_period.id,
+            source_account_segments: vec!["602".to_string()],
+            target_account_segments: vec!["602".to_string()],
+        },
+        admin_id,
+    )
+    .await
+    .expect("the balancing source account must map");
+
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
@@ -410,6 +432,29 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
         accountant_id,
     )
     .await;
+    let incomplete = close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: february.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect_err("February must not close while January has an unmapped balance");
+    assert_eq!(incomplete.code(), Code::FailedPrecondition);
+    assert!(incomplete.message().contains("unmapped nonzero balance"));
+
+    map_opening_balance_account(
+        &pool,
+        MapOpeningBalanceAccountRequest {
+            target_period_id: february.id,
+            source_account_segments: vec!["602".to_string()],
+            target_account_segments: vec!["602".to_string()],
+        },
+        admin_id,
+    )
+    .await
+    .expect("the balancing January account must map");
     close_accounting_period(
         &pool,
         CloseAccountingPeriodRequest {
@@ -418,7 +463,7 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
         accountant_id,
     )
     .await
-    .expect("February must close from the mapped January balance");
+    .expect("February must close once every January balance is mapped");
 
     let balances = list_period_balances(
         &pool,

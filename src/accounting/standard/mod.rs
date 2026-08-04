@@ -1,7 +1,7 @@
 mod account_tracking;
+mod balance_carry_forward;
 mod definition;
 mod journal;
-mod opening_balances;
 mod period_balances;
 mod periods;
 mod posting;
@@ -15,7 +15,7 @@ pub use journal::{
     close_journal, get_accounting_status, get_journal, list_unbalanced_journals, post_journal,
     reopen_journal, search_journals, soft_delete_journal_line, soft_delete_source_lines,
 };
-pub use opening_balances::{
+pub use balance_carry_forward::{
     list_opening_balance_accounts, map_opening_balance_account, unmap_opening_balance_account,
 };
 pub use periods::{
