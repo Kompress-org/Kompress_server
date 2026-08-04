@@ -3,13 +3,14 @@
 use common::proto::komp_ac::accounting::{
     ListOpeningBalanceAccountsRequest, ListOpeningBalanceAccountsResponse,
     MapOpeningBalanceAccountRequest, OpeningBalanceAccountMapping, OpeningBalanceStatus,
-    UnmapOpeningBalanceAccountRequest, UnmapOpeningBalanceAccountResponse, UnmappedSourceAccount,
+    UnmapOpeningBalanceAccountRequest, UnmapOpeningBalanceAccountResponse, UnmappedSourceBalance,
 };
 use futures::future::BoxFuture;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
+use std::collections::BTreeMap;
 use tonic::Status;
 use uuid::Uuid;
 
@@ -173,7 +174,7 @@ pub async fn list_opening_balance_accounts(
     .fetch_all(&mut *tx)
     .await
     .map_err(internal_mapping_read)?;
-    let unmapped_source_accounts = load_unmapped_source_accounts(&mut tx, &target).await?;
+    let unmapped_source_balances = load_unmapped_source_balances(&mut tx, &target).await?;
     tx.commit().await.map_err(internal_commit)?;
 
     let mut mappings = Vec::with_capacity(rows.len());
@@ -182,7 +183,7 @@ pub async fn list_opening_balance_accounts(
     }
     Ok(ListOpeningBalanceAccountsResponse {
         mappings,
-        unmapped_source_accounts,
+        unmapped_source_balances,
     })
 }
 
@@ -191,10 +192,10 @@ pub async fn list_opening_balance_accounts(
 /// Only meaningful once the target period carries balances by explicit mapping.
 /// While it still inherits by account path every predecessor balance arrives on
 /// its own, so nothing can be left behind and the list is empty.
-async fn load_unmapped_source_accounts(
+async fn load_unmapped_source_balances(
     tx: &mut Transaction<'_, Postgres>,
     target: &PeriodContext,
-) -> Result<Vec<UnmappedSourceAccount>, Status> {
+) -> Result<Vec<UnmappedSourceBalance>, Status> {
     let Some(source_period_id) = target.previous_period_id else {
         return Ok(Vec::new());
     };
@@ -212,8 +213,10 @@ async fn load_unmapped_source_accounts(
     .await
     .map_err(internal_mapping_read)?;
 
+    let aggregate_balances = account_aggregate_balances(tx, &source).await?;
+    let direct_balances = direct_account_balances(&aggregate_balances)?;
     let mut unmapped = Vec::new();
-    for segments in leaf_account_paths(tx, &source).await? {
+    for (segments, balance) in direct_balances {
         // Mapping an account carries its descendants with it, because a stored
         // balance already totals everything beneath it.
         if mapped_sources
@@ -222,17 +225,16 @@ async fn load_unmapped_source_accounts(
         {
             continue;
         }
-        let (balance, source_is_final) = ending_balance(tx, source.clone(), segments.clone()).await?;
         if balance.is_zero() {
             continue;
         }
-        unmapped.push(UnmappedSourceAccount {
+        unmapped.push(UnmappedSourceBalance {
             source_period_id: source.id,
             source_profile_name: source.profile_name.clone(),
             source_account_segments: segments,
             currency: source.currency.clone(),
-            closing_balance: decimal_text(balance),
-            status: if source_is_final {
+            unmapped_balance: decimal_text(balance),
+            status: if source.status == "closed" {
                 OpeningBalanceStatus::Final.into()
             } else {
                 OpeningBalanceStatus::Provisional.into()
@@ -242,13 +244,28 @@ async fn load_unmapped_source_accounts(
     Ok(unmapped)
 }
 
-/// Accounts with no children, which are the only ones that hold a balance of
-/// their own. Reporting ancestors too would repeat the same money, since every
-/// stored balance already totals the accounts beneath it.
-async fn leaf_account_paths(
+/// Aggregate closing balance for every account path, including descendants.
+async fn account_aggregate_balances(
     tx: &mut Transaction<'_, Postgres>,
     period: &PeriodContext,
-) -> Result<Vec<Vec<String>>, Status> {
+) -> Result<BTreeMap<Vec<String>, Decimal>, Status> {
+    if period.status == "closed" {
+        return sqlx::query_as::<_, (Vec<String>, Decimal)>(
+            r#"SELECT account_segments, closing_balance
+               FROM accounting_period_balances
+               WHERE period_id = $1 AND currency = $2
+               ORDER BY account_segments"#,
+        )
+        .bind(period.id)
+        .bind(&period.currency)
+        .fetch_all(&mut **tx)
+        .await
+        .map(|rows| rows.into_iter().collect())
+        .map_err(|error| {
+            Status::internal(format!("Failed to load source account balances: {error}"))
+        });
+    }
+
     let accounts = super::account_tracking::resolve_account_tracking_relation(
         &mut **tx,
         &period.profile_name,
@@ -257,14 +274,37 @@ async fn leaf_account_paths(
     let paths = super::account_tracking::load_account_paths(&mut **tx, &accounts).await?;
     let mut sorted: Vec<Vec<String>> = paths.into_values().collect();
     sorted.sort();
-    // Sorting puts an account's descendants immediately after it, so an account
-    // has children exactly when the next path extends it.
-    Ok((0..sorted.len())
-        .filter(|&index| {
-            !matches!(sorted.get(index + 1), Some(next) if next.starts_with(&sorted[index]))
-        })
-        .map(|index| sorted[index].clone())
-        .collect())
+    let mut balances = BTreeMap::new();
+    for segments in sorted {
+        let (balance, _) = ending_balance(tx, period.clone(), segments.clone()).await?;
+        balances.insert(segments, balance);
+    }
+    Ok(balances)
+}
+
+/// Removes immediate-child aggregates so a parent reports only value posted
+/// directly to that parent. This prevents both double reporting and omission
+/// when an account received postings before subaccounts were added beneath it.
+fn direct_account_balances(
+    aggregate_balances: &BTreeMap<Vec<String>, Decimal>,
+) -> Result<BTreeMap<Vec<String>, Decimal>, Status> {
+    let mut direct_balances = aggregate_balances.clone();
+    for (child_segments, child_balance) in aggregate_balances {
+        if child_segments.len() < 2 {
+            continue;
+        }
+        let parent_segments = &child_segments[..child_segments.len() - 1];
+        let Some(parent_balance) = direct_balances.get_mut(parent_segments) else {
+            continue;
+        };
+        *parent_balance = parent_balance.checked_sub(*child_balance).ok_or_else(|| {
+            Status::internal(format!(
+                "Account balance overflow while separating direct balance for {:?}",
+                parent_segments
+            ))
+        })?;
+    }
+    Ok(direct_balances)
 }
 
 async fn load_mapping(

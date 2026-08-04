@@ -440,7 +440,7 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
 
 #[tokio::test]
 #[serial_test::serial]
-async fn unmapped_source_accounts_report_balances_left_behind() {
+async fn unmapped_source_balances_report_value_left_behind() {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_profile(&pool, &profile_name, false).await;
@@ -527,7 +527,7 @@ async fn unmapped_source_accounts_report_balances_left_behind() {
     .await
     .expect("February must list while it still inherits by account path");
     assert!(
-        inheriting.unmapped_source_accounts.is_empty(),
+        inheriting.unmapped_source_balances.is_empty(),
         "inheriting every balance by path can leave nothing behind"
     );
 
@@ -553,15 +553,15 @@ async fn unmapped_source_accounts_report_balances_left_behind() {
     .expect("February must list once it carries balances by mapping");
     assert_eq!(
         provisional
-            .unmapped_source_accounts
+            .unmapped_source_balances
             .iter()
             .map(|account| account.source_account_segments.clone())
             .collect::<Vec<_>>(),
         vec![vec!["602".to_string()]],
         "the mapped parent covers 311/10, so only revenue is left behind"
     );
-    let revenue = &provisional.unmapped_source_accounts[0];
-    assert_eq!(revenue.closing_balance, "-10000");
+    let revenue = &provisional.unmapped_source_balances[0];
+    assert_eq!(revenue.unmapped_balance, "-10000");
     assert_eq!(revenue.currency, "EUR");
     assert_eq!(revenue.source_period_id, january.id);
     assert_eq!(revenue.status, i32::from(OpeningBalanceStatus::Provisional));
@@ -583,10 +583,10 @@ async fn unmapped_source_accounts_report_balances_left_behind() {
     )
     .await
     .expect("February must list against the frozen January snapshot");
-    assert_eq!(frozen.unmapped_source_accounts.len(), 1);
-    assert_eq!(frozen.unmapped_source_accounts[0].closing_balance, "-10000");
+    assert_eq!(frozen.unmapped_source_balances.len(), 1);
+    assert_eq!(frozen.unmapped_source_balances[0].unmapped_balance, "-10000");
     assert_eq!(
-        frozen.unmapped_source_accounts[0].status,
+        frozen.unmapped_source_balances[0].status,
         i32::from(OpeningBalanceStatus::Final),
     );
 
@@ -610,7 +610,149 @@ async fn unmapped_source_accounts_report_balances_left_behind() {
     .await
     .expect("February must list once every balance is carried");
     assert!(
-        complete.unmapped_source_accounts.is_empty(),
+        complete.unmapped_source_balances.is_empty(),
         "nothing is left behind once every source balance is mapped"
     );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
+    let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    provision_profile(&pool, &profile_name, false).await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('parent-opening-accountant', 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must be created");
+    let admin_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('parent-opening-admin', 'admin', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("admin must be created");
+
+    let january = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
+            previous_period_id: None,
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .expect("January must be configured");
+    let february = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-02-01".to_string(),
+            previous_period_id: Some(january.id),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .expect("February must follow January");
+    post_closed(
+        &pool,
+        &profile_name,
+        "JANPARENT",
+        "2027-01-10",
+        lines("311", "602", "3000"),
+        accountant_id,
+    )
+    .await;
+    post_closed(
+        &pool,
+        &profile_name,
+        "JANCHILD",
+        "2027-01-20",
+        vec![
+            JournalLineInput {
+                side: JournalSide::Debit.into(),
+                account_segments: vec!["311".to_string(), "10".to_string()],
+                amount: "10000".to_string(),
+                description: "child receivable".to_string(),
+            },
+            JournalLineInput {
+                side: JournalSide::Credit.into(),
+                account_segments: vec!["604".to_string()],
+                amount: "10000".to_string(),
+                description: "child revenue".to_string(),
+            },
+        ],
+        accountant_id,
+    )
+    .await;
+    ensure_account(
+        &pool,
+        EnsureAccountRequest {
+            profile_name: profile_name.clone(),
+            segments: vec!["315".to_string()],
+            denomination_currency: String::new(),
+        },
+    )
+    .await
+    .expect("target account must exist");
+    map_opening_balance_account(
+        &pool,
+        MapOpeningBalanceAccountRequest {
+            target_period_id: february.id,
+            source_account_segments: vec!["311".to_string(), "10".to_string()],
+            target_account_segments: vec!["315".to_string()],
+        },
+        admin_id,
+    )
+    .await
+    .expect("the child account must map");
+
+    let provisional = list_opening_balance_accounts(
+        &pool,
+        ListOpeningBalanceAccountsRequest {
+            target_period_id: february.id,
+        },
+    )
+    .await
+    .expect("unmapped source balances must list");
+    let parent = provisional
+        .unmapped_source_balances
+        .iter()
+        .find(|account| account.source_account_segments == ["311"])
+        .expect("the parent's direct balance must not be hidden by its child");
+    assert_eq!(parent.unmapped_balance, "3000");
+    assert_eq!(parent.status, i32::from(OpeningBalanceStatus::Provisional));
+
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: january.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("January must close");
+    let frozen = list_opening_balance_accounts(
+        &pool,
+        ListOpeningBalanceAccountsRequest {
+            target_period_id: february.id,
+        },
+    )
+    .await
+    .expect("frozen unmapped source balances must list");
+    let parent = frozen
+        .unmapped_source_balances
+        .iter()
+        .find(|account| account.source_account_segments == ["311"])
+        .expect("the frozen parent's direct balance must remain visible");
+    assert_eq!(parent.unmapped_balance, "3000");
+    assert_eq!(parent.status, i32::from(OpeningBalanceStatus::Final));
 }
