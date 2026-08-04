@@ -2,6 +2,7 @@ mod account_tracking;
 mod definition;
 mod journal;
 mod opening_balances;
+mod period_balances;
 mod periods;
 mod posting;
 mod provisioning;

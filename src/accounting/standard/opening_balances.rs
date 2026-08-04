@@ -38,7 +38,7 @@ pub async fn map_opening_balance_account(
     let source_segments = validated_segments(request.source_account_segments, "source account")?;
     let target_segments = validated_segments(request.target_account_segments, "target account")?;
     let mut tx = db_pool.begin().await.map_err(internal_start)?;
-    lock_mappings(&mut tx, request.target_period_id).await?;
+    lock_opening_balance_mappings(&mut tx, request.target_period_id).await?;
     let target = load_period_context(&mut tx, request.target_period_id).await?;
     ensure_target_is_mutable(&target)?;
     let source_period_id = target.previous_period_id.ok_or_else(|| {
@@ -141,7 +141,7 @@ pub async fn unmap_opening_balance_account(
     validate_period_id(request.target_period_id)?;
     let target_segments = validated_segments(request.target_account_segments, "target account")?;
     let mut tx = db_pool.begin().await.map_err(internal_start)?;
-    lock_mappings(&mut tx, request.target_period_id).await?;
+    lock_opening_balance_mappings(&mut tx, request.target_period_id).await?;
     let target = load_period_context(&mut tx, request.target_period_id).await?;
     ensure_target_is_mutable(&target)?;
     let result = sqlx::query(
@@ -442,7 +442,7 @@ fn ensure_target_is_mutable(target: &PeriodContext) -> Result<(), Status> {
     }
 }
 
-async fn lock_mappings(
+pub(super) async fn lock_opening_balance_mappings(
     tx: &mut Transaction<'_, Postgres>,
     target_period_id: i64,
 ) -> Result<(), Status> {

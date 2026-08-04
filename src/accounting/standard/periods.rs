@@ -142,6 +142,7 @@ pub async fn close_accounting_period(
     })?;
     let schema_id = period_schema_id(&mut tx, request.period_id).await?;
     lock_schema_periods_exclusive(&mut tx, schema_id).await?;
+    super::opening_balances::lock_opening_balance_mappings(&mut tx, request.period_id).await?;
     let period = sqlx::query(
         r#"SELECT id, schema_id, period_start, period_end, status, previous_period_id
            FROM accounting_periods
@@ -233,154 +234,17 @@ pub async fn close_accounting_period(
         Status::internal(format!("Failed to clear previous period balances: {error}"))
     })?;
 
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"WITH RECURSIVE account_paths AS (
-               SELECT id, ARRAY[segment] AS segments
-               FROM {accounts}
-               WHERE parent_account_id IS NULL AND deleted = FALSE
-
-               UNION ALL
-
-               SELECT child.id, parent.segments || child.segment
-               FROM {accounts} child
-               JOIN account_paths parent ON parent.id = child.parent_account_id
-               WHERE child.deleted = FALSE
-           ),
-           activity_hierarchy AS (
-               SELECT line.account_id,
-                      '{base}' AS currency,
-                      COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0) AS period_debit,
-                      COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0) AS period_credit
-               FROM {lines} line
-               JOIN {ledger} journal ON journal.id = line.journal_entry_id
-               WHERE journal.accounting_date BETWEEN $2 AND $3
-                 AND line.deleted = FALSE
-               GROUP BY line.account_id
-
-               UNION ALL
-
-               SELECT account.parent_account_id,
-                      hierarchy.currency, hierarchy.period_debit, hierarchy.period_credit
-               FROM activity_hierarchy hierarchy
-               JOIN {accounts} account ON account.id = hierarchy.account_id
-               WHERE account.parent_account_id IS NOT NULL
-           ),
-           activity AS (
-               SELECT paths.segments AS account_segments, hierarchy.currency,
-                      SUM(period_debit) AS period_debit,
-                      SUM(period_credit) AS period_credit
-               FROM activity_hierarchy hierarchy
-               JOIN account_paths paths ON paths.id = hierarchy.account_id
-               GROUP BY paths.segments, hierarchy.currency
-           ),
-           opening_hierarchy AS (
-               SELECT line.account_id,
-                      '{base}' AS currency,
-                      COALESCE(SUM(
-                          CASE WHEN line.side = 'debit' THEN line.amount ELSE -line.amount END
-                      ), 0) AS opening_balance
-               FROM {lines} line
-               JOIN {ledger} journal ON journal.id = line.journal_entry_id
-               WHERE $4::BIGINT IS NULL
-                 AND journal.accounting_date < $2
-                 AND line.deleted = FALSE
-               GROUP BY line.account_id
-
-               UNION ALL
-
-               SELECT account.parent_account_id,
-                      hierarchy.currency, hierarchy.opening_balance
-               FROM opening_hierarchy hierarchy
-               JOIN {accounts} account ON account.id = hierarchy.account_id
-               WHERE account.parent_account_id IS NOT NULL
-           ),
-           mapped_opening_hierarchy AS (
-               SELECT paths.id AS account_id, balance.currency,
-                      balance.closing_balance AS opening_balance
-               FROM accounting_period_balances balance
-               JOIN accounting_periods previous ON previous.id = balance.period_id
-               JOIN accounting_period_account_mappings mapping
-                 ON mapping.target_period_id = $1
-                AND mapping.source_account_segments = balance.account_segments
-               JOIN account_paths paths ON paths.segments = mapping.target_account_segments
-               WHERE balance.period_id = $4
-                 AND previous.schema_id <> $5
-
-               UNION ALL
-
-               SELECT account.parent_account_id, mapped.currency,
-                      mapped.opening_balance
-               FROM mapped_opening_hierarchy mapped
-               JOIN {accounts} account ON account.id = mapped.account_id
-               WHERE account.parent_account_id IS NOT NULL
-           ),
-           opening AS (
-               SELECT balance.account_segments, balance.currency,
-                      balance.closing_balance AS opening_balance
-               FROM accounting_period_balances balance
-               JOIN accounting_periods previous ON previous.id = balance.period_id
-               WHERE balance.period_id = $4
-                 AND previous.schema_id = $5
-
-               UNION ALL
-
-               SELECT paths.segments, mapped.currency,
-                      SUM(mapped.opening_balance) AS opening_balance
-               FROM mapped_opening_hierarchy mapped
-               JOIN account_paths paths ON paths.id = mapped.account_id
-               GROUP BY paths.segments, mapped.currency
-
-               UNION ALL
-
-               SELECT paths.segments, hierarchy.currency, SUM(hierarchy.opening_balance)
-               FROM opening_hierarchy hierarchy
-               JOIN account_paths paths ON paths.id = hierarchy.account_id
-               GROUP BY paths.segments, hierarchy.currency
-           ),
-           balance_keys AS (
-               SELECT account_segments, currency FROM activity
-               UNION
-               SELECT account_segments, currency FROM opening
-           )
-           INSERT INTO accounting_period_balances (
-               period_id, account_segments, currency,
-               opening_balance, period_debit, period_credit, closing_balance
-           )
-           SELECT $1,
-                  balance_keys.account_segments,
-                  balance_keys.currency,
-                  COALESCE(opening.opening_balance, 0),
-                  COALESCE(activity.period_debit, 0),
-                  COALESCE(activity.period_credit, 0),
-                  COALESCE(opening.opening_balance, 0)
-                      + COALESCE(activity.period_debit, 0)
-                      - COALESCE(activity.period_credit, 0)
-           FROM balance_keys
-           LEFT JOIN activity
-             ON activity.account_segments = balance_keys.account_segments
-            AND activity.currency = balance_keys.currency
-           LEFT JOIN opening
-             ON opening.account_segments = balance_keys.account_segments
-            AND opening.currency = balance_keys.currency"#,
-        lines = relations.journal_lines(),
-        ledger = relations.general_ledger(),
-        accounts = format!(
-            "{}.{}",
-            quote_identifier(relations.profile_name()),
-            quote_identifier(super::account_tracking::ACCOUNTS_TABLE_NAME)
-        ),
-        base = accounting_currency.replace('\'', "''")
-    )))
-    .bind(request.period_id)
-    .bind(period_start.to_sqlx())
-    .bind(period_end.to_sqlx())
-    .bind(previous_period_id)
-    .bind(schema_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| {
-        Status::internal(format!("Failed to snapshot period balances: {error}"))
-    })?;
+    super::period_balances::create_period_balance_snapshot(
+        &mut tx,
+        &relations,
+        request.period_id,
+        schema_id,
+        period_start,
+        period_end,
+        previous_period_id,
+        &accounting_currency,
+    )
+    .await?;
 
     sqlx::query(
         r#"UPDATE accounting_periods
@@ -1008,10 +872,6 @@ fn decimal_text(row: &sqlx::postgres::PgRow, column: &str) -> Result<String, Sta
 
 fn period_row_error(error: sqlx::Error) -> Status {
     Status::internal(format!("Failed to read accounting period: {error}"))
-}
-
-fn quote_identifier(identifier: &str) -> String {
-    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }
 
 #[cfg(test)]
