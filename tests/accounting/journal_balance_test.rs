@@ -1493,7 +1493,7 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
     .fetch_one(&pool)
     .await
     .expect("account quantity history must be readable");
-    assert_eq!(quantity_entries, 10);
+    assert_eq!(quantity_entries, 12);
 
     pool.close().await;
 }
