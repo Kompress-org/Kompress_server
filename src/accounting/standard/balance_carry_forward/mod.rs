@@ -64,8 +64,16 @@ pub async fn map_opening_balance_account(
             source.currency, target.currency
         )));
     }
-    ensure_account_exists(&mut tx, &source, &source_segments).await?;
-    ensure_account_exists(&mut tx, &target, &target_segments).await?;
+    let source_denomination =
+        account_denomination_currency(&mut tx, &source, &source_segments).await?;
+    let target_denomination =
+        account_denomination_currency(&mut tx, &target, &target_segments).await?;
+    ensure_matching_denomination_currency(
+        &source_segments,
+        &source_denomination,
+        &target_segments,
+        &target_denomination,
+    )?;
 
     let existing_target = sqlx::query_as::<_, (Vec<String>, Vec<String>)>(
         r#"SELECT source_account_segments, target_account_segments
@@ -537,6 +545,16 @@ async fn load_mapping(
     let source_segments: Vec<String> = row.try_get("source_account_segments").map_err(row_error)?;
     let stored_target_segments: Vec<String> =
         row.try_get("target_account_segments").map_err(row_error)?;
+    let source_denomination =
+        account_denomination_currency(&mut tx, &source, &source_segments).await?;
+    let target_denomination =
+        account_denomination_currency(&mut tx, &target, &stored_target_segments).await?;
+    ensure_matching_denomination_currency(
+        &source_segments,
+        &source_denomination,
+        &stored_target_segments,
+        &target_denomination,
+    )?;
     let (opening_balance, source_is_final) =
         ending_balance(&mut tx, source.clone(), source_segments.clone()).await?;
     let (period_debit, period_credit) =
@@ -645,7 +663,19 @@ pub(super) async fn closing_opening_balances(
     previous_period_id: i64,
     known_target_paths: &BTreeSet<Vec<String>>,
 ) -> Result<Vec<(Vec<String>, String, Decimal)>, Status> {
+    let target = load_period_context(tx, target_period_id).await?;
+    if target.schema_id != target_schema_id {
+        return Err(Status::internal(format!(
+            "Target period {target_period_id} changed profile while carrying balances forward"
+        )));
+    }
     let previous = load_period_context(tx, previous_period_id).await?;
+    if previous.currency != target.currency {
+        return Err(Status::failed_precondition(format!(
+            "Source profile currency {} does not match target profile currency {}",
+            previous.currency, target.currency
+        )));
+    }
     let by_mapping = uses_explicit_mappings(
         tx,
         target_period_id,
@@ -693,6 +723,16 @@ pub(super) async fn closing_opening_balances(
                 target_segments
             )));
         }
+        let source_denomination =
+            account_denomination_currency(tx, &previous, &source_segments).await?;
+        let target_denomination =
+            account_denomination_currency(tx, &target, &target_segments).await?;
+        ensure_matching_denomination_currency(
+            &source_segments,
+            &source_denomination,
+            &target_segments,
+            &target_denomination,
+        )?;
         for ((segments, currency), balance) in &previous_balances {
             if segments != &source_segments {
                 continue;
@@ -812,6 +852,55 @@ async fn ensure_account_exists(
     account_id_for_path(tx, &relations, segments)
         .await
         .map(|_| ())
+}
+
+async fn account_denomination_currency(
+    tx: &mut Transaction<'_, Postgres>,
+    period: &PeriodContext,
+    segments: &[String],
+) -> Result<String, Status> {
+    let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
+    let table = accounts_table(relations.profile_name());
+    sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+        r#"WITH RECURSIVE paths AS (
+               SELECT id, ARRAY[segment] AS segments, denomination_currency
+               FROM {table}
+               WHERE parent_account_id IS NULL AND deleted = FALSE
+               UNION ALL
+               SELECT child.id, parent.segments || child.segment,
+                      child.denomination_currency
+               FROM {table} child
+               JOIN paths parent ON child.parent_account_id = parent.id
+               WHERE child.deleted = FALSE
+           )
+           SELECT denomination_currency FROM paths WHERE segments = $1"#,
+    )))
+    .bind(segments)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to locate account currency: {error}")))?
+    .ok_or_else(|| {
+        Status::not_found(format!(
+            "Account {:?} was not found in profile '{}'",
+            segments,
+            relations.profile_name()
+        ))
+    })
+}
+
+fn ensure_matching_denomination_currency(
+    source_segments: &[String],
+    source_currency: &str,
+    target_segments: &[String],
+    target_currency: &str,
+) -> Result<(), Status> {
+    if source_currency == target_currency {
+        return Ok(());
+    }
+    Err(Status::failed_precondition(format!(
+        "Source account {:?} is denominated in {}, but target account {:?} is denominated in {}; explicit carry-forward mappings require matching denomination currencies",
+        source_segments, source_currency, target_segments, target_currency
+    )))
 }
 
 async fn account_id_for_path(
@@ -1027,5 +1116,28 @@ mod tests {
         assert!(error.message().contains("period 42"));
         assert!(error.message().contains("USD"));
         assert!(error.message().contains("EUR"));
+    }
+
+    #[test]
+    fn explicit_mappings_require_matching_denomination_currencies() {
+        for (source, target, allowed) in [
+            ("EUR", "EUR", true),
+            ("CZK", "CZK", true),
+            ("EUR", "CZK", false),
+            ("CZK", "EUR", false),
+        ] {
+            let result = ensure_matching_denomination_currency(
+                &path(&["source"]),
+                source,
+                &path(&["target"]),
+                target,
+            );
+            if allowed {
+                result.expect("matching denomination currencies must be accepted");
+            } else {
+                let error = result.expect_err("different denomination currencies must be rejected");
+                assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+            }
+        }
     }
 }

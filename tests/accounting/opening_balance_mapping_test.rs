@@ -193,6 +193,16 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     )
     .await
     .expect("second target account must exist");
+    ensure_account(
+        &pool,
+        EnsureAccountRequest {
+            profile_name: target_profile.clone(),
+            segments: vec!["315".to_string(), "CZK".to_string()],
+            denomination_currency: "CZK".to_string(),
+        },
+    )
+    .await
+    .expect("foreign-currency target account must exist");
 
     let mapping_request = MapOpeningBalanceAccountRequest {
         target_period_id: target_period.id,
@@ -211,6 +221,23 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         .await
         .expect("the same mapping must be idempotent");
     assert_eq!(duplicate.target_account_segments, ["311"]);
+    let denomination_mismatch = map_opening_balance_account(
+        &pool,
+        MapOpeningBalanceAccountRequest {
+            target_period_id: target_period.id,
+            source_account_segments: vec!["321".to_string()],
+            target_account_segments: vec!["315".to_string(), "CZK".to_string()],
+        },
+        admin_id,
+    )
+    .await
+    .expect_err("EUR source account must not map to a CZK target account");
+    assert_eq!(denomination_mismatch.code(), Code::FailedPrecondition);
+    assert!(
+        denomination_mismatch
+            .message()
+            .contains("matching denomination currencies")
+    );
     let target_conflict = map_opening_balance_account(
         &pool,
         MapOpeningBalanceAccountRequest {
