@@ -137,7 +137,9 @@ pub async fn provision_journal_system_table(
         .bind(schema_id)
         .execute(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to store accounting currency: {error}")))?;
+        .map_err(|error| {
+            Status::internal(format!("Failed to store accounting currency: {error}"))
+        })?;
 
     let profile_schema = quote_identifier(profile_name);
     let control_schema = quote_identifier(&profile.1);

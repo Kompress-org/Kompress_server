@@ -394,9 +394,8 @@ fn quantity_metadata(
         return Ok((QuantityType::Decimal, "unit".to_string()));
     }
     if field_type == "money" {
-        let currency = column_currency.ok_or_else(|| {
-            Status::failed_precondition("Money quantity target has no currency")
-        })?;
+        let currency = column_currency
+            .ok_or_else(|| Status::failed_precondition("Money quantity target has no currency"))?;
         if effect_currency.is_some_and(|effect_currency| effect_currency != currency) {
             return Err(Status::failed_precondition(format!(
                 "Quantity effect currency does not match target currency {currency}"

@@ -1,8 +1,8 @@
 use crate::common::{setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
-    CloseJournalRequest, EnsureAccountRequest, GetAccountingStatusRequest, JournalLineInput, JournalSide,
-    ListUnbalancedJournalsRequest, PostJournalRequest, ReopenJournalRequest, SearchJournalsRequest,
-    SoftDeleteJournalLineRequest,
+    CloseJournalRequest, EnsureAccountRequest, GetAccountingStatusRequest, JournalLineInput,
+    JournalSide, ListUnbalancedJournalsRequest, PostJournalRequest, ReopenJournalRequest,
+    SearchJournalsRequest, SoftDeleteJournalLineRequest,
 };
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
@@ -16,9 +16,9 @@ use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::accounting::{
-    SUPPORTED_ACCOUNTING_CURRENCY, close_journal, get_accounting_status, list_unbalanced_journals,
-    ensure_account, post_journal, provision_accounts_system_table, provision_journal_system_table, reopen_journal,
-    search_journals, soft_delete_journal_line,
+    SUPPORTED_ACCOUNTING_CURRENCY, close_journal, ensure_account, get_accounting_status,
+    list_unbalanced_journals, post_journal, provision_accounts_system_table,
+    provision_journal_system_table, reopen_journal, search_journals, soft_delete_journal_line,
 };
 use server::indexer::IndexCommand;
 use server::quantity_ledger::provision_quantity_ledger_system_table;
@@ -75,12 +75,7 @@ fn text_value(value: &str) -> Value {
     }
 }
 
-async fn import_ecb_rate(
-    pool: &PgPool,
-    rate_date: Date,
-    currency: &str,
-    units_per_eur: Decimal,
-) {
+async fn import_ecb_rate(pool: &PgPool, rate_date: Date, currency: &str, units_per_eur: Decimal) {
     let payload_hash = "a".repeat(64);
     let batch_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO ecb_import_batches (requested_from, requested_through, endpoint)
@@ -296,7 +291,10 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("CZKREC")),
                 ("tax_point_date".to_string(), text_value("2026-07-06")),
-                ("account_id".to_string(), text_value(&account.id.to_string())),
+                (
+                    "account_id".to_string(),
+                    text_value(&account.id.to_string()),
+                ),
                 ("debit".to_string(), text_value("2500")),
             ]),
         },
@@ -321,9 +319,15 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     .expect("converted journal line and evidence must exist");
     assert_eq!(journal_line.get::<String, _>("currency"), "EUR");
     assert_eq!(journal_line.get::<Decimal, _>("amount"), dec!(100));
-    assert_eq!(journal_line.get::<Decimal, _>("original_amount"), dec!(2500));
+    assert_eq!(
+        journal_line.get::<Decimal, _>("original_amount"),
+        dec!(2500)
+    );
     assert_eq!(journal_line.get::<String, _>("original_currency"), "CZK");
-    assert_eq!(journal_line.get::<String, _>("conversion_basis_date"), "2026-07-06");
+    assert_eq!(
+        journal_line.get::<String, _>("conversion_basis_date"),
+        "2026-07-06"
+    );
     assert_eq!(journal_line.get::<String, _>("rate_date"), "2026-07-03");
     assert_eq!(journal_line.get::<Decimal, _>("units_per_eur"), dec!(25));
 
@@ -335,7 +339,10 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("CZKREC2")),
                 ("tax_point_date".to_string(), text_value("2026-07-06")),
-                ("account_id".to_string(), text_value(&account.id.to_string())),
+                (
+                    "account_id".to_string(),
+                    text_value(&account.id.to_string()),
+                ),
                 ("debit".to_string(), text_value("2500")),
             ]),
         },
@@ -356,15 +363,33 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     .expect("account projections must exist");
     assert_eq!(projections.len(), 2);
     assert_eq!(projections[0].get::<String, _>("segment"), "221");
-    assert_eq!(projections[0].get::<String, _>("denomination_currency"), "EUR");
+    assert_eq!(
+        projections[0].get::<String, _>("denomination_currency"),
+        "EUR"
+    );
     assert_eq!(projections[0].get::<Decimal, _>("debit"), dec!(200));
-    assert_eq!(projections[0].get::<Decimal, _>("subaccount_debit"), dec!(200));
-    assert_eq!(projections[0].get::<Decimal, _>("denomination_balance"), Decimal::ZERO);
+    assert_eq!(
+        projections[0].get::<Decimal, _>("subaccount_debit"),
+        dec!(200)
+    );
+    assert_eq!(
+        projections[0].get::<Decimal, _>("denomination_balance"),
+        Decimal::ZERO
+    );
     assert_eq!(projections[1].get::<String, _>("segment"), "CZK");
-    assert_eq!(projections[1].get::<String, _>("denomination_currency"), "CZK");
+    assert_eq!(
+        projections[1].get::<String, _>("denomination_currency"),
+        "CZK"
+    );
     assert_eq!(projections[1].get::<Decimal, _>("debit"), dec!(200));
-    assert_eq!(projections[1].get::<Decimal, _>("subaccount_debit"), Decimal::ZERO);
-    assert_eq!(projections[1].get::<Decimal, _>("denomination_balance"), dec!(5000));
+    assert_eq!(
+        projections[1].get::<Decimal, _>("subaccount_debit"),
+        Decimal::ZERO
+    );
+    assert_eq!(
+        projections[1].get::<Decimal, _>("denomination_balance"),
+        dec!(5000)
+    );
 }
 
 #[tokio::test]
@@ -491,18 +516,17 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
     assert_eq!(loaded_source.data["account_id"], account_id.to_string());
     assert_eq!(loaded_source.data["tax_point_date"], "2026-01-01");
 
-    let posted_line =
-        sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(format!(
-            r#"SELECT account.segment, journal.accounting_date::TEXT
+    let posted_line = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT account.segment, journal.accounting_date::TEXT
                FROM "{}".journal_lines line
                JOIN "{}".accounts account ON account.id = line.account_id
                JOIN "{}".general_ledger journal ON journal.id = line.journal_entry_id
                WHERE journal.journal_name = 'OPENING'"#,
-            profile_name, profile_name, profile_name
-        )))
-        .fetch_one(&pool)
-        .await
-        .expect("automatic journal line must exist");
+        profile_name, profile_name, profile_name
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("automatic journal line must exist");
     assert_eq!(posted_line.0, "311");
     assert_eq!(posted_line.1, "2026-01-01");
 }
@@ -1516,11 +1540,7 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
             lines: vec![
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
-                    account_segments: vec![
-                        "311".to_string(),
-                        "105".to_string(),
-                        "11".to_string(),
-                    ],
+                    account_segments: vec!["311".to_string(), "105".to_string(), "11".to_string()],
                     amount: "120".to_string(),
                     description: String::new(),
                 },

@@ -184,7 +184,10 @@ pub async fn get_table_data_for_timezone(
             let currency = mapping
                 .and_then(|mapping| mapping.currency.as_deref())
                 .ok_or_else(|| {
-                    Status::internal(format!("MONEY column '{}' is missing its currency", column_name))
+                    Status::internal(format!(
+                        "MONEY column '{}' is missing its currency",
+                        column_name
+                    ))
                 })?;
             row.try_get::<Option<Decimal>, _>(column_name.as_str())
                 .map_err(|e| {

@@ -5,10 +5,10 @@ use rusty_money::Round;
 #[cfg(test)]
 use rusty_money::iso;
 
+use super::AccountPath;
 #[cfg(test)]
 use crate::shared::money::money_from_strings;
 use crate::shared::money::{IsoMoney, add_money, subtract_money};
-use super::AccountPath;
 
 const MAX_LINE_DESCRIPTION_LENGTH: usize = 1_000;
 

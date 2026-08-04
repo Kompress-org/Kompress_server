@@ -341,7 +341,10 @@ async fn put_table_data_attempt(
                 .find(|mapping| mapping.display_name == *col_name)
                 .and_then(|mapping| mapping.currency.as_deref())
                 .ok_or_else(|| {
-                    Status::internal(format!("MONEY column '{}' is missing its currency", col_name))
+                    Status::internal(format!(
+                        "MONEY column '{}' is missing its currency",
+                        col_name
+                    ))
                 })?;
             current_row
                 .try_get::<Option<Decimal>, _>(col_name.as_str())
@@ -516,7 +519,10 @@ async fn put_table_data_attempt(
                             .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
                         {
                             let currency = mapping.currency.as_deref().ok_or_else(|| {
-                                Status::internal(format!("MONEY column '{}' is missing its currency", target_column))
+                                Status::internal(format!(
+                                    "MONEY column '{}' is missing its currency",
+                                    target_column
+                                ))
                             })?;
                             let rounding = stored_rounding(&mapping.rounding)?;
                             round_money(
@@ -607,7 +613,10 @@ async fn put_table_data_attempt(
                             .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
                         {
                             let currency = mapping.currency.as_deref().ok_or_else(|| {
-                                Status::internal(format!("MONEY column '{}' is missing its currency", target_column))
+                                Status::internal(format!(
+                                    "MONEY column '{}' is missing its currency",
+                                    target_column
+                                ))
                             })?;
                             let rounding = stored_rounding(&mapping.rounding)?;
                             round_money(

@@ -29,9 +29,7 @@ pub async fn preview_ecb_conversion(
     let conversion_basis_date = Date::strptime("%Y-%m-%d", conversion_basis_date_text)
         .ok()
         .filter(|date| date.to_string() == conversion_basis_date_text)
-        .ok_or_else(|| {
-            Status::invalid_argument("conversion_basis_date must use YYYY-MM-DD")
-        })?;
+        .ok_or_else(|| Status::invalid_argument("conversion_basis_date must use YYYY-MM-DD"))?;
     let proto_context = ProtoConversionContext::try_from(request.conversion_context)
         .map_err(|_| Status::invalid_argument("conversion_context is invalid"))?;
     let context = match proto_context {

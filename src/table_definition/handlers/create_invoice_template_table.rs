@@ -346,18 +346,19 @@ async fn load_profile_catalog(
         let table_name = row
             .try_get::<String, _>("table_name")
             .map_err(|error| Status::internal(format!("Failed to read table name: {error}")))?;
-        let columns_json = row.try_get::<serde_json::Value, _>("columns").map_err(|error| {
-            Status::internal(format!(
-                "Failed to read columns for table '{table_name}': {error}"
-            ))
-        })?;
-        let columns = serde_json::from_value::<Vec<ColumnDefinition>>(columns_json).map_err(
-            |error| {
+        let columns_json = row
+            .try_get::<serde_json::Value, _>("columns")
+            .map_err(|error| {
+                Status::internal(format!(
+                    "Failed to read columns for table '{table_name}': {error}"
+                ))
+            })?;
+        let columns =
+            serde_json::from_value::<Vec<ColumnDefinition>>(columns_json).map_err(|error| {
                 Status::internal(format!(
                     "Failed to parse columns for table '{table_name}': {error}"
                 ))
-            },
-        )?;
+            })?;
         let mut names = columns
             .into_iter()
             .map(|column| column.name)
@@ -402,10 +403,7 @@ impl<'a> ContractParser<'a> {
             let path = match self.next()? {
                 Some(Token::Text(path)) => path,
                 token => {
-                    return Err(contract_syntax_error(
-                        "expected a quoted field path",
-                        token,
-                    ));
+                    return Err(contract_syntax_error("expected a quoted field path", token));
                 }
             };
             paths.push(path);
@@ -646,7 +644,7 @@ mod tests {
     fn creates_local_text_columns_when_no_catalog_field_matches() {
         let result = table_requests_from_template(
             request(
-            r#"#let komp_ac_fields = (
+                r#"#let komp_ac_fields = (
                 "invoice.number",
                 "invoice.issued_at",
             )"#,
@@ -658,11 +656,13 @@ mod tests {
         assert_eq!(result[0].request.columns.len(), 2);
         assert_eq!(result[0].request.columns[0].name, "number");
         assert_eq!(result[0].request.columns[1].name, "issued_at");
-        assert!(result[0]
-            .request
-            .columns
-            .iter()
-            .all(|column| column.field_type == "text"));
+        assert!(
+            result[0]
+                .request
+                .columns
+                .iter()
+                .all(|column| column.field_type == "text")
+        );
     }
 
     #[test]
@@ -721,11 +721,9 @@ mod tests {
 
     #[test]
     fn rejects_missing_contract() {
-        let error = table_requests_from_template(
-            request("#let title = [Invoice]"),
-            &ProfileCatalog::new(),
-        )
-            .expect_err("missing contract");
+        let error =
+            table_requests_from_template(request("#let title = [Invoice]"), &ProfileCatalog::new())
+                .expect_err("missing contract");
         assert!(error.message().contains("has no '#let komp_ac_fields"));
     }
 
@@ -733,10 +731,7 @@ mod tests {
     fn bundled_invoice_example_creates_root_and_nested_collection_tables() {
         let result = table_requests_from_template(
             request(include_str!("../../../examples/invoice_table_bundle.typ")),
-            &catalog(&[
-                ("customer", &["name"]),
-                ("products", &["name"]),
-            ]),
+            &catalog(&[("customer", &["name"]), ("products", &["name"])]),
         )
         .expect("valid bundled invoice contract");
 
@@ -755,10 +750,7 @@ mod tests {
             "retail_invoice"
         );
         assert_eq!(result[1].request.links[1].linked_table_name, "products");
-        assert_eq!(
-            result[2].table_name,
-            "retail_invoice_products_allocations"
-        );
+        assert_eq!(result[2].table_name, "retail_invoice_products_allocations");
         assert_eq!(
             result[2].collection_path.as_deref(),
             Some("products[].allocations[]")
@@ -772,5 +764,4 @@ mod tests {
             "retail_invoice_products"
         );
     }
-
 }

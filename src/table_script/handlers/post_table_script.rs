@@ -1087,12 +1087,16 @@ async fn validate_money_expression(
             .map_err(|error| Status::internal(format!("Invalid column metadata: {}", error)))?
         {
             let value_type = if column.field_type.eq_ignore_ascii_case("money") {
-                ScriptValueType::Money((!column.currency.is_empty()).then_some(column.currency.clone()).ok_or_else(|| {
-                    Status::failed_precondition(format!(
-                        "Money column '{}.{}' has no currency",
-                        table, column.name
-                    ))
-                })?)
+                ScriptValueType::Money(
+                    (!column.currency.is_empty())
+                        .then_some(column.currency.clone())
+                        .ok_or_else(|| {
+                            Status::failed_precondition(format!(
+                                "Money column '{}.{}' has no currency",
+                                table, column.name
+                            ))
+                        })?,
+                )
             } else {
                 ScriptValueType::Other
             };
@@ -1112,9 +1116,8 @@ async fn validate_money_expression(
         .unwrap_or(ScriptValueType::Other);
 
     if target_type.eq_ignore_ascii_case("money") {
-        let expected_currency = target_currency.ok_or_else(|| {
-            Status::failed_precondition("Money target column has no currency")
-        })?;
+        let expected_currency = target_currency
+            .ok_or_else(|| Status::failed_precondition("Money target column has no currency"))?;
         match result_type {
             ScriptValueType::Money(currency) if currency == expected_currency => Ok(()),
             ScriptValueType::Money(currency) => Err(Status::invalid_argument(format!(
@@ -1179,11 +1182,12 @@ pub async fn post_table_script(
         &table_def.columns,
     )
     .map_err(Status::invalid_argument)?;
-    let target_currency = serde_json::from_value::<Vec<ColumnDefinition>>(table_def.columns.clone())
-        .map_err(|error| Status::internal(format!("Invalid column metadata: {}", error)))?
-        .into_iter()
-        .find(|column| column.name == request.target_column)
-        .and_then(|column| (!column.currency.is_empty()).then_some(column.currency));
+    let target_currency =
+        serde_json::from_value::<Vec<ColumnDefinition>>(table_def.columns.clone())
+            .map_err(|error| Status::internal(format!("Invalid column metadata: {}", error)))?
+            .into_iter()
+            .find(|column| column.name == request.target_column)
+            .and_then(|column| (!column.currency.is_empty()).then_some(column.currency));
 
     let target_physical_column = sqlx::query_scalar::<_, Option<String>>(
         r#"

@@ -12,9 +12,8 @@ use crate::table_definition::managed_table::{
 };
 use crate::table_definition::models::{
     ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN, ACCOUNTING_NAME_COLUMN,
-    ACCOUNTING_TAX_POINT_DATE_COLUMN,
-    expand_generated_columns, has_accounting_column, map_field_type,
-    validate_quantity_ledger_column,
+    ACCOUNTING_TAX_POINT_DATE_COLUMN, expand_generated_columns, has_accounting_column,
+    map_field_type, validate_quantity_ledger_column,
 };
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::proto::komp_ac::table_definition::{

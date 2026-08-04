@@ -28,13 +28,8 @@ pub async fn convert_to_eur(
     }
 
     let rate_date = required_publication_date(context)?;
-    let observation = ecb_observation_on(
-        pool,
-        rate_date,
-        currency,
-        context.conversion_basis_date(),
-    )
-    .await?;
+    let observation =
+        ecb_observation_on(pool, rate_date, currency, context.conversion_basis_date()).await?;
     let eur_money = convert_foreign_money_to_eur(original_money, observation.units_per_eur)?;
     Ok(EurConversion {
         original_money,

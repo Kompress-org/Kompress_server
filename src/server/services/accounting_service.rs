@@ -1,9 +1,10 @@
 use common::proto::komp_ac::accounting::accounting_server::Accounting;
 use common::proto::komp_ac::accounting::{
-    Account, AccountingPeriod, AccountingStatus, ApproveProfileRequest, CloseAccountingPeriodRequest,
-    CloseJournalRequest, ConfigureAccountingPeriodRequest, EnsureAccountRequest, GetAccountingPeriodRequest,
-    GetAccountingStatusRequest, GetJournalRequest, GetProfileApprovalRequest, Journal,
-    ListAccountingPeriodsRequest, ListAccountingPeriodsResponse, ListOpeningBalanceAccountsRequest,
+    Account, AccountingPeriod, AccountingStatus, ApproveProfileRequest,
+    CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
+    EnsureAccountRequest, GetAccountingPeriodRequest, GetAccountingStatusRequest,
+    GetJournalRequest, GetProfileApprovalRequest, Journal, ListAccountingPeriodsRequest,
+    ListAccountingPeriodsResponse, ListOpeningBalanceAccountsRequest,
     ListOpeningBalanceAccountsResponse, ListPeriodBalancesRequest, ListPeriodBalancesResponse,
     ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse, MapOpeningBalanceAccountRequest,
     OpeningBalanceAccountMapping, PostJournalRequest, ProfileApproval,
@@ -16,10 +17,10 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
 use crate::accounting::{
-    approve_profile, close_accounting_period, close_journal, configure_accounting_period, ensure_account,
-    get_accounting_period, get_accounting_status, get_journal, get_profile_approval,
-    list_accounting_periods, list_opening_balance_accounts, list_period_balances,
-    list_unbalanced_journals, map_opening_balance_account, post_journal,
+    approve_profile, close_accounting_period, close_journal, configure_accounting_period,
+    ensure_account, get_accounting_period, get_accounting_status, get_journal,
+    get_profile_approval, list_accounting_periods, list_opening_balance_accounts,
+    list_period_balances, list_unbalanced_journals, map_opening_balance_account, post_journal,
     reopen_accounting_period, reopen_journal, search_journals, soft_delete_journal_line,
     unmap_opening_balance_account,
 };
@@ -87,7 +88,9 @@ impl Accounting for AccountingServiceImpl {
         request: Request<EnsureAccountRequest>,
     ) -> Result<Response<Account>, Status> {
         authorize_accountant(&request)?;
-        Ok(Response::new(ensure_account(&self.db_pool, request.into_inner()).await?))
+        Ok(Response::new(
+            ensure_account(&self.db_pool, request.into_inner()).await?,
+        ))
     }
 
     async fn post_journal(
@@ -240,12 +243,9 @@ impl Accounting for AccountingServiceImpl {
         request: Request<MapOpeningBalanceAccountRequest>,
     ) -> Result<Response<OpeningBalanceAccountMapping>, Status> {
         let created_by_user_id = authorize_admin(&request)?;
-        let mapping = map_opening_balance_account(
-            &self.db_pool,
-            request.into_inner(),
-            created_by_user_id,
-        )
-        .await?;
+        let mapping =
+            map_opening_balance_account(&self.db_pool, request.into_inner(), created_by_user_id)
+                .await?;
         Ok(Response::new(mapping))
     }
 
@@ -254,8 +254,7 @@ impl Accounting for AccountingServiceImpl {
         request: Request<UnmapOpeningBalanceAccountRequest>,
     ) -> Result<Response<UnmapOpeningBalanceAccountResponse>, Status> {
         authorize_admin(&request)?;
-        let response =
-            unmap_opening_balance_account(&self.db_pool, request.into_inner()).await?;
+        let response = unmap_opening_balance_account(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 
@@ -263,8 +262,7 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<ListOpeningBalanceAccountsRequest>,
     ) -> Result<Response<ListOpeningBalanceAccountsResponse>, Status> {
-        let response =
-            list_opening_balance_accounts(&self.db_pool, request.into_inner()).await?;
+        let response = list_opening_balance_accounts(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 }

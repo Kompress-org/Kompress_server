@@ -218,11 +218,7 @@ async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
             lines: vec![
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
-                    account_segments: vec![
-                        "311".to_string(),
-                        "105".to_string(),
-                        "11".to_string(),
-                    ],
+                    account_segments: vec!["311".to_string(), "105".to_string(), "11".to_string()],
                     amount: "120".to_string(),
                     description: String::new(),
                 },

@@ -134,7 +134,12 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
         .iter()
         .find(|table| table.name == "accounts")
         .expect("the canonical accounts table belongs to the accounting bundle");
-    assert!(accounts.column_behaviors.values().all(|behavior| behavior.read_only));
+    assert!(
+        accounts
+            .column_behaviors
+            .values()
+            .all(|behavior| behavior.read_only)
+    );
     let custom_rates = managed_tables
         .iter()
         .find(|table| table.name == "custom_exchange_rates")

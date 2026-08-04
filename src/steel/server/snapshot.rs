@@ -36,13 +36,14 @@ pub async fn prepare_script_context(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to load script target: {}", error)))?;
-    let target_money_currency = if target.0.eq_ignore_ascii_case("money") {
-        Some(target.1.ok_or_else(|| {
-            Status::failed_precondition("Money script target has no currency")
-        })?)
-    } else {
-        None
-    };
+    let target_money_currency =
+        if target.0.eq_ignore_ascii_case("money") {
+            Some(target.1.ok_or_else(|| {
+                Status::failed_precondition("Money script target has no currency")
+            })?)
+        } else {
+            None
+        };
 
     let dependencies = sqlx::query(
         r#"SELECT target.table_name, dependency.dependency_type,
@@ -76,9 +77,8 @@ pub async fn prepare_script_context(
         let field_type: Option<String> = dependency
             .try_get("field_type")
             .map_err(internal_row_error)?;
-        let currency: Option<String> = dependency
-            .try_get("currency")
-            .map_err(internal_row_error)?;
+        let currency: Option<String> =
+            dependency.try_get("currency").map_err(internal_row_error)?;
 
         match dependency_type.as_str() {
             "column_access" => {
@@ -147,9 +147,7 @@ pub async fn prepare_script_context(
                             .is_some_and(|field_type| field_type.eq_ignore_ascii_case("money"))
                         {
                             let currency = currency.as_deref().ok_or_else(|| {
-                                Status::failed_precondition(
-                                    "Money script input has no currency",
-                                )
+                                Status::failed_precondition("Money script input has no currency")
                             })?;
                             let sql = format!(
                                 "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE",
@@ -637,9 +635,8 @@ fn script_value(
     currency: Option<&str>,
 ) -> Result<ScriptValue, Status> {
     if field_type.is_some_and(|field_type| field_type.eq_ignore_ascii_case("money")) {
-        let currency = currency.ok_or_else(|| {
-            Status::failed_precondition("Money script input has no currency")
-        })?;
+        let currency = currency
+            .ok_or_else(|| Status::failed_precondition("Money script input has no currency"))?;
         let amount = parse_decimal_exact(value).map_err(|_| {
             Status::failed_precondition(format!("Invalid stored money amount: {}", value))
         })?;

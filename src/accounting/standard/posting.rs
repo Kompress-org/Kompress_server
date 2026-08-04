@@ -247,7 +247,9 @@ async fn load_source_posting(
     let account_denomination_currency = row
         .try_get::<Option<String>, _>("account_denomination_currency")
         .map_err(|error| {
-            Status::internal(format!("Failed to read account denomination currency: {error}"))
+            Status::internal(format!(
+                "Failed to read account denomination currency: {error}"
+            ))
         })?
         .ok_or_else(|| Status::invalid_argument("Accounting row must reference an account"))?;
     if account_denomination_currency != currency {

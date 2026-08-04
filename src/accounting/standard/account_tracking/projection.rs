@@ -1,15 +1,18 @@
+use common::proto::komp_ac::accounting::{Account, EnsureAccountRequest};
 use rust_decimal::Decimal;
+use sqlx::PgPool;
 use sqlx::{Postgres, Row, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
 use tonic::Status;
-use sqlx::PgPool;
-use common::proto::komp_ac::accounting::{Account, EnsureAccountRequest};
 
-use super::super::{AccountPath, relations::{AccountingRelations, accounting_currency}};
-use crate::shared::money::normalize_currency_code;
+use super::super::{
+    AccountPath,
+    relations::{AccountingRelations, accounting_currency},
+};
 use crate::quantity_ledger::{
     PostQuantityEntry, QuantityChange, QuantityType, ledger::post_quantity_entry_in_transaction,
 };
+use crate::shared::money::normalize_currency_code;
 
 use super::relations::resolve_account_tracking_relation;
 
@@ -103,13 +106,8 @@ pub async fn ensure_account(
     } else {
         normalize_currency_code(&request.denomination_currency)?
     };
-    let account_id = ensure_account_path(
-        &mut tx,
-        &accounting,
-        &path,
-        &denomination_currency,
-    )
-    .await?;
+    let account_id =
+        ensure_account_path(&mut tx, &accounting, &path, &denomination_currency).await?;
     let accounts = resolve_account_tracking_relation(&mut *tx, &request.profile_name).await?;
     let parent_account_id = sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(format!(
         "SELECT parent_account_id FROM {} WHERE id = $1",
@@ -271,7 +269,11 @@ fn signed_line_amount(
     let side_sign = match side {
         "debit" => Decimal::ONE,
         "credit" => -Decimal::ONE,
-        side => return Err(Status::internal(format!("Invalid journal line side '{side}'"))),
+        side => {
+            return Err(Status::internal(format!(
+                "Invalid journal line side '{side}'"
+            )));
+        }
     };
     let mutation_sign = match mutation {
         LineMutation::Add => Decimal::ONE,
@@ -289,18 +291,18 @@ fn accumulate_line_mutation(
     let side_sign = match line.side.as_str() {
         "debit" => Decimal::ONE,
         "credit" => -Decimal::ONE,
-        side => return Err(Status::internal(format!("Invalid journal line side '{side}'"))),
+        side => {
+            return Err(Status::internal(format!(
+                "Invalid journal line side '{side}'"
+            )));
+        }
     };
     let mutation_sign = match mutation {
         LineMutation::Add => Decimal::ONE,
         LineMutation::Remove => -Decimal::ONE,
     };
     let signed_amount = line.amount * side_sign * mutation_sign;
-    let side_index = if side_sign.is_sign_positive() {
-        0
-    } else {
-        1
-    };
+    let side_index = if side_sign.is_sign_positive() { 0 } else { 1 };
     let side_amount = line.amount * mutation_sign;
     let state_index = match line.state {
         JournalState::Open => 5,
@@ -335,7 +337,9 @@ async fn transfer_journal_state(
     .bind(journal_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load journal state movements: {error}")))?;
+    .map_err(|error| {
+        Status::internal(format!("Failed to load journal state movements: {error}"))
+    })?;
     let currency = accounting_currency(tx, accounting).await?;
     let accounts = resolve_account_tracking_relation(&mut **tx, accounting.profile_name()).await?;
     let (from_column, to_column) = match from {
@@ -351,7 +355,11 @@ async fn transfer_journal_state(
         let signed_amount = match side.as_str() {
             "debit" => amount,
             "credit" => -amount,
-            side => return Err(Status::internal(format!("Invalid journal line side '{side}'"))),
+            side => {
+                return Err(Status::internal(format!(
+                    "Invalid journal line side '{side}'"
+                )));
+            }
         };
         for account_id in account_ids_leaf_to_root(tx, &accounts, account_id).await? {
             let account_changes = changes.entry(account_id).or_default();
@@ -369,15 +377,7 @@ async fn transfer_journal_state(
             &currency,
         )
         .await?;
-        post_account_change(
-            tx,
-            &accounts,
-            account_id,
-            to_column,
-            to_change,
-            &currency,
-        )
-        .await?;
+        post_account_change(tx, &accounts, account_id, to_column, to_change, &currency).await?;
     }
     Ok(())
 }
@@ -431,7 +431,9 @@ where
         let mut current = Some(id);
         while let Some(node_id) = current {
             if !visited.insert(node_id) {
-                return Err(Status::internal("Stored account hierarchy contains a cycle"));
+                return Err(Status::internal(
+                    "Stored account hierarchy contains a cycle",
+                ));
             }
             let (segment, parent_account_id) = nodes
                 .get(&node_id)
@@ -455,7 +457,9 @@ async fn account_ids_leaf_to_root(
     let mut account_id = Some(leaf_account_id);
     while let Some(current_id) = account_id {
         if !visited.insert(current_id) {
-            return Err(Status::internal("Stored account hierarchy contains a cycle"));
+            return Err(Status::internal(
+                "Stored account hierarchy contains a cycle",
+            ));
         }
         hierarchy.push(current_id);
         account_id = sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(format!(
@@ -527,8 +531,8 @@ mod tests {
     use rust_decimal::Decimal;
 
     use super::{
-        JournalState, LineMutation, TRACKED_COLUMNS, TrackedLine,
-        accumulate_line_mutation, signed_line_amount,
+        JournalState, LineMutation, TRACKED_COLUMNS, TrackedLine, accumulate_line_mutation,
+        signed_line_amount,
     };
 
     #[test]

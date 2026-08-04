@@ -102,16 +102,18 @@ pub async fn map_opening_balance_account(
     .fetch_all(&mut *tx)
     .await
     .map_err(internal_mapping_read)?;
-    if existing_mappings.iter().any(|(existing_source, _)| {
-        paths_overlap(existing_source, &source_segments)
-    }) {
+    if existing_mappings
+        .iter()
+        .any(|(existing_source, _)| paths_overlap(existing_source, &source_segments))
+    {
         return Err(Status::already_exists(
             "Source account overlaps an already linked parent or child account",
         ));
     }
-    if existing_mappings.iter().any(|(_, existing_target)| {
-        paths_overlap(existing_target, &target_segments)
-    }) {
+    if existing_mappings
+        .iter()
+        .any(|(_, existing_target)| paths_overlap(existing_target, &target_segments))
+    {
         return Err(Status::already_exists(
             "Target account overlaps an already linked parent or child account",
         ));
@@ -357,7 +359,9 @@ async fn ensure_account_exists(
     segments: &[String],
 ) -> Result<(), Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
-    account_id_for_path(tx, &relations, segments).await.map(|_| ())
+    account_id_for_path(tx, &relations, segments)
+        .await
+        .map(|_| ())
 }
 
 async fn account_id_for_path(
@@ -469,7 +473,9 @@ fn validate_period_id(period_id: i64) -> Result<(), Status> {
     if period_id > 0 {
         Ok(())
     } else {
-        Err(Status::invalid_argument("target_period_id must be positive"))
+        Err(Status::invalid_argument(
+            "target_period_id must be positive",
+        ))
     }
 }
 
@@ -494,11 +500,15 @@ fn row_error(error: sqlx::Error) -> Status {
 }
 
 fn internal_start(error: sqlx::Error) -> Status {
-    Status::internal(format!("Failed to start opening balance transaction: {error}"))
+    Status::internal(format!(
+        "Failed to start opening balance transaction: {error}"
+    ))
 }
 
 fn internal_commit(error: sqlx::Error) -> Status {
-    Status::internal(format!("Failed to commit opening balance transaction: {error}"))
+    Status::internal(format!(
+        "Failed to commit opening balance transaction: {error}"
+    ))
 }
 
 fn internal_mapping_read(error: sqlx::Error) -> Status {

@@ -26,6 +26,7 @@ use crate::shared::money::{
     round_money,
 };
 
+use super::account_tracking::{load_account_paths, resolve_account_tracking_relation};
 use super::periods::{
     ensure_accounting_date_mutable, ensure_journal_period_mutable, resolve_create_accounting_date,
     utc_accounting_date,
@@ -35,7 +36,6 @@ use super::relations::{
     AccountingRelations, accounting_currency, journal_lines_definition_id,
     resolve_accounting_relations, resolve_accounting_relations_in_transaction,
 };
-use super::account_tracking::{load_account_paths, resolve_account_tracking_relation};
 use super::{AccountPath, PostingLine, PostingPlan, ValidatedPosting};
 
 /// Physical column the ECB conversion evidence of a journal line points at.
@@ -199,12 +199,8 @@ pub async fn post_journal(
         inserted_line_ids.push(line_id);
     }
     refresh_journal_totals(&mut tx, &relations, journal_id).await?;
-    super::account_tracking::record_inserted_journal_lines(
-        &mut tx,
-        &relations,
-        &inserted_line_ids,
-    )
-    .await?;
+    super::account_tracking::record_inserted_journal_lines(&mut tx, &relations, &inserted_line_ids)
+        .await?;
 
     enqueue_search_index_job(
         &mut tx,
@@ -679,12 +675,8 @@ pub async fn soft_delete_source_lines(
     .await
     .map_err(|error| journal_mutation_error("soft-delete source journal lines", error))?;
 
-    super::account_tracking::record_removed_journal_lines(
-        tx,
-        &relations,
-        &removed_line_ids,
-    )
-    .await?;
+    super::account_tracking::record_removed_journal_lines(tx, &relations, &removed_line_ids)
+        .await?;
 
     for journal in affected_journals {
         let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
@@ -981,10 +973,9 @@ async fn load_journal(
             side: side.into(),
             account_segments: {
                 let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
-                account_paths
-                    .get(&account_id)
-                    .cloned()
-                    .ok_or_else(|| Status::internal(format!("Account {account_id} was not found")))?
+                account_paths.get(&account_id).cloned().ok_or_else(|| {
+                    Status::internal(format!("Account {account_id} was not found"))
+                })?
             },
             amount: amount.amount().to_string(),
             description: row.try_get("description").map_err(row_error)?,

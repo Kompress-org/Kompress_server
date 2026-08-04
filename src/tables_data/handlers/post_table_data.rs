@@ -625,7 +625,10 @@ async fn post_table_data_attempt(
             .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
         {
             let currency = mapping.currency.as_deref().ok_or_else(|| {
-                Status::internal(format!("MONEY column '{}' is missing its currency", target_column))
+                Status::internal(format!(
+                    "MONEY column '{}' is missing its currency",
+                    target_column
+                ))
             })?;
             let rounding = stored_rounding(&mapping.rounding)?;
             (

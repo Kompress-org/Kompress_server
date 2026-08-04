@@ -22,7 +22,10 @@ impl AccountPath {
         }
         for (index, segment) in segments.iter().enumerate() {
             if segment.is_empty() {
-                return Err(format!("Posting account segment {} cannot be empty", index + 1));
+                return Err(format!(
+                    "Posting account segment {} cannot be empty",
+                    index + 1
+                ));
             }
             if segment.chars().any(char::is_whitespace) {
                 return Err(format!(

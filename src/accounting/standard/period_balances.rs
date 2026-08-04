@@ -9,9 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tonic::Status;
 
 use super::relations::AccountingRelations;
-use crate::shared::money::{
-    IsoMoney, add_money, money_from_decimal, subtract_money,
-};
+use crate::shared::money::{IsoMoney, add_money, money_from_decimal, subtract_money};
 
 type BalanceKey = (Vec<String>, String);
 
@@ -45,8 +43,7 @@ pub(super) async fn create_period_balance_snapshot(
         relations.profile_name(),
     )
     .await?;
-    let account_paths =
-        super::account_tracking::load_account_paths(&mut **tx, &accounts).await?;
+    let account_paths = super::account_tracking::load_account_paths(&mut **tx, &accounts).await?;
     let known_paths: BTreeSet<&Vec<String>> = account_paths.values().collect();
     let mut balances = BTreeMap::<BalanceKey, SnapshotAmounts>::new();
 
@@ -232,7 +229,9 @@ async fn load_mapped_openings(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to load mapped predecessor balances: {error}"))
+        Status::internal(format!(
+            "Failed to load mapped predecessor balances: {error}"
+        ))
     })?;
     let mut previous_balances = BTreeMap::<Vec<String>, Vec<IsoMoney>>::new();
     for (segments, currency, closing) in previous_rows {
@@ -281,10 +280,8 @@ fn add_activity_to_ancestors(
             &account_path[..depth],
             debit.currency().iso_alpha_code,
         )?;
-        amounts.debit =
-            add_money(amounts.debit, debit).map_err(money_calculation_error)?;
-        amounts.credit =
-            add_money(amounts.credit, credit).map_err(money_calculation_error)?;
+        amounts.debit = add_money(amounts.debit, debit).map_err(money_calculation_error)?;
+        amounts.credit = add_money(amounts.credit, credit).map_err(money_calculation_error)?;
     }
     Ok(())
 }
@@ -305,13 +302,8 @@ fn add_opening_at_path(
     account_path: &[String],
     opening: IsoMoney,
 ) -> Result<(), Status> {
-    let amounts = amounts_for(
-        balances,
-        account_path,
-        opening.currency().iso_alpha_code,
-    )?;
-    amounts.opening =
-        add_money(amounts.opening, opening).map_err(money_calculation_error)?;
+    let amounts = amounts_for(balances, account_path, opening.currency().iso_alpha_code)?;
+    amounts.opening = add_money(amounts.opening, opening).map_err(money_calculation_error)?;
     Ok(())
 }
 
@@ -369,13 +361,9 @@ async fn insert_snapshot_rows(
                 .push_bind(*row.credit.amount())
                 .push_bind(*row.closing.amount());
         });
-        query
-            .build()
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| {
-                Status::internal(format!("Failed to insert period balance snapshot: {error}"))
-            })?;
+        query.build().execute(&mut **tx).await.map_err(|error| {
+            Status::internal(format!("Failed to insert period balance snapshot: {error}"))
+        })?;
     }
     Ok(())
 }
@@ -408,11 +396,7 @@ mod tests {
             &expected,
         );
         assert_eq!(
-            &balances[&(
-                vec!["721".to_string(), "10".to_string()],
-                "EUR".to_string()
-            )]
-                .opening,
+            &balances[&(vec!["721".to_string(), "10".to_string()], "EUR".to_string())].opening,
             &expected,
         );
         assert_eq!(balances.len(), 2);
