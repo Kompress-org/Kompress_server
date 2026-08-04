@@ -250,7 +250,7 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
 
 #[tokio::test]
 #[serial]
-async fn foreign_account_posting_projects_only_converted_accounting_currency() {
+async fn foreign_account_posting_projects_accounting_and_denomination_balances() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
     let account = ensure_account(
@@ -327,8 +327,26 @@ async fn foreign_account_posting_projects_only_converted_accounting_currency() {
     assert_eq!(journal_line.get::<String, _>("rate_date"), "2026-07-03");
     assert_eq!(journal_line.get::<Decimal, _>("units_per_eur"), dec!(25));
 
+    post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "czk_bank_rows".to_string(),
+            data: std::collections::HashMap::from([
+                ("name".to_string(), text_value("CZKREC2")),
+                ("tax_point_date".to_string(), text_value("2026-07-06")),
+                ("account_id".to_string(), text_value(&account.id.to_string())),
+                ("debit".to_string(), text_value("2500")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("second CZK source amount must update both account balances");
+
     let projections = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT segment, denomination_currency, debit, subaccount_debit
+        r#"SELECT segment, denomination_currency, debit, subaccount_debit,
+                  denomination_balance
            FROM "{profile_name}".accounts
            WHERE segment IN ('221', 'CZK')
            ORDER BY parent_account_id NULLS FIRST"#
@@ -339,12 +357,14 @@ async fn foreign_account_posting_projects_only_converted_accounting_currency() {
     assert_eq!(projections.len(), 2);
     assert_eq!(projections[0].get::<String, _>("segment"), "221");
     assert_eq!(projections[0].get::<String, _>("denomination_currency"), "EUR");
-    assert_eq!(projections[0].get::<Decimal, _>("debit"), dec!(100));
-    assert_eq!(projections[0].get::<Decimal, _>("subaccount_debit"), dec!(100));
+    assert_eq!(projections[0].get::<Decimal, _>("debit"), dec!(200));
+    assert_eq!(projections[0].get::<Decimal, _>("subaccount_debit"), dec!(200));
+    assert_eq!(projections[0].get::<Decimal, _>("denomination_balance"), Decimal::ZERO);
     assert_eq!(projections[1].get::<String, _>("segment"), "CZK");
     assert_eq!(projections[1].get::<String, _>("denomination_currency"), "CZK");
-    assert_eq!(projections[1].get::<Decimal, _>("debit"), dec!(100));
+    assert_eq!(projections[1].get::<Decimal, _>("debit"), dec!(200));
     assert_eq!(projections[1].get::<Decimal, _>("subaccount_debit"), Decimal::ZERO);
+    assert_eq!(projections[1].get::<Decimal, _>("denomination_balance"), dec!(5000));
 }
 
 #[tokio::test]

@@ -8,7 +8,7 @@ use crate::table_definition::managed_table::{
 
 use super::relations::ACCOUNTS_TABLE_NAME;
 
-const ACCOUNT_COLUMNS: [(&str, &str); 10] = [
+const ACCOUNT_COLUMNS: [(&str, &str); 11] = [
     ("segment", "TEXT"),
     ("parent_account_id", "BIGINT"),
     ("denomination_currency", "TEXT"),
@@ -19,6 +19,7 @@ const ACCOUNT_COLUMNS: [(&str, &str); 10] = [
     ("closed", "NUMERIC"),
     ("open", "NUMERIC"),
     ("total", "NUMERIC"),
+    ("denomination_balance", "NUMERIC"),
 ];
 
 pub async fn provision_accounts_system_table(
@@ -99,6 +100,8 @@ pub async fn provision_accounts_system_table(
                    ALTER COLUMN open SET NOT NULL,
                    ALTER COLUMN total SET DEFAULT 0,
                    ALTER COLUMN total SET NOT NULL,
+                   ALTER COLUMN denomination_balance SET DEFAULT 0,
+                   ALTER COLUMN denomination_balance SET NOT NULL,
                    ADD CONSTRAINT accounts_deleted_false CHECK (deleted = FALSE),
                    ADD CONSTRAINT accounts_segment_present CHECK (
                        length(segment) > 0

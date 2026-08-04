@@ -198,6 +198,8 @@ async fn apply_journal_lines(
     }
     let lines = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_id, line.side, line.amount,
+                  line.original_amount, line.original_currency,
+                  journal.currency AS journal_currency,
                   journal.closed_at IS NOT NULL AS closed
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_entry_id
@@ -219,7 +221,15 @@ async fn apply_journal_lines(
     let currency = accounting_currency(tx, accounting).await?;
     let accounts = resolve_account_tracking_relation(&mut **tx, accounting.profile_name()).await?;
     let mut changes = BTreeMap::<i64, [Decimal; TRACKED_COLUMNS.len()]>::new();
+    let mut denomination_changes = BTreeMap::<(i64, String), Decimal>::new();
     for row in lines {
+        let original_amount = row
+            .try_get::<Option<Decimal>, _>("original_amount")
+            .map_err(row_error)?;
+        let original_currency = row
+            .try_get::<Option<String>, _>("original_currency")
+            .map_err(row_error)?;
+        let journal_currency = row.try_get("journal_currency").map_err(row_error)?;
         let line = TrackedLine {
             account_id: row.try_get("account_id").map_err(row_error)?,
             side: row.try_get("side").map_err(row_error)?,
@@ -232,8 +242,42 @@ async fn apply_journal_lines(
         };
         let account_ids = account_ids_leaf_to_root(tx, &accounts, line.account_id).await?;
         accumulate_line_mutation(&mut changes, &account_ids, &line, mutation)?;
+        let denomination_amount = original_amount.unwrap_or(line.amount);
+        let denomination_currency = original_currency.unwrap_or(journal_currency);
+        *denomination_changes
+            .entry((line.account_id, denomination_currency))
+            .or_default() += signed_line_amount(&line.side, denomination_amount, mutation)?;
     }
-    post_account_changes(tx, &accounts, &currency, changes).await
+    post_account_changes(tx, &accounts, &currency, changes).await?;
+    for ((account_id, denomination_currency), amount) in denomination_changes {
+        post_account_change(
+            tx,
+            &accounts,
+            account_id,
+            "denomination_balance",
+            amount,
+            &denomination_currency,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+fn signed_line_amount(
+    side: &str,
+    amount: Decimal,
+    mutation: LineMutation,
+) -> Result<Decimal, Status> {
+    let side_sign = match side {
+        "debit" => Decimal::ONE,
+        "credit" => -Decimal::ONE,
+        side => return Err(Status::internal(format!("Invalid journal line side '{side}'"))),
+    };
+    let mutation_sign = match mutation {
+        LineMutation::Add => Decimal::ONE,
+        LineMutation::Remove => -Decimal::ONE,
+    };
+    Ok(amount * side_sign * mutation_sign)
 }
 
 fn accumulate_line_mutation(
@@ -484,8 +528,26 @@ mod tests {
 
     use super::{
         JournalState, LineMutation, TRACKED_COLUMNS, TrackedLine,
-        accumulate_line_mutation,
+        accumulate_line_mutation, signed_line_amount,
     };
+
+    #[test]
+    fn denomination_movement_uses_side_and_mutation_signs() {
+        let amount = Decimal::new(2500, 0);
+
+        assert_eq!(
+            signed_line_amount("debit", amount, LineMutation::Add).unwrap(),
+            amount
+        );
+        assert_eq!(
+            signed_line_amount("credit", amount, LineMutation::Add).unwrap(),
+            -amount
+        );
+        assert_eq!(
+            signed_line_amount("debit", amount, LineMutation::Remove).unwrap(),
+            -amount
+        );
+    }
 
     #[test]
     fn debit_movement_marks_ancestor_amounts_as_subaccount_activity() {
