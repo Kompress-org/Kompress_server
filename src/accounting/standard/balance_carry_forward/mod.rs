@@ -40,6 +40,8 @@ enum OpeningCarry {
     Mapped(Vec<(Vec<String>, Vec<String>)>),
 }
 
+type ClosedBalanceRow = (Vec<String>, String, Decimal);
+
 pub async fn map_opening_balance_account(
     db_pool: &PgPool,
     request: MapOpeningBalanceAccountRequest,
@@ -305,18 +307,46 @@ async fn load_closed_aggregate_balances(
     tx: &mut Transaction<'_, Postgres>,
     period: &PeriodContext,
 ) -> Result<BTreeMap<Vec<String>, Decimal>, Status> {
-    sqlx::query_as::<_, (Vec<String>, Decimal)>(
-        r#"SELECT account_segments, closing_balance
+    Ok(load_closed_balance_rows(tx, period)
+        .await?
+        .into_iter()
+        .map(|(segments, _, balance)| (segments, balance))
+        .collect())
+}
+
+async fn load_closed_balance_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    period: &PeriodContext,
+) -> Result<Vec<ClosedBalanceRow>, Status> {
+    let rows = sqlx::query_as::<_, ClosedBalanceRow>(
+        r#"SELECT account_segments, currency, closing_balance
            FROM accounting_period_balances
-           WHERE period_id = $1 AND currency = $2
-           ORDER BY account_segments"#,
+           WHERE period_id = $1
+           ORDER BY currency, account_segments"#,
     )
     .bind(period.id)
-    .bind(&period.currency)
     .fetch_all(&mut **tx)
     .await
-    .map(|rows| rows.into_iter().collect())
-    .map_err(|error| Status::internal(format!("Failed to load source account balances: {error}")))
+    .map_err(|error| Status::internal(format!("Failed to load source account balances: {error}")))?;
+    ensure_closed_balance_currency(period.id, &period.currency, &rows)?;
+    Ok(rows)
+}
+
+fn ensure_closed_balance_currency(
+    period_id: i64,
+    expected_currency: &str,
+    rows: &[ClosedBalanceRow],
+) -> Result<(), Status> {
+    if let Some((segments, stored_currency, _)) = rows
+        .iter()
+        .find(|(_, stored_currency, _)| stored_currency != expected_currency)
+    {
+        return Err(Status::data_loss(format!(
+            "Accounting period {period_id} contains balance {:?} in {stored_currency}, but its profile book currency is {expected_currency}",
+            segments
+        )));
+    }
+    Ok(())
 }
 
 async fn load_account_mappings(
@@ -560,20 +590,12 @@ async fn ending_balance(
             )));
         }
         if cursor.status == "closed" {
-            balance = sqlx::query_scalar::<_, Decimal>(
-                r#"SELECT closing_balance
-                   FROM accounting_period_balances
-                   WHERE period_id = $1
-                     AND account_segments = $2
-                     AND currency = $3"#,
-            )
-            .bind(cursor.id)
-            .bind(&segments)
-            .bind(&cursor.currency)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|error| Status::internal(format!("Failed to read closing balance: {error}")))?
-            .unwrap_or(Decimal::ZERO);
+            balance = load_closed_balance_rows(tx, &cursor)
+                .await?
+                .into_iter()
+                .find(|(stored_segments, _, _)| stored_segments == &segments)
+                .map(|(_, _, balance)| balance)
+                .unwrap_or(Decimal::ZERO);
             break;
         }
 
@@ -631,19 +653,7 @@ pub(super) async fn closing_opening_balances(
         previous.schema_id,
     )
     .await?;
-    let previous_rows = sqlx::query_as::<_, (Vec<String>, String, Decimal)>(
-        r#"SELECT account_segments, currency, closing_balance
-           FROM accounting_period_balances
-           WHERE period_id = $1"#,
-    )
-    .bind(previous_period_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| {
-        Status::internal(format!(
-            "Failed to load predecessor balances for carry-forward: {error}"
-        ))
-    })?;
+    let previous_rows = load_closed_balance_rows(tx, &previous).await?;
     if !by_mapping {
         return Ok(previous_rows);
     }
@@ -1002,5 +1012,20 @@ mod tests {
 
         assert_eq!(error.code(), tonic::Code::Internal);
         assert!(error.message().contains("missing its parent"));
+    }
+
+    #[test]
+    fn closed_balances_reject_currency_outside_the_profiles_book_currency() {
+        let rows = vec![
+            (path(&["311"]), "EUR".to_string(), Decimal::ONE),
+            (path(&["321"]), "USD".to_string(), Decimal::ONE),
+        ];
+
+        let error = ensure_closed_balance_currency(42, "EUR", &rows).unwrap_err();
+
+        assert_eq!(error.code(), tonic::Code::DataLoss);
+        assert!(error.message().contains("period 42"));
+        assert!(error.message().contains("USD"));
+        assert!(error.message().contains("EUR"));
     }
 }
