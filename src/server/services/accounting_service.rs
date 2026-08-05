@@ -3,7 +3,8 @@ use common::proto::komp_ac::accounting::{
     Account, AccountingPeriod, AccountingStatus, ApproveProfileRequest,
     CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
     EnsureAccountRequest, GetAccountingPeriodRequest, GetAccountingStatusRequest,
-    GetJournalRequest, GetProfileApprovalRequest, Journal, ListAccountingPeriodsRequest,
+    GenerateAccountingTransferRequest, GenerateAccountingTransferResponse, GetJournalRequest,
+    GetProfileApprovalRequest, Journal, ListAccountingPeriodsRequest,
     ListAccountingPeriodsResponse, ListOpeningBalanceAccountsRequest,
     ListOpeningBalanceAccountsResponse, ListPeriodBalancesRequest, ListPeriodBalancesResponse,
     ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse, MapOpeningBalanceAccountRequest,
@@ -18,7 +19,8 @@ use tonic::{Request, Response, Status};
 
 use crate::accounting::{
     approve_profile, close_accounting_period, close_journal, configure_accounting_period,
-    ensure_account, get_accounting_period, get_accounting_status, get_journal,
+    ensure_account, generate_accounting_transfer, get_accounting_period, get_accounting_status,
+    get_journal,
     get_profile_approval, list_accounting_periods, list_opening_balance_accounts,
     list_period_balances, list_unbalanced_journals, map_opening_balance_account, post_journal,
     reopen_accounting_period, reopen_journal, search_journals, soft_delete_journal_line,
@@ -235,6 +237,15 @@ impl Accounting for AccountingServiceImpl {
         request: Request<ListPeriodBalancesRequest>,
     ) -> Result<Response<ListPeriodBalancesResponse>, Status> {
         let response = list_period_balances(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn generate_accounting_transfer(
+        &self,
+        request: Request<GenerateAccountingTransferRequest>,
+    ) -> Result<Response<GenerateAccountingTransferResponse>, Status> {
+        authorize_accountant(&request)?;
+        let response = generate_accounting_transfer(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

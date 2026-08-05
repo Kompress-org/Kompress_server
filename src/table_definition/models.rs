@@ -43,6 +43,47 @@ pub const ACCOUNTING_NAME_COLUMN: &str = "name";
 pub const ACCOUNTING_TAX_POINT_DATE_COLUMN: &str = "tax_point_date";
 pub const ACCOUNTING_DEBIT_COLUMN: &str = "debit";
 pub const ACCOUNTING_CREDIT_COLUMN: &str = "credit";
+pub const ACCOUNTING_TRANSFER_FIELD_TYPE: &str = "accounting_transfer";
+pub const TRANSFER_SOURCE_PERIOD_COLUMN: &str = "source_period_id";
+pub const TRANSFER_SOURCE_ACCOUNT_COLUMN: &str = "source_account_segments";
+pub const TRANSFER_SOURCE_BOOK_BALANCE_COLUMN: &str = "source_book_balance";
+pub const TRANSFER_SOURCE_BOOK_CURRENCY_COLUMN: &str = "source_book_currency";
+pub const TRANSFER_SOURCE_DENOMINATION_QUANTITY_COLUMN: &str =
+    "source_denomination_quantity";
+pub const TRANSFER_SOURCE_DENOMINATION_CURRENCY_COLUMN: &str =
+    "source_denomination_currency";
+pub const TRANSFER_TARGET_PERIOD_COLUMN: &str = "target_period_id";
+pub const TRANSFER_TARGET_ACCOUNT_COLUMN: &str = "target_account_segments";
+pub const TRANSFER_TARGET_BOOK_BALANCE_COLUMN: &str = "target_book_balance";
+pub const TRANSFER_TARGET_BOOK_CURRENCY_COLUMN: &str = "target_book_currency";
+pub const TRANSFER_TARGET_DENOMINATION_QUANTITY_COLUMN: &str =
+    "target_denomination_quantity";
+pub const TRANSFER_TARGET_DENOMINATION_CURRENCY_COLUMN: &str =
+    "target_denomination_currency";
+
+const TRANSFER_SOURCE_PERIOD_TYPE: &str = "accounting_transfer_source_period";
+const TRANSFER_SOURCE_ACCOUNT_TYPE: &str = "accounting_transfer_source_account";
+const TRANSFER_SOURCE_NUMBER_TYPE: &str = "accounting_transfer_source_number";
+const TRANSFER_SOURCE_CURRENCY_TYPE: &str = "accounting_transfer_source_currency";
+const TRANSFER_TARGET_PERIOD_TYPE: &str = "accounting_transfer_target_period";
+const TRANSFER_TARGET_ACCOUNT_TYPE: &str = "accounting_transfer_target_account";
+const TRANSFER_TARGET_NUMBER_TYPE: &str = "accounting_transfer_target_number";
+const TRANSFER_TARGET_CURRENCY_TYPE: &str = "accounting_transfer_target_currency";
+
+pub const ACCOUNTING_TRANSFER_COLUMNS: [&str; 12] = [
+    TRANSFER_SOURCE_PERIOD_COLUMN,
+    TRANSFER_SOURCE_ACCOUNT_COLUMN,
+    TRANSFER_SOURCE_BOOK_BALANCE_COLUMN,
+    TRANSFER_SOURCE_BOOK_CURRENCY_COLUMN,
+    TRANSFER_SOURCE_DENOMINATION_QUANTITY_COLUMN,
+    TRANSFER_SOURCE_DENOMINATION_CURRENCY_COLUMN,
+    TRANSFER_TARGET_PERIOD_COLUMN,
+    TRANSFER_TARGET_ACCOUNT_COLUMN,
+    TRANSFER_TARGET_BOOK_BALANCE_COLUMN,
+    TRANSFER_TARGET_BOOK_CURRENCY_COLUMN,
+    TRANSFER_TARGET_DENOMINATION_QUANTITY_COLUMN,
+    TRANSFER_TARGET_DENOMINATION_CURRENCY_COLUMN,
+];
 
 pub fn has_accounting_column(columns: &[ColumnDefinition]) -> bool {
     columns.iter().any(|column| {
@@ -50,6 +91,26 @@ pub fn has_accounting_column(columns: &[ColumnDefinition]) -> bool {
             .field_type
             .eq_ignore_ascii_case(ACCOUNTING_FIELD_TYPE)
     })
+}
+
+pub fn has_accounting_transfer_column(columns: &[ColumnDefinition]) -> bool {
+    columns.iter().any(|column| {
+        column
+            .field_type
+            .eq_ignore_ascii_case(ACCOUNTING_TRANSFER_FIELD_TYPE)
+    })
+}
+
+pub fn is_accounting_transfer_generated_type(field_type: &str) -> bool {
+    field_type
+        .to_ascii_lowercase()
+        .starts_with("accounting_transfer_")
+}
+
+pub fn is_accounting_transfer_source_type(field_type: &str) -> bool {
+    field_type
+        .to_ascii_lowercase()
+        .starts_with("accounting_transfer_source_")
 }
 
 pub fn validate_quantity_ledger_column(column: &ColumnDefinition) -> Result<(), Status> {
@@ -86,8 +147,10 @@ pub fn is_generated_iban_field_type(field_type: &str) -> bool {
 
 pub fn column_behavior(column_name: &str, field_type: &str) -> ColumnBehavior {
     let normalized = field_type.to_ascii_lowercase();
-    let generated =
-        is_generated_phone_field_type(&normalized) || is_generated_iban_field_type(&normalized);
+    let transfer_generated = is_accounting_transfer_generated_type(&normalized);
+    let generated = is_generated_phone_field_type(&normalized)
+        || is_generated_iban_field_type(&normalized)
+        || transfer_generated;
     let read_only = matches!(
         normalized.as_str(),
         "phone_type"
@@ -98,6 +161,7 @@ pub fn column_behavior(column_name: &str, field_type: &str) -> ColumnBehavior {
             | "iban_bank_identifier"
             | "iban_branch_identifier"
     );
+    let read_only = read_only || is_accounting_transfer_source_type(&normalized);
     let suffix = match normalized.as_str() {
         "phone_extension" => "_ext",
         "phone_type" => "_type",
@@ -113,14 +177,18 @@ pub fn column_behavior(column_name: &str, field_type: &str) -> ColumnBehavior {
     ColumnBehavior {
         generated,
         read_only,
-        generated_from: generated
-            .then(|| {
+        generated_from: if transfer_generated {
+            ACCOUNTING_TRANSFER_FIELD_TYPE.to_string()
+        } else {
+            generated
+                .then(|| {
                 column_name
                     .strip_suffix(suffix)
                     .unwrap_or_default()
                     .to_string()
             })
-            .unwrap_or_default(),
+                .unwrap_or_default()
+        },
     }
 }
 
@@ -161,6 +229,7 @@ pub fn expand_generated_columns(
     for column in columns {
         if is_generated_phone_field_type(&column.field_type)
             || is_generated_iban_field_type(&column.field_type)
+            || is_accounting_transfer_generated_type(&column.field_type)
         {
             return Err(Status::invalid_argument(format!(
                 "Field type '{}' is generated automatically",
@@ -204,6 +273,66 @@ pub fn expand_generated_columns(
                     } else {
                         String::new()
                     },
+                });
+            }
+            continue;
+        }
+        if field_type == ACCOUNTING_TRANSFER_FIELD_TYPE {
+            if source_name != ACCOUNTING_TRANSFER_FIELD_TYPE {
+                return Err(Status::invalid_argument(
+                    "The ACCOUNTING_TRANSFER definition row must be named 'accounting_transfer'",
+                ));
+            }
+            for (name, companion_type) in [
+                (TRANSFER_SOURCE_PERIOD_COLUMN, TRANSFER_SOURCE_PERIOD_TYPE),
+                (TRANSFER_SOURCE_ACCOUNT_COLUMN, TRANSFER_SOURCE_ACCOUNT_TYPE),
+                (
+                    TRANSFER_SOURCE_BOOK_BALANCE_COLUMN,
+                    TRANSFER_SOURCE_NUMBER_TYPE,
+                ),
+                (
+                    TRANSFER_SOURCE_BOOK_CURRENCY_COLUMN,
+                    TRANSFER_SOURCE_CURRENCY_TYPE,
+                ),
+                (
+                    TRANSFER_SOURCE_DENOMINATION_QUANTITY_COLUMN,
+                    TRANSFER_SOURCE_NUMBER_TYPE,
+                ),
+                (
+                    TRANSFER_SOURCE_DENOMINATION_CURRENCY_COLUMN,
+                    TRANSFER_SOURCE_CURRENCY_TYPE,
+                ),
+                (TRANSFER_TARGET_PERIOD_COLUMN, TRANSFER_TARGET_PERIOD_TYPE),
+                (TRANSFER_TARGET_ACCOUNT_COLUMN, TRANSFER_TARGET_ACCOUNT_TYPE),
+                (
+                    TRANSFER_TARGET_BOOK_BALANCE_COLUMN,
+                    TRANSFER_TARGET_NUMBER_TYPE,
+                ),
+                (
+                    TRANSFER_TARGET_BOOK_CURRENCY_COLUMN,
+                    TRANSFER_TARGET_CURRENCY_TYPE,
+                ),
+                (
+                    TRANSFER_TARGET_DENOMINATION_QUANTITY_COLUMN,
+                    TRANSFER_TARGET_NUMBER_TYPE,
+                ),
+                (
+                    TRANSFER_TARGET_DENOMINATION_CURRENCY_COLUMN,
+                    TRANSFER_TARGET_CURRENCY_TYPE,
+                ),
+            ] {
+                if requested_names.contains(name) || !generated_names.insert(name.to_string()) {
+                    return Err(Status::invalid_argument(format!(
+                        "Column '{}' conflicts with a column generated for ACCOUNTING_TRANSFER",
+                        name
+                    )));
+                }
+                expanded.push(ColumnDefinition {
+                    name: name.to_string(),
+                    field_type: companion_type.to_string(),
+                    rounding: MoneyRounding::None.into(),
+                    quantity_ledger: false,
+                    currency: String::new(),
                 });
             }
             continue;
@@ -281,6 +410,28 @@ pub fn validate_decimal_number_format(num_str: &str, param_name: &str) -> Result
 pub fn map_field_type(field_type: &str) -> Result<String, Status> {
     let lower_field_type = field_type.to_lowercase();
 
+    if matches!(
+        lower_field_type.as_str(),
+        TRANSFER_SOURCE_PERIOD_TYPE | TRANSFER_TARGET_PERIOD_TYPE
+    ) {
+        return Ok("BIGINT".to_string());
+    }
+    if matches!(
+        lower_field_type.as_str(),
+        TRANSFER_SOURCE_ACCOUNT_TYPE
+            | TRANSFER_SOURCE_CURRENCY_TYPE
+            | TRANSFER_TARGET_ACCOUNT_TYPE
+            | TRANSFER_TARGET_CURRENCY_TYPE
+    ) {
+        return Ok("TEXT".to_string());
+    }
+    if matches!(
+        lower_field_type.as_str(),
+        TRANSFER_SOURCE_NUMBER_TYPE | TRANSFER_TARGET_NUMBER_TYPE
+    ) {
+        return Ok("NUMERIC".to_string());
+    }
+
     let possible_temporal_kind = lower_field_type
         .split_once('(')
         .map(|(kind, _)| kind)
@@ -339,6 +490,7 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
 mod tests {
     use super::{
         column_behavior, expand_generated_columns, map_field_type, validate_quantity_ledger_column,
+        ACCOUNTING_TRANSFER_COLUMNS,
     };
     use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 
@@ -392,6 +544,43 @@ mod tests {
                 column("name", "text"),
             ])
             .is_err()
+        );
+    }
+
+    #[test]
+    fn accounting_transfer_expands_to_source_and_target_connectors() {
+        let expanded =
+            expand_generated_columns(vec![column("accounting_transfer", "accounting_transfer")])
+                .unwrap();
+
+        assert_eq!(
+            expanded
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect::<Vec<_>>(),
+            ACCOUNTING_TRANSFER_COLUMNS
+        );
+
+        for column in &expanded[..6] {
+            let behavior = column_behavior(&column.name, &column.field_type);
+            assert!(behavior.generated);
+            assert!(behavior.read_only);
+            assert_eq!(behavior.generated_from, "accounting_transfer");
+        }
+
+        for column in &expanded[6..] {
+            let behavior = column_behavior(&column.name, &column.field_type);
+            assert!(behavior.generated);
+            assert!(!behavior.read_only);
+            assert_eq!(behavior.generated_from, "accounting_transfer");
+        }
+    }
+
+    #[test]
+    fn accounting_transfer_must_use_its_reserved_name() {
+        assert!(
+            expand_generated_columns(vec![column("carry_forward", "accounting_transfer")])
+                .is_err()
         );
     }
 

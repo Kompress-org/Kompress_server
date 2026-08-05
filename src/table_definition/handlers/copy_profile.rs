@@ -1,5 +1,6 @@
 use crate::accounting::{
-    clone_accounting_definitions, provision_accounts_system_table, provision_journal_system_table,
+    clone_accounting_definitions, clone_accounting_transfer_definitions,
+    provision_accounts_system_table, provision_journal_system_table,
 };
 use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::table_definition::handlers::post_table_definition::{
@@ -208,6 +209,7 @@ async fn execute_copy_profile(
 
     copy_validation_rules(tx, &table_id_map).await?;
     clone_accounting_definitions(tx, &table_id_map).await?;
+    clone_accounting_transfer_definitions(tx, &table_id_map).await?;
     let scripts_copied =
         copy_scripts(tx, source_schema_id, target_schema_id, &table_id_map).await?;
 

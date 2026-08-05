@@ -29,7 +29,9 @@ use crate::shared::temporal::{
     TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx, read_temporal_text,
 };
 use crate::steel::server::execution;
-use crate::table_definition::models::map_field_type;
+use crate::table_definition::models::{
+    is_accounting_transfer_source_type, map_field_type,
+};
 use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
 use tokio::sync::mpsc;
 use tracing::{error, warn};
@@ -142,6 +144,15 @@ async fn put_table_data_attempt(
     {
         return Err(Status::invalid_argument(format!(
             "Quantity-ledger column '{}' is read-only",
+            column.name
+        )));
+    }
+    if let Some(column) = stored_columns.iter().find(|column| {
+        is_accounting_transfer_source_type(&column.field_type)
+            && request.data.contains_key(&column.name)
+    }) {
+        return Err(Status::invalid_argument(format!(
+            "Accounting transfer source column '{}' is read-only",
             column.name
         )));
     }

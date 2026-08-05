@@ -4,8 +4,8 @@ use common::proto::komp_ac::accounting::{
     AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
     CloseAccountingPeriodRequest, ConfigureAccountingPeriodRequest, GetAccountingPeriodRequest,
     GetProfileApprovalRequest, ListAccountingPeriodsRequest, ListAccountingPeriodsResponse,
-    ListPeriodBalancesRequest, ListPeriodBalancesResponse, PeriodBalance, ProfileApproval,
-    ReopenAccountingPeriodRequest,
+    ListPeriodBalancesRequest, ListPeriodBalancesResponse, PeriodBalance,
+    PeriodDenominationBalance, ProfileApproval, ReopenAccountingPeriodRequest,
 };
 use jiff::{Timestamp, ToSpan, civil::Date, tz::TimeZone};
 use jiff_sqlx::ToSqlx;
@@ -241,6 +241,18 @@ pub async fn close_accounting_period(
     .map_err(|error| {
         Status::internal(format!("Failed to clear previous period balances: {error}"))
     })?;
+    sqlx::query(
+        r#"DELETE FROM accounting_period_denomination_balances
+           WHERE period_id = $1"#,
+    )
+    .bind(request.period_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to clear previous period denomination balances: {error}"
+        ))
+    })?;
 
     super::period_balances::create_period_balance_snapshot(
         &mut tx,
@@ -259,6 +271,7 @@ pub async fn close_accounting_period(
            SET status = 'closed',
                closed_at = CURRENT_TIMESTAMP,
                closed_by_user_id = $2,
+               denomination_balances_frozen = TRUE,
                updated_at = CURRENT_TIMESTAMP
            WHERE id = $1"#,
     )
@@ -341,10 +354,23 @@ pub async fn reopen_accounting_period(
     .await
     .map_err(|error| Status::internal(format!("Failed to invalidate period balances: {error}")))?;
     sqlx::query(
+        r#"DELETE FROM accounting_period_denomination_balances
+           WHERE period_id = $1"#,
+    )
+    .bind(request.period_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to invalidate period denomination balances: {error}"
+        ))
+    })?;
+    sqlx::query(
         r#"UPDATE accounting_periods
            SET status = 'open',
                closed_at = NULL,
                closed_by_user_id = NULL,
+               denomination_balances_frozen = FALSE,
                updated_at = CURRENT_TIMESTAMP
            WHERE id = $1"#,
     )
@@ -532,18 +558,24 @@ pub async fn list_period_balances(
     request: ListPeriodBalancesRequest,
 ) -> Result<ListPeriodBalancesResponse, Status> {
     validate_period_id(request.period_id)?;
-    let exists = sqlx::query_scalar::<_, bool>(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM accounting_periods WHERE id = $1
-           )"#,
+    let period_snapshot_state = sqlx::query_as::<_, (String, bool)>(
+        r#"SELECT status, denomination_balances_frozen
+           FROM accounting_periods
+           WHERE id = $1"#,
     )
     .bind(request.period_id)
-    .fetch_one(db_pool)
+    .fetch_optional(db_pool)
     .await
     .map_err(|error| Status::internal(format!("Failed to inspect accounting period: {error}")))?;
-    if !exists {
+    let Some((status, denomination_balances_frozen)) = period_snapshot_state else {
         return Err(Status::not_found(format!(
             "Period {} was not found",
+            request.period_id
+        )));
+    };
+    if status == "closed" && !denomination_balances_frozen {
+        return Err(Status::failed_precondition(format!(
+            "Accounting period {} was closed before denomination snapshots were enabled; reopen and close it again before listing its complete balances",
             request.period_id
         )));
     }
@@ -573,7 +605,40 @@ pub async fn list_period_balances(
             closing_balance: decimal_text(&row, "closing_balance")?,
         });
     }
-    Ok(ListPeriodBalancesResponse { balances })
+    let denomination_rows = sqlx::query(
+        r#"SELECT period_id, account_segments, denomination_currency,
+                  opening_quantity, period_debit_quantity,
+                  period_credit_quantity, closing_quantity
+           FROM accounting_period_denomination_balances
+           WHERE period_id = $1
+           ORDER BY account_segments, denomination_currency"#,
+    )
+    .bind(request.period_id)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to list period denomination balances: {error}"
+        ))
+    })?;
+    let mut denomination_balances = Vec::with_capacity(denomination_rows.len());
+    for row in denomination_rows {
+        denomination_balances.push(PeriodDenominationBalance {
+            period_id: row.try_get("period_id").map_err(period_row_error)?,
+            account_segments: row.try_get("account_segments").map_err(period_row_error)?,
+            denomination_currency: row
+                .try_get("denomination_currency")
+                .map_err(period_row_error)?,
+            opening_quantity: decimal_text(&row, "opening_quantity")?,
+            period_debit_quantity: decimal_text(&row, "period_debit_quantity")?,
+            period_credit_quantity: decimal_text(&row, "period_credit_quantity")?,
+            closing_quantity: decimal_text(&row, "closing_quantity")?,
+        });
+    }
+    Ok(ListPeriodBalancesResponse {
+        balances,
+        denomination_balances,
+    })
 }
 
 pub(crate) async fn ensure_accounting_date_mutable(

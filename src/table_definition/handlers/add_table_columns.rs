@@ -97,10 +97,15 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
     if request
         .columns
         .iter()
-        .any(|column| column.field_type.eq_ignore_ascii_case("accounting"))
+        .any(|column| {
+            column.field_type.eq_ignore_ascii_case("accounting")
+                || column
+                    .field_type
+                    .eq_ignore_ascii_case("accounting_transfer")
+        })
     {
         return Err(Status::invalid_argument(
-            "ACCOUNTING must be selected when the table is created",
+            "ACCOUNTING and ACCOUNTING_TRANSFER must be selected when the table is created",
         ));
     }
     for column in &request.columns {

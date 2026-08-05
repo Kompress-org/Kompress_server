@@ -15,6 +15,7 @@ use crate::shared::money::require_iso_currency_code;
 use crate::shared::table_data_state::table_column_has_data_in_tx;
 use crate::steel::server::script_safety::validate_script_is_read_only;
 use crate::steel::server::script_whitelist::validate_script_before_storage;
+use crate::table_definition::models::is_accounting_transfer_source_type;
 use crate::table_script::handlers::dependency_analyzer::DependencyAnalyzer;
 
 const SYSTEM_COLUMNS: &[&str] = &["id", "deleted", "created_at", "row_revision"];
@@ -1182,12 +1183,19 @@ pub async fn post_table_script(
         &table_def.columns,
     )
     .map_err(Status::invalid_argument)?;
+    let target_column = serde_json::from_value::<Vec<ColumnDefinition>>(table_def.columns.clone())
+        .map_err(|error| Status::internal(format!("Invalid column metadata: {}", error)))?
+        .into_iter()
+        .find(|column| column.name == request.target_column)
+        .ok_or_else(|| Status::invalid_argument("Target column does not exist"))?;
+    if is_accounting_transfer_source_type(&target_column.field_type) {
+        return Err(Status::invalid_argument(format!(
+            "Accounting transfer source column '{}' is read-only",
+            request.target_column
+        )));
+    }
     let target_currency =
-        serde_json::from_value::<Vec<ColumnDefinition>>(table_def.columns.clone())
-            .map_err(|error| Status::internal(format!("Invalid column metadata: {}", error)))?
-            .into_iter()
-            .find(|column| column.name == request.target_column)
-            .and_then(|column| (!column.currency.is_empty()).then_some(column.currency));
+        (!target_column.currency.is_empty()).then_some(target_column.currency);
 
     let target_physical_column = sqlx::query_scalar::<_, Option<String>>(
         r#"

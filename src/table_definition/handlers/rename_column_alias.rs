@@ -124,6 +124,44 @@ async fn execute_rename_column_alias(
             "Generated accounting columns cannot be renamed",
         ));
     }
+    let generated_transfer_column = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM table_accounting_transfer_definitions transfer
+               JOIN table_definition_columns column_definition
+                 ON column_definition.table_definition_id = transfer.table_definition_id
+               WHERE transfer.table_definition_id = $1
+                 AND column_definition.display_name = $2
+                 AND column_definition.physical_name IN (
+                     transfer.source_period_physical_column,
+                     transfer.source_account_physical_column,
+                     transfer.source_book_balance_physical_column,
+                     transfer.source_book_currency_physical_column,
+                     transfer.source_denomination_quantity_physical_column,
+                     transfer.source_denomination_currency_physical_column,
+                     transfer.target_period_physical_column,
+                     transfer.target_account_physical_column,
+                     transfer.target_book_balance_physical_column,
+                     transfer.target_book_currency_physical_column,
+                     transfer.target_denomination_quantity_physical_column,
+                     transfer.target_denomination_currency_physical_column
+                 )
+           )"#,
+    )
+    .bind(table_def.id)
+    .bind(&old_column_name)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to inspect accounting transfer columns: {error}"
+        ))
+    })?;
+    if generated_transfer_column {
+        return Err(Status::failed_precondition(
+            "Generated accounting transfer columns cannot be renamed",
+        ));
+    }
 
     reject_if_table_has_rows(
         table_has_rows_in_tx(tx, &profile_name, &table_name).await?,

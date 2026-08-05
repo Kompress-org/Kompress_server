@@ -3,7 +3,7 @@
 use crate::accounting::{
     ACCOUNTS_TABLE_NAME, CUSTOM_EXCHANGE_RATES_TABLE_NAME, JOURNAL_LINES_TABLE_NAME,
     provision_accounts_system_table, provision_journal_system_table,
-    register_accounting_definition,
+    register_accounting_definition, register_accounting_transfer_definition,
 };
 use crate::quantity_ledger::{QUANTITY_LEDGER_TABLE_NAME, provision_quantity_ledger_system_table};
 use crate::shared::money::normalize_currency_code;
@@ -12,8 +12,10 @@ use crate::table_definition::managed_table::{
 };
 use crate::table_definition::models::{
     ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN, ACCOUNTING_NAME_COLUMN,
-    ACCOUNTING_TAX_POINT_DATE_COLUMN, expand_generated_columns, has_accounting_column,
-    map_field_type, validate_quantity_ledger_column,
+    ACCOUNTING_TAX_POINT_DATE_COLUMN, ACCOUNTING_TRANSFER_COLUMNS,
+    ACCOUNTING_TRANSFER_FIELD_TYPE, expand_generated_columns, has_accounting_column,
+    has_accounting_transfer_column, is_accounting_transfer_generated_type, map_field_type,
+    validate_quantity_ledger_column,
 };
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::proto::komp_ac::table_definition::{
@@ -39,6 +41,7 @@ pub(crate) struct PreparedTableDefinition {
     accounting_currency: Option<String>,
     row_display_columns: Vec<String>,
     accounting: bool,
+    accounting_transfer: bool,
 }
 
 type SqlColumnDefinition = ManagedColumnDefinition;
@@ -168,6 +171,7 @@ pub(crate) fn prepare_table_definition(
     let table_name = validate_table_identifier(&request.table_name, "Table name")?;
 
     let accounting = has_accounting_column(&request.columns);
+    let accounting_transfer = has_accounting_transfer_column(&request.columns);
     if accounting {
         for column in &mut row_display_columns {
             if column == "accounting" {
@@ -184,6 +188,21 @@ pub(crate) fn prepare_table_definition(
     {
         return Err(Status::invalid_argument(
             "A table can contain only one ACCOUNTING definition",
+        ));
+    }
+    if request
+        .columns
+        .iter()
+        .filter(|column| {
+            column
+                .field_type
+                .eq_ignore_ascii_case(ACCOUNTING_TRANSFER_FIELD_TYPE)
+        })
+        .count()
+        > 1
+    {
+        return Err(Status::invalid_argument(
+            "A table can contain only one ACCOUNTING_TRANSFER definition",
         ));
     }
     for column in &request.columns {
@@ -207,12 +226,24 @@ pub(crate) fn prepare_table_definition(
             .map(str::to_string),
         );
     }
+    if accounting_transfer {
+        requested_column_names.remove(ACCOUNTING_TRANSFER_FIELD_TYPE);
+        requested_column_names.extend(
+            ACCOUNTING_TRANSFER_COLUMNS
+                .into_iter()
+                .map(str::to_string),
+        );
+    }
     let columns = expand_generated_columns(request.columns)?;
     let mut seen_columns = HashSet::new();
     let mut stored_columns = Vec::new();
     let mut sql_columns = Vec::new();
     for (idx, col_def) in columns.into_iter().enumerate() {
-        let col_name = validate_table_identifier(&col_def.name, "Column name")?;
+        let col_name = if is_accounting_transfer_generated_type(&col_def.field_type) {
+            validate_exact_identifier(&col_def.name, "Column name")?
+        } else {
+            validate_table_identifier(&col_def.name, "Column name")?
+        };
 
         if !seen_columns.insert(col_name.clone()) {
             return Err(Status::invalid_argument(format!(
@@ -351,6 +382,7 @@ pub(crate) fn prepare_table_definition(
         accounting_currency,
         row_display_columns,
         accounting,
+        accounting_transfer,
     })
 }
 
@@ -400,6 +432,7 @@ pub(crate) async fn execute_table_definition(
         accounting_currency,
         row_display_columns,
         accounting,
+        accounting_transfer,
     } = prepared;
 
     let existing_schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", &profile_name)
@@ -502,6 +535,31 @@ pub(crate) async fn execute_table_definition(
             physical_column(ACCOUNTING_TAX_POINT_DATE_COLUMN)?,
             physical_column(ACCOUNTING_DEBIT_COLUMN)?,
             physical_column(ACCOUNTING_CREDIT_COLUMN)?,
+        )
+        .await?;
+    }
+
+    if accounting_transfer {
+        let physical_columns = ACCOUNTING_TRANSFER_COLUMNS
+            .iter()
+            .map(|display_name| {
+                managed_table
+                    .columns
+                    .iter()
+                    .find(|column| column.display_name == *display_name)
+                    .map(|column| column.physical_name.clone())
+                    .ok_or_else(|| {
+                        Status::internal(format!(
+                            "Generated accounting transfer column '{}' is missing",
+                            display_name
+                        ))
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        register_accounting_transfer_definition(
+            tx,
+            created_table.table_definition_id,
+            &physical_columns,
         )
         .await?;
     }
@@ -666,12 +724,40 @@ mod tests {
         assert!(prepared.accounting);
         assert!(prepared.links.is_empty());
         let tax_point_date = prepared
-            .columns
+            .sql_columns
             .iter()
             .find(|column| column.display_name == ACCOUNTING_TAX_POINT_DATE_COLUMN)
             .expect("ACCOUNTING must generate a tax point date");
         assert_eq!(tax_point_date.field_type, "date");
         assert!(tax_point_date.required);
+    }
+
+    #[test]
+    fn accounting_transfer_prepares_twelve_managed_columns() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "period_transfers".into(),
+            columns: vec![ColumnDefinition {
+                name: "accounting_transfer".into(),
+                field_type: "accounting_transfer".into(),
+                rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
+                currency: String::new(),
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert!(prepared.accounting_transfer);
+        assert_eq!(prepared.stored_columns.len(), 12);
+        assert_eq!(
+            prepared
+                .stored_columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect::<Vec<_>>(),
+            ACCOUNTING_TRANSFER_COLUMNS
+        );
     }
 
     #[test]

@@ -6,21 +6,33 @@
 //! so a balance reported as uncovered cannot be silently omitted at close.
 
 use common::proto::komp_ac::accounting::{
+    GenerateAccountingTransferRequest, GenerateAccountingTransferResponse,
     ListOpeningBalanceAccountsRequest, ListOpeningBalanceAccountsResponse,
     MapOpeningBalanceAccountRequest, OpeningBalanceAccountMapping, OpeningBalanceStatus,
     UnmapOpeningBalanceAccountRequest, UnmapOpeningBalanceAccountResponse, UnmappedSourceBalance,
+    UnmappedSourceDenominationBalance,
 };
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tonic::Status;
 use uuid::Uuid;
 
 use super::account_tracking::ACCOUNTS_TABLE_NAME;
 use super::relations::{AccountingRelations, resolve_accounting_relations_for_schema_id};
 use crate::accounting::AccountPath;
+use crate::shared::money::parse_decimal_exact;
+use crate::steel::server::execution;
+use crate::table_definition::models::{
+    TRANSFER_SOURCE_ACCOUNT_COLUMN, TRANSFER_SOURCE_BOOK_BALANCE_COLUMN,
+    TRANSFER_SOURCE_BOOK_CURRENCY_COLUMN, TRANSFER_SOURCE_DENOMINATION_CURRENCY_COLUMN,
+    TRANSFER_SOURCE_DENOMINATION_QUANTITY_COLUMN, TRANSFER_SOURCE_PERIOD_COLUMN,
+    TRANSFER_TARGET_ACCOUNT_COLUMN, TRANSFER_TARGET_BOOK_BALANCE_COLUMN,
+    TRANSFER_TARGET_BOOK_CURRENCY_COLUMN, TRANSFER_TARGET_DENOMINATION_CURRENCY_COLUMN,
+    TRANSFER_TARGET_DENOMINATION_QUANTITY_COLUMN, TRANSFER_TARGET_PERIOD_COLUMN,
+};
 
 #[derive(Clone)]
 struct PeriodContext {
@@ -32,6 +44,7 @@ struct PeriodContext {
     previous_period_id: Option<i64>,
     profile_name: String,
     currency: String,
+    denomination_balances_frozen: bool,
 }
 
 enum OpeningCarry {
@@ -41,6 +54,154 @@ enum OpeningCarry {
 }
 
 type ClosedBalanceRow = (Vec<String>, String, Decimal);
+type DenominationBalanceKey = (Vec<String>, String);
+type ClosedDenominationBalanceRow = (Vec<String>, String, Decimal);
+
+#[derive(Clone, sqlx::FromRow)]
+struct AccountingTransferDefinition {
+    table_definition_id: i64,
+    schema_id: i64,
+    profile_name: String,
+    table_name: String,
+    source_period_physical_column: String,
+    source_account_physical_column: String,
+    source_book_balance_physical_column: String,
+    source_book_currency_physical_column: String,
+    source_denomination_quantity_physical_column: String,
+    source_denomination_currency_physical_column: String,
+    target_period_physical_column: String,
+    target_account_physical_column: String,
+    target_book_balance_physical_column: String,
+    target_book_currency_physical_column: String,
+    target_denomination_quantity_physical_column: String,
+    target_denomination_currency_physical_column: String,
+}
+
+#[derive(Clone)]
+struct TransferRow {
+    account_segments: Vec<String>,
+    source_book_balance: Decimal,
+    source_book_currency: String,
+    source_denomination_quantity: Option<Decimal>,
+    source_denomination_currency: Option<String>,
+    target_period_id: i64,
+    target_account_segments: Vec<String>,
+    target_book_balance: Decimal,
+    target_book_currency: String,
+    target_denomination_quantity: Option<Decimal>,
+    target_denomination_currency: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct TransferScript {
+    id: i64,
+    target_column: String,
+    script: String,
+}
+
+struct TransferOpenings {
+    book: Vec<(Vec<String>, String, Decimal)>,
+    denomination: Vec<(Vec<String>, String, Decimal)>,
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredTransferRow {
+    source_period_id: Option<i64>,
+    source_account_segments: Option<String>,
+    source_book_balance: Option<Decimal>,
+    source_book_currency: Option<String>,
+    source_denomination_quantity: Option<Decimal>,
+    source_denomination_currency: Option<String>,
+    target_period_id: Option<i64>,
+    target_account_segments: Option<String>,
+    target_book_balance: Option<Decimal>,
+    target_book_currency: Option<String>,
+    target_denomination_quantity: Option<Decimal>,
+    target_denomination_currency: Option<String>,
+}
+
+pub async fn register_accounting_transfer_definition(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    physical_columns: &[String],
+) -> Result<(), Status> {
+    if physical_columns.len() != 12
+        || physical_columns.iter().any(String::is_empty)
+        || physical_columns.iter().collect::<BTreeSet<_>>().len() != physical_columns.len()
+    {
+        return Err(Status::internal(
+            "Accounting transfer requires twelve distinct physical columns",
+        ));
+    }
+    sqlx::query(
+        r#"INSERT INTO table_accounting_transfer_definitions (
+               table_definition_id,
+               source_period_physical_column, source_account_physical_column,
+               source_book_balance_physical_column, source_book_currency_physical_column,
+               source_denomination_quantity_physical_column,
+               source_denomination_currency_physical_column,
+               target_period_physical_column, target_account_physical_column,
+               target_book_balance_physical_column, target_book_currency_physical_column,
+               target_denomination_quantity_physical_column,
+               target_denomination_currency_physical_column
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"#,
+    )
+    .bind(table_definition_id)
+    .bind(&physical_columns[0])
+    .bind(&physical_columns[1])
+    .bind(&physical_columns[2])
+    .bind(&physical_columns[3])
+    .bind(&physical_columns[4])
+    .bind(&physical_columns[5])
+    .bind(&physical_columns[6])
+    .bind(&physical_columns[7])
+    .bind(&physical_columns[8])
+    .bind(&physical_columns[9])
+    .bind(&physical_columns[10])
+    .bind(&physical_columns[11])
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to save accounting transfer definition: {error}"
+        ))
+    })?;
+    Ok(())
+}
+
+pub async fn clone_accounting_transfer_definitions(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id_map: &std::collections::HashMap<i64, i64>,
+) -> Result<(), Status> {
+    for (source_id, target_id) in table_id_map {
+        let columns = sqlx::query_scalar::<_, Vec<String>>(
+            r#"SELECT ARRAY[
+                   source_period_physical_column, source_account_physical_column,
+                   source_book_balance_physical_column, source_book_currency_physical_column,
+                   source_denomination_quantity_physical_column,
+                   source_denomination_currency_physical_column,
+                   target_period_physical_column, target_account_physical_column,
+                   target_book_balance_physical_column, target_book_currency_physical_column,
+                   target_denomination_quantity_physical_column,
+                   target_denomination_currency_physical_column
+               ]
+               FROM table_accounting_transfer_definitions
+               WHERE table_definition_id = $1"#,
+        )
+        .bind(*source_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| {
+            Status::internal(format!(
+                "Failed to load copied accounting transfer definition: {error}"
+            ))
+        })?;
+        if let Some(columns) = columns {
+            register_accounting_transfer_definition(tx, *target_id, &columns).await?;
+        }
+    }
+    Ok(())
+}
 
 pub async fn map_opening_balance_account(
     db_pool: &PgPool,
@@ -194,7 +355,8 @@ pub async fn list_opening_balance_accounts(
     .fetch_all(&mut *tx)
     .await
     .map_err(internal_mapping_read)?;
-    let unmapped_source_balances = load_unmapped_source_balances(&mut tx, &target).await?;
+    let (unmapped_source_balances, unmapped_source_denomination_balances) =
+        load_unmapped_source_balances(&mut tx, &target).await?;
     tx.commit().await.map_err(internal_commit)?;
 
     let mut mappings = Vec::with_capacity(rows.len());
@@ -204,7 +366,475 @@ pub async fn list_opening_balance_accounts(
     Ok(ListOpeningBalanceAccountsResponse {
         mappings,
         unmapped_source_balances,
+        unmapped_source_denomination_balances,
     })
+}
+
+pub async fn generate_accounting_transfer(
+    db_pool: &PgPool,
+    request: GenerateAccountingTransferRequest,
+) -> Result<GenerateAccountingTransferResponse, Status> {
+    validate_period_id(request.source_period_id)?;
+    validate_period_id(request.target_period_id)?;
+    if request.profile_name.is_empty() || request.table_name.is_empty() {
+        return Err(Status::invalid_argument(
+            "profile_name and table_name are required",
+        ));
+    }
+    let mut tx = db_pool.begin().await.map_err(internal_start)?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            Status::internal(format!(
+                "Failed to make accounting transfer transaction serializable: {error}"
+            ))
+        })?;
+    let definition = load_accounting_transfer_definition(
+        &mut tx,
+        &request.profile_name,
+        &request.table_name,
+    )
+    .await?;
+    let source = load_period_context(&mut tx, request.source_period_id).await?;
+    let target = load_period_context(&mut tx, request.target_period_id).await?;
+    if source.status != "closed" {
+        return Err(Status::failed_precondition(format!(
+            "Source period {} must be closed before its balances can be materialized",
+            source.id
+        )));
+    }
+    ensure_target_is_mutable(&target)?;
+    if target.previous_period_id != Some(source.id) {
+        return Err(Status::failed_precondition(format!(
+            "Target period {} does not use source period {} as its predecessor",
+            target.id, source.id
+        )));
+    }
+    if definition.schema_id != target.schema_id {
+        return Err(Status::failed_precondition(format!(
+            "Accounting transfer table '{}.{}' belongs to profile '{}', but target period {} belongs to profile '{}'",
+            request.profile_name,
+            request.table_name,
+            definition.profile_name,
+            target.id,
+            target.profile_name,
+        )));
+    }
+    let mut rows = load_transfer_rows(&mut tx, &source).await?;
+    for row in &mut rows {
+        row.target_period_id = target.id;
+        row.target_account_segments = row.account_segments.clone();
+        row.target_book_balance = row.source_book_balance;
+        row.target_book_currency = target.currency.clone();
+        row.target_denomination_quantity = row.source_denomination_quantity;
+        row.target_denomination_currency = row.source_denomination_currency.clone();
+    }
+    ensure_transfer_not_materialized(&mut tx, &definition, source.id, target.id).await?;
+    insert_transfer_rows(&mut tx, &definition, &source, &mut rows).await?;
+    tx.commit().await.map_err(internal_commit)?;
+    Ok(GenerateAccountingTransferResponse {
+        table_definition_id: definition.table_definition_id,
+        generated_row_count: i64::try_from(rows.len())
+            .map_err(|_| Status::out_of_range("Too many accounting transfer rows"))?,
+    })
+}
+
+async fn load_accounting_transfer_definition(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_name: &str,
+) -> Result<AccountingTransferDefinition, Status> {
+    sqlx::query_as::<_, AccountingTransferDefinition>(
+        r#"SELECT definition.id AS table_definition_id,
+                  definition.schema_id, profile.name AS profile_name,
+                  definition.table_name,
+                  transfer.source_period_physical_column,
+                  transfer.source_account_physical_column,
+                  transfer.source_book_balance_physical_column,
+                  transfer.source_book_currency_physical_column,
+                  transfer.source_denomination_quantity_physical_column,
+                  transfer.source_denomination_currency_physical_column,
+                  transfer.target_period_physical_column,
+                  transfer.target_account_physical_column,
+                  transfer.target_book_balance_physical_column,
+                  transfer.target_book_currency_physical_column,
+                  transfer.target_denomination_quantity_physical_column,
+                  transfer.target_denomination_currency_physical_column
+           FROM table_accounting_transfer_definitions transfer
+           JOIN table_definitions definition
+             ON definition.id = transfer.table_definition_id
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1 AND definition.table_name = $2"#,
+    )
+    .bind(profile_name)
+    .bind(table_name)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to load accounting transfer definition: {error}"
+        ))
+    })?
+    .ok_or_else(|| {
+        Status::not_found(format!(
+            "Table '{}.{}' does not contain an ACCOUNTING_TRANSFER definition",
+            profile_name, table_name
+        ))
+    })
+}
+
+async fn load_transfer_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    source: &PeriodContext,
+) -> Result<Vec<TransferRow>, Status> {
+    let closed_book_rows = load_closed_balance_rows(tx, source).await?;
+    let mut aggregates = BTreeMap::new();
+    for (segments, _, balance) in closed_book_rows {
+        aggregates.insert(segments, balance);
+    }
+    let direct_books = direct_account_balances(&aggregates)?;
+    let denominations = load_closed_denomination_balance_rows(tx, source).await?;
+    let mut denomination_by_path = BTreeMap::<Vec<String>, (String, Decimal)>::new();
+    for (segments, currency, quantity) in denominations {
+        if denomination_by_path
+            .insert(segments.clone(), (currency, quantity))
+            .is_some()
+        {
+            return Err(Status::data_loss(format!(
+                "Source period {} contains multiple denomination rows for account {:?}",
+                source.id, segments
+            )));
+        }
+    }
+    let paths = direct_books
+        .keys()
+        .chain(denomination_by_path.keys())
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    Ok(paths
+        .into_iter()
+        .map(|account_segments| {
+            let denomination = denomination_by_path.get(&account_segments);
+            TransferRow {
+                source_book_balance: direct_books
+                    .get(&account_segments)
+                    .copied()
+                    .unwrap_or(Decimal::ZERO),
+                source_book_currency: source.currency.clone(),
+                source_denomination_quantity: denomination.map(|(_, quantity)| *quantity),
+                source_denomination_currency: denomination
+                    .map(|(currency, _)| currency.clone()),
+                target_period_id: 0,
+                target_account_segments: account_segments.clone(),
+                target_book_balance: Decimal::ZERO,
+                target_book_currency: String::new(),
+                target_denomination_quantity: None,
+                target_denomination_currency: None,
+                account_segments,
+            }
+        })
+        .collect())
+}
+
+async fn ensure_transfer_not_materialized(
+    tx: &mut Transaction<'_, Postgres>,
+    definition: &AccountingTransferDefinition,
+    source_period_id: i64,
+    target_period_id: i64,
+) -> Result<(), Status> {
+    let table = qualified_transfer_table(definition);
+    let exists = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM {table}
+               WHERE {source_period} = $1 AND deleted = FALSE
+           )"#,
+        source_period = quote_identifier(&definition.source_period_physical_column),
+    )))
+    .bind(source_period_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!("Failed to inspect accounting transfer rows: {error}"))
+    })?;
+    if exists {
+        Err(Status::already_exists(format!(
+            "Accounting transfer {} -> {} is already materialized in '{}.{}'",
+            source_period_id, target_period_id, definition.profile_name, definition.table_name
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+async fn insert_transfer_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    definition: &AccountingTransferDefinition,
+    source: &PeriodContext,
+    rows: &mut [TransferRow],
+) -> Result<(), Status> {
+    let table = qualified_transfer_table(definition);
+    let scripts = sqlx::query_as::<_, TransferScript>(
+        r#"SELECT id, target_column, script
+           FROM table_scripts
+           WHERE table_definitions_id = $1
+           ORDER BY id"#,
+    )
+    .bind(definition.table_definition_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!("Failed to load accounting transfer scripts: {error}"))
+    })?;
+    if let Some(script) = scripts
+        .iter()
+        .find(|script| is_transfer_source_column(&script.target_column))
+    {
+        return Err(Status::failed_precondition(format!(
+            "Accounting transfer source column '{}' is read-only and cannot be a script target",
+            script.target_column
+        )));
+    }
+
+    let insert_sql = format!(
+        r#"INSERT INTO {table} (
+               {source_period}, {source_account}, {source_book_balance},
+               {source_book_currency}, {source_denomination_quantity},
+               {source_denomination_currency}, {target_period}, {target_account},
+               {target_book_balance}, {target_book_currency},
+               {target_denomination_quantity}, {target_denomination_currency}
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+           RETURNING id"#,
+        source_period = quote_identifier(&definition.source_period_physical_column),
+        source_account = quote_identifier(&definition.source_account_physical_column),
+        source_book_balance = quote_identifier(&definition.source_book_balance_physical_column),
+        source_book_currency = quote_identifier(&definition.source_book_currency_physical_column),
+        source_denomination_quantity =
+            quote_identifier(&definition.source_denomination_quantity_physical_column),
+        source_denomination_currency =
+            quote_identifier(&definition.source_denomination_currency_physical_column),
+        target_period = quote_identifier(&definition.target_period_physical_column),
+        target_account = quote_identifier(&definition.target_account_physical_column),
+        target_book_balance = quote_identifier(&definition.target_book_balance_physical_column),
+        target_book_currency = quote_identifier(&definition.target_book_currency_physical_column),
+        target_denomination_quantity =
+            quote_identifier(&definition.target_denomination_quantity_physical_column),
+        target_denomination_currency =
+            quote_identifier(&definition.target_denomination_currency_physical_column),
+    );
+
+    for row in rows {
+        let mut values = transfer_row_values(source.id, row)?;
+        let mut quantity_effects = Vec::new();
+        for script in scripts
+            .iter()
+            .filter(|script| is_transfer_target_column(&script.target_column))
+        {
+            let context = crate::steel::server::snapshot::prepare_script_context(
+                tx,
+                script.id,
+                &definition.profile_name,
+                &definition.table_name,
+                None,
+                &values,
+                &HashMap::new(),
+            )
+            .await?;
+            let result = execution::execute_script_with_reused_engine(
+                script.script.clone(),
+                "STRINGS",
+                context,
+            )
+            .await
+            .map_err(|error| {
+                Status::invalid_argument(format!(
+                    "Accounting transfer script for '{}' failed: {error}",
+                    script.target_column
+                ))
+            })?;
+            let (mut output, effects) = result.into_strings_and_quantity_effects();
+            let output = output
+                .pop()
+                .ok_or_else(|| Status::internal("Accounting transfer script returned no value"))?;
+            apply_transfer_script_output(row, &script.target_column, &output)?;
+            values.insert(script.target_column.clone(), output);
+            quantity_effects.push((script.id, effects));
+        }
+
+        let source_account = serde_json::to_string(&row.account_segments).map_err(|error| {
+            Status::internal(format!(
+                "Failed to serialize accounting transfer source account: {error}"
+            ))
+        })?;
+        let target_account =
+            serde_json::to_string(&row.target_account_segments).map_err(|error| {
+                Status::internal(format!(
+                    "Failed to serialize accounting transfer target account: {error}"
+                ))
+            })?;
+        let inserted_id =
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(insert_sql.clone()))
+            .bind(source.id)
+            .bind(source_account)
+            .bind(row.source_book_balance)
+            .bind(&row.source_book_currency)
+            .bind(row.source_denomination_quantity)
+            .bind(&row.source_denomination_currency)
+            .bind(row.target_period_id)
+            .bind(target_account)
+            .bind(row.target_book_balance)
+            .bind(&row.target_book_currency)
+            .bind(row.target_denomination_quantity)
+            .bind(&row.target_denomination_currency)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| {
+                Status::internal(format!("Failed to materialize accounting transfer: {error}"))
+            })?;
+        for (script_id, effects) in quantity_effects {
+            crate::quantity_ledger::reconcile_script_quantity_effects(
+                tx,
+                &definition.profile_name,
+                definition.table_definition_id,
+                inserted_id,
+                script_id,
+                &values,
+                &effects,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+fn transfer_row_values(
+    source_period_id: i64,
+    row: &TransferRow,
+) -> Result<HashMap<String, String>, Status> {
+    let source_account = serde_json::to_string(&row.account_segments)
+        .map_err(|error| Status::internal(format!("Failed to serialize source account: {error}")))?;
+    let target_account = serde_json::to_string(&row.target_account_segments)
+        .map_err(|error| Status::internal(format!("Failed to serialize target account: {error}")))?;
+    Ok(HashMap::from([
+        (TRANSFER_SOURCE_PERIOD_COLUMN.to_string(), source_period_id.to_string()),
+        (TRANSFER_SOURCE_ACCOUNT_COLUMN.to_string(), source_account),
+        (
+            TRANSFER_SOURCE_BOOK_BALANCE_COLUMN.to_string(),
+            row.source_book_balance.normalize().to_string(),
+        ),
+        (
+            TRANSFER_SOURCE_BOOK_CURRENCY_COLUMN.to_string(),
+            row.source_book_currency.clone(),
+        ),
+        (
+            TRANSFER_SOURCE_DENOMINATION_QUANTITY_COLUMN.to_string(),
+            row.source_denomination_quantity
+                .map(|value| value.normalize().to_string())
+                .unwrap_or_default(),
+        ),
+        (
+            TRANSFER_SOURCE_DENOMINATION_CURRENCY_COLUMN.to_string(),
+            row.source_denomination_currency.clone().unwrap_or_default(),
+        ),
+        (TRANSFER_TARGET_PERIOD_COLUMN.to_string(), row.target_period_id.to_string()),
+        (TRANSFER_TARGET_ACCOUNT_COLUMN.to_string(), target_account),
+        (
+            TRANSFER_TARGET_BOOK_BALANCE_COLUMN.to_string(),
+            row.target_book_balance.normalize().to_string(),
+        ),
+        (
+            TRANSFER_TARGET_BOOK_CURRENCY_COLUMN.to_string(),
+            row.target_book_currency.clone(),
+        ),
+        (
+            TRANSFER_TARGET_DENOMINATION_QUANTITY_COLUMN.to_string(),
+            row.target_denomination_quantity
+                .map(|value| value.normalize().to_string())
+                .unwrap_or_default(),
+        ),
+        (
+            TRANSFER_TARGET_DENOMINATION_CURRENCY_COLUMN.to_string(),
+            row.target_denomination_currency.clone().unwrap_or_default(),
+        ),
+    ]))
+}
+
+fn apply_transfer_script_output(
+    row: &mut TransferRow,
+    target_column: &str,
+    output: &str,
+) -> Result<(), Status> {
+    match target_column {
+        TRANSFER_TARGET_PERIOD_COLUMN => {
+            row.target_period_id = output.parse().map_err(|_| {
+                Status::invalid_argument("target_period_id script must return an integer")
+            })?;
+        }
+        TRANSFER_TARGET_ACCOUNT_COLUMN => {
+            row.target_account_segments =
+                parse_transfer_account(Some(output), TRANSFER_TARGET_ACCOUNT_COLUMN)?;
+        }
+        TRANSFER_TARGET_BOOK_BALANCE_COLUMN => {
+            row.target_book_balance = parse_decimal_exact(output).map_err(|_| {
+                Status::invalid_argument("target_book_balance script must return a decimal")
+            })?;
+        }
+        TRANSFER_TARGET_BOOK_CURRENCY_COLUMN => {
+            row.target_book_currency = output.to_string();
+        }
+        TRANSFER_TARGET_DENOMINATION_QUANTITY_COLUMN => {
+            row.target_denomination_quantity = if output.is_empty() {
+                None
+            } else {
+                Some(parse_decimal_exact(output).map_err(|_| {
+                    Status::invalid_argument(
+                        "target_denomination_quantity script must return a decimal or empty value",
+                    )
+                })?)
+            };
+        }
+        TRANSFER_TARGET_DENOMINATION_CURRENCY_COLUMN => {
+            row.target_denomination_currency = if output.is_empty() {
+                None
+            } else {
+                Some(output.to_string())
+            };
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn is_transfer_source_column(column: &str) -> bool {
+    matches!(
+        column,
+        TRANSFER_SOURCE_PERIOD_COLUMN
+            | TRANSFER_SOURCE_ACCOUNT_COLUMN
+            | TRANSFER_SOURCE_BOOK_BALANCE_COLUMN
+            | TRANSFER_SOURCE_BOOK_CURRENCY_COLUMN
+            | TRANSFER_SOURCE_DENOMINATION_QUANTITY_COLUMN
+            | TRANSFER_SOURCE_DENOMINATION_CURRENCY_COLUMN
+    )
+}
+
+fn is_transfer_target_column(column: &str) -> bool {
+    matches!(
+        column,
+        TRANSFER_TARGET_PERIOD_COLUMN
+            | TRANSFER_TARGET_ACCOUNT_COLUMN
+            | TRANSFER_TARGET_BOOK_BALANCE_COLUMN
+            | TRANSFER_TARGET_BOOK_CURRENCY_COLUMN
+            | TRANSFER_TARGET_DENOMINATION_QUANTITY_COLUMN
+            | TRANSFER_TARGET_DENOMINATION_CURRENCY_COLUMN
+    )
+}
+
+fn qualified_transfer_table(definition: &AccountingTransferDefinition) -> String {
+    format!(
+        "{}.{}",
+        quote_identifier(&definition.profile_name),
+        quote_identifier(&definition.table_name)
+    )
 }
 
 /// Predecessor accounts whose balance no mapping carries forward.
@@ -215,13 +845,19 @@ pub async fn list_opening_balance_accounts(
 async fn load_unmapped_source_balances(
     tx: &mut Transaction<'_, Postgres>,
     target: &PeriodContext,
-) -> Result<Vec<UnmappedSourceBalance>, Status> {
+) -> Result<
+    (
+        Vec<UnmappedSourceBalance>,
+        Vec<UnmappedSourceDenominationBalance>,
+    ),
+    Status,
+> {
     let Some(source_period_id) = target.previous_period_id else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     };
     let source = load_period_context(tx, source_period_id).await?;
     if !uses_explicit_mappings(tx, target.id, target.schema_id, source.schema_id).await? {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let mapped_sources = sqlx::query_scalar::<_, Vec<String>>(
         r#"SELECT source_account_segments
@@ -251,7 +887,25 @@ async fn load_unmapped_source_balances(
             },
         });
     }
-    Ok(unmapped)
+    let denomination_balances = account_denomination_balances(tx, source.clone()).await?;
+    let mut unmapped_denominations = Vec::new();
+    for ((segments, denomination_currency), balance) in
+        uncovered_denomination_balances(&denomination_balances, &mapped_sources)
+    {
+        unmapped_denominations.push(UnmappedSourceDenominationBalance {
+            source_period_id: source.id,
+            source_profile_name: source.profile_name.clone(),
+            source_account_segments: segments,
+            denomination_currency,
+            unmapped_quantity: decimal_text(balance),
+            status: if source.status == "closed" {
+                OpeningBalanceStatus::Final.into()
+            } else {
+                OpeningBalanceStatus::Provisional.into()
+            },
+        });
+    }
+    Ok((unmapped, unmapped_denominations))
 }
 
 /// Aggregate closing balance for every account path, including descendants.
@@ -311,6 +965,216 @@ async fn account_aggregate_balances(
     Ok(aggregate_balances)
 }
 
+/// Exact-account foreign-currency quantities. These never roll up into parent
+/// accounts because a hierarchy may contain several denomination currencies.
+async fn account_denomination_balances(
+    tx: &mut Transaction<'_, Postgres>,
+    period: PeriodContext,
+) -> Result<BTreeMap<DenominationBalanceKey, Decimal>, Status> {
+    let mut cursor = period;
+    let mut open_periods = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut balances = BTreeMap::new();
+
+    loop {
+        if !visited.insert(cursor.id) {
+            return Err(Status::internal(format!(
+                "Accounting period chain contains a cycle at period {}",
+                cursor.id
+            )));
+        }
+        if cursor.status == "closed" {
+            balances = load_closed_denomination_balance_rows(tx, &cursor)
+                .await?
+                .into_iter()
+                .map(|(segments, currency, balance)| ((segments, currency), balance))
+                .collect();
+            break;
+        }
+
+        let Some(previous_period_id) = cursor.previous_period_id else {
+            open_periods.push((cursor, OpeningCarry::None));
+            break;
+        };
+        let previous = load_period_context(tx, previous_period_id).await?;
+        if uses_explicit_mappings(tx, cursor.id, cursor.schema_id, previous.schema_id).await? {
+            let mappings = load_account_mappings(tx, cursor.id).await?;
+            let has_mappings = !mappings.is_empty();
+            open_periods.push((cursor, OpeningCarry::Mapped(mappings)));
+            if !has_mappings {
+                break;
+            }
+        } else {
+            open_periods.push((cursor, OpeningCarry::SamePath));
+        }
+        cursor = previous;
+    }
+
+    for (period, carry) in open_periods.into_iter().rev() {
+        balances = calculate_open_period_denomination_balances(tx, &period, carry, &balances)
+            .await?;
+    }
+    Ok(balances)
+}
+
+async fn calculate_open_period_denomination_balances(
+    tx: &mut Transaction<'_, Postgres>,
+    period: &PeriodContext,
+    carry: OpeningCarry,
+    previous_balances: &BTreeMap<DenominationBalanceKey, Decimal>,
+) -> Result<BTreeMap<DenominationBalanceKey, Decimal>, Status> {
+    let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
+    let accounts = super::account_tracking::resolve_account_tracking_relation(
+        &mut **tx,
+        &period.profile_name,
+    )
+    .await?;
+    let account_paths = super::account_tracking::load_account_paths(&mut **tx, &accounts).await?;
+    let account_currencies = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
+        "SELECT id, denomination_currency FROM {} WHERE deleted = FALSE",
+        accounts.table()
+    )))
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to load account currencies: {error}")))?
+    .into_iter()
+    .collect::<BTreeMap<_, _>>();
+    let paths_to_currencies = account_paths
+        .iter()
+        .map(|(id, path)| {
+            let currency = account_currencies.get(id).ok_or_else(|| {
+                Status::internal(format!("Account {id} is missing its denomination currency"))
+            })?;
+            Ok((path.clone(), currency.clone()))
+        })
+        .collect::<Result<BTreeMap<_, _>, Status>>()?;
+    let mut balances = BTreeMap::new();
+
+    match carry {
+        OpeningCarry::None => {}
+        OpeningCarry::SamePath => {
+            for ((segments, currency), balance) in previous_balances {
+                ensure_target_denomination(segments, currency, &paths_to_currencies)?;
+                add_denomination_balance(
+                    &mut balances,
+                    &(segments.clone(), currency.clone()),
+                    *balance,
+                )?;
+            }
+        }
+        OpeningCarry::Mapped(mappings) => {
+            for ((source_segments, currency), balance) in previous_balances {
+                let Some(target_segments) = translated_target_path(source_segments, &mappings)
+                else {
+                    continue;
+                };
+                ensure_target_denomination(
+                    &target_segments,
+                    currency,
+                    &paths_to_currencies,
+                )?;
+                add_denomination_balance(
+                    &mut balances,
+                    &(target_segments, currency.clone()),
+                    *balance,
+                )?;
+            }
+        }
+    }
+
+    let rows = sqlx::query_as::<_, (i64, String, Decimal)>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT line.account_id,
+                  COALESCE(line.original_currency, journal.currency),
+                  COALESCE(SUM(CASE line.side
+                      WHEN 'debit' THEN COALESCE(line.original_amount, line.amount)
+                      WHEN 'credit' THEN -COALESCE(line.original_amount, line.amount)
+                  END), 0)
+           FROM {} line
+           JOIN {} journal ON journal.id = line.journal_entry_id
+           WHERE journal.accounting_date BETWEEN $1 AND $2
+             AND journal.closed_at IS NOT NULL
+             AND line.deleted = FALSE
+           GROUP BY line.account_id,
+                    COALESCE(line.original_currency, journal.currency)"#,
+        relations.journal_lines(),
+        relations.general_ledger(),
+    )))
+    .bind(period.start.to_sqlx())
+    .bind(period.end.to_sqlx())
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to aggregate source denomination activity: {error}"
+        ))
+    })?;
+    for (account_id, currency, balance) in rows {
+        if currency == period.currency {
+            continue;
+        }
+        let segments = account_paths.get(&account_id).ok_or_else(|| {
+            Status::internal(format!(
+                "Account {account_id} from denomination activity is missing from the account hierarchy"
+            ))
+        })?;
+        ensure_target_denomination(segments, &currency, &paths_to_currencies)?;
+        add_denomination_balance(
+            &mut balances,
+            &(segments.clone(), currency),
+            balance,
+        )?;
+    }
+    Ok(balances)
+}
+
+fn add_denomination_balance(
+    balances: &mut BTreeMap<DenominationBalanceKey, Decimal>,
+    key: &DenominationBalanceKey,
+    amount: Decimal,
+) -> Result<(), Status> {
+    let current = balances.entry(key.clone()).or_insert(Decimal::ZERO);
+    *current = current.checked_add(amount).ok_or_else(|| {
+        Status::internal(format!("Denomination balance overflow for {:?}", key.0))
+    })?;
+    Ok(())
+}
+
+fn translated_target_path(
+    source_segments: &[String],
+    mappings: &[(Vec<String>, Vec<String>)],
+) -> Option<Vec<String>> {
+    mappings.iter().find_map(|(source_prefix, target_prefix)| {
+        source_segments
+            .strip_prefix(source_prefix.as_slice())
+            .map(|suffix| {
+                target_prefix
+                    .iter()
+                    .cloned()
+                    .chain(suffix.iter().cloned())
+                    .collect()
+            })
+    })
+}
+
+fn ensure_target_denomination(
+    target_segments: &[String],
+    expected_currency: &str,
+    paths_to_currencies: &BTreeMap<Vec<String>, String>,
+) -> Result<(), Status> {
+    let target_currency = paths_to_currencies.get(target_segments).ok_or_else(|| {
+        Status::failed_precondition(format!(
+            "Mapped denomination target account {:?} does not exist",
+            target_segments
+        ))
+    })?;
+    ensure_matching_denomination_currency(
+        target_segments,
+        expected_currency,
+        target_segments,
+        target_currency,
+    )
+}
+
 async fn load_closed_aggregate_balances(
     tx: &mut Transaction<'_, Postgres>,
     period: &PeriodContext,
@@ -338,6 +1202,32 @@ async fn load_closed_balance_rows(
     .map_err(|error| Status::internal(format!("Failed to load source account balances: {error}")))?;
     ensure_closed_balance_currency(period.id, &period.currency, &rows)?;
     Ok(rows)
+}
+
+async fn load_closed_denomination_balance_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    period: &PeriodContext,
+) -> Result<Vec<ClosedDenominationBalanceRow>, Status> {
+    if !period.denomination_balances_frozen {
+        return Err(Status::failed_precondition(format!(
+            "Accounting period {} was closed before denomination snapshots were enabled; reopen and close it again before carrying foreign-currency quantities",
+            period.id
+        )));
+    }
+    sqlx::query_as::<_, ClosedDenominationBalanceRow>(
+        r#"SELECT account_segments, denomination_currency, closing_quantity
+           FROM accounting_period_denomination_balances
+           WHERE period_id = $1
+           ORDER BY denomination_currency, account_segments"#,
+    )
+    .bind(period.id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to load source denomination balances: {error}"
+        ))
+    })
 }
 
 fn ensure_closed_balance_currency(
@@ -428,11 +1318,11 @@ async fn calculate_open_period_balances(
             }
         }
         OpeningCarry::Mapped(mappings) => {
-            for (source_segments, target_segments) in mappings {
-                let opening = previous_aggregates
-                    .get(&source_segments)
-                    .copied()
-                    .unwrap_or(Decimal::ZERO);
+            for (source_segments, opening) in direct_account_balances(previous_aggregates)? {
+                let Some(target_segments) = translated_target_path(&source_segments, &mappings)
+                else {
+                    continue;
+                };
                 add_decimal_balance(&mut direct_balances, &target_segments, opening)?;
             }
         }
@@ -487,6 +1377,22 @@ fn uncovered_direct_balances(
         }
     }
     Ok(uncovered)
+}
+
+fn uncovered_denomination_balances(
+    balances: &BTreeMap<DenominationBalanceKey, Decimal>,
+    mapped_sources: &[Vec<String>],
+) -> Vec<(DenominationBalanceKey, Decimal)> {
+    balances
+        .iter()
+        .filter(|((segments, _), balance)| {
+            !balance.is_zero()
+                && !mapped_sources
+                    .iter()
+                    .any(|mapped_source| segments.starts_with(mapped_source))
+        })
+        .map(|(key, balance)| (key.clone(), *balance))
+        .collect()
 }
 
 fn add_decimal_balance(
@@ -559,6 +1465,20 @@ async fn load_mapping(
         ending_balance(&mut tx, source.clone(), source_segments.clone()).await?;
     let (period_debit, period_credit) =
         period_activity(&mut tx, &target, &stored_target_segments, false).await?;
+    let denomination_opening_balance = account_denomination_balances(&mut tx, source.clone())
+        .await?
+        .get(&(source_segments.clone(), source_denomination.clone()))
+        .copied()
+        .unwrap_or(Decimal::ZERO);
+    let (denomination_period_debit, denomination_period_credit) =
+        period_denomination_activity(
+            &mut tx,
+            &target,
+            &stored_target_segments,
+            &target_denomination,
+            false,
+        )
+        .await?;
     let created_at = row
         .try_get::<jiff_sqlx::Timestamp, _>("created_at")
         .map_err(row_error)?
@@ -585,6 +1505,14 @@ async fn load_mapping(
         },
         created_at,
         created_by_user_id: created_by_user_id.to_string(),
+        denomination_currency: target_denomination,
+        denomination_opening_quantity: decimal_text(denomination_opening_balance),
+        denomination_period_debit_quantity: decimal_text(denomination_period_debit),
+        denomination_period_credit_quantity: decimal_text(denomination_period_credit),
+        denomination_current_quantity: decimal_text(
+            denomination_opening_balance + denomination_period_debit
+                - denomination_period_credit,
+        ),
     })
 }
 
@@ -653,6 +1581,383 @@ async fn ending_balance(
     Ok((balance, source_is_final))
 }
 
+async fn load_materialized_transfer_openings(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &PeriodContext,
+    source: &PeriodContext,
+    known_target_paths: &BTreeSet<Vec<String>>,
+) -> Result<Option<TransferOpenings>, Status> {
+    let definitions = sqlx::query_as::<_, AccountingTransferDefinition>(
+        r#"SELECT definition.id AS table_definition_id,
+                  definition.schema_id, profile.name AS profile_name,
+                  definition.table_name,
+                  transfer.source_period_physical_column,
+                  transfer.source_account_physical_column,
+                  transfer.source_book_balance_physical_column,
+                  transfer.source_book_currency_physical_column,
+                  transfer.source_denomination_quantity_physical_column,
+                  transfer.source_denomination_currency_physical_column,
+                  transfer.target_period_physical_column,
+                  transfer.target_account_physical_column,
+                  transfer.target_book_balance_physical_column,
+                  transfer.target_book_currency_physical_column,
+                  transfer.target_denomination_quantity_physical_column,
+                  transfer.target_denomination_currency_physical_column
+           FROM table_accounting_transfer_definitions transfer
+           JOIN table_definitions definition
+             ON definition.id = transfer.table_definition_id
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE definition.schema_id = $1"#,
+    )
+    .bind(target.schema_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to find accounting transfer tables: {error}"
+        ))
+    })?;
+
+    let mut selected = None;
+    for definition in definitions {
+        let rows = load_stored_transfer_rows(tx, &definition, target.id).await?;
+        if rows.is_empty() {
+            if transfer_source_is_materialized(tx, &definition, source.id).await? {
+                return Err(Status::failed_precondition(format!(
+                    "Source period {} is materialized in ACCOUNTING_TRANSFER table '{}.{}', but none of its rows target period {}",
+                    source.id, definition.profile_name, definition.table_name, target.id
+                )));
+            }
+            continue;
+        }
+        if selected.is_some() {
+            return Err(Status::failed_precondition(format!(
+                "Target period {} has materialized rows in more than one ACCOUNTING_TRANSFER table",
+                target.id
+            )));
+        }
+        selected = Some((definition, rows));
+    }
+    let Some((definition, rows)) = selected else {
+        return Ok(None);
+    };
+
+    let expected_rows = load_transfer_rows(tx, source).await?;
+    let expected = expected_rows
+        .into_iter()
+        .map(|row| (row.account_segments.clone(), row))
+        .collect::<BTreeMap<_, _>>();
+    let target_currencies = load_account_denomination_currencies(tx, target).await?;
+    let mut seen_sources = BTreeSet::new();
+    let mut direct_book = known_target_paths
+        .iter()
+        .cloned()
+        .map(|segments| (segments, Decimal::ZERO))
+        .collect::<BTreeMap<_, _>>();
+    let mut denomination = BTreeMap::<DenominationBalanceKey, Decimal>::new();
+    let mut book_total = Decimal::ZERO;
+    let mut denomination_totals = BTreeMap::<String, Decimal>::new();
+
+    for row in rows {
+        if row.target_period_id != Some(target.id) {
+            return Err(Status::data_loss(format!(
+                "ACCOUNTING_TRANSFER table '{}.{}' contains a row with the wrong target period",
+                definition.profile_name, definition.table_name
+            )));
+        }
+        let target_segments = parse_transfer_account(
+            row.target_account_segments.as_deref(),
+            "target_account_segments",
+        )?;
+        if !known_target_paths.contains(&target_segments) {
+            return Err(Status::failed_precondition(format!(
+                "Accounting transfer target account {:?} does not exist",
+                target_segments
+            )));
+        }
+        let target_book = row.target_book_balance.ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "Accounting transfer target account {:?} has no target_book_balance",
+                target_segments
+            ))
+        })?;
+        let target_book_currency = row.target_book_currency.as_deref().ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "Accounting transfer target account {:?} has no target_book_currency",
+                target_segments
+            ))
+        })?;
+        if target_book_currency != target.currency {
+            return Err(Status::failed_precondition(format!(
+                "Accounting transfer target account {:?} uses book currency {}, but target period {} uses {}",
+                target_segments, target_book_currency, target.id, target.currency
+            )));
+        }
+        add_decimal_balance(&mut direct_book, &target_segments, target_book)?;
+        book_total = book_total
+            .checked_add(target_book)
+            .ok_or_else(|| Status::internal("Accounting transfer book total overflow"))?;
+
+        match (
+            row.target_denomination_quantity,
+            row.target_denomination_currency.as_deref(),
+        ) {
+            (Some(quantity), Some(currency)) => {
+                let account_currency = target_currencies.get(&target_segments).ok_or_else(|| {
+                    Status::internal(format!(
+                        "Target account {:?} is missing its denomination currency",
+                        target_segments
+                    ))
+                })?;
+                ensure_matching_denomination_currency(
+                    &target_segments,
+                    currency,
+                    &target_segments,
+                    account_currency,
+                )?;
+                add_denomination_balance(
+                    &mut denomination,
+                    &(target_segments.clone(), currency.to_string()),
+                    quantity,
+                )?;
+                let total = denomination_totals
+                    .entry(currency.to_string())
+                    .or_insert(Decimal::ZERO);
+                *total = total.checked_add(quantity).ok_or_else(|| {
+                    Status::internal("Accounting transfer denomination total overflow")
+                })?;
+            }
+            (None, None) => {}
+            _ => {
+                return Err(Status::failed_precondition(format!(
+                    "Accounting transfer target account {:?} must provide denomination quantity and currency together",
+                    target_segments
+                )));
+            }
+        }
+
+        let source_fields_present = [
+            row.source_period_id.is_some(),
+            row.source_account_segments.is_some(),
+            row.source_book_balance.is_some(),
+            row.source_book_currency.is_some(),
+        ];
+        if source_fields_present.iter().any(|present| *present) {
+            if source_fields_present.iter().any(|present| !*present) {
+                return Err(Status::data_loss(
+                    "Accounting transfer row contains an incomplete automatic source",
+                ));
+            }
+            if row.source_period_id != Some(source.id) {
+                return Err(Status::data_loss(
+                    "Accounting transfer automatic source period was modified",
+                ));
+            }
+            let source_segments = parse_transfer_account(
+                row.source_account_segments.as_deref(),
+                "source_account_segments",
+            )?;
+            if !seen_sources.insert(source_segments.clone()) {
+                return Err(Status::data_loss(format!(
+                    "Accounting transfer contains source account {:?} more than once",
+                    source_segments
+                )));
+            }
+            let expected_row = expected.get(&source_segments).ok_or_else(|| {
+                Status::data_loss(format!(
+                    "Accounting transfer contains unexpected source account {:?}",
+                    source_segments
+                ))
+            })?;
+            if row.source_book_balance != Some(expected_row.source_book_balance)
+                || row.source_book_currency.as_deref()
+                    != Some(expected_row.source_book_currency.as_str())
+                || row.source_denomination_quantity
+                    != expected_row.source_denomination_quantity
+                || row.source_denomination_currency
+                    != expected_row.source_denomination_currency
+            {
+                return Err(Status::data_loss(format!(
+                    "Accounting transfer automatic source values for {:?} were modified",
+                    source_segments
+                )));
+            }
+            if expected_row
+                .source_denomination_quantity
+                .is_some_and(|quantity| !quantity.is_zero())
+                && row.target_denomination_quantity.is_none()
+            {
+                return Err(Status::failed_precondition(format!(
+                    "Accounting transfer source account {:?} has an uncovered denomination quantity",
+                    source_segments
+                )));
+            }
+        } else if row.source_denomination_quantity.is_some()
+            || row.source_denomination_currency.is_some()
+        {
+            return Err(Status::data_loss(
+                "Accounting transfer adjustment row contains a partial automatic source",
+            ));
+        }
+    }
+
+    if seen_sources.len() != expected.len() {
+        let missing = expected
+            .keys()
+            .find(|segments| !seen_sources.contains(*segments))
+            .cloned()
+            .unwrap_or_default();
+        return Err(Status::failed_precondition(format!(
+            "Accounting transfer is missing automatic source account {:?}",
+            missing
+        )));
+    }
+    if !book_total.is_zero() {
+        return Err(Status::failed_precondition(format!(
+            "Accounting transfer target book values are not balanced; debit-positive total is {} {}",
+            book_total.normalize(), target.currency
+        )));
+    }
+    if let Some((currency, total)) = denomination_totals
+        .iter()
+        .find(|(_, total)| !total.is_zero())
+    {
+        return Err(Status::failed_precondition(format!(
+            "Accounting transfer target denomination values are not balanced; total is {} {}",
+            total.normalize(), currency
+        )));
+    }
+
+    let rolled_book = roll_up_direct_balances(&direct_book)?
+        .into_iter()
+        .filter(|(_, balance)| !balance.is_zero())
+        .map(|(segments, balance)| (segments, target.currency.clone(), balance))
+        .collect();
+    let denomination = denomination
+        .into_iter()
+        .filter(|(_, quantity)| !quantity.is_zero())
+        .map(|((segments, currency), quantity)| (segments, currency, quantity))
+        .collect();
+    Ok(Some(TransferOpenings {
+        book: rolled_book,
+        denomination,
+    }))
+}
+
+async fn transfer_source_is_materialized(
+    tx: &mut Transaction<'_, Postgres>,
+    definition: &AccountingTransferDefinition,
+    source_period_id: i64,
+) -> Result<bool, Status> {
+    let table = qualified_transfer_table(definition);
+    sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM {table}
+               WHERE {source_period} = $1 AND deleted = FALSE
+           )"#,
+        source_period = quote_identifier(&definition.source_period_physical_column),
+    )))
+    .bind(source_period_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to inspect accounting transfer source rows: {error}"
+        ))
+    })
+}
+
+async fn load_stored_transfer_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    definition: &AccountingTransferDefinition,
+    target_period_id: i64,
+) -> Result<Vec<StoredTransferRow>, Status> {
+    let table = qualified_transfer_table(definition);
+    sqlx::query_as::<_, StoredTransferRow>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT {source_period} AS source_period_id,
+                  {source_account} AS source_account_segments,
+                  {source_book_balance} AS source_book_balance,
+                  {source_book_currency} AS source_book_currency,
+                  {source_denomination_quantity} AS source_denomination_quantity,
+                  {source_denomination_currency} AS source_denomination_currency,
+                  {target_period} AS target_period_id,
+                  {target_account} AS target_account_segments,
+                  {target_book_balance} AS target_book_balance,
+                  {target_book_currency} AS target_book_currency,
+                  {target_denomination_quantity} AS target_denomination_quantity,
+                  {target_denomination_currency} AS target_denomination_currency
+           FROM {table}
+           WHERE {target_period} = $1 AND deleted = FALSE
+           ORDER BY id"#,
+        source_period = quote_identifier(&definition.source_period_physical_column),
+        source_account = quote_identifier(&definition.source_account_physical_column),
+        source_book_balance =
+            quote_identifier(&definition.source_book_balance_physical_column),
+        source_book_currency =
+            quote_identifier(&definition.source_book_currency_physical_column),
+        source_denomination_quantity =
+            quote_identifier(&definition.source_denomination_quantity_physical_column),
+        source_denomination_currency =
+            quote_identifier(&definition.source_denomination_currency_physical_column),
+        target_period = quote_identifier(&definition.target_period_physical_column),
+        target_account = quote_identifier(&definition.target_account_physical_column),
+        target_book_balance = quote_identifier(&definition.target_book_balance_physical_column),
+        target_book_currency = quote_identifier(&definition.target_book_currency_physical_column),
+        target_denomination_quantity =
+            quote_identifier(&definition.target_denomination_quantity_physical_column),
+        target_denomination_currency =
+            quote_identifier(&definition.target_denomination_currency_physical_column),
+    )))
+    .bind(target_period_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!("Failed to load accounting transfer rows: {error}"))
+    })
+}
+
+fn parse_transfer_account(value: Option<&str>, field: &str) -> Result<Vec<String>, Status> {
+    let value = value.ok_or_else(|| {
+        Status::failed_precondition(format!("Accounting transfer row has no {field}"))
+    })?;
+    let segments = serde_json::from_str::<Vec<String>>(value).map_err(|error| {
+        Status::data_loss(format!(
+            "Accounting transfer {field} is not a valid account path: {error}"
+        ))
+    })?;
+    validated_segments(segments, field)
+}
+
+async fn load_account_denomination_currencies(
+    tx: &mut Transaction<'_, Postgres>,
+    period: &PeriodContext,
+) -> Result<BTreeMap<Vec<String>, String>, Status> {
+    let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
+    let table = accounts_table(relations.profile_name());
+    sqlx::query_as::<_, (Vec<String>, String)>(sqlx::AssertSqlSafe(format!(
+        r#"WITH RECURSIVE paths AS (
+               SELECT id, ARRAY[segment] AS segments, denomination_currency
+               FROM {table}
+               WHERE parent_account_id IS NULL AND deleted = FALSE
+               UNION ALL
+               SELECT child.id, parent.segments || child.segment,
+                      child.denomination_currency
+               FROM {table} child
+               JOIN paths parent ON child.parent_account_id = parent.id
+               WHERE child.deleted = FALSE
+           )
+           SELECT segments, denomination_currency FROM paths"#,
+    )))
+    .fetch_all(&mut **tx)
+    .await
+    .map(|rows| rows.into_iter().collect())
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to load target account denomination currencies: {error}"
+        ))
+    })
+}
+
 /// Produces the complete opening-balance rows that a closing period snapshot
 /// must receive from its predecessor. Explicit transfers are rejected while
 /// any nonzero predecessor balance remains uncovered.
@@ -676,6 +1981,11 @@ pub(super) async fn closing_opening_balances(
             previous.currency, target.currency
         )));
     }
+    if let Some(transfer) =
+        load_materialized_transfer_openings(tx, &target, &previous, known_target_paths).await?
+    {
+        return Ok(transfer.book);
+    }
     let by_mapping = uses_explicit_mappings(
         tx,
         target_period_id,
@@ -694,13 +2004,11 @@ pub(super) async fn closing_opening_balances(
         .map(|(source_segments, _)| source_segments.clone())
         .collect::<Vec<_>>();
     let mut aggregates_by_currency = BTreeMap::new();
-    let mut previous_balances = BTreeMap::new();
     for (segments, currency, balance) in previous_rows {
         aggregates_by_currency
             .entry(currency.clone())
             .or_insert_with(BTreeMap::new)
             .insert(segments.clone(), balance);
-        previous_balances.insert((segments, currency), balance);
     }
     let uncovered = uncovered_direct_balances(&aggregates_by_currency, &mapped_sources)?;
     if let Some((segments, currency, balance)) = uncovered.first() {
@@ -715,9 +2023,8 @@ pub(super) async fn closing_opening_balances(
         )));
     }
 
-    let mut carried = BTreeMap::<(Vec<String>, String), Decimal>::new();
-    for (source_segments, target_segments) in mappings {
-        if !known_target_paths.contains(&target_segments) {
+    for (source_segments, target_segments) in &mappings {
+        if !known_target_paths.contains(target_segments.as_slice()) {
             return Err(Status::failed_precondition(format!(
                 "Mapped target account {:?} no longer exists",
                 target_segments
@@ -733,34 +2040,141 @@ pub(super) async fn closing_opening_balances(
             &target_segments,
             &target_denomination,
         )?;
-        for ((segments, currency), balance) in &previous_balances {
-            if segments != &source_segments {
+    }
+
+    let direct_by_currency = aggregates_by_currency
+        .iter()
+        .map(|(currency, aggregates)| {
+            Ok((currency.clone(), direct_account_balances(aggregates)?))
+        })
+        .collect::<Result<BTreeMap<_, _>, Status>>()?;
+    let mut carried_direct = BTreeMap::<String, BTreeMap<Vec<String>, Decimal>>::new();
+    for (currency, direct_balances) in direct_by_currency {
+        for (source_segments, balance) in direct_balances {
+            let Some(target_segments) = translated_target_path(&source_segments, &mappings) else {
                 continue;
+            };
+            if !known_target_paths.contains(&target_segments) {
+                return Err(Status::failed_precondition(format!(
+                    "Mapped source account {:?} resolves to missing target account {:?}",
+                    source_segments, target_segments
+                )));
             }
-            for depth in 1..=target_segments.len() {
-                let target_path = target_segments[..depth].to_vec();
-                if !known_target_paths.contains(&target_path) {
-                    return Err(Status::internal(format!(
-                        "Mapped target account {:?} is missing ancestor {:?}",
-                        target_segments, target_path
-                    )));
-                }
-                let current = carried
-                    .entry((target_path, currency.clone()))
-                    .or_insert(Decimal::ZERO);
-                *current = current.checked_add(*balance).ok_or_else(|| {
-                    Status::internal(format!(
-                        "Opening balance overflow while carrying {:?}",
-                        source_segments
-                    ))
-                })?;
-            }
+            carried_direct
+                .entry(currency.clone())
+                .or_default()
+                .insert(target_segments, balance);
+        }
+    }
+    let mut carried = BTreeMap::<(Vec<String>, String), Decimal>::new();
+    for (currency, direct_balances) in carried_direct {
+        for (segments, balance) in roll_up_direct_balances(&direct_balances)? {
+            carried.insert((segments, currency.clone()), balance);
         }
     }
     Ok(carried
         .into_iter()
         .map(|((segments, currency), balance)| (segments, currency, balance))
         .collect())
+}
+
+/// Produces exact-account foreign-currency opening quantities for a closing
+/// snapshot. Values are copied unchanged; carry-forward never converts them.
+pub(super) async fn closing_opening_denomination_balances(
+    tx: &mut Transaction<'_, Postgres>,
+    target_period_id: i64,
+    target_schema_id: i64,
+    previous_period_id: i64,
+    known_target_paths: &BTreeSet<Vec<String>>,
+) -> Result<Vec<(Vec<String>, String, Decimal)>, Status> {
+    let target = load_period_context(tx, target_period_id).await?;
+    if target.schema_id != target_schema_id {
+        return Err(Status::internal(format!(
+            "Target period {target_period_id} changed profile while carrying denomination balances forward"
+        )));
+    }
+    let previous = load_period_context(tx, previous_period_id).await?;
+    if let Some(transfer) =
+        load_materialized_transfer_openings(tx, &target, &previous, known_target_paths).await?
+    {
+        return Ok(transfer.denomination);
+    }
+    let previous_rows = load_closed_denomination_balance_rows(tx, &previous).await?;
+    let by_mapping = uses_explicit_mappings(
+        tx,
+        target_period_id,
+        target_schema_id,
+        previous.schema_id,
+    )
+    .await?;
+    if !by_mapping {
+        for (segments, currency, _) in &previous_rows {
+            ensure_known_target_denomination(tx, &target, segments, currency).await?;
+        }
+        return Ok(previous_rows);
+    }
+
+    let mappings = load_account_mappings(tx, target_period_id).await?;
+    let mapped_sources = mappings
+        .iter()
+        .map(|(source, _)| source.clone())
+        .collect::<Vec<_>>();
+    let previous_balances = previous_rows
+        .iter()
+        .map(|(segments, currency, balance)| {
+            ((segments.clone(), currency.clone()), *balance)
+        })
+        .collect::<BTreeMap<_, _>>();
+    let uncovered = uncovered_denomination_balances(&previous_balances, &mapped_sources);
+    if let Some(((segments, currency), balance)) = uncovered.first() {
+        return Err(Status::failed_precondition(format!(
+            "Period {target_period_id} cannot close because predecessor period \
+             {previous_period_id} has {} unmapped nonzero denomination balance(s); first \
+             uncovered balance is {:?} {} {}",
+            uncovered.len(),
+            segments,
+            balance.normalize(),
+            currency,
+        )));
+    }
+
+    let mut carried = BTreeMap::<DenominationBalanceKey, Decimal>::new();
+    for (source_segments, currency, balance) in previous_rows {
+        let Some(target_segments) = translated_target_path(&source_segments, &mappings) else {
+            continue;
+        };
+        if !known_target_paths.contains(&target_segments) {
+            return Err(Status::failed_precondition(format!(
+                "Mapped denomination source account {:?} resolves to missing target account {:?}",
+                source_segments, target_segments
+            )));
+        }
+        ensure_known_target_denomination(tx, &target, &target_segments, &currency).await?;
+        add_denomination_balance(
+            &mut carried,
+            &(target_segments, currency),
+            balance,
+        )?;
+    }
+    Ok(carried
+        .into_iter()
+        .map(|((segments, currency), balance)| (segments, currency, balance))
+        .collect())
+}
+
+async fn ensure_known_target_denomination(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &PeriodContext,
+    segments: &[String],
+    expected_currency: &str,
+) -> Result<(), Status> {
+    let target_currency = account_denomination_currency(tx, target, segments).await?;
+    ensure_matching_denomination_currency(
+        segments,
+        expected_currency,
+        segments,
+        &target_currency,
+    )
 }
 
 /// Whether a period takes its opening balances from explicit mappings rather
@@ -837,6 +2251,61 @@ async fn period_activity(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| Status::internal(format!("Failed to calculate account activity: {error}")))?;
+    Ok((
+        row.try_get("debit").map_err(row_error)?,
+        row.try_get("credit").map_err(row_error)?,
+    ))
+}
+
+async fn period_denomination_activity(
+    tx: &mut Transaction<'_, Postgres>,
+    period: &PeriodContext,
+    account_segments: &[String],
+    denomination_currency: &str,
+    closed_only: bool,
+) -> Result<(Decimal, Decimal), Status> {
+    let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
+    let account_id = account_id_for_path(tx, &relations, account_segments).await?;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COALESCE(SUM(COALESCE(line.original_amount, line.amount))
+                      FILTER (WHERE line.side = 'debit'), 0) AS debit,
+                  COALESCE(SUM(COALESCE(line.original_amount, line.amount))
+                      FILTER (WHERE line.side = 'credit'), 0) AS credit,
+                  ARRAY_REMOVE(ARRAY_AGG(DISTINCT
+                      COALESCE(line.original_currency, journal.currency)), NULL)
+                      AS currencies
+           FROM {} line
+           JOIN {} journal ON journal.id = line.journal_entry_id
+           WHERE line.account_id = $1
+             AND line.deleted = FALSE
+             AND journal.accounting_date BETWEEN $2 AND $3
+             AND (NOT $4 OR journal.closed_at IS NOT NULL)"#,
+        relations.journal_lines(),
+        relations.general_ledger(),
+    )))
+    .bind(account_id)
+    .bind(period.start.to_sqlx())
+    .bind(period.end.to_sqlx())
+    .bind(closed_only)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to calculate account denomination activity: {error}"
+        ))
+    })?;
+    let currencies = row
+        .try_get::<Vec<String>, _>("currencies")
+        .map_err(row_error)?;
+    if let Some(currency) = currencies
+        .iter()
+        .find(|currency| currency.as_str() != denomination_currency)
+    {
+        return Err(Status::data_loss(format!(
+            "Account {:?} is denominated in {denomination_currency}, but contains journal activity in {currency}",
+            account_segments
+        )));
+    }
     Ok((
         row.try_get("debit").map_err(row_error)?,
         row.try_get("credit").map_err(row_error)?,
@@ -942,7 +2411,8 @@ async fn load_period_context(
     let row = sqlx::query(
         r#"SELECT period.id, period.schema_id, period.period_start, period.period_end,
                   period.status, period.previous_period_id, schema_meta.name AS profile_name,
-                  schema_meta.accounting_currency
+                  schema_meta.accounting_currency,
+                  period.denomination_balances_frozen
            FROM accounting_periods period
            JOIN schemas schema_meta ON schema_meta.id = period.schema_id
            WHERE period.id = $1"#,
@@ -971,6 +2441,9 @@ async fn load_period_context(
         previous_period_id: row.try_get("previous_period_id").map_err(row_error)?,
         profile_name: row.try_get("profile_name").map_err(row_error)?,
         currency,
+        denomination_balances_frozen: row
+            .try_get("denomination_balances_frozen")
+            .map_err(row_error)?,
     })
 }
 
@@ -1062,6 +2535,57 @@ mod tests {
         segments.iter().map(|segment| (*segment).to_string()).collect()
     }
 
+    fn transfer_row() -> TransferRow {
+        TransferRow {
+            account_segments: path(&["311", "01"]),
+            source_book_balance: Decimal::new(1_000, 0),
+            source_book_currency: "EUR".to_string(),
+            source_denomination_quantity: Some(Decimal::new(25_000, 0)),
+            source_denomination_currency: Some("CZK".to_string()),
+            target_period_id: 2,
+            target_account_segments: path(&["311", "01"]),
+            target_book_balance: Decimal::new(1_000, 0),
+            target_book_currency: "EUR".to_string(),
+            target_denomination_quantity: Some(Decimal::new(25_000, 0)),
+            target_denomination_currency: Some("CZK".to_string()),
+        }
+    }
+
+    #[test]
+    fn transfer_script_output_changes_only_the_target_connector() {
+        let mut row = transfer_row();
+
+        apply_transfer_script_output(
+            &mut row,
+            TRANSFER_TARGET_BOOK_BALANCE_COLUMN,
+            "1041.39",
+        )
+        .unwrap();
+
+        assert_eq!(row.source_book_balance, Decimal::new(1_000, 0));
+        assert_eq!(row.target_book_balance, Decimal::new(104_139, 2));
+        assert_eq!(
+            row.target_denomination_quantity,
+            Some(Decimal::new(25_000, 0))
+        );
+    }
+
+    #[test]
+    fn transfer_row_exposes_both_frozen_dimensions_to_steel() {
+        let values = transfer_row_values(1, &transfer_row()).unwrap();
+
+        assert_eq!(values[TRANSFER_SOURCE_BOOK_BALANCE_COLUMN], "1000");
+        assert_eq!(
+            values[TRANSFER_SOURCE_DENOMINATION_QUANTITY_COLUMN],
+            "25000"
+        );
+        assert_eq!(values[TRANSFER_TARGET_BOOK_BALANCE_COLUMN], "1000");
+        assert_eq!(
+            values[TRANSFER_TARGET_DENOMINATION_QUANTITY_COLUMN],
+            "25000"
+        );
+    }
+
     #[test]
     fn direct_balances_separate_parent_from_child() {
         let aggregates = BTreeMap::from([
@@ -1139,5 +2663,34 @@ mod tests {
                 assert_eq!(error.code(), tonic::Code::FailedPrecondition);
             }
         }
+    }
+
+    #[test]
+    fn parent_mapping_preserves_descendant_path() {
+        let mappings = vec![(path(&["311"]), path(&["315"]))];
+
+        assert_eq!(
+            translated_target_path(&path(&["311", "01"]), &mappings),
+            Some(path(&["315", "01"]))
+        );
+        assert_eq!(
+            translated_target_path(&path(&["602"]), &mappings),
+            None
+        );
+    }
+
+    #[test]
+    fn denomination_coverage_is_checked_independently_from_book_balances() {
+        let balances = BTreeMap::from([
+            ((path(&["311", "01"]), "CZK".to_string()), Decimal::new(26_000, 0)),
+            ((path(&["321", "01"]), "USD".to_string()), Decimal::ZERO),
+        ]);
+
+        let uncovered = uncovered_denomination_balances(&balances, &[]);
+
+        assert_eq!(uncovered.len(), 1);
+        assert_eq!(uncovered[0].0.0, path(&["311", "01"]));
+        assert_eq!(uncovered[0].0.1, "CZK");
+        assert_eq!(uncovered[0].1, Decimal::new(26_000, 0));
     }
 }

@@ -16,7 +16,9 @@ pub use journal::{
     reopen_journal, search_journals, soft_delete_journal_line, soft_delete_source_lines,
 };
 pub use balance_carry_forward::{
-    list_opening_balance_accounts, map_opening_balance_account, unmap_opening_balance_account,
+    clone_accounting_transfer_definitions, generate_accounting_transfer,
+    list_opening_balance_accounts, map_opening_balance_account,
+    register_accounting_transfer_definition, unmap_opening_balance_account,
 };
 pub use periods::{
     approve_profile, close_accounting_period, configure_accounting_period, get_accounting_period,

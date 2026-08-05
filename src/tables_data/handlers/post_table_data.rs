@@ -1,6 +1,8 @@
 // src/tables_data/handlers/post_table_data.rs
 
-use crate::table_definition::models::map_field_type;
+use crate::table_definition::models::{
+    is_accounting_transfer_source_type, map_field_type,
+};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{
     PostTableDataBulkRequest, PostTableDataBulkResponse, PostTableDataRequest,
@@ -318,6 +320,15 @@ async fn post_table_data_attempt(
     {
         return Err(Status::invalid_argument(format!(
             "Quantity-ledger column '{}' is read-only",
+            column.name
+        )));
+    }
+    if let Some(column) = stored_columns.iter().find(|column| {
+        is_accounting_transfer_source_type(&column.field_type)
+            && request.data.contains_key(&column.name)
+    }) {
+        return Err(Status::invalid_argument(format!(
+            "Accounting transfer source column '{}' is read-only",
             column.name
         )));
     }
