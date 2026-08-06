@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Shared column-type vocabulary** — a new `ListColumnTypes` gRPC endpoint returns every column type a table may declare, along with the SQL type it maps to and client-facing options (declarable, compound, spelling, currency requirement, creation-only, quantity-ledger support, and grouping).
+
 ## [v0.8.38] — 2026-08-05
 
 ### Added
