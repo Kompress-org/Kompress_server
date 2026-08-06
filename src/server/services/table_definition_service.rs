@@ -2,7 +2,7 @@
 use crate::table_definition::handlers::{
     add_table_columns, copy_profile, create_invoice_template_table, delete_table,
     get_column_alias_rename_history, get_profile_details, get_profile_tree, post_table_definition,
-    rename_column_alias,
+    rename_column_alias, list_column_types,
 };
 use common::proto::komp_ac::{
     common::Empty,
@@ -11,8 +11,8 @@ use common::proto::komp_ac::{
         CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse, DeleteTableRequest,
         DeleteTableResponse, GetColumnAliasRenameHistoryRequest,
         GetColumnAliasRenameHistoryResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
-        PostTableDefinitionRequest, ProfileTreeResponse, RenameColumnAliasRequest,
-        RenameColumnAliasResponse, TableDefinitionResponse,
+        ListColumnTypesResponse, PostTableDefinitionRequest, ProfileTreeResponse,
+        RenameColumnAliasRequest, RenameColumnAliasResponse, TableDefinitionResponse,
         table_definition_server::TableDefinition,
     },
 };
@@ -61,6 +61,13 @@ impl TableDefinition for TableDefinitionService {
         request: Request<Empty>,
     ) -> Result<Response<ProfileTreeResponse>, Status> {
         get_profile_tree::get_profile_tree(&self.db_pool, request).await
+    }
+
+    async fn list_column_types(
+        &self,
+        request: Request<Empty>,
+    ) -> Result<Response<ListColumnTypesResponse>, Status> {
+        list_column_types::list_column_types(&self.db_pool, request).await
     }
 
     async fn get_profile_details(

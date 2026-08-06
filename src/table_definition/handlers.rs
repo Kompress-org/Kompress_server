@@ -6,6 +6,7 @@ pub mod delete_table;
 pub mod get_column_alias_rename_history;
 pub mod get_profile_details;
 pub mod get_profile_tree;
+pub mod list_column_types;
 pub mod post_table_definition;
 pub mod rename_column_alias;
 
@@ -16,5 +17,6 @@ pub use delete_table::delete_table;
 pub use get_column_alias_rename_history::get_column_alias_rename_history;
 pub use get_profile_details::get_profile_details;
 pub use get_profile_tree::get_profile_tree;
+pub use list_column_types::list_column_types;
 pub use post_table_definition::post_table_definition;
 pub use rename_column_alias::rename_column_alias;
