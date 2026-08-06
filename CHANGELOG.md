@@ -10,6 +10,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.38] — 2026-08-05
+
+### Added
+
+- **Nested account paths** — accounts are addressed as root-to-leaf segment paths
+  (up to 16 segments), and subaccount balances roll up into their parent accounts.
+- **Currency per column** — table-definition columns can declare their own
+  currency, which is threaded through accounting provisioning, postings, Steel
+  snapshots, and analytics.
+- **Opening-balance account mappings** — closing account balances can be carried
+  between profiles (and to the next period) via explicit account mappings, with
+  new gRPC endpoints `MapOpeningBalanceAccount`, `UnmapOpeningBalanceAccount`, and
+  `ListOpeningBalanceAccounts`. Consecutive periods in one profile carry forward
+  by identical account path; cross-profile periods always use explicit mappings.
+- **Denomination balances** — period snapshots now track exact foreign-currency
+  (denomination) quantities separately from book balances, persisted in a new
+  `accounting_period_denomination_balances` table and exposed through
+  `ListPeriodBalances` as `denomination_balances`. Denomination quantities are
+  carried forward without conversion.
+- **ACCOUNTING_TRANSFER table columns** — a new table-definition column type that
+  auto-creates frozen source-period/account/book/denomination fields and writable
+  target equivalents (one per table). The new `GenerateAccountingTransfer`
+  endpoint materializes one row per directly transferable source account.
+- **Ensure account endpoint** — a new `EnsureAccount` gRPC method for creating an
+  accounting account, authorized for the Accountant role.
+- **Resumable mutation runner** — `scripts/mutants_resume.sh` plus a `make mutants`
+  target that checkpoints completed mutation outcomes and resumes the same plan
+  after an interrupt.
+- **Typst invoice example** — `examples/invoice_table_bundle.typ` demonstrates a
+  Typst-driven server-side invoice table bundle contract.
+
+### Changed
+
+- **Cross-currency carry-forward restricted** — moving balances across profiles is
+  only allowed when the source and target accounts use the same currency; mapping
+  a cross-currency move is now rejected.
+- **ECB conversion date renamed** — the `anchor_date` column and documentation were
+  renamed to `conversion_basis_date` across the reference-rate schema and evidence
+  records.
+- **`graphs` feature renamed to `web`** — the Cargo feature and server run wiring
+  now use the `web` name.
+
 ## [v0.8.37] — 2026-07-30
 
 ### Changed
