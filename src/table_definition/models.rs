@@ -38,6 +38,9 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("period", "INTERVAL"),
 ];
 
+/// The type `decimal(p,s)` maps to before its arguments are appended.
+pub(crate) const DECIMAL_SQL_TYPE: &str = "NUMERIC";
+
 pub const ACCOUNTING_FIELD_TYPE: &str = "accounting";
 pub const ACCOUNTING_NAME_COLUMN: &str = "name";
 pub const ACCOUNTING_TAX_POINT_DATE_COLUMN: &str = "tax_point_date";
@@ -61,14 +64,14 @@ pub const TRANSFER_TARGET_DENOMINATION_QUANTITY_COLUMN: &str =
 pub const TRANSFER_TARGET_DENOMINATION_CURRENCY_COLUMN: &str =
     "target_denomination_currency";
 
-const TRANSFER_SOURCE_PERIOD_TYPE: &str = "accounting_transfer_source_period";
-const TRANSFER_SOURCE_ACCOUNT_TYPE: &str = "accounting_transfer_source_account";
-const TRANSFER_SOURCE_NUMBER_TYPE: &str = "accounting_transfer_source_number";
-const TRANSFER_SOURCE_CURRENCY_TYPE: &str = "accounting_transfer_source_currency";
-const TRANSFER_TARGET_PERIOD_TYPE: &str = "accounting_transfer_target_period";
-const TRANSFER_TARGET_ACCOUNT_TYPE: &str = "accounting_transfer_target_account";
-const TRANSFER_TARGET_NUMBER_TYPE: &str = "accounting_transfer_target_number";
-const TRANSFER_TARGET_CURRENCY_TYPE: &str = "accounting_transfer_target_currency";
+pub(crate) const TRANSFER_SOURCE_PERIOD_TYPE: &str = "accounting_transfer_source_period";
+pub(crate) const TRANSFER_SOURCE_ACCOUNT_TYPE: &str = "accounting_transfer_source_account";
+pub(crate) const TRANSFER_SOURCE_NUMBER_TYPE: &str = "accounting_transfer_source_number";
+pub(crate) const TRANSFER_SOURCE_CURRENCY_TYPE: &str = "accounting_transfer_source_currency";
+pub(crate) const TRANSFER_TARGET_PERIOD_TYPE: &str = "accounting_transfer_target_period";
+pub(crate) const TRANSFER_TARGET_ACCOUNT_TYPE: &str = "accounting_transfer_target_account";
+pub(crate) const TRANSFER_TARGET_NUMBER_TYPE: &str = "accounting_transfer_target_number";
+pub(crate) const TRANSFER_TARGET_CURRENCY_TYPE: &str = "accounting_transfer_target_currency";
 
 pub const ACCOUNTING_TRANSFER_COLUMNS: [&str; 12] = [
     TRANSFER_SOURCE_PERIOD_COLUMN,
@@ -472,7 +475,7 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
             if scale > precision {
                 return Err(Status::invalid_argument("Scale cannot be > precision"));
             }
-            return Ok(format!("NUMERIC({}, {})", precision, scale));
+            return Ok(format!("{}({}, {})", DECIMAL_SQL_TYPE, precision, scale));
         } else {
             return Err(Status::invalid_argument(
                 "Invalid decimal format. Expected decimal(precision, scale)",

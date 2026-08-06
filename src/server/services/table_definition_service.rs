@@ -1,8 +1,8 @@
 // src/server/services/table_definition_service.rs
 use crate::table_definition::handlers::{
     add_table_columns, copy_profile, create_invoice_template_table, delete_table,
-    get_column_alias_rename_history, get_profile_details, get_profile_tree, post_table_definition,
-    rename_column_alias, list_column_types,
+    get_column_alias_rename_history, get_profile_details, get_profile_tree, list_column_types,
+    post_table_definition, rename_column_alias,
 };
 use common::proto::komp_ac::{
     common::Empty,
