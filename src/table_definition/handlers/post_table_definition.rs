@@ -205,6 +205,19 @@ pub(crate) fn prepare_table_definition(
             "A table can contain only one ACCOUNTING_TRANSFER definition",
         ));
     }
+    for definition_name in ["accounting", ACCOUNTING_TRANSFER_FIELD_TYPE] {
+        if request.indexes.iter().any(|index| index == definition_name)
+            && request.columns.iter().any(|column| {
+                column.name == definition_name
+                    && column.field_type.eq_ignore_ascii_case(definition_name)
+            })
+        {
+            return Err(Status::invalid_argument(format!(
+                "Definition row '{}' cannot be indexed",
+                definition_name
+            )));
+        }
+    }
     for column in &request.columns {
         validate_quantity_ledger_column(column)?;
     }
@@ -508,6 +521,7 @@ pub(crate) async fn execute_table_definition(
         indexes,
         links: resolved_links,
         account_reference: accounting,
+        accounting_transfer,
         row_display_columns,
         table_kind: ManagedTableKind::Dynamic,
     };
@@ -758,6 +772,34 @@ mod tests {
                 .collect::<Vec<_>>(),
             ACCOUNTING_TRANSFER_COLUMNS
         );
+    }
+
+    #[test]
+    fn creation_only_definition_rows_cannot_be_indexed() {
+        for (definition_name, currency) in [
+            ("accounting", "EUR"),
+            (ACCOUNTING_TRANSFER_FIELD_TYPE, ""),
+        ] {
+            let error = prepare_table_definition(PostTableDefinitionRequest {
+                profile_name: "default".into(),
+                table_name: "journal_rows".into(),
+                columns: vec![ColumnDefinition {
+                    name: definition_name.into(),
+                    field_type: definition_name.into(),
+                    rounding: MoneyRounding::None.into(),
+                    quantity_ledger: false,
+                    currency: currency.into(),
+                }],
+                indexes: vec![definition_name.into()],
+                ..Default::default()
+            })
+            .unwrap_err();
+
+            assert_eq!(
+                error.message(),
+                format!("Definition row '{}' cannot be indexed", definition_name)
+            );
+        }
     }
 
     #[test]

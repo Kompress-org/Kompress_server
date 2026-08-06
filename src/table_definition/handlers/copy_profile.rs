@@ -6,6 +6,7 @@ use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::table_definition::handlers::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
+use crate::table_definition::managed_table::accounting_transfer_index_sql;
 use crate::table_definition::models::map_field_type;
 use crate::table_script::handlers::DependencyAnalyzer;
 use common::proto::komp_ac::table_definition::{CopyProfileRequest, CopyProfileResponse};
@@ -21,6 +22,7 @@ struct SourceTable {
     indexes: Value,
     deleted: bool,
     row_display_columns: Vec<String>,
+    accounting_transfer: bool,
 }
 
 struct ColumnMapping {
@@ -202,6 +204,7 @@ async fn execute_copy_profile(
             &table.table_name,
             &columns,
             &indexes,
+            table.accounting_transfer,
             links.iter().filter(|link| link.source_table_id == table.id),
         )
         .await?;
@@ -467,10 +470,16 @@ async fn load_source_tables(
 ) -> Result<Vec<SourceTable>, Status> {
     let rows = sqlx::query(
         r#"
-        SELECT id, table_name, columns, indexes, deleted, row_display_columns
-        FROM table_definitions
-        WHERE schema_id = $1 AND table_kind = 'dynamic'
-        ORDER BY id
+        SELECT definition.id, definition.table_name, definition.columns,
+               definition.indexes, definition.deleted, definition.row_display_columns,
+               EXISTS (
+                   SELECT 1
+                   FROM table_accounting_transfer_definitions transfer
+                   WHERE transfer.table_definition_id = definition.id
+               ) AS accounting_transfer
+        FROM table_definitions definition
+        WHERE definition.schema_id = $1 AND definition.table_kind = 'dynamic'
+        ORDER BY definition.id
         "#,
     )
     .bind(schema_id)
@@ -487,6 +496,7 @@ async fn load_source_tables(
             indexes: row.get("indexes"),
             deleted: row.get("deleted"),
             row_display_columns: row.get("row_display_columns"),
+            accounting_transfer: row.get("accounting_transfer"),
         })
         .collect())
 }
@@ -672,6 +682,7 @@ async fn create_indexes<'a>(
     table_name: &str,
     columns: &[ColumnMapping],
     indexes: &[String],
+    accounting_transfer: bool,
     links: impl Iterator<Item = &'a Link>,
 ) -> Result<(), Status> {
     for link in links {
@@ -683,6 +694,29 @@ async fn create_indexes<'a>(
             .execute(&mut **tx)
             .await
             .map_err(|e| Status::internal(format!("Failed to create copied FK index: {}", e)))?;
+    }
+
+    if accounting_transfer {
+        let column_names = columns
+            .iter()
+            .map(|column| (column.display_name.as_str(), column.physical_name.as_str()))
+            .collect::<Vec<_>>();
+        for index_sql in accounting_transfer_index_sql(
+            profile_name,
+            table_name,
+            &column_names,
+            indexes,
+        )? {
+            sqlx::query(sqlx::AssertSqlSafe(index_sql))
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| {
+                    Status::internal(format!(
+                        "Failed to create copied accounting transfer index: {}",
+                        e
+                    ))
+                })?;
+        }
     }
 
     for display_name in indexes {
