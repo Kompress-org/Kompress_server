@@ -3,30 +3,11 @@ use rust_decimal::Decimal;
 use rusty_money::{Money, Round, iso};
 use tonic::Status;
 
-pub type IsoMoney = Money<'static, iso::Currency>;
+/// The canonical decimal parser lives in `common` so the client rejects exactly
+/// what this server rejects.
+pub use common::decimal::parse_decimal_exact;
 
-pub fn parse_decimal_exact(value: &str) -> Result<Decimal, String> {
-    if value.is_empty() || value.len() > 128 {
-        return Err("Decimal must contain between 1 and 128 characters".to_string());
-    }
-    let unsigned = value.strip_prefix('-').unwrap_or(value);
-    if unsigned.is_empty() {
-        return Err("Decimal must contain digits".to_string());
-    }
-    let mut parts = unsigned.split('.');
-    let integer = parts.next().unwrap_or_default();
-    let fraction = parts.next();
-    if parts.next().is_some()
-        || integer.is_empty()
-        || !integer.bytes().all(|byte| byte.is_ascii_digit())
-        || fraction.is_some_and(|fraction| {
-            fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit())
-        })
-    {
-        return Err("Decimal must use canonical base-10 notation".to_string());
-    }
-    Decimal::from_str_exact(value).map_err(|error| error.to_string())
-}
+pub type IsoMoney = Money<'static, iso::Currency>;
 
 pub fn require_iso_currency_code(currency_code: &str) -> Result<&'static iso::Currency, String> {
     if currency_code.len() != 3
