@@ -17,11 +17,12 @@ The demo company is a Slovak EUR VAT-registered company. It models:
 - table-definition validation, calculated totals, relationships, idempotent writes, and
   authenticated admin/accountant access.
 
-The activity simulation currently populates products, purchase/sales orders, receipts,
-and shipments. Invoice/payment/import examples are defined by the ERP model but are not
-yet populated by `simulate_activity.sh`. Quantity-ledger posting is also still a
-follow-up: operational documents are created, but stock balances are not automatically
-increased/decreased by this simulation yet.
+The activity simulation populates named products, five rotating suppliers, six rotating
+customers, purchase/sales orders, China import declarations, receipts, and shipments.
+Invoice/payment examples are defined by the ERP model but are not yet populated by
+`simulate_activity.sh`. Quantity-ledger posting is also still a follow-up: operational
+documents are created, but stock balances are not automatically increased/decreased by
+this simulation yet.
 
 ## Slovak VAT model
 
@@ -74,10 +75,11 @@ starting point.
 
 ### Activity data
 
-`simulate_activity.sh` creates ten additional products and five dated activity periods
-from April through August 2026. Every period creates varied purchase quantities and
-costs, sales quantities and prices, receipts, and shipments. Product 10 has origin
-country `CN`; the other simulated products have origin country `SK`.
+`simulate_activity.sh` creates ten named products, five supplier companies, six customer
+companies, and five dated activity periods from April through August 2026. Each period
+rotates suppliers and customers and creates varied purchase quantities and costs, sales
+quantities and prices, receipts, and shipments. China-origin products also receive
+Slovak import declarations with customs duty, transport, insurance, and import VAT.
 
 ## File map
 

@@ -22,7 +22,7 @@ post_data() {
   local operation_key="${ERP_OPERATION_KEY:?ERP_OPERATION_KEY must be set before posting data}"
   local operation_hash
   local idempotency_key
-  operation_hash="$(printf 'slovakia_demo:%s' "$operation_key" | sha256sum | cut -d' ' -f1)"
+  operation_hash="$(printf 'slovakia_demo:v2:%s' "$operation_key" | sha256sum | cut -d' ' -f1)"
   idempotency_key="${operation_hash:0:8}-${operation_hash:8:4}-${operation_hash:12:4}-${operation_hash:16:4}-${operation_hash:20:12}"
   local operation_created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   grpcurl -plaintext \
@@ -36,6 +36,78 @@ row_id() {
   jq -er '.insertedId'
 }
 
+supplier_ids=()
+customer_ids=()
+
+supplier_names=(
+  ""
+  "Shenzhen Meridian Components Ltd."
+  "Munich Werktechnik GmbH"
+  "Katowice Grid Supply Sp. z o.o."
+  "Milano Forma Industriale S.r.l."
+  "Bratislava Smart Parts s.r.o."
+)
+supplier_countries=("" CN DE PL IT SK)
+for supplier_number in $(seq 1 5); do
+  supplier_ids[$supplier_number]="$(ERP_OPERATION_KEY="supplier-$supplier_number" post_data <<JSON | row_id
+{
+  "profile_name":"$PROFILE",
+  "table_name":"contacts",
+  "data":{
+    "partner_code":"SIM-SUP-$supplier_number",
+    "legal_name":"${supplier_names[$supplier_number]}",
+    "partner_kind":"supplier",
+    "party_type":"business",
+    "country_code":"${supplier_countries[$supplier_number]}",
+    "vat_number":"",
+    "vat_status":"verified_business",
+    "vat_evidence_valid":true,
+    "billing_address":"Simulation supplier address",
+    "shipping_address":"Simulation supplier address",
+    "currency":"EUR",
+    "payment_term_days":30,
+    "active":true
+  }
+}
+JSON
+)"
+done
+
+customer_names=(
+  ""
+  "Nitra Automation s.r.o."
+  "Košice Retail Systems a.s."
+  "Žilina Energy Labs s.r.o."
+  "Trnava Facility Group s.r.o."
+  "Prague Industrial Services s.r.o."
+  "Vienna Tech Depot GmbH"
+)
+customer_countries=("" SK SK SK SK CZ AT)
+for customer_number in $(seq 1 6); do
+  customer_ids[$customer_number]="$(ERP_OPERATION_KEY="customer-$customer_number" post_data <<JSON | row_id
+{
+  "profile_name":"$PROFILE",
+  "table_name":"contacts",
+  "data":{
+    "partner_code":"SIM-CUS-$customer_number",
+    "legal_name":"${customer_names[$customer_number]}",
+    "partner_kind":"customer",
+    "party_type":"business",
+    "country_code":"${customer_countries[$customer_number]}",
+    "vat_number":"",
+    "vat_status":"verified_business",
+    "vat_evidence_valid":true,
+    "billing_address":"Simulation customer address",
+    "shipping_address":"Simulation customer address",
+    "currency":"EUR",
+    "payment_term_days":30,
+    "active":true
+  }
+}
+JSON
+)"
+done
+
 money() {
   local cents="$1"
   printf '%d.%02d' "$((cents / 100))" "$((cents % 100))"
@@ -43,6 +115,20 @@ money() {
 
 dates=(2026-04-15 2026-05-15 2026-06-15 2026-07-15 2026-08-05)
 product_ids=()
+product_names=(
+  ""
+  "SilkRoad Thermal Probe"
+  "Alpine Pulse Monitor"
+  "Copper Finch Worklight"
+  "Danube Flow Sensor"
+  "Tatras Field Router"
+  "LumenForge LED Panel"
+  "Orion Rack Shelf"
+  "Carpathian Air Meter"
+  "Mosaic Docking Hub"
+  "BluePeak Power Module"
+)
+product_origins=("" CN DE PL IT SK CN DE PL IT SK)
 
 if [[ "${ERP_SKIP_PRODUCTS:-0}" == "1" ]]; then
   for product_number in $(seq 1 10); do
@@ -58,10 +144,10 @@ for product_number in $(seq 1 10); do
   "table_name":"products",
   "data":{
     "sku":"SIM-$product_number",
-    "name":"Simulation product $product_number",
+    "name":"${product_names[$product_number]}",
     "product_type":"stock",
     "unit":"piece",
-    "origin_country_code":"$([ "$product_number" -eq 10 ] && printf CN || printf SK)",
+    "origin_country_code":"${product_origins[$product_number]}",
     "hs_code":"94013000",
     "sales_price_net":"$(money "$sales_cents")",
     "purchase_cost_net":"$(money "$cost_cents")",
@@ -97,6 +183,8 @@ for month_index in "${!dates[@]}"; do
     sales_vat_cents=$(((sales_net_cents * 23 + 50) / 100))
     sales_gross_cents=$((sales_net_cents + sales_vat_cents))
     shipment_cost_cents=$((sold_quantity * cost_cents))
+    supplier_index=$(((product_number + month_number - 2) % 5 + 1))
+    customer_index=$(((product_number * 2 + month_number - 2) % 6 + 1))
     shipment_journal_name="SIM-SH"
     if (( month_number > 1 )); then
       shipment_journal_name="SIM-SH-$month_number"
@@ -107,7 +195,7 @@ for month_index in "${!dates[@]}"; do
   "profile_name":"$PROFILE",
   "table_name":"purchase_orders",
   "data":{
-    "contacts_id":1,
+    "contacts_id":${supplier_ids[$supplier_index]},
     "warehouses_id":1,
     "order_number":"SIM-PO-$month_number-$product_number",
     "order_date":"$activity_date",
@@ -132,7 +220,7 @@ JSON
     "products_id":$product_id,
     "tax_codes_id":1,
     "line_number":1,
-    "description_snapshot":"Simulation product $product_number",
+    "description_snapshot":"${product_names[$product_number]}",
     "ordered_quantity":"$purchased_quantity.000",
     "unit_cost_net":"$(money "$cost_cents")",
     "discount_percent":"0.0000",
@@ -178,12 +266,50 @@ JSON
 }
 JSON
 
+    if [[ "${product_origins[$product_number]}" == "CN" ]]; then
+      customs_duty_cents=$((purchase_net_cents * 5 / 100))
+      transport_cents=1250
+      insurance_cents=50
+      import_vat_base_cents=$((purchase_net_cents + customs_duty_cents + transport_cents + insurance_cents))
+      import_vat_cents=$(((import_vat_base_cents * 23 + 50) / 100))
+      ERP_OPERATION_KEY="import-declaration-$month_number-$product_number" post_data <<JSON >/dev/null
+{
+  "profile_name":"$PROFILE",
+  "table_name":"import_declarations",
+  "data":{
+    "purchase_orders_id":$purchase_order_id,
+    "products_id":$product_id,
+    "warehouses_id":1,
+    "tax_codes_id":1,
+    "mrn_number":"SIM-MRN-$month_number-$product_number",
+    "import_date":"$activity_date",
+    "customs_office":"Bratislava Customs Office",
+    "country_of_origin":"CN",
+    "country_of_dispatch":"CN",
+    "hs_code":"94013000",
+    "customs_value":"$(money "$purchase_net_cents")",
+    "customs_duty":"$(money "$customs_duty_cents")",
+    "other_import_charges":"0.00",
+    "transport_to_first_destination":"$(money "$transport_cents")",
+    "insurance_to_first_destination":"$(money "$insurance_cents")",
+    "vat_rate_snapshot":"23.0000",
+    "vat_taxable_base":"$(money "$import_vat_base_cents")",
+    "import_vat_amount":"$(money "$import_vat_cents")",
+    "importer_is_company":true,
+    "import_document_received":true,
+    "deductible_input_vat":"$(money "$import_vat_cents")",
+    "status":"cleared"
+  }
+}
+JSON
+    fi
+
     sales_order_id="$(ERP_OPERATION_KEY="sales-order-$month_number-$product_number" post_data <<JSON | row_id
 {
   "profile_name":"$PROFILE",
   "table_name":"sales_orders",
   "data":{
-    "contacts_id":2,
+    "contacts_id":${customer_ids[$customer_index]},
     "warehouses_id":1,
     "order_number":"SIM-SO-$month_number-$product_number",
     "order_date":"$activity_date",
@@ -208,7 +334,7 @@ JSON
     "products_id":$product_id,
     "tax_codes_id":1,
     "line_number":1,
-    "description_snapshot":"Simulation product $product_number",
+    "description_snapshot":"${product_names[$product_number]}",
     "ordered_quantity":"$sold_quantity.000",
     "unit_price_net":"$(money "$sales_cents")",
     "discount_percent":"0.0000",
@@ -261,4 +387,4 @@ JSON
   done
 done
 
-printf 'Created 10 products with five months of varied purchases, receipts, sales orders, and shipments.\n'
+printf 'Created 10 named products, five suppliers, six customers, five months of purchases, imports, receipts, sales orders, and shipments.\n'

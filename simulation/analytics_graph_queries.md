@@ -90,7 +90,42 @@ ORDER BY gross_sales_eur DESC
 LIMIT 100
 ```
 
-## 6. VAT rate configuration
+## 6. Purchases by supplier
+
+Graph: bar chart. X-axis: `supplier_name`. Value: `gross_purchases_eur`.
+
+```sql
+SELECT
+  c.legal_name AS supplier_name,
+  SUM(pol.line_gross) AS gross_purchases_eur,
+  SUM(pol.line_vat) AS input_vat_eur
+FROM purchase_orders AS po
+JOIN contacts AS c
+  ON c.id = po.contacts_id
+JOIN purchase_order_lines AS pol
+  ON pol.purchase_orders_id = po.id
+GROUP BY c.legal_name
+ORDER BY gross_purchases_eur DESC
+LIMIT 100
+```
+
+## 7. Imports over time
+
+Graph: line chart. X-axis: `import_date`. Values: customs value, duty, and import VAT.
+
+```sql
+SELECT
+  import_date,
+  SUM(customs_value) AS customs_value_eur,
+  SUM(customs_duty) AS customs_duty_eur,
+  SUM(import_vat_amount) AS import_vat_eur
+FROM import_declarations
+GROUP BY import_date
+ORDER BY import_date
+LIMIT 100
+```
+
+## 8. VAT rate configuration
 
 Graph: bar chart. X-axis: `code`. Value: `rate_percent`.
 

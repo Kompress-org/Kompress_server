@@ -12,7 +12,8 @@ This performs, in order:
 
 1. runtime table-definition and Steel-script registration;
 2. Slovak company, VAT, contacts, warehouse, and starter data import;
-3. ten products and five months of varied purchase, receipt, sales, and shipment data.
+3. ten named products, five suppliers, six customers, China import declarations, and
+   five months of varied purchase, receipt, sales, and shipment data.
 
 The profile is `slovakia_demo`. The helper automatically creates/logs in these demo
 accounts using only their usernames and stores fresh JWT Bearer tokens:
