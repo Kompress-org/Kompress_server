@@ -59,7 +59,6 @@ async fn setup_validation_table() -> ValidationTestContext {
                 },
             ],
             indexes: vec![],
-            links: vec![],
             row_display_columns: Vec::new(),
         },
     )

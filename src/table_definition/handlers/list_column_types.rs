@@ -47,6 +47,7 @@ fn column_type(spec: &ColumnTypeSpec) -> Result<ColumnType, Status> {
         spelling: match spec.spelling {
             TypeSpelling::Bare => ColumnTypeSpelling::Bare,
             TypeSpelling::Decimal => ColumnTypeSpelling::Decimal,
+            TypeSpelling::Link => ColumnTypeSpelling::Link,
         }
         .into(),
         requires_currency: spec.requires_currency,
@@ -105,14 +106,15 @@ mod tests {
         assert!(decimal.allows_quantity_ledger);
     }
 
-    /// Every other type is spelled by its own name.
+    /// Only the two argument-taking types are spelled with arguments; every
+    /// other type is spelled by its own name.
     #[tokio::test]
-    async fn only_decimal_takes_arguments() {
+    async fn only_decimal_and_link_take_arguments() {
         for entry in column_types().await {
-            let expected = if entry.name == "decimal" {
-                ColumnTypeSpelling::Decimal
-            } else {
-                ColumnTypeSpelling::Bare
+            let expected = match entry.name.as_str() {
+                "decimal" => ColumnTypeSpelling::Decimal,
+                "link" => ColumnTypeSpelling::Link,
+                _ => ColumnTypeSpelling::Bare,
             };
             assert_eq!(entry.spelling(), expected, "`{}`", entry.name);
         }

@@ -14,7 +14,7 @@ use tokio::sync::{Mutex, mpsc}; // Corrected import
 // Common imports from other modules
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest, TableLink,
+    ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, DeleteTableDataResponse, PostTableDataRequest, PutTableDataRequest,
@@ -130,7 +130,6 @@ async fn existing_table(
             currency: String::new(),
         }],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
 
@@ -229,7 +228,6 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
             field_type: "text".into(),
             currency: String::new(),
         }],
-        links: vec![],
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -239,17 +237,22 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
         table_name: product_table.clone(),
-        columns: vec![TableColumnDefinition {
+        columns: vec![
+        TableColumnDefinition {
+            name: category_table.to_string(),
+            field_type: format!("link({})", category_table),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        TableColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
             name: "name".into(),
             field_type: "text".into(),
             currency: String::new(),
-        }],
-        links: vec![TableLink {
-            linked_table_name: category_table.clone(),
-            required: true,
-        }],
+        },
+    ],
         indexes: vec![],
         row_display_columns: Vec::new(),
     };

@@ -570,7 +570,7 @@ async fn test_delete_maintains_foreign_key_constraints(
     let mut product_data = HashMap::new();
     product_data.insert("name".to_string(), string_to_proto_value("FK Test Product"));
     product_data.insert(
-        format!("{}_id", context.category_table),
+        context.category_table.to_string(),
         Value { kind: Some(Kind::NumberValue(category_id as f64)) },
     );
     let product_req = PostTableDataRequest {

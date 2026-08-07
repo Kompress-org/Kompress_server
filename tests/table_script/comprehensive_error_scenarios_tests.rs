@@ -333,8 +333,9 @@ async fn test_advanced_validation_scenarios(#[case] script: &str, #[case] descri
 
 async fn create_table_link(pool: &PgPool, source_table_id: i64, linked_table_id: i64) {
     sqlx::query!(
-        "INSERT INTO table_definition_links (source_table_id, linked_table_id, is_required)
-         VALUES ($1, $2, false)",
+        "INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id)
+         SELECT tdc.id, $1, $2 FROM table_definition_columns tdc
+         WHERE tdc.table_definition_id = $1 ORDER BY tdc.ordinal LIMIT 1",
         source_table_id,
         linked_table_id
     )

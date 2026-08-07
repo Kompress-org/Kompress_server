@@ -118,7 +118,7 @@ fn catalog_table(table: &AnalyticsTableMetadata) -> AnalyticsTable {
         table
             .links
             .iter()
-            .map(|link| system_column(&format!("{}_id", link.linked_table), "bigint")),
+            .map(|link| system_column(&link.physical_name, "bigint")),
     );
     columns.push(system_column("created_at", "timestamptz"));
 
@@ -130,9 +130,11 @@ fn catalog_table(table: &AnalyticsTableMetadata) -> AnalyticsTable {
             .links
             .iter()
             .map(|link| AnalyticsTableLink {
-                source_column: format!("{}_id", link.linked_table),
+                source_column: link.physical_name.clone(),
                 linked_table: link.linked_table.clone(),
-                required: link.required,
+                // Whether a link must be filled in is a validation rule now, so
+                // a link never forces an inner join on its own.
+                required: false,
             })
             .collect(),
     }

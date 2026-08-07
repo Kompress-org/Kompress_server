@@ -80,15 +80,14 @@ async fn create_table_link(
     pool: &PgPool,
     source_table_id: i64,
     linked_table_id: i64,
-    is_required: bool,
 ) {
     sqlx::query!(
-        r#"INSERT INTO table_definition_links (source_table_id, linked_table_id, is_required)
-           VALUES ($1, $2, $3)
-           ON CONFLICT (source_table_id, linked_table_id) DO NOTHING"#,
+        r#"INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id)
+           SELECT tdc.id, $1, $2 FROM table_definition_columns tdc
+           WHERE tdc.table_definition_id = $1 ORDER BY tdc.ordinal LIMIT 1
+           ON CONFLICT (column_id) DO NOTHING"#,
         source_table_id,
-        linked_table_id,
-        is_required
+        linked_table_id
     )
     .execute(pool)
     .await
@@ -667,7 +666,7 @@ async fn test_script_with_table_links_should_succeed() {
     .await;
 
     // Create a link between the tables (table_a can access table_b)
-    create_table_link(&pool, table_a_id, table_b_id, false).await;
+    create_table_link(&pool, table_a_id, table_b_id).await;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_a_id,

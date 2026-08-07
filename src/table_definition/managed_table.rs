@@ -1,9 +1,10 @@
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use sqlx::{Postgres, Transaction};
+use std::collections::HashMap;
 use tonic::Status;
 
 use crate::table_definition::models::{
-    TRANSFER_SOURCE_PERIOD_COLUMN, TRANSFER_TARGET_PERIOD_COLUMN, map_field_type,
+    LINK_SQL_TYPE, TRANSFER_SOURCE_PERIOD_COLUMN, TRANSFER_TARGET_PERIOD_COLUMN, map_field_type,
 };
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 
@@ -42,7 +43,9 @@ pub(crate) struct ManagedTableDefinition {
     pub(crate) stored_columns: Vec<ColumnDefinition>,
     pub(crate) columns: Vec<ManagedColumnDefinition>,
     pub(crate) indexes: Vec<String>,
-    pub(crate) links: Vec<(i64, bool)>,
+    /// Linked table id and the column naming the link. The name matches the
+    /// LINK column in `columns` that carries it.
+    pub(crate) links: Vec<(i64, String)>,
     pub(crate) account_reference: bool,
     pub(crate) accounting_transfer: bool,
     pub(crate) row_display_columns: Vec<String>,
@@ -89,12 +92,14 @@ pub(crate) async fn create_managed_table(
         Status::internal(format!("Database error: {error}"))
     })?;
 
+    let mut column_ids = HashMap::new();
     for column in &definition.columns {
-        sqlx::query(
+        let column_id = sqlx::query_scalar::<_, i64>(
             r#"INSERT INTO table_definition_columns (
                    table_definition_id, ordinal, physical_name, display_name,
                    field_type, rounding, currency
-               ) VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
+               ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+               RETURNING id"#,
         )
         .bind(table_definition_id)
         .bind(column.ordinal)
@@ -106,9 +111,10 @@ pub(crate) async fn create_managed_table(
             MoneyRounding::HalfUp => "half_up",
         })
         .bind(&column.currency)
-        .execute(&mut **tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(|error| Status::internal(format!("Failed to save column mapping: {error}")))?;
+        column_ids.insert(column.display_name.clone(), column_id);
     }
 
     for column in &definition.columns {
@@ -133,15 +139,18 @@ pub(crate) async fn create_managed_table(
         })?;
     }
 
-    for (linked_id, is_required) in &definition.links {
+    for (linked_id, link_name) in &definition.links {
+        let column_id = column_ids.get(link_name).ok_or_else(|| {
+            Status::internal(format!("Link '{link_name}' has no column of its own"))
+        })?;
         sqlx::query(
             r#"INSERT INTO table_definition_links
-               (source_table_id, linked_table_id, is_required)
+               (column_id, source_table_id, linked_table_id)
                VALUES ($1, $2, $3)"#,
         )
+        .bind(column_id)
         .bind(table_definition_id)
         .bind(linked_id)
-        .bind(is_required)
         .execute(&mut **tx)
         .await
         .map_err(|error| Status::internal(format!("Failed to save link: {error}")))?;
@@ -199,21 +208,14 @@ async fn generate_table_sql(
         "row_revision BIGINT NOT NULL DEFAULT 1".to_string(),
     ];
 
-    for (linked_id, required) in &definition.links {
+    // A link renders as the column it is -- named by its ordinal like every
+    // other -- so its target is resolved here and applied in the column loop.
+    let mut link_targets = HashMap::new();
+    for (linked_id, link_name) in &definition.links {
         let linked_table = get_table_name_by_id(tx, *linked_id).await?;
-        let qualified_linked_table = format!(
-            "{}.{}",
-            quote_identifier(&definition.profile_name),
-            quote_identifier(&linked_table)
-        );
-        let null_clause = if *required { "NOT NULL" } else { "" };
-        system_columns.push(format!(
-            "{} BIGINT {} REFERENCES {}(id)",
-            quote_identifier(&format!("{linked_table}_id")),
-            null_clause,
-            qualified_linked_table
-        ));
+        link_targets.insert(link_name.clone(), linked_table);
     }
+
     if definition.account_reference {
         system_columns.push(format!(
             "{} BIGINT NOT NULL REFERENCES {}.{}(id)",
@@ -242,6 +244,15 @@ async fn generate_table_sql(
         .columns
         .iter()
         .map(|column| {
+            if let Some(linked_table) = link_targets.get(&column.display_name) {
+                return Ok(format!(
+                    "{} {} REFERENCES {}.{}(id)",
+                    quote_identifier(&column.physical_name),
+                    LINK_SQL_TYPE,
+                    quote_identifier(&definition.profile_name),
+                    quote_identifier(linked_table)
+                ));
+            }
             let ledger_clause = if column.quantity_ledger {
                 " NOT NULL DEFAULT 0"
             } else {
@@ -267,16 +278,22 @@ async fn generate_table_sql(
     );
 
     let mut all_indexes = Vec::new();
-    for (linked_id, _) in &definition.links {
-        let linked_table = get_table_name_by_id(tx, *linked_id).await?;
+    for (_, link_name) in &definition.links {
+        let column = definition
+            .columns
+            .iter()
+            .find(|column| &column.display_name == link_name)
+            .ok_or_else(|| {
+                Status::internal(format!("Link '{link_name}' has no column of its own"))
+            })?;
         all_indexes.push(format!(
             "CREATE INDEX {} ON {} ({})",
             quote_identifier(&format!(
                 "idx_{}_{}_fk",
-                definition.table_name, linked_table
+                definition.table_name, column.physical_name
             )),
             qualified_table,
-            quote_identifier(&format!("{linked_table}_id"))
+            quote_identifier(&column.physical_name)
         ));
     }
     if definition.account_reference {

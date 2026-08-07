@@ -1021,7 +1021,8 @@ async fn validate_quantity_effect_targets(
             r#"SELECT target.columns
                FROM table_definition_links link
                JOIN table_definitions target ON target.id = link.linked_table_id
-               WHERE link.source_table_id = $1 AND target.table_name = $2"#,
+               JOIN table_definition_columns link_column ON link_column.id = link.column_id
+               WHERE link.source_table_id = $1 AND link_column.display_name = $2"#,
         )
         .bind(source_table_definition_id)
         .bind(&target_table)
@@ -1034,7 +1035,7 @@ async fn validate_quantity_effect_targets(
         })?
         .ok_or_else(|| {
             Status::invalid_argument(format!(
-                "Quantity operation target table '{}' is not linked by an FK",
+                "Quantity operation target '{}' is not a link on this table",
                 target_table
             ))
         })?;

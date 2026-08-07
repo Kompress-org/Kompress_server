@@ -53,7 +53,6 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
                 },
             ],
             indexes: vec!["name".to_string()],
-            links: vec![],
             row_display_columns: vec!["name".to_string()],
         },
     )
@@ -299,7 +298,6 @@ async fn get_profile_details_describes_generated_phone_columns() {
                 currency: String::new(),
             }],
             indexes: vec![],
-            links: vec![],
             row_display_columns: vec!["work_phone".to_string()],
         },
     )
@@ -361,7 +359,6 @@ async fn get_profile_details_describes_generated_iban_columns() {
                 currency: String::new(),
             }],
             indexes: vec![],
-            links: vec![],
             row_display_columns: vec!["account".to_string()],
         },
     )

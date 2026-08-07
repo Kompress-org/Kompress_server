@@ -1,5 +1,5 @@
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest, TableLink,
+    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
@@ -83,7 +83,14 @@ async fn setup_quantity_tables(pool: &PgPool, indexer_tx: &mpsc::Sender<IndexCom
             profile_name: PROFILE.to_string(),
             table_name: DELIVERY_TABLE.to_string(),
             columns: vec![
-                ColumnDefinition {
+            ColumnDefinition {
+                name: PRODUCT_TABLE.to_string(),
+                field_type: format!("link({})", PRODUCT_TABLE),
+                rounding: 0,
+                quantity_ledger: false,
+                currency: String::new(),
+            },
+            ColumnDefinition {
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -97,11 +104,7 @@ async fn setup_quantity_tables(pool: &PgPool, indexer_tx: &mpsc::Sender<IndexCom
                     quantity_ledger: false,
                     currency: String::new(),
                 },
-            ],
-            links: vec![TableLink {
-                linked_table_name: PRODUCT_TABLE.to_string(),
-                required: true,
-            }],
+        ],
             ..Default::default()
         },
     )

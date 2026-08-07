@@ -55,7 +55,6 @@ async fn create_comprehensive_integer_tables(
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "nullable_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, mixed_def).await?;
@@ -72,7 +71,6 @@ async fn create_comprehensive_integer_tables(
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "extreme_value".into(), field_type: "bigint".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, bigint_def).await?;
@@ -89,7 +87,6 @@ async fn create_comprehensive_integer_tables(
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "boundary_test".into(), field_type: "int".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, integer_def).await?;
@@ -125,7 +122,6 @@ async fn create_advanced_decimal_table(
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "percentage".into(), field_type: "decimal(5, 4)".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
 
@@ -153,7 +149,6 @@ async fn create_performance_stress_table(
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "timestamp_val".into(), field_type: "instant".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
 

@@ -39,7 +39,8 @@ struct Link {
     source_table_id: i64,
     source_table_name: String,
     linked_table_id: i64,
-    is_required: bool,
+    /// The link column's physical name, which the copy preserves.
+    physical_name: String,
     linked_table_name: String,
 }
 
@@ -166,28 +167,39 @@ async fn execute_copy_profile(
         let target_table_id = mapped_table_id(&table_id_map, table.id)?;
         let columns = load_column_mappings(tx, table.id).await?;
         copy_column_mappings(tx, target_table_id, &columns).await?;
-        create_physical_table(
-            tx,
-            target_profile_name,
-            &table.table_name,
-            &columns,
-            links.iter().filter(|link| link.source_table_id == table.id),
-        )
-        .await?;
+        create_physical_table(tx, target_profile_name, &table.table_name, &columns).await?;
     }
 
     for link in &links {
         let source_id = mapped_table_id(&table_id_map, link.source_table_id)?;
         let linked_id = linked_target_table_id(link, &table_id_map, &target_existing_tables)?;
+        // The copy keeps physical names, so the link's column is found by the
+        // name it had in the source profile.
+        let column_id = sqlx::query_scalar::<_, i64>(
+            r#"SELECT id FROM table_definition_columns
+               WHERE table_definition_id = $1 AND physical_name = $2"#,
+        )
+        .bind(source_id)
+        .bind(&link.physical_name)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Failed to find copied link column: {}", e)))?
+        .ok_or_else(|| {
+            Status::internal(format!(
+                "Copied table '{}' has no column for its link",
+                link.source_table_name
+            ))
+        })?;
+
         sqlx::query(
             r#"
-            INSERT INTO table_definition_links (source_table_id, linked_table_id, is_required)
+            INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id)
             VALUES ($1, $2, $3)
             "#,
         )
+        .bind(column_id)
         .bind(source_id)
         .bind(linked_id)
-        .bind(link.is_required)
         .execute(&mut **tx)
         .await
         .map_err(|e| Status::internal(format!("Failed to copy table link: {}", e)))?;
@@ -574,13 +586,14 @@ async fn load_links(
             tdl.source_table_id,
             source.table_name AS source_table_name,
             tdl.linked_table_id,
-            tdl.is_required,
+            tdc.physical_name,
             linked.table_name AS linked_table_name
         FROM table_definition_links tdl
         JOIN table_definitions source ON source.id = tdl.source_table_id
         JOIN table_definitions linked ON linked.id = tdl.linked_table_id
+        JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
         WHERE source.schema_id = $1
-        ORDER BY tdl.source_table_id, tdl.linked_table_id
+        ORDER BY tdl.source_table_id, tdc.ordinal
         "#,
     )
     .bind(schema_id)
@@ -594,32 +607,23 @@ async fn load_links(
             source_table_id: row.get("source_table_id"),
             source_table_name: row.get("source_table_name"),
             linked_table_id: row.get("linked_table_id"),
-            is_required: row.get("is_required"),
+            physical_name: row.get("physical_name"),
             linked_table_name: row.get("linked_table_name"),
         })
         .collect())
 }
 
-async fn create_physical_table<'a>(
+async fn create_physical_table(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     table_name: &str,
     columns: &[ColumnMapping],
-    links: impl Iterator<Item = &'a Link>,
 ) -> Result<(), Status> {
     let mut sql_columns = vec![
         "id BIGSERIAL PRIMARY KEY".to_string(),
         "deleted BOOLEAN NOT NULL DEFAULT FALSE".to_string(),
         "row_revision BIGINT NOT NULL DEFAULT 1".to_string(),
     ];
-
-    for link in links {
-        let null_clause = if link.is_required { " NOT NULL" } else { "" };
-        sql_columns.push(format!(
-            r#""{}_id" BIGINT{}"#,
-            link.linked_table_name, null_clause
-        ));
-    }
 
     sql_columns.extend(
         columns
@@ -657,13 +661,13 @@ async fn add_foreign_key(
     profile_name: &str,
     link: &Link,
 ) -> Result<(), Status> {
-    let fk_name = format!("fk_{}_{}", link.source_table_name, link.linked_table_name);
+    let fk_name = format!("fk_{}_{}", link.source_table_name, link.physical_name);
     let alter_sql = format!(
-        r#"ALTER TABLE "{}"."{}" ADD CONSTRAINT "{}" FOREIGN KEY ("{}_id") REFERENCES "{}"."{}"(id)"#,
+        r#"ALTER TABLE "{}"."{}" ADD CONSTRAINT "{}" FOREIGN KEY ("{}") REFERENCES "{}"."{}"(id)"#,
         profile_name,
         link.source_table_name,
         fk_name,
-        link.linked_table_name,
+        link.physical_name,
         profile_name,
         link.linked_table_name
     );
@@ -687,8 +691,8 @@ async fn create_indexes<'a>(
 ) -> Result<(), Status> {
     for link in links {
         let index_sql = format!(
-            r#"CREATE INDEX "idx_{}_{}_fk" ON "{}"."{}" ("{}_id")"#,
-            table_name, link.linked_table_name, profile_name, table_name, link.linked_table_name
+            r#"CREATE INDEX "idx_{}_{}_fk" ON "{}"."{}" ("{}")"#,
+            table_name, link.physical_name, profile_name, table_name, link.physical_name
         );
         sqlx::query(sqlx::AssertSqlSafe(index_sql.as_str()))
             .execute(&mut **tx)

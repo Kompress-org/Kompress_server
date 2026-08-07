@@ -367,10 +367,11 @@ async fn post_table_data_attempt(
     }
     let phase_start = Instant::now();
     let fk_columns = sqlx::query!(
-        r#"SELECT ltd.table_name
+        r#"SELECT tdc.physical_name
         FROM table_definition_links tdl
-        JOIN table_definitions ltd ON tdl.linked_table_id = ltd.id
-        WHERE tdl.source_table_id = $1"#,
+        JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
+        WHERE tdl.source_table_id = $1
+        ORDER BY tdc.ordinal"#,
         table_def.id
     )
     .fetch_all(db_pool)
@@ -382,7 +383,7 @@ async fn post_table_data_attempt(
 
     let mut system_columns = vec!["deleted".to_string()];
     for fk in fk_columns {
-        system_columns.push(format!("{}_id", fk.table_name));
+        system_columns.push(fk.physical_name);
     }
     let has_account_reference = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (

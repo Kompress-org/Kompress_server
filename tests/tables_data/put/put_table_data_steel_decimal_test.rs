@@ -54,7 +54,6 @@ async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) 
             },
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
 
@@ -480,7 +479,6 @@ async fn test_put_advanced_math_functions(pool: PgPool) {
             },
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, request).await.unwrap();
@@ -626,7 +624,6 @@ async fn test_put_financial_calculations(pool: PgPool) {
             },
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, request).await.unwrap();
@@ -971,7 +968,6 @@ async fn test_decimal_precision_behavior(pool: PgPool) {
             },
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, request).await.unwrap();
@@ -1119,7 +1115,6 @@ async fn setup_test_schema_via_handler(
             },
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
 

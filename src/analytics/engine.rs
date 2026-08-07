@@ -287,10 +287,9 @@ fn alias_view(
         expressions.push(col(&column.physical_name).alias(&column.display_name));
     }
     for link in &table.links {
-        let foreign_key = format!("{}_id", link.linked_table);
-        if provider_names.contains(foreign_key.as_str()) {
-            ensure_unique_public_name(&mut public_names, &table.table_name, &foreign_key)?;
-            expressions.push(col(&foreign_key));
+        if provider_names.contains(link.physical_name.as_str()) {
+            ensure_unique_public_name(&mut public_names, &table.table_name, &link.display_name)?;
+            expressions.push(col(&link.physical_name).alias(&link.display_name));
         }
     }
     if provider_names.contains("created_at") {

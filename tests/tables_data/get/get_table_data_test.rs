@@ -1,7 +1,7 @@
 // tests/tables_data/handlers/get_table_data_test.rs
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest, TableLink,
+    ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::GetTableDataRequest;
 use common::proto::komp_ac::tables_data::PostTableDataRequest;
@@ -100,7 +100,6 @@ async fn table_definition(
                 },
             ],
             indexes: vec![],
-            links: vec![],
             row_display_columns: Vec::new(),
         },
     )

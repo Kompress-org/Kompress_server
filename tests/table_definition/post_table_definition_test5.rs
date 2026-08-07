@@ -20,7 +20,6 @@ async fn test_schema_name_validation_reserved_names(#[future] pool: PgPool) {
             table_name: "test_table".into(),
             columns: vec![],
             indexes: vec![],
-            links: vec![],
             row_display_columns: Vec::new(),
         };
         
@@ -51,7 +50,6 @@ async fn test_schema_name_validation_sql_injection(#[future] pool: PgPool) {
             table_name: "test_table".into(),
             columns: vec![],
             indexes: vec![],
-            links: vec![],
             row_display_columns: Vec::new(),
         };
         
@@ -77,7 +75,6 @@ async fn test_schema_name_length_limits(#[future] pool: PgPool) {
         table_name: "test_table".into(),
         columns: vec![],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     
@@ -108,7 +105,6 @@ async fn test_unicode_in_schema_names_rejected(#[future] pool: PgPool) {
             table_name: "test_table".into(),
             columns: vec![],
             indexes: vec![],
-            links: vec![],
             row_display_columns: Vec::new(),
         };
         
@@ -133,7 +129,6 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
         table_name: "customers_146053".into(),
         columns: vec![],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, req1).await.unwrap();
@@ -144,7 +139,6 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
         table_name: "suppliers_146053".into(),
         columns: vec![],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, req2).await.unwrap();
@@ -153,18 +147,23 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "orders_test".into(),
-        columns: vec![],
+        columns: vec![
+        ColumnDefinition {
+            name: "customers_146053".into(),
+            field_type: "link(customers_146053)".into(),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        ColumnDefinition {
+            name: "suppliers_146053".into(),
+            field_type: "link(suppliers_146053)".into(),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+    ],
         indexes: vec![],
-        links: vec![
-            TableLink {
-                linked_table_name: "customers_146053".into(),
-                required: true,
-            },
-            TableLink {
-                linked_table_name: "suppliers_146053".into(),
-                required: true,
-            },
-        ],
         row_display_columns: Vec::new(),
     };
 
@@ -195,7 +194,6 @@ async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
         table_name: "users".into(),
         columns: vec![],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, req_a).await.unwrap();
@@ -204,12 +202,16 @@ async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: profile_b.into(),
         table_name: "orders".into(),
-        columns: vec![],
+        columns: vec![
+        ColumnDefinition {
+            name: "users".into(),
+            field_type: "link(users)".into(),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+    ],
         indexes: vec![],
-        links: vec![TableLink {
-            linked_table_name: "users".into(),
-            required: true,
-        }],
         row_display_columns: Vec::new(),
     };
     
@@ -240,7 +242,6 @@ async fn test_concurrent_schema_creation(#[future] pool: PgPool) {
                     currency: String::new(),
                 }],
                 indexes: vec![],
-                links: vec![],
                 row_display_columns: Vec::new(),
             };
             post_table_definition(&pool, request).await
@@ -268,24 +269,27 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
             table_name: format!("target_table_{}", i),
             columns: vec![],
             indexes: vec![],
-            links: vec![],
             row_display_columns: Vec::new(),
         };
         post_table_definition(&pool, request).await.unwrap();
     }
 
-    let links = (0..5).map(|i| TableLink {
-        linked_table_name: format!("target_table_{}", i),
-        required: false,
-    }).collect();
-    
+    let columns = (0..5)
+        .map(|i| ColumnDefinition {
+            name: format!("target_{}", i),
+            field_type: format!("link(target_table_{})", i),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        })
+        .collect();
+
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "many_links_table".into(),
-        columns: vec![],
+        columns,
         indexes: vec![],
-        links,
         row_display_columns: Vec::new(),
     };
     
@@ -305,7 +309,6 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: PgPool) {
         table_name: "valid_table".into(),
         columns: vec![],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     let result = post_table_definition(&pool, request).await;
@@ -318,7 +321,6 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: PgPool) {
         table_name: "".into(),
         columns: vec![],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     let result = post_table_definition(&pool, request).await;
@@ -341,7 +343,6 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
         table_name: "test_table".into(),
         columns: vec![],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     let result = post_table_definition(&pool, invalid_request).await;
@@ -356,7 +357,6 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
         table_name: "test_table".into(),
         columns: vec![],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, request1).await.unwrap();
@@ -367,7 +367,6 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
         table_name: "test_table".into(),
         columns: vec![],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     let result2 = post_table_definition(&pool, request2).await;
@@ -379,7 +378,6 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
         table_name: "test_table".into(),
         columns: vec![],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     let result3 = post_table_definition(&pool, request3).await;
@@ -400,7 +398,6 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
         table_name: "test_table".into(),
         columns: vec![],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     let result = post_table_definition(&pool, request).await;
@@ -413,7 +410,6 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
         table_name: "test table".into(),
         columns: vec![],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     let result = post_table_definition(&pool, request).await;
@@ -429,7 +425,6 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
             currency: String::new(),
         }],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     let result = post_table_definition(&pool, request).await;
@@ -451,7 +446,6 @@ async fn test_leading_or_trailing_whitespace_is_rejected_without_creation(#[futu
             currency: String::new(),
         }],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
 

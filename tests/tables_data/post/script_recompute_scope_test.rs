@@ -1,5 +1,5 @@
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest, TableLink,
+    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::tables_data::{
@@ -91,7 +91,14 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: P
             profile_name: profile.to_string(),
             table_name: "invoice_line".to_string(),
             columns: vec![
-                ColumnDefinition {
+            ColumnDefinition {
+                name: "item".into(),
+                field_type: "link(item)".into(),
+                rounding: 0,
+                quantity_ledger: false,
+                currency: String::new(),
+            },
+            ColumnDefinition {
                     quantity_ledger: false,
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
@@ -105,11 +112,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: P
                     rounding: MoneyRounding::None.into(),
                     currency: String::new(),
                 },
-            ],
-            links: vec![TableLink {
-                linked_table_name: "item".to_string(),
-                required: true,
-            }],
+        ],
             ..Default::default()
         },
     )

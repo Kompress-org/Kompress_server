@@ -1,7 +1,7 @@
 // tests/tables_data/handlers/put_table_data_test.rs
 
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest, TableLink,
+    ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PutTableDataRequest};
 use prost_types::{Value, value::Kind};
@@ -102,7 +102,6 @@ async fn create_adresar_table(
             },
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, table_def_request).await?;

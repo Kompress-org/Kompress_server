@@ -608,9 +608,10 @@ impl DependencyAnalyzer {
 
         // Get all valid linked tables for the source table
         let linked_tables = sqlx::query!(
-            r#"SELECT td.table_name, tdl.is_required
+            r#"SELECT td.table_name, tdc.display_name AS link_name
                FROM table_definition_links tdl
                JOIN table_definitions td ON tdl.linked_table_id = td.id
+               JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
                WHERE tdl.source_table_id = $1"#,
             source_table_id
         )

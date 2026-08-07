@@ -1,6 +1,6 @@
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse,
-    GeneratedInvoiceTemplateTable, MoneyRounding, PostTableDefinitionRequest, TableLink,
+    GeneratedInvoiceTemplateTable, MoneyRounding, PostTableDefinitionRequest,
 };
 use regex::Regex;
 use sqlx::PgPool;
@@ -209,27 +209,34 @@ fn table_request_for_scope(
     fields: Vec<String>,
     catalog: &ProfileCatalog,
 ) -> Result<PostTableDefinitionRequest, Status> {
+    // A link is a column, so the generated table names each one after the table
+    // it points at -- the only name a template gives us to work with.
     let mut columns = Vec::new();
     let mut column_names = HashSet::new();
-    let mut links = Vec::new();
-    let mut link_indexes = HashMap::new();
+    let mut linked_tables = HashSet::new();
+    let link_column = |linked_table: &str| ColumnDefinition {
+        name: linked_table.to_string(),
+        field_type: format!("link({linked_table})"),
+        rounding: MoneyRounding::None.into(),
+        quantity_ledger: false,
+        currency: String::new(),
+    };
     if let Some(parent_table_name) = parent_table_name {
-        link_indexes.insert(parent_table_name.to_string(), 0_usize);
-        links.push(TableLink {
-            linked_table_name: parent_table_name.to_string(),
-            required: true,
-        });
+        linked_tables.insert(parent_table_name.to_string());
+        column_names.insert(parent_table_name.to_string());
+        columns.push(link_column(parent_table_name));
     }
     for path in fields {
         let column = default_column_name(&path).to_string();
         let reference_table = reference_table_for_path(&path, catalog);
         if let Some(reference_table) = reference_table {
-            if !link_indexes.contains_key(&reference_table) {
-                link_indexes.insert(reference_table.clone(), links.len());
-                links.push(TableLink {
-                    linked_table_name: reference_table,
-                    required: true,
-                });
+            if linked_tables.insert(reference_table.clone()) {
+                if !column_names.insert(reference_table.clone()) {
+                    return Err(Status::invalid_argument(format!(
+                        "Invoice field column '{reference_table}' collides with the link to that table"
+                    )));
+                }
+                columns.push(link_column(&reference_table));
             }
             continue;
         }
@@ -250,7 +257,6 @@ fn table_request_for_scope(
 
     Ok(PostTableDefinitionRequest {
         table_name: table_name.to_string(),
-        links,
         columns,
         indexes: Vec::new(),
         profile_name: request.profile_name.clone(),
@@ -623,21 +629,23 @@ mod tests {
 
         assert_eq!(result.len(), 2);
         assert_eq!(result[0].table_name, "retail_invoice");
-        assert!(result[0].request.columns.is_empty());
-        assert_eq!(result[0].request.links.len(), 1);
-        assert_eq!(result[0].request.links[0].linked_table_name, "sidlo");
+        // The only column is the link the reference produced.
+        assert_eq!(result[0].request.columns.len(), 1);
+        assert_eq!(result[0].request.columns[0].name, "sidlo");
+        assert_eq!(result[0].request.columns[0].field_type, "link(sidlo)");
 
         assert_eq!(result[1].table_name, "retail_invoice_people");
         assert_eq!(result[1].collection_path.as_deref(), Some("people[]"));
-        assert_eq!(result[1].request.links.len(), 2);
+        // The link to the parent leads, then the reference, then the field that
+        // matched nothing and fell back to text.
+        assert_eq!(result[1].request.columns.len(), 3);
         assert_eq!(
-            result[1].request.links[0].linked_table_name,
-            "retail_invoice"
+            result[1].request.columns[0].field_type,
+            "link(retail_invoice)"
         );
-        assert_eq!(result[1].request.links[1].linked_table_name, "people");
-        assert_eq!(result[1].request.columns.len(), 1);
-        assert_eq!(result[1].request.columns[0].name, "requested_quantity");
-        assert_eq!(result[1].request.columns[0].field_type, "text");
+        assert_eq!(result[1].request.columns[1].field_type, "link(people)");
+        assert_eq!(result[1].request.columns[2].name, "requested_quantity");
+        assert_eq!(result[1].request.columns[2].field_type, "text");
     }
 
     #[test]
@@ -714,8 +722,8 @@ mod tests {
             Some("retail_invoice_packages")
         );
         assert_eq!(
-            result[2].request.links[0].linked_table_name,
-            "retail_invoice_packages"
+            result[2].request.columns[0].field_type,
+            "link(retail_invoice_packages)"
         );
     }
 
@@ -737,7 +745,13 @@ mod tests {
 
         assert_eq!(result.len(), 3);
         assert_eq!(result[0].table_name, "retail_invoice");
-        assert_eq!(result[0].request.links[0].linked_table_name, "customer");
+        assert!(
+            result[0]
+                .request
+                .columns
+                .iter()
+                .any(|column| column.field_type == "link(customer)")
+        );
 
         assert_eq!(result[1].table_name, "retail_invoice_products");
         assert_eq!(result[1].collection_path.as_deref(), Some("products[]"));
@@ -746,10 +760,10 @@ mod tests {
             Some("retail_invoice")
         );
         assert_eq!(
-            result[1].request.links[0].linked_table_name,
-            "retail_invoice"
+            result[1].request.columns[0].field_type,
+            "link(retail_invoice)"
         );
-        assert_eq!(result[1].request.links[1].linked_table_name, "products");
+        assert_eq!(result[1].request.columns[1].field_type, "link(products)");
         assert_eq!(result[2].table_name, "retail_invoice_products_allocations");
         assert_eq!(
             result[2].collection_path.as_deref(),
@@ -760,8 +774,8 @@ mod tests {
             Some("retail_invoice_products")
         );
         assert_eq!(
-            result[2].request.links[0].linked_table_name,
-            "retail_invoice_products"
+            result[2].request.columns[0].field_type,
+            "link(retail_invoice_products)"
         );
     }
 }

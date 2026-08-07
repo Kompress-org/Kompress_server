@@ -251,7 +251,9 @@ async fn resolve_target(
     row_data: &HashMap<String, String>,
     effect: &QuantityEffect,
 ) -> Result<ResolvedTarget, Status> {
-    let foreign_key = format!("{}_id", effect.target_table);
+    // A quantity effect names the link it travels along, not the table at the
+    // far end: a table may link to one target several times.
+    let foreign_key = effect.target_table.clone();
     let row_id = row_data
         .get(&foreign_key)
         .ok_or_else(|| {
@@ -277,11 +279,13 @@ async fn resolve_target(
            FROM table_definition_links link
            JOIN table_definitions target ON target.id = link.linked_table_id
            JOIN schemas profile ON profile.id = target.schema_id
+           JOIN table_definition_columns link_column
+             ON link_column.id = link.column_id
            JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
             AND column_meta.display_name = $3
            WHERE link.source_table_id = $1
-             AND target.table_name = $2
+             AND link_column.display_name = $2
              AND profile.name = $4"#,
     )
     .bind(source_table_definition_id)
@@ -295,7 +299,7 @@ async fn resolve_target(
     })?
     .ok_or_else(|| {
         Status::failed_precondition(format!(
-            "Quantity ledger target '{}.{}' is not an FK-linked column",
+            "Quantity ledger target '{}.{}' is not reachable through a link",
             effect.target_table, effect.target_column
         ))
     })?;

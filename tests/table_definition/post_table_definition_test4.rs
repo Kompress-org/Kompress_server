@@ -28,16 +28,6 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "tasks".into(),
-        links: vec![
-            TableLink {
-                linked_table_name: "team1_users".into(),
-                required: true,
-            },
-            TableLink {
-                linked_table_name: "team2_users".into(),
-                required: false,
-            },
-        ],
         row_display_columns: Vec::new(),
         ..Default::default()
     };
@@ -82,10 +72,26 @@ async fn test_sql_reserved_keywords_as_identifiers_are_allowed(#[future] pool: P
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
             table_name: table_name.clone(),
-            columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: keyword.into(),
+            columns: vec![
+        ColumnDefinition {
+            name: "team1_users".into(),
+            field_type: "link(team1_users)".into(),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        ColumnDefinition {
+            name: "team2_users".into(),
+            field_type: "link(team2_users)".into(),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        ColumnDefinition { quantity_ledger: false, rounding: 0, name: keyword.into(),
                 field_type: "text".into(),
                 currency: String::new(),
-            }],
+            },
+    ],
             row_display_columns: Vec::new(),
             ..Default::default()
         };

@@ -79,7 +79,7 @@ async fn test_update_required_foreign_key_to_null_fails(
     product_data
         .insert("name".to_string(), string_to_proto_value("Test Product"));
     product_data.insert(
-        format!("{}_id", context.category_table),
+        context.category_table.to_string(),
         Value { kind: Some(Kind::NumberValue(category_id as f64)) },
     );
     let product_request = PostTableDataRequest {
@@ -96,7 +96,7 @@ async fn test_update_required_foreign_key_to_null_fails(
     // Act: Attempt to update the product's required foreign key to NULL.
     let mut update_data = HashMap::new();
     update_data.insert(
-        format!("{}_id", context.category_table),
+        context.category_table.to_string(),
         Value { kind: Some(Kind::NullValue(0)) },
     );
 

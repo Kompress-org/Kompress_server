@@ -249,20 +249,26 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: orders_table.clone(),
-        columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "amount".into(),
+        columns: vec![
+        ColumnDefinition {
+            name: customers_table.to_string(),
+            field_type: format!("link({})", customers_table),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        ColumnDefinition {
+            name: suppliers_table.to_string(),
+            field_type: format!("link({})", suppliers_table),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        ColumnDefinition { quantity_ledger: false, rounding: 0, name: "amount".into(),
             field_type: "text".into(),
             currency: String::new(),
-        }],
-        links: vec![
-            TableLink {
-                linked_table_name: customers_table,
-                required: true, // Required link
-            },
-            TableLink {
-                linked_table_name: suppliers_table,
-                required: false, // Optional link
-            },
-        ],
+        },
+    ],
         row_display_columns: Vec::new(),
         ..Default::default()
     };
@@ -323,7 +329,6 @@ async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
         profile_name: test_profile_name(&pool).await,
         table_name: customers_table.clone(),
         columns: vec![],
-        links: vec![],
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -336,18 +341,16 @@ async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: format!("dup_links_{}", unique_id),
-        columns: vec![],
+        columns: vec![
+        ColumnDefinition {
+            name: customers_table.to_string(),
+            field_type: format!("link({})", customers_table),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+    ],
         indexes: vec![],
-        links: vec![
-            TableLink {
-                linked_table_name: customers_table.clone(),
-                required: true,
-            },
-            TableLink {
-                linked_table_name: customers_table.clone(),
-                required: false,
-            },
-        ],
         row_display_columns: Vec::new(),
     };
     let err = post_table_definition(&pool, req).await.unwrap_err();
@@ -382,10 +385,6 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
             table_name: "selfref_child".into(),
-            links: vec![TableLink {
-                linked_table_name: "selfref".into(),
-                required: true,
-            }],
             row_display_columns: Vec::new(),
             ..Default::default()
         },
@@ -418,10 +417,19 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
             accounting_currency: "EUR".into(),
             profile_name: profile_a.clone(),
             table_name: "foo".into(),
-            columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "col".into(),
+            columns: vec![
+            ColumnDefinition {
+                name: "selfref".into(),
+                field_type: "link(selfref)".into(),
+                rounding: 0,
+                quantity_ledger: false,
+                currency: String::new(),
+            },
+            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "col".into(),
                 field_type: "text".into(),
                 currency: String::new(),
-            }],
+            },
+        ],
             row_display_columns: Vec::new(),
             ..Default::default()
         },
@@ -471,14 +479,19 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
             accounting_currency: "EUR".into(),
             profile_name: profile_a,
             table_name: "linker".into(),
-            columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "col".into(),
+            columns: vec![
+            ColumnDefinition {
+                name: "bar".into(),
+                field_type: "link(bar)".into(),
+                rounding: 0,
+                quantity_ledger: false,
+                currency: String::new(),
+            },
+            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "col".into(),
                 field_type: "text".into(),
                 currency: String::new(),
-            }],
-            links: vec![TableLink {
-                linked_table_name: "bar".into(),
-                required: false,
-            }],
+            },
+        ],
             row_display_columns: Vec::new(),
             ..Default::default()
         },

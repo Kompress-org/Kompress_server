@@ -1,5 +1,5 @@
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest, TableLink,
+    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::table_structure::GetTableStructureRequest;
@@ -298,10 +298,6 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
                     currency: String::new(),
                 },
             ],
-            links: vec![TableLink {
-                linked_table_name: product_table.to_string(),
-                required: true,
-            }],
             ..Default::default()
         },
     )
@@ -474,7 +470,14 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             profile_name: profile.to_string(),
             table_name: product_table.to_string(),
             columns: vec![
-                ColumnDefinition {
+            ColumnDefinition {
+                name: product_table.to_string(),
+                field_type: format!("link({})", product_table),
+                rounding: 0,
+                quantity_ledger: false,
+                currency: String::new(),
+            },
+            ColumnDefinition {
                     name: "name".to_string(),
                     field_type: "text".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -488,7 +491,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     quantity_ledger: true,
                     currency: String::new(),
                 },
-            ],
+        ],
             ..Default::default()
         },
     )
@@ -500,7 +503,14 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             columns: vec![
-                ColumnDefinition {
+            ColumnDefinition {
+                name: product_table.to_string(),
+                field_type: format!("link({})", product_table),
+                rounding: 0,
+                quantity_ledger: false,
+                currency: String::new(),
+            },
+            ColumnDefinition {
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -514,11 +524,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                     quantity_ledger: false,
                     currency: String::new(),
                 },
-            ],
-            links: vec![TableLink {
-                linked_table_name: product_table.to_string(),
-                required: true,
-            }],
+        ],
             ..Default::default()
         },
     )

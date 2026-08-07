@@ -32,7 +32,7 @@ pub async fn get_profile_tree(
                     json_agg(
                         json_build_object(
                             'linked_name', ltd.table_name,
-                            'required', tdl.is_required
+                            'column_name', tdc.display_name
                         )
                     ) FILTER (WHERE ltd.id IS NOT NULL),
                     '[]'::json
@@ -40,6 +40,7 @@ pub async fn get_profile_tree(
             FROM table_definitions td
             LEFT JOIN table_definition_links tdl ON td.id = tdl.source_table_id
             LEFT JOIN table_definitions ltd ON tdl.linked_table_id = ltd.id
+            LEFT JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
             WHERE td.schema_id = $1
             GROUP BY td.id, td.table_name, td.row_display_columns, td.table_kind
             ORDER BY td.table_name

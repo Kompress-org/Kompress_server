@@ -5,7 +5,7 @@ use crate::common::{
     create_test_profile, resolve_db_column_name, test_profile_name, unique_profile_name,
 };
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, PostTableDefinitionRequest, TableLink,
+    ColumnDefinition, PostTableDefinitionRequest,
 };
 use rstest::{fixture, rstest};
 use server::table_definition::handlers::post_table_definition;
@@ -105,7 +105,6 @@ async fn pool_with_preexisting_table(#[future] pool: PgPool) -> PgPool {
             currency: String::new(),
         }],
         indexes: vec!["customer_name".into()],
-        links: vec![],
         row_display_columns: vec!["customer_name".to_string()],
     };
     post_table_definition(&pool, create_customers_req)
@@ -226,7 +225,6 @@ async fn test_create_table_success(#[future] pool: PgPool) {
             },
         ],
         indexes: vec!["invoice_number".into()],
-        links: vec![],
         row_display_columns: vec!["invoice_number".to_string()],
     };
 
@@ -321,13 +319,16 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPo
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "orders".into(),
-        columns: vec![],
+        columns: vec![
+        ColumnDefinition {
+            name: "customers".into(),
+            field_type: "link(customers)".into(),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+    ],
         indexes: vec![],
-        links: vec![TableLink {
-            // CORRECTED
-            linked_table_name: "customers".into(),
-            required: true,
-        }],
         row_display_columns: Vec::new(),
     };
 
@@ -474,11 +475,6 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_link".into(),
-        links: vec![TableLink {
-            // CORRECTED
-            linked_table_name: "i_do_not_exist".into(),
-            required: false,
-        }],
         row_display_columns: Vec::new(),
         ..Default::default()
     };
@@ -534,13 +530,22 @@ async fn test_valid_decimal_variants(#[future] pool: PgPool) {
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("dec_valid_{}", i),
-            columns: vec![ColumnDefinition {
+            columns: vec![
+        ColumnDefinition {
+            name: "i_do_not_exist".into(),
+            field_type: "link(i_do_not_exist)".into(),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "amount".into(),
                 field_type: typ.into(),
                 currency: String::new(),
-            }],
+            },
+    ],
             row_display_columns: Vec::new(),
             ..Default::default()
         };

@@ -25,7 +25,7 @@ async fn test_soft_delete_does_not_break_foreign_key_references(
     let mut product_data = HashMap::new();
     product_data.insert("name".to_string(), string_to_proto_value("Laptop"));
     product_data.insert(
-        format!("{}_id", context.category_table),
+        context.category_table.to_string(),
         Value { kind: Some(Kind::NumberValue(category_id as f64)) },
     );
     let product_req = PostTableDataRequest {

@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use tonic::Status;
 
 use crate::shared::temporal::{TemporalKind, TemporalType};
+use crate::table_definition::handlers::post_table_definition::validate_identifier_format;
 use common::proto::komp_ac::table_definition::{ColumnBehavior, ColumnDefinition, MoneyRounding};
 
 /// Predefined static field mappings
@@ -40,6 +41,26 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
 
 /// The type `decimal(p,s)` maps to before its arguments are appended.
 pub(crate) const DECIMAL_SQL_TYPE: &str = "NUMERIC";
+
+/// Field type of a link column, spelled `link(<table>)`. The column holds the
+/// id of a row in that table; the foreign key and its index are the server's
+/// to create.
+pub const LINK_FIELD_TYPE: &str = "link";
+
+/// The type `link(<table>)` maps to.
+pub(crate) const LINK_SQL_TYPE: &str = "BIGINT";
+
+/// The table a `link(<table>)` column points at, or `None` for anything else.
+///
+/// Only the spelling is checked here. Whether the table exists is settled where
+/// the profile is known, which is inside the writing transaction.
+pub fn link_target(field_type: &str) -> Option<String> {
+    let lower = field_type.trim().to_ascii_lowercase();
+    let target = lower
+        .strip_prefix("link(")
+        .and_then(|rest| rest.strip_suffix(')'))?;
+    Some(target.trim().to_string())
+}
 
 pub const ACCOUNTING_FIELD_TYPE: &str = "accounting";
 pub const ACCOUNTING_NAME_COLUMN: &str = "name";
@@ -447,6 +468,11 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
     }
     if TemporalKind::parse(possible_temporal_kind).is_ok() {
         return TemporalType::parse(&lower_field_type).map(TemporalType::sql_type);
+    }
+
+    if let Some(target) = link_target(&lower_field_type) {
+        validate_identifier_format(&target, "Linked table name")?;
+        return Ok(LINK_SQL_TYPE.to_string());
     }
 
     if lower_field_type.starts_with("decimal(") && lower_field_type.ends_with(')') {

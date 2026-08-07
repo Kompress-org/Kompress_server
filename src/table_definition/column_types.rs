@@ -9,7 +9,8 @@ use super::models::{
     ACCOUNTING_FIELD_TYPE, ACCOUNTING_TRANSFER_FIELD_TYPE, DECIMAL_SQL_TYPE,
     TRANSFER_SOURCE_ACCOUNT_TYPE, TRANSFER_SOURCE_CURRENCY_TYPE, TRANSFER_SOURCE_NUMBER_TYPE,
     TRANSFER_SOURCE_PERIOD_TYPE, TRANSFER_TARGET_ACCOUNT_TYPE, TRANSFER_TARGET_CURRENCY_TYPE,
-    TRANSFER_TARGET_NUMBER_TYPE, TRANSFER_TARGET_PERIOD_TYPE, map_field_type,
+    LINK_FIELD_TYPE, LINK_SQL_TYPE, TRANSFER_TARGET_NUMBER_TYPE, TRANSFER_TARGET_PERIOD_TYPE,
+    map_field_type,
 };
 
 /// How a column type is spelled when a client declares it.
@@ -19,6 +20,9 @@ pub enum TypeSpelling {
     Bare,
     /// The name takes a precision and a scale: `decimal(12,3)`.
     Decimal,
+    /// The name takes another table in the same profile: `link(adresar)`. The
+    /// column holds that table's id and the server creates the foreign key.
+    Link,
 }
 
 /// One entry of the client-facing column-type vocabulary.
@@ -93,6 +97,7 @@ impl ColumnTypeSpec {
         }
         match self.spelling {
             TypeSpelling::Decimal => Ok(DECIMAL_SQL_TYPE.to_string()),
+            TypeSpelling::Link => Ok(LINK_SQL_TYPE.to_string()),
             TypeSpelling::Bare => map_field_type(self.name),
         }
     }
@@ -117,6 +122,10 @@ pub const COLUMN_TYPE_CATALOG: &[ColumnTypeSpec] = &[
     ColumnTypeSpec {
         spelling: TypeSpelling::Decimal,
         ..ColumnTypeSpec::declarable("decimal").quantity_ledger()
+    },
+    ColumnTypeSpec {
+        spelling: TypeSpelling::Link,
+        ..ColumnTypeSpec::declarable(LINK_FIELD_TYPE)
     },
     ColumnTypeSpec::declarable("date").in_group("temporal"),
     ColumnTypeSpec::declarable("time").in_group("temporal"),
@@ -168,6 +177,7 @@ mod tests {
         match spec.spelling {
             TypeSpelling::Bare => spec.name.to_string(),
             TypeSpelling::Decimal => format!("{}(12,3)", spec.name),
+            TypeSpelling::Link => format!("{}(adresar)", spec.name),
         }
     }
 

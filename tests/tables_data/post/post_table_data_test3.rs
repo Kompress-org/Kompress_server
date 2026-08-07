@@ -61,7 +61,6 @@ async fn create_data_type_test_table(pool: &PgPool, table_name: &str, profile_na
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_decimal".into(), field_type: "decimal(10,2)".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
 
@@ -81,7 +80,6 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "description".into(), field_type: "text".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, category_def).await?;
@@ -96,9 +94,6 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "decimal(10,2)".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![
-            TableLink { linked_table_name: category_table.into(), required: true },
-        ],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, product_def).await?;
@@ -109,14 +104,24 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
         profile_name: profile_name.into(),
         table_name: order_table.into(),
         columns: vec![
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "quantity".into(), field_type: "int".into(), currency: String::new(),},
+        TableColumnDefinition {
+            name: product_table.to_string(),
+            field_type: format!("link({})", product_table),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        TableColumnDefinition {
+            name: category_table.to_string(),
+            field_type: format!("link({})", category_table),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "quantity".into(), field_type: "int".into(), currency: String::new(),},
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "notes".into(), field_type: "text".into(), currency: String::new(),},
-        ],
+    ],
         indexes: vec![],
-        links: vec![
-            TableLink { linked_table_name: product_table.into(), required: true },
-            TableLink { linked_table_name: category_table.into(), required: false }, // Optional link
-        ],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, order_def).await?;
@@ -512,7 +517,7 @@ async fn test_insert_with_valid_foreign_key(#[future] foreign_key_test_context: 
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), create_string_value("Laptop"));
     product_data.insert("price".into(), create_string_value("999.99")); // Use string for decimal
-    product_data.insert(format!("{}_id", context.category_table), create_number_value(category_id as f64));
+    product_data.insert(context.category_table.to_string(), create_number_value(category_id as f64));
 
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -535,7 +540,7 @@ async fn test_insert_with_nonexistent_foreign_key(#[future] foreign_key_test_con
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), create_string_value("Laptop"));
     product_data.insert("price".into(), create_string_value("999.99"));
-    product_data.insert(format!("{}_id", context.category_table), create_number_value(99999.0)); // Non-existent ID
+    product_data.insert(context.category_table.to_string(), create_number_value(99999.0)); // Non-existent ID
 
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -602,7 +607,7 @@ async fn test_insert_with_null_optional_foreign_key(#[future] foreign_key_test_c
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), create_string_value("Laptop"));
     product_data.insert("price".into(), create_string_value("999.99"));
-    product_data.insert(format!("{}_id", context.category_table), create_number_value(category_response.inserted_id as f64));
+    product_data.insert(context.category_table.to_string(), create_number_value(category_response.inserted_id as f64));
 
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -616,7 +621,7 @@ async fn test_insert_with_null_optional_foreign_key(#[future] foreign_key_test_c
     let mut order_data = HashMap::new();
     order_data.insert("quantity".into(), create_number_value(2.0));
     order_data.insert("notes".into(), create_string_value("Test order"));
-    order_data.insert(format!("{}_id", context.product_table), create_number_value(product_response.inserted_id as f64));
+    order_data.insert(context.product_table.to_string(), create_number_value(product_response.inserted_id as f64));
     // Intentionally omit optional category_id
 
     let order_request = PostTableDataRequest {
@@ -652,7 +657,7 @@ async fn test_multiple_foreign_keys_scenario(#[future] foreign_key_test_context:
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), create_string_value("Programming Book"));
     product_data.insert("price".into(), create_string_value("49.99"));
-    product_data.insert(format!("{}_id", context.category_table), create_number_value(category_response.inserted_id as f64));
+    product_data.insert(context.category_table.to_string(), create_number_value(category_response.inserted_id as f64));
 
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -666,8 +671,8 @@ async fn test_multiple_foreign_keys_scenario(#[future] foreign_key_test_context:
     let mut order_data = HashMap::new();
     order_data.insert("quantity".into(), create_number_value(3.0));
     order_data.insert("notes".into(), create_string_value("Bulk order"));
-    order_data.insert(format!("{}_id", context.product_table), create_number_value(product_response.inserted_id as f64));
-    order_data.insert(format!("{}_id", context.category_table), create_number_value(category_response.inserted_id as f64));
+    order_data.insert(context.product_table.to_string(), create_number_value(product_response.inserted_id as f64));
+    order_data.insert(context.category_table.to_string(), create_number_value(category_response.inserted_id as f64));
 
     let order_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -681,8 +686,8 @@ async fn test_multiple_foreign_keys_scenario(#[future] foreign_key_test_context:
         db_column_for(&context.pool, &context.profile_name, &context.order_table, "quantity").await;
 
     // Verify the data was inserted correctly
-    let product_id_col = format!("{}_id", context.product_table);
-    let category_id_col = format!("{}_id", context.category_table);
+    let product_id_col = context.product_table.to_string();
+    let category_id_col = context.category_table.to_string();
 
     let query = format!(
         r#"SELECT "{}" AS quantity, "{}", "{}" FROM "{}"."{}" WHERE id = $1"#,

@@ -14,12 +14,12 @@ use crate::table_definition::models::{
     ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN, ACCOUNTING_NAME_COLUMN,
     ACCOUNTING_TAX_POINT_DATE_COLUMN, ACCOUNTING_TRANSFER_COLUMNS,
     ACCOUNTING_TRANSFER_FIELD_TYPE, expand_generated_columns, has_accounting_column,
-    has_accounting_transfer_column, is_accounting_transfer_generated_type, map_field_type,
-    validate_quantity_ledger_column,
+    has_accounting_transfer_column, is_accounting_transfer_generated_type, link_target,
+    map_field_type, validate_quantity_ledger_column,
 };
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::proto::komp_ac::table_definition::{
-    PostTableDefinitionRequest, TableDefinitionResponse, TableLink,
+    PostTableDefinitionRequest, TableDefinitionResponse,
 };
 use common::search::JOURNAL_TABLE_NAME;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -35,7 +35,8 @@ pub(crate) struct PreparedTableDefinition {
     stored_columns: Vec<ColumnDefinition>,
     sql_columns: Vec<SqlColumnDefinition>,
     indexes: Vec<String>,
-    links: Vec<(String, bool)>,
+    /// Linked table name and the column naming the link, in column order.
+    links: Vec<(String, String)>,
     /// Currency the profile keeps its books in. Individual MONEY columns may use
     /// any currency, and amounts convert to this one when they reach the ledger.
     accounting_currency: Option<String>,
@@ -248,6 +249,10 @@ pub(crate) fn prepare_table_definition(
         );
     }
     let columns = expand_generated_columns(request.columns)?;
+    // A link is a column like any other, so it is picked out of the column list
+    // rather than declared beside it. Two links to one table are simply two
+    // columns, which is what lets an invoice name a supplier and a buyer.
+    let mut links = Vec::new();
     let mut seen_columns = HashSet::new();
     let mut stored_columns = Vec::new();
     let mut sql_columns = Vec::new();
@@ -266,6 +271,22 @@ pub(crate) fn prepare_table_definition(
         }
 
         map_field_type(&col_def.field_type)?;
+
+        if let Some(linked_table_name) = link_target(&col_def.field_type) {
+            if linked_table_name == table_name {
+                return Err(Status::invalid_argument(format!(
+                    "Link '{}' cannot point at the table being created",
+                    col_name
+                )));
+            }
+            if linked_table_name == ACCOUNTS_TABLE_NAME {
+                return Err(Status::invalid_argument(
+                    "The account relationship is built into ACCOUNTING and cannot be declared as a link",
+                ));
+            }
+            links.push((linked_table_name, col_name.clone()));
+        }
+
         let is_money = col_def.field_type.eq_ignore_ascii_case("money");
         let rounding = MoneyRounding::try_from(col_def.rounding)
             .map_err(|_| Status::invalid_argument("Invalid money rounding value"))?;
@@ -353,6 +374,13 @@ pub(crate) fn prepare_table_definition(
             )));
         }
 
+        if links.iter().any(|(_, name)| name == &idx_name) {
+            return Err(Status::invalid_argument(format!(
+                "Link '{}' is indexed automatically",
+                idx_name
+            )));
+        }
+
         if !requested_column_names.contains(&idx_name) {
             return Err(Status::invalid_argument(format!(
                 "Index column '{}' not found",
@@ -361,28 +389,6 @@ pub(crate) fn prepare_table_definition(
         }
 
         indexes.push(idx_name);
-    }
-
-    let mut seen_links = HashSet::new();
-    let mut links = Vec::new();
-    for link in request.links {
-        let linked_table_name =
-            validate_table_identifier(&link.linked_table_name, "Linked table name")?;
-
-        if !seen_links.insert(linked_table_name.clone()) {
-            return Err(Status::invalid_argument(format!(
-                "Duplicate link to table '{}'",
-                linked_table_name
-            )));
-        }
-
-        if linked_table_name == ACCOUNTS_TABLE_NAME {
-            return Err(Status::invalid_argument(
-                "The account relationship is built into ACCOUNTING and cannot be configured as a table link",
-            ));
-        }
-
-        links.push((linked_table_name, link.required));
     }
 
     Ok(PreparedTableDefinition {
@@ -455,7 +461,7 @@ pub(crate) async fn execute_table_definition(
 
     let schema_id = existing_schema.map(|schema| schema.id);
     let mut resolved_links = Vec::new();
-    for (linked_table_name, required) in links {
+    for (linked_table_name, link_name) in links {
         let Some(schema_id) = schema_id else {
             return Err(Status::not_found(format!(
                 "Linked table {} not found",
@@ -479,7 +485,7 @@ pub(crate) async fn execute_table_definition(
             })?
             .id;
 
-        resolved_links.push((linked_id, required));
+        resolved_links.push((linked_id, link_name));
     }
 
     let profile_is_new = schema_id.is_none();
@@ -808,24 +814,29 @@ mod tests {
             profile_name: "default".into(),
             table_name: "journal_rows".into(),
             row_display_columns: vec!["name".into()],
-            columns: vec![ColumnDefinition {
-                name: "accounting".into(),
-                field_type: "accounting".into(),
-                rounding: MoneyRounding::None.into(),
-                quantity_ledger: false,
-                currency: "EUR".to_string(),
-            }],
-            links: vec![common::proto::komp_ac::table_definition::TableLink {
-                linked_table_name: "accounts".into(),
-                required: true,
-            }],
+            columns: vec![
+                ColumnDefinition {
+                    name: "accounting".into(),
+                    field_type: "accounting".into(),
+                    rounding: MoneyRounding::None.into(),
+                    quantity_ledger: false,
+                    currency: "EUR".to_string(),
+                },
+                ColumnDefinition {
+                    name: "ucet".into(),
+                    field_type: "link(accounts)".into(),
+                    rounding: MoneyRounding::None.into(),
+                    quantity_ledger: false,
+                    currency: String::new(),
+                },
+            ],
             ..Default::default()
         })
         .unwrap_err();
 
         assert_eq!(
             error.message(),
-            "The account relationship is built into ACCOUNTING and cannot be configured as a table link"
+            "The account relationship is built into ACCOUNTING and cannot be declared as a link"
         );
     }
 
@@ -978,70 +989,26 @@ mod tests {
         );
     }
 
+    fn link_column(name: &str, linked_table: &str) -> ColumnDefinition {
+        ColumnDefinition {
+            name: name.into(),
+            field_type: format!("link({linked_table})"),
+            rounding: MoneyRounding::None.into(),
+            quantity_ledger: false,
+            currency: String::new(),
+        }
+    }
+
     /// An invoice needs a supplier and a buyer, both naming a company in
-    /// `adresar`. Two links to one table is the shape that would express it.
+    /// `adresar`. Each is a column, so naming them apart is all it takes.
     #[test]
-    fn a_table_cannot_link_to_the_same_table_twice() {
-        let error = prepare_table_definition(PostTableDefinitionRequest {
-            profile_name: "default".into(),
-            table_name: "faktura".into(),
-            links: vec![
-                TableLink {
-                    linked_table_name: "adresar".into(),
-                    required: true,
-                },
-                TableLink {
-                    linked_table_name: "adresar".into(),
-                    required: true,
-                },
-            ],
-            ..Default::default()
-        })
-        .unwrap_err();
-
-        assert_eq!(error.message(), "Duplicate link to table 'adresar'");
-    }
-
-    /// Nor can the two columns be declared by hand: the generated FK column is
-    /// always `<linked>_id`, and that suffix is reserved.
-    #[test]
-    fn foreign_key_columns_cannot_be_declared_as_user_columns() {
-        let error = prepare_table_definition(PostTableDefinitionRequest {
-            profile_name: "default".into(),
-            table_name: "faktura".into(),
-            columns: vec![ColumnDefinition {
-                name: "dodavatel_id".into(),
-                field_type: "text".into(),
-                rounding: MoneyRounding::None.into(),
-                quantity_ledger: false,
-                currency: String::new(),
-            }],
-            ..Default::default()
-        })
-        .unwrap_err();
-
-        assert_eq!(
-            error.message(),
-            "Column name cannot be 'id', 'deleted', 'created_at', 'row_revision' or end with '_id'"
-        );
-    }
-
-    /// Links themselves are fine — the restriction is one per target table, and
-    /// the column name is derived from the target rather than chosen.
-    #[test]
-    fn links_to_distinct_tables_are_accepted() {
+    fn a_table_can_link_to_the_same_table_twice() {
         let prepared = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "faktura".into(),
-            links: vec![
-                TableLink {
-                    linked_table_name: "adresar".into(),
-                    required: true,
-                },
-                TableLink {
-                    linked_table_name: "sklad".into(),
-                    required: false,
-                },
+            columns: vec![
+                link_column("dodavatel", "adresar"),
+                link_column("odberatel", "adresar"),
             ],
             ..Default::default()
         })
@@ -1049,7 +1016,77 @@ mod tests {
 
         assert_eq!(
             prepared.links,
-            vec![("adresar".to_string(), true), ("sklad".to_string(), false)]
+            vec![
+                ("adresar".to_string(), "dodavatel".to_string()),
+                ("adresar".to_string(), "odberatel".to_string()),
+            ]
         );
+    }
+
+    /// A link is physically named by its ordinal like every other column, which
+    /// is what leaves the name free to be an alias the user can rename.
+    #[test]
+    fn a_link_is_named_by_its_ordinal_and_aliased_by_its_name() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "faktura".into(),
+            columns: vec![link_column("dodavatel", "adresar")],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(prepared.sql_columns[0].physical_name, "1");
+        assert_eq!(prepared.sql_columns[0].display_name, "dodavatel");
+        assert_eq!(prepared.sql_columns[0].field_type, "link(adresar)");
+    }
+
+    /// Two columns cannot share a name, and a link is a column, so this is the
+    /// same rule that already governs the rest of them.
+    #[test]
+    fn two_links_cannot_share_one_name() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "faktura".into(),
+            columns: vec![
+                link_column("dodavatel", "adresar"),
+                link_column("dodavatel", "sklad"),
+            ],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(error.message(), "Duplicate column name 'dodavatel'");
+    }
+
+    #[test]
+    fn a_table_cannot_link_to_itself() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "faktura".into(),
+            columns: vec![link_column("predchodca", "faktura")],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(
+            error.message(),
+            "Link 'predchodca' cannot point at the table being created"
+        );
+    }
+
+    /// Links are indexed when they are created, so asking for one again is a
+    /// mistake worth reporting rather than a duplicate index to build.
+    #[test]
+    fn a_link_cannot_be_indexed_by_hand() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "faktura".into(),
+            columns: vec![link_column("dodavatel", "adresar")],
+            indexes: vec!["dodavatel".into()],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(error.message(), "Link 'dodavatel' is indexed automatically");
     }
 }

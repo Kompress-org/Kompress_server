@@ -42,7 +42,6 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
             field_type: "text".into(),
             currency: String::new(),
         }],
-        links: vec![],
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -50,19 +49,24 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
     let customers_result = post_table_definition(&pool, customers_request).await;
     assert!(customers_result.is_ok(), "Failed to create prerequisite customers table: {:?}", customers_result);
 
-    let fk_column_name = format!("{}_id", customers_table);
+    let fk_column_name = customers_table.to_string();
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: orders_table,
-        columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: fk_column_name.clone(),
+        columns: vec![
+        ColumnDefinition {
+            name: customers_table.to_string(),
+            field_type: format!("link({})", customers_table),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        ColumnDefinition { quantity_ledger: false, rounding: 0, name: fk_column_name.clone(),
             field_type: "int".into(),
             currency: String::new(),
-        }],
-        links: vec![TableLink {
-            linked_table_name: customers_table,
-            required: true,
-        }],
+        },
+    ],
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
@@ -179,14 +183,19 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "payments".into(),
-        columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "amount".into(),
+        columns: vec![
+        ColumnDefinition {
+            name: table_name.to_string(),
+            field_type: format!("link({})", table_name),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        ColumnDefinition { quantity_ledger: false, rounding: 0, name: "amount".into(),
             field_type: "text".into(),
             currency: String::new(),
-        }],
-        links: vec![TableLink {
-            linked_table_name: table_name.into(),
-            required: true,
-        }],
+        },
+    ],
         row_display_columns: Vec::new(),
         ..Default::default()
     };
@@ -203,10 +212,6 @@ async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "employees".into(),
-        links: vec![TableLink {
-            linked_table_name: "employees".into(),
-            required: false,
-        }],
         row_display_columns: Vec::new(),
         ..Default::default()
     };
@@ -259,10 +264,19 @@ async fn test_race_condition_on_table_creation(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: format!("concurrent_profile_{}", unique_id),
         table_name: "racy_table".into(),
-        columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "test_col".into(),
+        columns: vec![
+        ColumnDefinition {
+            name: "employees".into(),
+            field_type: "link(employees)".into(),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        ColumnDefinition { quantity_ledger: false, rounding: 0, name: "test_col".into(),
             field_type: "text".into(),
             currency: String::new(),
-        }],
+        },
+    ],
         row_display_columns: Vec::new(),
         ..Default::default()
     };

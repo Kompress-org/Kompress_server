@@ -15,7 +15,10 @@ pub struct AnalyticsColumnMetadata {
 #[derive(Debug, Clone)]
 pub struct AnalyticsLinkMetadata {
     pub linked_table: String,
-    pub required: bool,
+    /// The link's SQL column, an ordinal like every other column's.
+    pub physical_name: String,
+    /// What the link is called to users.
+    pub display_name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -46,7 +49,8 @@ struct ColumnRow {
 struct LinkRow {
     source_table_id: i64,
     linked_table: String,
-    is_required: bool,
+    physical_name: String,
+    display_name: String,
 }
 
 /// Loads the runtime table definitions used to register a profile with
@@ -108,11 +112,13 @@ pub async fn load_profile_catalog(
             r#"
             SELECT tdl.source_table_id,
                    linked.table_name AS linked_table,
-                   tdl.is_required
+                   tdc.physical_name,
+                   tdc.display_name
             FROM table_definition_links tdl
             JOIN table_definitions linked ON linked.id = tdl.linked_table_id
+            JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
             WHERE tdl.source_table_id = ANY($1)
-            ORDER BY tdl.source_table_id, linked.table_name
+            ORDER BY tdl.source_table_id, tdc.ordinal
             "#,
         )
         .bind(&table_ids)
@@ -142,7 +148,8 @@ pub async fn load_profile_catalog(
             .or_default()
             .push(AnalyticsLinkMetadata {
                 linked_table: row.linked_table,
-                required: row.is_required,
+                physical_name: row.physical_name,
+                display_name: row.display_name,
             });
     }
 

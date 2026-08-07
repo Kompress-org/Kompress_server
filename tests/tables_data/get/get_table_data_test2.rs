@@ -90,7 +90,6 @@ async fn create_comprehensive_data_table(pool: &PgPool, table_name: &str, schema
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "date_field".into(), field_type: "date".into(), currency: String::new(),},
         ],
         indexes: vec!["text_field".into()],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
 
@@ -185,7 +184,6 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "description".into(), field_type: "text".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, category_def).await?;
@@ -196,13 +194,17 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
         profile_name: schema_name.into(),
         table_name: product_table.clone(),
         columns: vec![
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+        TableColumnDefinition {
+            name: category_table.to_string(),
+            field_type: format!("link({})", category_table),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "decimal(10,2)".into(), currency: String::new(),},
-        ],
+    ],
         indexes: vec![],
-        links: vec![
-            TableLink { linked_table_name: category_table.clone(), required: true },
-        ],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, product_def).await?;
@@ -213,14 +215,24 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
         profile_name: schema_name.into(),
         table_name: order_table.clone(),
         columns: vec![
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "quantity".into(), field_type: "int".into(), currency: String::new(),},
+        TableColumnDefinition {
+            name: product_table.to_string(),
+            field_type: format!("link({})", product_table),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        TableColumnDefinition {
+            name: category_table.to_string(),
+            field_type: format!("link({})", category_table),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "quantity".into(), field_type: "int".into(), currency: String::new(),},
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "notes".into(), field_type: "text".into(), currency: String::new(),},
-        ],
+    ],
         indexes: vec![],
-        links: vec![
-            TableLink { linked_table_name: product_table.clone(), required: true },
-            TableLink { linked_table_name: category_table.clone(), required: false },
-        ],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, order_def).await?;
@@ -245,7 +257,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), proto_string("Gaming Laptop"));
     product_data.insert("price".into(), proto_string("1299.99"));
-    product_data.insert(format!("{}_id", category_table), proto_number(category_response.inserted_id as f64));
+    product_data.insert(category_table.to_string(), proto_number(category_response.inserted_id as f64));
 
     let product_request = PostTableDataRequest {
         profile_name: schema_name.into(),
@@ -259,8 +271,8 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
     let mut order_data = HashMap::new();
     order_data.insert("quantity".into(), proto_number(2.0));
     order_data.insert("notes".into(), proto_string("Express shipping requested"));
-    order_data.insert(format!("{}_id", product_table), proto_number(product_response.inserted_id as f64));
-    order_data.insert(format!("{}_id", category_table), proto_number(category_response.inserted_id as f64));
+    order_data.insert(product_table.to_string(), proto_number(product_response.inserted_id as f64));
+    order_data.insert(category_table.to_string(), proto_number(category_response.inserted_id as f64));
 
     let order_request = PostTableDataRequest {
         profile_name: schema_name.into(),
@@ -298,7 +310,6 @@ async fn create_large_data_context(pool: &PgPool, schema_name: &str) -> Result<L
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "unicode_text".into(), field_type: "text".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, table_def).await?;
@@ -534,8 +545,8 @@ async fn test_retrieve_record_with_foreign_keys() {
     assert_eq!(response.data["notes"], "Express shipping requested");
 
     // Verify foreign key columns are included
-    let product_fk_column = format!("{}_id", context.product_table);
-    let category_fk_column = format!("{}_id", context.category_table);
+    let product_fk_column = context.product_table.to_string();
+    let category_fk_column = context.category_table.to_string();
 
     assert!(response.data.contains_key(&product_fk_column), "Missing required FK column: {}", product_fk_column);
     assert!(response.data.contains_key(&category_fk_column), "Missing optional FK column: {}", category_fk_column);
@@ -573,7 +584,7 @@ async fn test_retrieve_product_with_single_foreign_key() {
     assert_eq!(response.data["price"], "1299.99");
 
     // Verify foreign key column is included
-    let category_fk_column = format!("{}_id", context.category_table);
+    let category_fk_column = context.category_table.to_string();
     assert!(response.data.contains_key(&category_fk_column));
     assert_eq!(response.data[&category_fk_column], context.category_id.to_string());
 
@@ -897,7 +908,6 @@ async fn test_retrieve_deleted_record() {
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, table_def).await.unwrap();

@@ -51,7 +51,6 @@ async fn create_financial_table(
             },
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
 

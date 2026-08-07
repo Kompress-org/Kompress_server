@@ -1,6 +1,5 @@
 // tests/tables_data/handlers/get_table_data_count_test.rs
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
-use common::proto::komp_ac::table_definition::TableLink;
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::GetTableDataCountRequest;
 use rstest::{fixture, rstest};
@@ -39,7 +38,6 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
             currency: String::new(),
         }],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
 
@@ -238,7 +236,6 @@ async fn test_empty_table_count(#[future] pool: PgPool) {
             currency: String::new(),
         }],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
 

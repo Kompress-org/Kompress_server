@@ -43,7 +43,6 @@ async fn create_data_type_test_table(
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_decimal".into(), field_type: "decimal(10,2)".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, table_def_request).await?;
@@ -66,7 +65,6 @@ async fn create_financial_table(
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "rate".into(), field_type: "decimal(10, 5)".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, table_def_request).await?;

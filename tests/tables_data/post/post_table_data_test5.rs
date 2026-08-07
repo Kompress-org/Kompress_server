@@ -31,7 +31,6 @@ async fn create_integer_robustness_tables(pool: &PgPool, profile_name: &str) -> 
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "another_bigint".into(), field_type: "bigint".into(), currency: String::new(),}, // i64 (alias)
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, mixed_def).await?;
@@ -47,7 +46,6 @@ async fn create_integer_robustness_tables(pool: &PgPool, profile_name: &str) -> 
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "value2".into(), field_type: "bigint".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, bigint_def).await?;
@@ -63,7 +61,6 @@ async fn create_integer_robustness_tables(pool: &PgPool, profile_name: &str) -> 
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "value2".into(), field_type: "int".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, integer_def).await?;

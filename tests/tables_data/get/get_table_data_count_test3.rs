@@ -21,7 +21,6 @@ async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
             }
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
 
@@ -33,18 +32,19 @@ async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
         profile_name: profile_name.clone(),
         table_name: child_table.to_string(),
         columns: vec![
-            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "description".to_string(),
+        ColumnDefinition {
+            name: parent_table.to_string(),
+            field_type: format!("link({})", parent_table),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        ColumnDefinition { quantity_ledger: false, rounding: 0, name: "description".to_string(),
                 field_type: "text".to_string(),
                 currency: String::new(),
-            }
-        ],
+            },
+    ],
         indexes: vec![],
-        links: vec![
-            TableLink {
-                linked_table_name: parent_table.to_string(),
-                required: false,
-            }
-        ],
         row_display_columns: Vec::new(),
     };
 
@@ -128,7 +128,6 @@ async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
                 }
             ],
             indexes: vec![],
-            links: vec![],
             row_display_columns: Vec::new(),
         };
         post_table_definition(&pool, request).await.unwrap();
@@ -140,26 +139,33 @@ async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
         profile_name: profile_name.clone(),
         table_name: "posts".to_string(),
         columns: vec![
-            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "title".to_string(),
+        ColumnDefinition {
+            name: "users".into(),
+            field_type: "link(users)".into(),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        ColumnDefinition {
+            name: "categories".into(),
+            field_type: "link(categories)".into(),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        ColumnDefinition {
+            name: "tags".into(),
+            field_type: "link(tags)".into(),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        ColumnDefinition { quantity_ledger: false, rounding: 0, name: "title".to_string(),
                 field_type: "text".to_string(),
                 currency: String::new(),
-            }
-        ],
+            },
+    ],
         indexes: vec![],
-        links: vec![
-            TableLink {
-                linked_table_name: "users".to_string(),
-                required: true,
-            },
-            TableLink {
-                linked_table_name: "categories".to_string(),
-                required: true,
-            },
-            TableLink {
-                linked_table_name: "tags".to_string(),
-                required: false,
-            }
-        ],
         row_display_columns: Vec::new(),
     };
 
@@ -236,7 +242,6 @@ async fn test_required_vs_optional_foreign_keys(#[future] pool: PgPool) {
             }
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, parent_request).await.unwrap();
@@ -247,18 +252,19 @@ async fn test_required_vs_optional_foreign_keys(#[future] pool: PgPool) {
         profile_name: profile_name.clone(),
         table_name: "employees".to_string(),
         columns: vec![
-            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".to_string(),
+        ColumnDefinition {
+            name: "companies".into(),
+            field_type: "link(companies)".into(),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        ColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".to_string(),
                 field_type: "text".to_string(),
                 currency: String::new(),
-            }
-        ],
+            },
+    ],
         indexes: vec![],
-        links: vec![
-            TableLink {
-                linked_table_name: "companies".to_string(),
-                required: true, // Required foreign key
-            }
-        ],
         row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, child_request).await.unwrap();
@@ -331,7 +337,6 @@ async fn test_performance_stress_large_dataset(#[future] pool: PgPool) {
             }
         ],
         indexes: vec!["number".to_string()], // Add index for better performance
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, request).await.unwrap();
@@ -405,7 +410,6 @@ async fn test_maximum_identifier_lengths(#[future] pool: PgPool) {
             }
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
 
@@ -460,7 +464,6 @@ async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
             }
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, request_a).await.unwrap();
@@ -472,18 +475,19 @@ async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
             profile_name: profile_name.clone(),
             table_name: tables[i].to_string(),
             columns: vec![
-                ColumnDefinition { quantity_ledger: false, rounding: 0, name: "data".to_string(),
+            ColumnDefinition {
+                name: tables[i-1].to_string(),
+                field_type: format!("link({})", tables[i-1]),
+                rounding: 0,
+                quantity_ledger: false,
+                currency: String::new(),
+            },
+            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "data".to_string(),
                     field_type: "text".to_string(),
                     currency: String::new(),
-                }
-            ],
+                },
+        ],
             indexes: vec![],
-            links: vec![
-                TableLink {
-                    linked_table_name: tables[i-1].to_string(),
-                    required: true,
-                }
-            ],
             row_display_columns: Vec::new(),
         };
         post_table_definition(&pool, request).await.unwrap();
@@ -556,7 +560,6 @@ async fn test_concurrent_insert_and_count(#[future] pool: PgPool) {
             }
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, request).await.unwrap();
@@ -661,7 +664,6 @@ async fn test_edge_case_all_records_deleted(#[future] pool: PgPool) {
             }
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(&pool, request).await.unwrap();
@@ -722,7 +724,6 @@ async fn test_cross_schema_isolation(#[future] pool: PgPool) {
                 }
             ],
             indexes: vec![],
-            links: vec![],
             row_display_columns: Vec::new(),
         };
         post_table_definition(&pool, request).await.unwrap();

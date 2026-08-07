@@ -1,6 +1,5 @@
 // tests/tables_data/handlers/post_table_data_test.rs
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
-use common::proto::komp_ac::table_definition::TableLink;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
 };
@@ -162,7 +161,6 @@ async fn create_adresar_table(
             },
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
 

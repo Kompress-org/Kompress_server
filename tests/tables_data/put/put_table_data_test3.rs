@@ -71,7 +71,6 @@ async fn create_advanced_data_type_table(
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "my_real_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
 
@@ -96,7 +95,6 @@ async fn create_foreign_key_test_tables(
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "description".into(), field_type: "text".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, category_def).await?;
@@ -107,13 +105,17 @@ async fn create_foreign_key_test_tables(
         profile_name: profile_name.into(),
         table_name: product_table.into(),
         columns: vec![
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
+        TableColumnDefinition {
+            name: category_table.to_string(),
+            field_type: format!("link({})", category_table),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "decimal(10,2)".into(), currency: String::new(),},
-        ],
+    ],
         indexes: vec![],
-        links: vec![
-            TableLink { linked_table_name: category_table.into(), required: true },
-        ],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, product_def).await?;
@@ -124,14 +126,24 @@ async fn create_foreign_key_test_tables(
         profile_name: profile_name.into(),
         table_name: order_table.into(),
         columns: vec![
-            TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "quantity".into(), field_type: "int".into(), currency: String::new(),},
+        TableColumnDefinition {
+            name: product_table.to_string(),
+            field_type: format!("link({})", product_table),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        TableColumnDefinition {
+            name: category_table.to_string(),
+            field_type: format!("link({})", category_table),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "quantity".into(), field_type: "int".into(), currency: String::new(),},
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "notes".into(), field_type: "text".into(), currency: String::new(),},
-        ],
+    ],
         indexes: vec![],
-        links: vec![
-            TableLink { linked_table_name: product_table.into(), required: true },
-            TableLink { linked_table_name: category_table.into(), required: false },
-        ],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, order_def).await?;
@@ -159,7 +171,6 @@ async fn create_integer_robustness_tables(
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "another_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, mixed_def).await?;
@@ -175,7 +186,6 @@ async fn create_integer_robustness_tables(
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "value2".into(), field_type: "bigint".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, bigint_def).await?;
@@ -191,7 +201,6 @@ async fn create_integer_robustness_tables(
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "value2".into(), field_type: "int".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
     post_table_definition(pool, integer_def).await?;
@@ -215,7 +224,6 @@ async fn create_financial_update_table(
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "discount".into(), field_type: "decimal(5, 3)".into(), currency: String::new(),},
         ],
         indexes: vec![],
-        links: vec![],
         row_display_columns: Vec::new(),
     };
 
@@ -426,7 +434,7 @@ async fn test_update_valid_foreign_key_reference(
     let mut product_data = HashMap::new();
     product_data.insert("name".to_string(), string_to_proto_value("Laptop"));
     product_data.insert("price".to_string(), string_to_proto_value("999.99"));
-    product_data.insert(format!("{}_id", context.category_table), Value { kind: Some(Kind::NumberValue(category1_response.inserted_id as f64)) });
+    product_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::NumberValue(category1_response.inserted_id as f64)) });
 
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -438,7 +446,7 @@ async fn test_update_valid_foreign_key_reference(
     // Update product to reference category2
     let mut update_data = HashMap::new();
     update_data.insert("name".to_string(), string_to_proto_value("Programming Book"));
-    update_data.insert(format!("{}_id", context.category_table), Value { kind: Some(Kind::NumberValue(category2_response.inserted_id as f64)) });
+    update_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::NumberValue(category2_response.inserted_id as f64)) });
 
     let update_request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -465,7 +473,7 @@ async fn test_update_valid_foreign_key_reference(
         .unwrap();
 
     let name: String = row.get("name");
-    let category_id: i64 = row.get(format!("{}_id", context.category_table).as_str());
+    let category_id: i64 = row.get(context.category_table.to_string().as_str());
 
     assert_eq!(name, "Programming Book");
     assert_eq!(category_id, category2_response.inserted_id);
@@ -492,7 +500,7 @@ async fn test_update_nonexistent_foreign_key_reference(
     let mut product_data = HashMap::new();
     product_data.insert("name".to_string(), string_to_proto_value("Laptop"));
     product_data.insert("price".to_string(), string_to_proto_value("999.99"));
-    product_data.insert(format!("{}_id", context.category_table), Value { kind: Some(Kind::NumberValue(category_response.inserted_id as f64)) });
+    product_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::NumberValue(category_response.inserted_id as f64)) });
 
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -503,7 +511,7 @@ async fn test_update_nonexistent_foreign_key_reference(
 
     // Try to update product to reference non-existent category
     let mut update_data = HashMap::new();
-    update_data.insert(format!("{}_id", context.category_table), Value { kind: Some(Kind::NumberValue(99999.0)) });
+    update_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::NumberValue(99999.0)) });
 
     let update_request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -543,7 +551,7 @@ async fn test_update_optional_foreign_key_to_null(
     let mut product_data = HashMap::new();
     product_data.insert("name".to_string(), string_to_proto_value("Book"));
     product_data.insert("price".to_string(), string_to_proto_value("29.99"));
-    product_data.insert(format!("{}_id", context.category_table), Value { kind: Some(Kind::NumberValue(category_response.inserted_id as f64)) });
+    product_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::NumberValue(category_response.inserted_id as f64)) });
 
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -556,8 +564,8 @@ async fn test_update_optional_foreign_key_to_null(
     let mut order_data = HashMap::new();
     order_data.insert("quantity".to_string(), Value { kind: Some(Kind::NumberValue(2.0)) });
     order_data.insert("notes".to_string(), string_to_proto_value("Initial order"));
-    order_data.insert(format!("{}_id", context.product_table), Value { kind: Some(Kind::NumberValue(product_response.inserted_id as f64)) });
-    order_data.insert(format!("{}_id", context.category_table), Value { kind: Some(Kind::NumberValue(category_response.inserted_id as f64)) });
+    order_data.insert(context.product_table.to_string(), Value { kind: Some(Kind::NumberValue(product_response.inserted_id as f64)) });
+    order_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::NumberValue(category_response.inserted_id as f64)) });
 
     let order_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -569,7 +577,7 @@ async fn test_update_optional_foreign_key_to_null(
     // Update to set optional foreign key to null
     let mut update_data = HashMap::new();
     update_data.insert("notes".to_string(), string_to_proto_value("Updated order - no category"));
-    update_data.insert(format!("{}_id", context.category_table), Value { kind: Some(Kind::NullValue(0)) });
+    update_data.insert(context.category_table.to_string(), Value { kind: Some(Kind::NullValue(0)) });
 
     let update_request = PutTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -596,7 +604,7 @@ async fn test_update_optional_foreign_key_to_null(
         .unwrap();
 
     let notes: String = row.get("notes");
-    let category_id: Option<i64> = row.get(format!("{}_id", context.category_table).as_str());
+    let category_id: Option<i64> = row.get(context.category_table.to_string().as_str());
 
     assert_eq!(notes, "Updated order - no category");
     assert!(category_id.is_none());
