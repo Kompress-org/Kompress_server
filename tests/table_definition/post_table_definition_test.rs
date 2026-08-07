@@ -390,7 +390,7 @@ async fn test_fail_on_invalid_table_name(#[future] pool: PgPool) {
     let mut request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
-        table_name: "ends_with_id".into(), // Invalid name
+        table_name: "deleted".into(), // Reserved: a system column name
         row_display_columns: Vec::new(),
         ..Default::default()
     };
@@ -398,7 +398,7 @@ async fn test_fail_on_invalid_table_name(#[future] pool: PgPool) {
     let result = post_table_definition(&pool, request.clone()).await;
     assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
 
-    request.table_name = "deleted".into(); // Reserved name
+    request.table_name = "row_revision".into(); // Also a system column name
     let result = post_table_definition(&pool, request.clone()).await;
     assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
 }
@@ -627,7 +627,7 @@ async fn test_fail_on_invalid_column_names(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_column_name_suffix_id(#[future] pool: PgPool) {
+async fn test_fail_on_system_column_name(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
@@ -636,7 +636,7 @@ async fn test_fail_on_column_name_suffix_id(#[future] pool: PgPool) {
         columns: vec![ColumnDefinition {
             quantity_ledger: false,
             rounding: 0,
-            name: "invalid_column_id".into(), // FIXED: Test invalid COLUMN name
+            name: "id".into(), // A system column name, unlike a plain `_id` suffix
             field_type: "text".into(),
             currency: String::new(),
         }],
@@ -646,10 +646,7 @@ async fn test_fail_on_column_name_suffix_id(#[future] pool: PgPool) {
     let result = post_table_definition(&pool, request).await;
     assert!(result.is_err());
     if let Err(status) = result {
-        // UPDATED: Should mention column, not table
-        assert!(
-            status.message().contains("Column name") && status.message().contains("end with '_id'")
-        );
+        assert!(status.message().contains("Column name"));
     }
 }
 

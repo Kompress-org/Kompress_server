@@ -217,7 +217,8 @@ async fn hydrate_column_values(
 ) -> Result<Vec<HydratedColumnValue>, Status> {
     let mut grouped = HashMap::<(String, i64), Vec<RequestedColumnDependency>>::new();
     for column in requested {
-        let foreign_key = format!("{}_id", column.target_table);
+        // A script names the link it travels along; that name is the column.
+        let foreign_key = column.target_table.clone();
         let Some(raw_row_id) = request
             .row_data
             .get(&foreign_key)

@@ -366,25 +366,13 @@ async fn post_table_data_attempt(
         validate_custom_rate_post_input(&request.data)?;
     }
     let phase_start = Instant::now();
-    let fk_columns = sqlx::query!(
-        r#"SELECT tdc.physical_name
-        FROM table_definition_links tdl
-        JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
-        WHERE tdl.source_table_id = $1
-        ORDER BY tdc.ordinal"#,
-        table_def.id
-    )
-    .fetch_all(db_pool)
-    .await
-    .map_err(|e| Status::internal(format!("Foreign key lookup error: {}", e)))?;
-    if let Some(metrics) = bulk_metrics.as_deref_mut() {
+        if let Some(metrics) = bulk_metrics.as_deref_mut() {
         metrics.foreign_key_lookup_ms += phase_start.elapsed().as_millis();
     }
 
+    // A link is a user column, named by its alias like any other, so the only
+    // system columns a request may name are these.
     let mut system_columns = vec!["deleted".to_string()];
-    for fk in fk_columns {
-        system_columns.push(fk.physical_name);
-    }
     let has_account_reference = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1 FROM table_accounting_definitions

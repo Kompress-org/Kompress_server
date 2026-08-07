@@ -24,6 +24,7 @@ mod tests {
             .into_iter()
             .map(|(source_table, target_table)| RelationshipLink {
                 source_table: source_table.to_string(),
+                fk_column: target_table.to_string(),
                 target_table: target_table.to_string(),
             })
             .collect::<Vec<_>>();
@@ -539,11 +540,12 @@ impl DependencyAnalyzer {
             error: error.to_string(),
         })?;
 
-        let links = sqlx::query_as::<_, (String, String)>(
-            r#"SELECT source.table_name, target.table_name
+        let links = sqlx::query_as::<_, (String, String, String)>(
+            r#"SELECT source.table_name, target.table_name, link_column.display_name
                FROM table_definition_links link
                JOIN table_definitions source ON source.id = link.source_table_id
                JOIN table_definitions target ON target.id = link.linked_table_id
+               JOIN table_definition_columns link_column ON link_column.id = link.column_id
                WHERE source.schema_id = $1 AND target.schema_id = $1"#,
         )
         .bind(self.schema_id)
@@ -553,9 +555,10 @@ impl DependencyAnalyzer {
             error: error.to_string(),
         })?
         .into_iter()
-        .map(|(source_table, target_table)| RelationshipLink {
+        .map(|(source_table, target_table, fk_column)| RelationshipLink {
             source_table,
             target_table,
+            fk_column,
         })
         .collect::<Vec<_>>();
 

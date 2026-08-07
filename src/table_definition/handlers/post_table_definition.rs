@@ -91,12 +91,20 @@ pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Resu
     Ok(())
 }
 
+/// System columns every managed table has. A name here would be ambiguous in a
+/// data request, where system and user columns share one namespace.
+fn is_system_column_name(name: &str) -> bool {
+    name == "id" || name == "deleted" || name == "created_at" || name == "row_revision"
+}
+
+/// A table may not be named after a system column, which would be ambiguous
+/// wherever a table and a column are named side by side.
+///
+/// The `_id` suffix is free: it was reserved when a link's column was built as
+/// `<linked_table>_id`, and nothing derives a column name from a table name any
+/// more.
 fn is_invalid_table_name(table_name: &str) -> bool {
-    table_name.ends_with("_id")
-        || table_name == "id"
-        || table_name == "deleted"
-        || table_name == "created_at"
-        || table_name == "row_revision"
+    is_system_column_name(table_name)
 }
 
 pub(crate) fn is_reserved_schema(schema_name: &str) -> bool {
@@ -124,6 +132,30 @@ pub(crate) fn validate_exact_identifier(s: &str, identifier_type: &str) -> Resul
     Ok(s.to_string())
 }
 
+/// Validates a column alias.
+///
+/// Unlike a table name, an alias may end in `_id`. Nothing generates a column
+/// name from a table name any more -- a link is named by its ordinal
+/// physically and by whatever the user called it to everyone else -- so the
+/// suffix collides with nothing. The generated aliases that do end in `_id`
+/// (`source_period_id`, `target_period_id`) are protected by the duplicate
+/// column-name check and by `UNIQUE (table_definition_id, display_name)`.
+pub(crate) fn validate_column_identifier(
+    column_name: &str,
+    identifier_type: &str,
+) -> Result<String, Status> {
+    let column_name = validate_exact_identifier(column_name, identifier_type)?;
+
+    if is_system_column_name(&column_name) {
+        return Err(Status::invalid_argument(format!(
+            "{} cannot be 'id', 'deleted', 'created_at' or 'row_revision'",
+            identifier_type
+        )));
+    }
+
+    Ok(column_name)
+}
+
 pub(crate) fn validate_table_identifier(
     table_name: &str,
     identifier_type: &str,
@@ -148,7 +180,7 @@ pub(crate) fn validate_table_identifier(
 
     if is_invalid_table_name(&table_name) {
         return Err(Status::invalid_argument(format!(
-            "{} cannot be 'id', 'deleted', 'created_at', 'row_revision' or end with '_id'",
+            "{} cannot be 'id', 'deleted', 'created_at' or 'row_revision'",
             identifier_type
         )));
     }
@@ -260,7 +292,7 @@ pub(crate) fn prepare_table_definition(
         let col_name = if is_accounting_transfer_generated_type(&col_def.field_type) {
             validate_exact_identifier(&col_def.name, "Column name")?
         } else {
-            validate_table_identifier(&col_def.name, "Column name")?
+            validate_column_identifier(&col_def.name, "Column name")?
         };
 
         if !seen_columns.insert(col_name.clone()) {
@@ -930,9 +962,12 @@ mod tests {
         assert!(error.message().contains("listed more than once"));
     }
 
+    /// `journal_id` is an ordinary name. It reads back as a result-set alias
+    /// inside journal queries, which never see a user column's alias, and a
+    /// user column is stored under its ordinal either way.
     #[test]
-    fn rejects_journal_id_as_a_stored_user_column() {
-        let error = prepare_table_definition(PostTableDefinitionRequest {
+    fn accepts_journal_id_as_a_stored_user_column() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
             profile_name: "default".into(),
             table_name: "invoice".into(),
             row_display_columns: Vec::new(),
@@ -945,12 +980,10 @@ mod tests {
             }],
             ..Default::default()
         })
-        .unwrap_err();
+        .unwrap();
 
-        assert_eq!(
-            error.message(),
-            "Column name cannot be 'id', 'deleted', 'created_at', 'row_revision' or end with '_id'"
-        );
+        assert_eq!(prepared.sql_columns[0].display_name, "journal_id");
+        assert_eq!(prepared.sql_columns[0].physical_name, "1");
     }
 
     #[test]

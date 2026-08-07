@@ -84,12 +84,19 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
     };
     post_table_definition(pool, category_def).await?;
 
-    // Create product table with required link to category
+    // Create product table with a link to category
     let product_def = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
         profile_name: profile_name.into(),
         table_name: product_table.into(),
         columns: vec![
+            TableColumnDefinition {
+                quantity_ledger: false,
+                rounding: 0,
+                name: category_table.to_string(),
+                field_type: format!("link({})", category_table),
+                currency: String::new(),
+            },
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
             TableColumnDefinition { quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "decimal(10,2)".into(), currency: String::new(),},
         ],
@@ -560,15 +567,16 @@ async fn test_insert_with_nonexistent_foreign_key(#[future] foreign_key_test_con
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_insert_with_null_required_foreign_key(#[future] foreign_key_test_context: ForeignKeyTestContext) {
+async fn test_insert_with_omitted_foreign_key_is_allowed(#[future] foreign_key_test_context: ForeignKeyTestContext) {
     let context = foreign_key_test_context.await;
     let indexer_tx = create_test_indexer_channel().await;
 
-    // Try to insert product without category_id (required foreign key)
+    // A link is a column like any other: nullable in SQL, with requiredness
+    // expressed as a validation rule rather than baked into the schema.
     let mut product_data = HashMap::new();
     product_data.insert("name".into(), create_string_value("Laptop"));
     product_data.insert("price".into(), create_string_value("999.99"));
-    // Intentionally omit category_id
+    // The link is left out entirely.
 
     let product_request = PostTableDataRequest {
         profile_name: context.profile_name.clone(),
@@ -577,12 +585,7 @@ async fn test_insert_with_null_required_foreign_key(#[future] foreign_key_test_c
     };
 
     let result = post_table_data(&context.pool, product_request, &indexer_tx).await;
-    assert!(result.is_err(), "Insert without required foreign key should fail");
-
-    if let Err(err) = result {
-        assert_eq!(err.code(), tonic::Code::Internal);
-        assert!(err.message().contains("Insert failed"));
-    }
+    assert!(result.is_ok(), "an unset link is allowed: {result:?}");
 }
 
 #[rstest]
@@ -685,9 +688,22 @@ async fn test_multiple_foreign_keys_scenario(#[future] foreign_key_test_context:
     let quantity_column =
         db_column_for(&context.pool, &context.profile_name, &context.order_table, "quantity").await;
 
-    // Verify the data was inserted correctly
-    let product_id_col = context.product_table.to_string();
-    let category_id_col = context.category_table.to_string();
+    // A link is stored under its ordinal, like every other column, so the
+    // physical name has to be resolved from the alias.
+    let product_id_col = db_column_for(
+        &context.pool,
+        &context.profile_name,
+        &context.order_table,
+        &context.product_table,
+    )
+    .await;
+    let category_id_col = db_column_for(
+        &context.pool,
+        &context.profile_name,
+        &context.order_table,
+        &context.category_table,
+    )
+    .await;
 
     let query = format!(
         r#"SELECT "{}" AS quantity, "{}", "{}" FROM "{}"."{}" WHERE id = $1"#,

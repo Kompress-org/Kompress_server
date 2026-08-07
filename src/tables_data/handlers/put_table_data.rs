@@ -181,22 +181,10 @@ async fn put_table_data_attempt(
     if table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
         validate_custom_rate_put_input(&request.data)?;
     }
-    let fk_columns = sqlx::query!(
-        r#"SELECT tdc.physical_name
-        FROM table_definition_links tdl
-        JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
-        WHERE tdl.source_table_id = $1
-        ORDER BY tdc.ordinal"#,
-        table_def.id
-    )
-    .fetch_all(db_pool)
-    .await
-    .map_err(|e| Status::internal(format!("Foreign key lookup error: {}", e)))?;
-
+    
+    // A link is a user column, named by its alias like any other, so the only
+    // system columns a request may name are these.
     let mut system_columns = vec!["deleted".to_string()];
-    for fk in &fk_columns {
-        system_columns.push(fk.physical_name.clone());
-    }
     let has_account_reference = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1 FROM table_accounting_definitions
@@ -300,9 +288,8 @@ async fn put_table_data_attempt(
                     _ => {}
                 }
             } else {
-                // Script references linked table - add foreign key column
-                let fk_column = format!("{}_id", dep.target_table);
-                required_columns.insert(fk_column);
+                // Script references a link, which is named by its alias.
+                required_columns.insert(dep.target_table.clone());
             }
         }
     }

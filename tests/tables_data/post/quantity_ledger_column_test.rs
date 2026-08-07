@@ -77,7 +77,7 @@ async fn post_concurrent_deliveries(
                         data: HashMap::from([
                             ("quantity".to_string(), number_value(1.0)),
                             ("processed".to_string(), number_value(1.0)),
-                            ("product_id".to_string(), number_value(product_id as f64)),
+                            ("product".to_string(), number_value(product_id as f64)),
                         ]),
                     },
                     &indexer_tx,
@@ -284,6 +284,13 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
             table_name: delivery_table.to_string(),
             columns: vec![
                 ColumnDefinition {
+                    name: product_table.to_string(),
+                    field_type: format!("link({})", product_table),
+                    rounding: 0,
+                    quantity_ledger: false,
+                    currency: String::new(),
+                },
+                ColumnDefinition {
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -471,13 +478,6 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             table_name: product_table.to_string(),
             columns: vec![
             ColumnDefinition {
-                name: product_table.to_string(),
-                field_type: format!("link({})", product_table),
-                rounding: 0,
-                quantity_ledger: false,
-                currency: String::new(),
-            },
-            ColumnDefinition {
                     name: "name".to_string(),
                     field_type: "text".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -584,7 +584,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
                 ("quantity".to_string(), number_value(5.0)),
                 ("processed".to_string(), number_value(5.0)),
                 (
-                    "product_id".to_string(),
+                    "product".to_string(),
                     number_value(first_product.inserted_id as f64),
                 ),
             ]),
@@ -677,7 +677,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             table_name: delivery_table.to_string(),
             id: delivery.inserted_id,
             data: HashMap::from([(
-                "product_id".to_string(),
+                "product".to_string(),
                 number_value(second_product.inserted_id as f64),
             )]),
             expected_revision: unchanged.row_revision,

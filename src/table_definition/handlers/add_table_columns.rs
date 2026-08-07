@@ -1,9 +1,10 @@
 use crate::shared::money::normalize_currency_code;
 use crate::table_definition::handlers::post_table_definition::{
-    is_reserved_schema, validate_exact_identifier, validate_table_identifier,
+    is_reserved_schema, validate_column_identifier, validate_exact_identifier,
+    validate_table_identifier,
 };
 use crate::table_definition::models::{
-    expand_generated_columns, map_field_type, validate_quantity_ledger_column,
+    expand_generated_columns, link_target, map_field_type, validate_quantity_ledger_column,
 };
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 use common::proto::komp_ac::table_definition::{
@@ -121,7 +122,7 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
     let mut seen_columns = HashSet::new();
     let mut columns = Vec::with_capacity(requested_columns.len());
     for column in requested_columns {
-        let display_name = validate_table_identifier(&column.name, "Column name")?;
+        let display_name = validate_column_identifier(&column.name, "Column name")?;
         if !seen_columns.insert(display_name.clone()) {
             return Err(Status::invalid_argument(format!(
                 "Duplicate column name '{}'",
@@ -275,6 +276,17 @@ async fn execute_add_columns(
         .collect::<Vec<_>>();
 
     for column in &additions {
+        if link_target(&column.field_type).is_some()
+            && prepared.indexes.contains(&column.display_name)
+        {
+            return Err(Status::invalid_argument(format!(
+                "Link '{}' is indexed automatically",
+                column.display_name
+            )));
+        }
+    }
+
+    for column in &additions {
         stored_columns.push(ColumnDefinition {
             name: column.display_name.clone(),
             field_type: column.field_type.clone(),
@@ -358,12 +370,61 @@ async fn execute_add_columns(
         })?;
     }
 
-    let index_sql = generate_index_sql(
+    // A link needs its metadata row and its index, the same two things
+    // PostTableDefinition gives it.
+    let mut link_index_sql = Vec::new();
+    for column in &additions {
+        let Some(linked_table) = link_target(&column.field_type) else {
+            continue;
+        };
+        let linked_id = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
+        )
+        .bind(schema.id)
+        .bind(&linked_table)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Linked table lookup failed: {}", e)))?
+        .ok_or_else(|| Status::not_found(format!("Linked table {} not found", linked_table)))?;
+
+        let column_id = sqlx::query_scalar::<_, i64>(
+            r#"SELECT id FROM table_definition_columns
+               WHERE table_definition_id = $1 AND physical_name = $2"#,
+        )
+        .bind(table_def.id)
+        .bind(&column.physical_name)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Added link column lookup failed: {}", e)))?;
+
+        sqlx::query(
+            r#"INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id)
+               VALUES ($1, $2, $3)"#,
+        )
+        .bind(column_id)
+        .bind(table_def.id)
+        .bind(linked_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Failed to save link: {}", e)))?;
+
+        link_index_sql.push(format!(
+            r#"CREATE INDEX "idx_{}_{}_fk" ON "{}"."{}" ("{}")"#,
+            prepared.table_name,
+            column.physical_name,
+            prepared.profile_name,
+            prepared.table_name,
+            column.physical_name
+        ));
+    }
+
+    let mut index_sql = generate_index_sql(
         &prepared.profile_name,
         &prepared.table_name,
         &prepared.indexes,
         &additions,
     )?;
+    index_sql.extend(link_index_sql);
 
     for sql in &index_sql {
         sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -386,6 +447,14 @@ fn generate_alter_table_sql(
     let clauses = additions
         .iter()
         .map(|column| {
+            // A link brings its foreign key with it, exactly as it would had
+            // the column been declared when the table was created.
+            if let Some(linked_table) = link_target(&column.field_type) {
+                return format!(
+                    r#"ADD COLUMN "{}" {} REFERENCES "{}"."{}"(id)"#,
+                    column.physical_name, column.sql_type, profile_name, linked_table
+                );
+            }
             let ledger_clause = if column.quantity_ledger {
                 " NOT NULL DEFAULT 0"
             } else {

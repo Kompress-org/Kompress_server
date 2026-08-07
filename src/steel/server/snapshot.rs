@@ -108,7 +108,9 @@ pub async fn prepare_script_context(
                     })?;
                     script_value(value, field_type.as_deref(), currency.as_deref())?
                 } else {
-                    let foreign_key = format!("{}_id", table);
+                    // A script names the link it travels along; that name is
+                    // the column holding the referenced row's id.
+                    let foreign_key = table.clone();
                     let row_id = row_data
                         .get(&foreign_key)
                         .ok_or_else(|| {

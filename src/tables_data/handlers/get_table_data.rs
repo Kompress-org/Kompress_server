@@ -82,22 +82,9 @@ pub async fn get_table_data_for_timezone(
         })
         .collect::<HashMap<_, _>>();
 
-    let fk_columns_query = sqlx::query!(
-        r#"SELECT tdc.physical_name
-        FROM table_definition_links tdl
-        JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
-        WHERE tdl.source_table_id = $1
-        ORDER BY tdc.ordinal"#,
-        table_def_id
-    )
-    .fetch_all(db_pool)
-    .await
-    .map_err(|e| Status::internal(format!("Foreign key lookup error: {}", e)))?;
-
-    let mut foreign_key_columns = fk_columns_query
-        .into_iter()
-        .map(|fk| fk.physical_name)
-        .collect::<Vec<_>>();
+    // Links are ordinary columns and already listed among the user columns by
+    // their alias; only the built-in account reference is a system column.
+    let mut foreign_key_columns: Vec<String> = Vec::new();
     let has_account_reference = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1 FROM table_accounting_definitions

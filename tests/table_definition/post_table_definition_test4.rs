@@ -163,7 +163,7 @@ async fn test_fail_gracefully_if_schema_is_missing(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[serial(db)]
-async fn test_column_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
+async fn test_column_name_with_id_suffix_is_accepted(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
@@ -176,20 +176,16 @@ async fn test_column_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
         row_display_columns: Vec::new(),
         ..Default::default()
     };
+    // Nothing derives a column name from a table name any more, so the `_id`
+    // suffix is an ordinary part of a column's alias.
     let result = post_table_definition(&pool, request).await;
-    assert!(result.is_err(), "Column names ending with '_id' should be rejected");
-    if let Err(status) = result {
-        assert_eq!(status.code(), tonic::Code::InvalidArgument);
-        assert!(status
-            .message()
-            .contains("Column name cannot be 'id', 'deleted', 'created_at', 'row_revision' or end with '_id'"));
-    }
+    assert!(result.is_ok(), "column names may end with '_id': {result:?}");
 }
 
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_table_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
+async fn test_table_name_with_id_suffix_is_accepted(#[future] pool: PgPool) {
     let pool = pool.await;
 
     let request = PostTableDefinitionRequest {
@@ -205,9 +201,5 @@ async fn test_table_name_with_id_suffix_is_rejected(#[future] pool: PgPool) {
     };
 
     let result = post_table_definition(&pool, request).await;
-    assert!(result.is_err(), "Table names ending with '_id' should be rejected");
-    if let Err(status) = result {
-        assert_eq!(status.code(), tonic::Code::InvalidArgument);
-        assert!(status.message().contains("Table name cannot be 'id', 'deleted', 'created_at', 'row_revision' or end with '_id'"));
-    }
+    assert!(result.is_ok(), "table names may end with '_id': {result:?}");
 }

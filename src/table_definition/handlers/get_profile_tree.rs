@@ -3,7 +3,7 @@ use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
         ProfileTreeResponse,
-        profile_tree_response::{Profile, Table},
+        profile_tree_response::{Dependency, Profile, Table},
     },
 };
 use sqlx::{PgPool, Row};
@@ -76,7 +76,12 @@ pub async fn get_profile_tree(
                     name: table_name,
                     depends_on: dependencies
                         .into_iter()
-                        .filter_map(|d| d["linked_name"].as_str().map(|s| s.to_string()))
+                        .filter_map(|d| {
+                            Some(Dependency {
+                                table_name: d["linked_name"].as_str()?.to_string(),
+                                column_name: d["column_name"].as_str()?.to_string(),
+                            })
+                        })
                         .collect(),
                     row_display_columns: record.try_get("row_display_columns").map_err(|e| {
                         Status::internal(format!("Failed to read row display column: {}", e))
