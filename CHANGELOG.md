@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Shared column-type vocabulary** — a new `ListColumnTypes` gRPC endpoint returns every column type a table may declare, along with the SQL type it maps to and client-facing options (declarable, compound, spelling, currency requirement, creation-only, quantity-ledger support, and grouping).
+- **ERP simulation suite** — `simulation/` provides a reproducible demo environment with an ERP-style accounting profile, seeded demo data, scripted user activity, and an analytics graph walkthrough (`bootstrap_erp.sh`, `seed_demo_data.sh`, `simulate_activity.sh`, `run_simulation.sh`).
+
+### Changed
+
+- **Automatic indexing of ACCOUNTING_TRANSFER tables** — the generated source- and target-period columns are now indexed automatically (filtered on `deleted = FALSE`), and definition rows (`accounting`, `accounting_transfer`) can no longer be indexed manually.
 
 ## [v0.8.38] — 2026-08-05
 

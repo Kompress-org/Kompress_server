@@ -690,7 +690,7 @@ ANALYTICS_QUERY_JSON="$(
     jq -cn --arg profile "$PROFILE_NAME" \
         '{profileName: $profile, sql: "SELECT id, name FROM customers ORDER BY id LIMIT 100", maxRows: 100}'
 )"
-ECB_PREVIEW_JSON='{"originalAmount":"100.00","originalCurrency":"EUR","conversionContext":"ECB_CONVERSION_CONTEXT_ORDINARY_TRANSACTION","anchorDate":"2026-07-20"}'
+ECB_PREVIEW_JSON='{"originalAmount":"100.00","originalCurrency":"EUR","conversionContext":"ECB_CONVERSION_CONTEXT_ORDINARY_TRANSACTION","conversionBasisDate":"2026-07-20"}'
 DOCUMENT_LIST_JSON='{"limit":20}'
 CUSTOMER_WRITE_JSON="$(
     jq -cn --arg profile "$PROFILE_NAME" \
@@ -775,6 +775,7 @@ run_case order-line-insert komp_ac.tables_data.TablesData.PostTableData "$ORDER_
 run_case order-line-distributed komp_ac.tables_data.TablesData.PostTableData "$DISTRIBUTED_ORDER_LINE_WRITE_JSON" accountant
 run_case journal-insert komp_ac.accounting.Accounting.PostJournal "$JOURNAL_WRITE_JSON" accountant
 run_case document-insert komp_ac.document_data.DocumentDataService.SaveDocument "$DOCUMENT_WRITE_JSON" accountant
+run_case column-types komp_ac.table_definition.TableDefinition.ListColumnTypes '{}' none
 run_case profile-tree komp_ac.table_definition.TableDefinition.GetProfileTree '{}' none
 run_case profile-details komp_ac.table_definition.TableDefinition.GetProfileDetails "$PROFILE_JSON" none
 run_case rename-history komp_ac.table_definition.TableDefinition.GetColumnAliasRenameHistory "$RENAME_HISTORY_JSON" none
