@@ -9,9 +9,12 @@ authenticate_erp_users
 ACCOUNTANT_BEARER="$(cat "$ERP_TOKEN_DIR/accountant.bearer")"
 
 post_data() {
+  local operation_key="${ERP_OPERATION_KEY:?ERP_OPERATION_KEY must be set before posting data}"
+  local operation_hash
   local idempotency_key
+  operation_hash="$(printf 'slovakia_demo:%s' "$operation_key" | sha256sum | cut -d' ' -f1)"
+  idempotency_key="${operation_hash:0:8}-${operation_hash:8:4}-${operation_hash:12:4}-${operation_hash:16:4}-${operation_hash:20:12}"
   local operation_created_at
-  idempotency_key="$(uuidgen)"
   operation_created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   grpcurl -plaintext \
     -H "authorization: $ACCOUNTANT_BEARER" \
@@ -26,7 +29,7 @@ row_id() {
 
 if [[ "${ERP_SKIP_MASTER:-0}" != "1" ]]; then
 
-company_id="$(post_data <<'JSON' | row_id
+company_id="$(ERP_OPERATION_KEY="company" post_data <<'JSON' | row_id
 {
   "profile_name":"slovakia_demo",
   "table_name":"company_settings",
@@ -46,7 +49,7 @@ company_id="$(post_data <<'JSON' | row_id
 JSON
 )"
 
-vat23_id="$(post_data <<'JSON' | row_id
+vat23_id="$(ERP_OPERATION_KEY="tax-code-SK_VAT_23" post_data <<'JSON' | row_id
 {
   "profile_name":"slovakia_demo",
   "table_name":"tax_codes",
@@ -68,7 +71,7 @@ vat23_id="$(post_data <<'JSON' | row_id
 JSON
 )"
 
-vat19_id="$(post_data <<'JSON' | row_id
+vat19_id="$(ERP_OPERATION_KEY="tax-code-SK_VAT_19" post_data <<'JSON' | row_id
 {
   "profile_name":"slovakia_demo",
   "table_name":"tax_codes",
@@ -90,7 +93,7 @@ vat19_id="$(post_data <<'JSON' | row_id
 JSON
 )"
 
-vat5_id="$(post_data <<'JSON' | row_id
+vat5_id="$(ERP_OPERATION_KEY="tax-code-SK_VAT_5" post_data <<'JSON' | row_id
 {
   "profile_name":"slovakia_demo",
   "table_name":"tax_codes",
@@ -112,7 +115,7 @@ vat5_id="$(post_data <<'JSON' | row_id
 JSON
 )"
 
-supplier_id="$(post_data <<'JSON' | row_id
+supplier_id="$(ERP_OPERATION_KEY="contact-CN-001" post_data <<'JSON' | row_id
 {
   "profile_name":"slovakia_demo",
   "table_name":"contacts",
@@ -135,7 +138,7 @@ supplier_id="$(post_data <<'JSON' | row_id
 JSON
 )"
 
-customer_id="$(post_data <<'JSON' | row_id
+customer_id="$(ERP_OPERATION_KEY="contact-SK-001" post_data <<'JSON' | row_id
 {
   "profile_name":"slovakia_demo",
   "table_name":"contacts",
@@ -158,7 +161,7 @@ customer_id="$(post_data <<'JSON' | row_id
 JSON
 )"
 
-warehouse_id="$(post_data <<'JSON' | row_id
+warehouse_id="$(ERP_OPERATION_KEY="warehouse-SK-01" post_data <<'JSON' | row_id
 {
   "profile_name":"slovakia_demo",
   "table_name":"warehouses",
@@ -173,7 +176,7 @@ warehouse_id="$(post_data <<'JSON' | row_id
 JSON
 )"
 
-product_id="$(post_data <<'JSON' | row_id
+product_id="$(ERP_OPERATION_KEY="product-START-001" post_data <<'JSON' | row_id
 {
   "profile_name":"slovakia_demo",
   "table_name":"products",
@@ -209,7 +212,7 @@ warehouse_id=1
 product_id=1
 fi
 
-post_data <<JSON >/dev/null
+ERP_OPERATION_KEY="stock-balance-1-1" post_data <<JSON >/dev/null
 {
   "profile_name":"$PROFILE",
   "table_name":"stock_balances",
@@ -224,7 +227,7 @@ post_data <<JSON >/dev/null
 }
 JSON
 
-purchase_order_id="$(post_data <<JSON | row_id
+purchase_order_id="$(ERP_OPERATION_KEY="starter-purchase-order" post_data <<JSON | row_id
 {
   "profile_name":"$PROFILE",
   "table_name":"purchase_orders",
@@ -245,7 +248,7 @@ purchase_order_id="$(post_data <<JSON | row_id
 JSON
 )"
 
-post_data <<JSON >/dev/null
+ERP_OPERATION_KEY="starter-purchase-order-line" post_data <<JSON >/dev/null
 {
   "profile_name":"$PROFILE",
   "table_name":"purchase_order_lines",
@@ -268,7 +271,7 @@ post_data <<JSON >/dev/null
 }
 JSON
 
-sales_order_id="$(post_data <<JSON | row_id
+sales_order_id="$(ERP_OPERATION_KEY="starter-sales-order" post_data <<JSON | row_id
 {
   "profile_name":"$PROFILE",
   "table_name":"sales_orders",
@@ -289,7 +292,7 @@ sales_order_id="$(post_data <<JSON | row_id
 JSON
 )"
 
-post_data <<JSON >/dev/null
+ERP_OPERATION_KEY="starter-sales-order-line" post_data <<JSON >/dev/null
 {
   "profile_name":"$PROFILE",
   "table_name":"sales_order_lines",

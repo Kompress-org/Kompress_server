@@ -22,8 +22,11 @@ admin   -> admin role
 filipko -> accountant role
 ```
 
-For a clean repeat, reset/drop the demo database or profile first. This is not a
-destructive reset script.
+The loader is resumable. If it stops halfway, run the same command again; existing
+table definitions and Steel scripts are left untouched, while stable idempotency keys
+reuse completed writes and continue with the remaining work. A clean reset is still
+required if the database contains data created by an older version of these scripts, or
+if you intentionally want a completely empty demo.
 
 ## Useful commands
 
@@ -41,8 +44,6 @@ read-only PostgreSQL `SELECT` queries and the graph type for each query.
 
 ```bash
 ERP_AUTH_SERVER=localhost:50051
-ERP_ADMIN_PASSWORD=''
-ERP_ACCOUNTANT_PASSWORD=''
 ERP_TOKEN_DIR=/tmp/komp_ac-erp-tokens
 ```
 

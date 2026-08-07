@@ -95,11 +95,12 @@ country `CN`; the other simulated products have origin country `SK`.
 
 On a fresh database/profile, running the scripts in the documented order recreates the
 same runtime ERP structure and demo data. The scripts require the server to be running,
-`grpcurl`, `jq`, and `uuidgen` to be installed.
+`grpcurl`, `jq`, and `sha256sum` to be installed.
 
 The authentication helper automatically registers `admin` with the admin role and
 `filipko` with the accountant role on a clean database, using an empty password, then
-logs in and stores fresh JWT Bearer tokens. The current scripts are a clean-demo loader,
-not a production migration system. Do not rerun them against an already-populated
-profile unless the data is intentionally reset; table definitions are create-only and
-activity rows are not globally deduplicated.
+logs in and stores fresh JWT Bearer tokens. The current scripts are a demo loader, not a
+production migration system. The runner resumes an existing profile, and data writes
+use stable operation keys derived from their business operation names. A database
+created by older versions may still need a one-time reset because those writes used
+random keys.

@@ -19,7 +19,11 @@ cogs_account_id="$(grpcurl -plaintext \
   "$SERVER" komp_ac.accounting.Accounting/EnsureAccount | jq -er '.id')"
 
 post_data() {
-  local idempotency_key="$(uuidgen)"
+  local operation_key="${ERP_OPERATION_KEY:?ERP_OPERATION_KEY must be set before posting data}"
+  local operation_hash
+  local idempotency_key
+  operation_hash="$(printf 'slovakia_demo:%s' "$operation_key" | sha256sum | cut -d' ' -f1)"
+  idempotency_key="${operation_hash:0:8}-${operation_hash:8:4}-${operation_hash:12:4}-${operation_hash:16:4}-${operation_hash:20:12}"
   local operation_created_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   grpcurl -plaintext \
     -H "authorization: $ACCOUNTANT_BEARER" \
@@ -48,7 +52,7 @@ else
 for product_number in $(seq 1 10); do
   cost_cents=$((1800 + product_number * 145))
   sales_cents=$((cost_cents * 2 + product_number * 35))
-  product_id="$(post_data <<JSON | row_id
+  product_id="$(ERP_OPERATION_KEY="product-$product_number" post_data <<JSON | row_id
 {
   "profile_name":"$PROFILE",
   "table_name":"products",
@@ -94,7 +98,7 @@ for month_index in "${!dates[@]}"; do
     sales_gross_cents=$((sales_net_cents + sales_vat_cents))
     shipment_cost_cents=$((sold_quantity * cost_cents))
 
-    purchase_order_id="$(post_data <<JSON | row_id
+    purchase_order_id="$(ERP_OPERATION_KEY="purchase-order-$month_number-$product_number" post_data <<JSON | row_id
 {
   "profile_name":"$PROFILE",
   "table_name":"purchase_orders",
@@ -115,7 +119,7 @@ for month_index in "${!dates[@]}"; do
 JSON
 )"
 
-    purchase_line_id="$(post_data <<JSON | row_id
+    purchase_line_id="$(ERP_OPERATION_KEY="purchase-order-line-$month_number-$product_number" post_data <<JSON | row_id
 {
   "profile_name":"$PROFILE",
   "table_name":"purchase_order_lines",
@@ -139,7 +143,7 @@ JSON
 JSON
 )"
 
-    receipt_id="$(post_data <<JSON | row_id
+    receipt_id="$(ERP_OPERATION_KEY="receipt-$month_number-$product_number" post_data <<JSON | row_id
 {
   "profile_name":"$PROFILE",
   "table_name":"receipts",
@@ -156,7 +160,7 @@ JSON
 JSON
 )"
 
-    post_data <<JSON >/dev/null
+    ERP_OPERATION_KEY="receipt-line-$month_number-$product_number" post_data <<JSON >/dev/null
 {
   "profile_name":"$PROFILE",
   "table_name":"receipt_lines",
@@ -170,7 +174,7 @@ JSON
 }
 JSON
 
-    sales_order_id="$(post_data <<JSON | row_id
+    sales_order_id="$(ERP_OPERATION_KEY="sales-order-$month_number-$product_number" post_data <<JSON | row_id
 {
   "profile_name":"$PROFILE",
   "table_name":"sales_orders",
@@ -191,7 +195,7 @@ JSON
 JSON
 )"
 
-    sales_line_id="$(post_data <<JSON | row_id
+    sales_line_id="$(ERP_OPERATION_KEY="sales-order-line-$month_number-$product_number" post_data <<JSON | row_id
 {
   "profile_name":"$PROFILE",
   "table_name":"sales_order_lines",
@@ -215,7 +219,7 @@ JSON
 JSON
 )"
 
-    shipment_id="$(post_data <<JSON | row_id
+    shipment_id="$(ERP_OPERATION_KEY="shipment-$month_number-$product_number" post_data <<JSON | row_id
 {
   "profile_name":"$PROFILE",
   "table_name":"shipments",
@@ -237,7 +241,7 @@ JSON
 JSON
 )"
 
-    post_data <<JSON >/dev/null
+    ERP_OPERATION_KEY="shipment-line-$month_number-$product_number" post_data <<JSON >/dev/null
 {
   "profile_name":"$PROFILE",
   "table_name":"shipment_lines",
