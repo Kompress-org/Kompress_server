@@ -97,6 +97,10 @@ for month_index in "${!dates[@]}"; do
     sales_vat_cents=$(((sales_net_cents * 23 + 50) / 100))
     sales_gross_cents=$((sales_net_cents + sales_vat_cents))
     shipment_cost_cents=$((sold_quantity * cost_cents))
+    shipment_journal_name="SIM-SH"
+    if (( month_number > 1 )); then
+      shipment_journal_name="SIM-SH-$month_number"
+    fi
 
     purchase_order_id="$(ERP_OPERATION_KEY="purchase-order-$month_number-$product_number" post_data <<JSON | row_id
 {
@@ -233,7 +237,7 @@ JSON
     "carrier":"Simulation carrier",
     "tracking_number":"SIM-$month_number-$product_number",
     "notes":"Simulation goods shipment",
-    "name":"SIM-SH",
+    "name":"$shipment_journal_name",
     "tax_point_date":"$activity_date",
     "debit":"$(money "$shipment_cost_cents")"
   }
