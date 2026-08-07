@@ -92,6 +92,7 @@ for month_index in "${!dates[@]}"; do
     sales_net_cents=$((sold_quantity * sales_cents))
     sales_vat_cents=$(((sales_net_cents * 23 + 50) / 100))
     sales_gross_cents=$((sales_net_cents + sales_vat_cents))
+    shipment_cost_cents=$((sold_quantity * cost_cents))
 
     purchase_order_id="$(post_data <<JSON | row_id
 {
@@ -230,8 +231,7 @@ JSON
     "notes":"Simulation goods shipment",
     "name":"SIM-SH",
     "tax_point_date":"$activity_date",
-    "debit":"0.00",
-    "credit":"0.00"
+    "debit":"$(money "$shipment_cost_cents")"
   }
 }
 JSON

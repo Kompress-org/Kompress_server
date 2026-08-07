@@ -14,10 +14,12 @@ This performs, in order:
 2. Slovak company, VAT, contacts, warehouse, and starter data import;
 3. ten products and five months of varied purchase, receipt, sales, and shipment data.
 
-The profile is `slovakia_demo`. Authentication uses empty passwords by default:
+The profile is `slovakia_demo`. The helper automatically creates/logs in these demo
+accounts using only their usernames and stores fresh JWT Bearer tokens:
 
 ```bash
-ERP_ADMIN_PASSWORD='' ERP_ACCOUNTANT_PASSWORD='' bash simulation/run_simulation.sh
+admin   -> admin role
+filipko -> accountant role
 ```
 
 For a clean repeat, reset/drop the demo database or profile first. This is not a
@@ -46,4 +48,3 @@ ERP_TOKEN_DIR=/tmp/komp_ac-erp-tokens
 
 The scripts assume `localhost:50051`, profile `slovakia_demo`, and EUR unless these
 values are changed in the scripts.
-

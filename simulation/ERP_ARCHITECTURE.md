@@ -95,14 +95,11 @@ country `CN`; the other simulated products have origin country `SK`.
 
 On a fresh database/profile, running the scripts in the documented order recreates the
 same runtime ERP structure and demo data. The scripts require the server to be running,
-`grpcurl`, `jq`, and `uuidgen` to be installed, and empty passwords by default:
+`grpcurl`, `jq`, and `uuidgen` to be installed.
 
-```text
-admin/admin       -> invalid; use admin with an empty password
-filipko/filipko   -> invalid; use filipko with an empty password
-```
-
-The current scripts are a clean-demo loader, not a production migration system. Do not
-rerun them against an already-populated profile unless the data is intentionally reset;
-table definitions are create-only and activity rows are not globally deduplicated.
-
+The authentication helper automatically registers `admin` with the admin role and
+`filipko` with the accountant role on a clean database, using an empty password, then
+logs in and stores fresh JWT Bearer tokens. The current scripts are a clean-demo loader,
+not a production migration system. Do not rerun them against an already-populated
+profile unless the data is intentionally reset; table definitions are create-only and
+activity rows are not globally deduplicated.
