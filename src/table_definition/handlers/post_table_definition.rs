@@ -19,7 +19,7 @@ use crate::table_definition::models::{
 };
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::proto::komp_ac::table_definition::{
-    PostTableDefinitionRequest, TableDefinitionResponse,
+    PostTableDefinitionRequest, TableDefinitionResponse, TableLink,
 };
 use common::search::JOURNAL_TABLE_NAME;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -975,6 +975,81 @@ mod tests {
         assert_eq!(
             error.message(),
             "Row display column 'missing' does not exist in the table definition"
+        );
+    }
+
+    /// An invoice needs a supplier and a buyer, both naming a company in
+    /// `adresar`. Two links to one table is the shape that would express it.
+    #[test]
+    fn a_table_cannot_link_to_the_same_table_twice() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "faktura".into(),
+            links: vec![
+                TableLink {
+                    linked_table_name: "adresar".into(),
+                    required: true,
+                },
+                TableLink {
+                    linked_table_name: "adresar".into(),
+                    required: true,
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(error.message(), "Duplicate link to table 'adresar'");
+    }
+
+    /// Nor can the two columns be declared by hand: the generated FK column is
+    /// always `<linked>_id`, and that suffix is reserved.
+    #[test]
+    fn foreign_key_columns_cannot_be_declared_as_user_columns() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "faktura".into(),
+            columns: vec![ColumnDefinition {
+                name: "dodavatel_id".into(),
+                field_type: "text".into(),
+                rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
+                currency: String::new(),
+            }],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(
+            error.message(),
+            "Column name cannot be 'id', 'deleted', 'created_at', 'row_revision' or end with '_id'"
+        );
+    }
+
+    /// Links themselves are fine — the restriction is one per target table, and
+    /// the column name is derived from the target rather than chosen.
+    #[test]
+    fn links_to_distinct_tables_are_accepted() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "faktura".into(),
+            links: vec![
+                TableLink {
+                    linked_table_name: "adresar".into(),
+                    required: true,
+                },
+                TableLink {
+                    linked_table_name: "sklad".into(),
+                    required: false,
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(
+            prepared.links,
+            vec![("adresar".to_string(), true), ("sklad".to_string(), false)]
         );
     }
 }
