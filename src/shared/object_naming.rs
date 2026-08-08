@@ -18,34 +18,25 @@
 //! limit is spent here, and [`MAX_TABLE_NAME_LENGTH`] is what remains for the
 //! caller-supplied part.
 
-use common::system_column::ACCOUNT_REFERENCE_COLUMN;
+use common::system_column::LONGEST_SYSTEM_COLUMN_NAME;
 
 /// Postgres's `NAMEDATALEN - 1`. An identifier longer than this is truncated,
 /// not rejected.
 pub const MAX_IDENTIFIER_LENGTH: usize = 63;
 
-/// The longest physical column name a derived name is ever built from.
-///
-/// A user column's physical name is its ordinal and a system column's physical
-/// name is itself, so the longest system column that anything is named after
-/// sets the bound. `ordinals_fit_the_physical_name_budget` keeps ordinals
-/// inside it.
-const MAX_PHYSICAL_NAME_LENGTH: usize = ACCOUNT_REFERENCE_COLUMN.len();
-
-/// The widest fixed text any constructor below wraps around a table name and a
-/// physical name, which is [`foreign_key_index_name`]'s `idx_` + `_` + `_fk`.
-const WIDEST_DECORATION: usize = "idx_".len() + "_".len() + "_fk".len();
-
 /// How long a table name may be before some derived name would overflow.
 ///
 /// This is deliberately shorter than [`MAX_IDENTIFIER_LENGTH`]: a table name
-/// is not just an identifier, it is a prefix that several longer identifiers
-/// are built from, and it has to leave room for them.
-pub const MAX_TABLE_NAME_LENGTH: usize =
-    MAX_IDENTIFIER_LENGTH - WIDEST_DECORATION - MAX_PHYSICAL_NAME_LENGTH;
-
-/// Marks a foreign key so the column behind a violation can be recovered.
-const FOREIGN_KEY_PREFIX: &str = "fk_";
+/// is not just an identifier, it is a prefix that longer identifiers are built
+/// from, and it has to leave room for them. What it subtracts is the widest
+/// name any constructor below produces -- [`foreign_key_index_name`]'s `idx_`,
+/// separator and `_fk` wrapped around a table name and the longest physical
+/// column name there can be.
+pub const MAX_TABLE_NAME_LENGTH: usize = MAX_IDENTIFIER_LENGTH
+    - "idx_".len()
+    - "_".len()
+    - "_fk".len()
+    - LONGEST_SYSTEM_COLUMN_NAME;
 
 /// The foreign key backing a link column.
 ///
@@ -54,7 +45,7 @@ const FOREIGN_KEY_PREFIX: &str = "fk_";
 /// survive on any table and simple enough to read back in
 /// [`foreign_key_physical_column`].
 pub fn foreign_key_name(physical_name: &str) -> String {
-    format!("{FOREIGN_KEY_PREFIX}{physical_name}")
+    format!("fk_{physical_name}")
 }
 
 /// The physical column a foreign key was built for, given its constraint name.
@@ -64,7 +55,7 @@ pub fn foreign_key_name(physical_name: &str) -> String {
 /// reports a constraint name, and a constraint name is only useful if it leads
 /// back to a column the caller can be told about.
 pub fn foreign_key_physical_column(constraint_name: &str) -> Option<&str> {
-    constraint_name.strip_prefix(FOREIGN_KEY_PREFIX)
+    constraint_name.strip_prefix("fk_")
 }
 
 /// The index that keeps a link column's joins cheap.
@@ -80,31 +71,38 @@ pub fn column_index_name(table_name: &str, physical_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::system_column::{ACCOUNT_REFERENCE_COLUMN, system_column_names};
 
-    /// The budget is only honest if the longest possible inputs still fit.
+    /// The budget is only honest if the longest real inputs still fit, so the
+    /// physical names here are the actual system columns rather than a string
+    /// built from the same constant the budget was built from.
     #[test]
     fn every_derived_name_fits_a_postgres_identifier() {
         let table_name = "t".repeat(MAX_TABLE_NAME_LENGTH);
-        let physical_name = "p".repeat(MAX_PHYSICAL_NAME_LENGTH);
+        let highest_ordinal = u32::MAX.to_string();
+        let mut physical_names = system_column_names().collect::<Vec<&str>>();
+        physical_names.extend(["1", highest_ordinal.as_str()]);
 
-        for name in [
-            foreign_key_name(&physical_name),
-            foreign_key_index_name(&table_name, &physical_name),
-            column_index_name(&table_name, &physical_name),
-        ] {
-            assert!(
-                name.len() <= MAX_IDENTIFIER_LENGTH,
-                "'{name}' is {} bytes and would be truncated",
-                name.len()
-            );
+        for physical_name in physical_names {
+            for name in [
+                foreign_key_name(physical_name),
+                foreign_key_index_name(&table_name, physical_name),
+                column_index_name(&table_name, physical_name),
+            ] {
+                assert!(
+                    name.len() <= MAX_IDENTIFIER_LENGTH,
+                    "'{name}' is {} bytes and would be truncated",
+                    name.len()
+                );
+            }
         }
     }
 
     /// Ordinals are the physical names the budget mostly has to hold, and a
-    /// table would need ten billion columns to outgrow it.
+    /// table would need billions of columns to outgrow the system columns.
     #[test]
-    fn ordinals_fit_the_physical_name_budget() {
-        assert!(MAX_PHYSICAL_NAME_LENGTH >= u32::MAX.to_string().len());
+    fn an_ordinal_never_sets_the_budget() {
+        assert!(LONGEST_SYSTEM_COLUMN_NAME >= u32::MAX.to_string().len());
     }
 
     #[test]
