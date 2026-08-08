@@ -6,11 +6,10 @@ use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::table_definition::handlers::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
-use crate::table_definition::managed_table::accounting_transfer_index_sql;
+use crate::table_definition::managed_table::{accounting_transfer_index_sql, managed_system_ddl};
 use crate::table_definition::models::map_field_type;
 use crate::table_script::handlers::DependencyAnalyzer;
 use common::proto::komp_ac::table_definition::{CopyProfileRequest, CopyProfileResponse};
-use common::system_column::{LEADING_SYSTEM_COLUMNS, TRAILING_SYSTEM_COLUMNS};
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
@@ -23,6 +22,7 @@ struct SourceTable {
     indexes: Value,
     deleted: bool,
     row_display_columns: Vec<String>,
+    account_reference: bool,
     accounting_transfer: bool,
 }
 
@@ -168,7 +168,14 @@ async fn execute_copy_profile(
         let target_table_id = mapped_table_id(&table_id_map, table.id)?;
         let columns = load_column_mappings(tx, table.id).await?;
         copy_column_mappings(tx, target_table_id, &columns).await?;
-        create_physical_table(tx, target_profile_name, &table.table_name, &columns).await?;
+        create_physical_table(
+            tx,
+            target_profile_name,
+            &table.table_name,
+            &columns,
+            table.account_reference,
+        )
+        .await?;
     }
 
     for link in &links {
@@ -487,6 +494,11 @@ async fn load_source_tables(
                definition.indexes, definition.deleted, definition.row_display_columns,
                EXISTS (
                    SELECT 1
+                   FROM table_accounting_definitions accounting
+                   WHERE accounting.table_definition_id = definition.id
+               ) AS account_reference,
+               EXISTS (
+                   SELECT 1
                    FROM table_accounting_transfer_definitions transfer
                    WHERE transfer.table_definition_id = definition.id
                ) AS accounting_transfer
@@ -509,6 +521,7 @@ async fn load_source_tables(
             indexes: row.get("indexes"),
             deleted: row.get("deleted"),
             row_display_columns: row.get("row_display_columns"),
+            account_reference: row.get("account_reference"),
             accounting_transfer: row.get("accounting_transfer"),
         })
         .collect())
@@ -619,22 +632,17 @@ async fn create_physical_table(
     profile_name: &str,
     table_name: &str,
     columns: &[ColumnMapping],
+    account_reference: bool,
 ) -> Result<(), Status> {
-    let mut sql_columns = LEADING_SYSTEM_COLUMNS
-        .iter()
-        .map(|column| column.definition.to_string())
-        .collect::<Vec<_>>();
+    let system_ddl = managed_system_ddl(profile_name, table_name, account_reference);
+    let mut sql_columns = system_ddl.leading_columns;
 
     sql_columns.extend(
         columns
             .iter()
             .map(|column| format!(r#""{}" {}"#, column.physical_name, column.sql_type)),
     );
-    sql_columns.extend(
-        TRAILING_SYSTEM_COLUMNS
-            .iter()
-            .map(|column| column.definition.to_string()),
-    );
+    sql_columns.extend(system_ddl.trailing_columns);
 
     let create_sql = format!(
         r#"CREATE TABLE "{}"."{}" ({})"#,
@@ -648,14 +656,21 @@ async fn create_physical_table(
         .await
         .map_err(|e| Status::internal(format!("Failed to create copied table: {}", e)))?;
 
-    let revision_trigger_sql = format!(
-        r#"CREATE TRIGGER bump_row_revision BEFORE UPDATE ON "{}"."{}" FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision()"#,
-        profile_name, table_name
-    );
-    sqlx::query(sqlx::AssertSqlSafe(revision_trigger_sql))
-        .execute(&mut **tx)
-        .await
-        .map_err(|e| Status::internal(format!("Failed to create revision trigger: {}", e)))?;
+    for statement in system_ddl.post_create_statements {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| Status::internal(format!("Failed to set up copied table: {}", e)))?;
+    }
+
+    for statement in system_ddl.index_statements {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| {
+                Status::internal(format!("Failed to index copied system column: {}", e))
+            })?;
+    }
 
     Ok(())
 }

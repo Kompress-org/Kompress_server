@@ -62,11 +62,66 @@ pub(crate) struct CreatedManagedTable {
     pub(crate) index_sql: Vec<String>,
 }
 
+pub(crate) struct ManagedSystemDdl {
+    pub(crate) leading_columns: Vec<String>,
+    pub(crate) trailing_columns: Vec<String>,
+    pub(crate) post_create_statements: Vec<String>,
+    pub(crate) index_statements: Vec<String>,
+}
+
+// TODO: If another conditional system column is introduced, replace the
+// `account_reference` flag with a generic system-capability model in which each
+// capability contributes its columns, constraints, indexes, and triggers.
+pub(crate) fn managed_system_ddl(
+    profile_name: &str,
+    table_name: &str,
+    account_reference: bool,
+) -> ManagedSystemDdl {
+    let qualified_table = format!(
+        "{}.{}",
+        quote_identifier(profile_name),
+        quote_identifier(table_name)
+    );
+    let mut leading_columns = LEADING_SYSTEM_COLUMNS
+        .iter()
+        .map(|column| column.definition.to_string())
+        .collect::<Vec<_>>();
+    let mut index_statements = Vec::new();
+
+    if account_reference {
+        leading_columns.push(format!(
+            "{} BIGINT NOT NULL REFERENCES {}.{}(id)",
+            quote_identifier(ACCOUNT_REFERENCE_COLUMN),
+            quote_identifier(profile_name),
+            quote_identifier("accounts")
+        ));
+        index_statements.push(format!(
+            "CREATE INDEX {} ON {} ({})",
+            quote_identifier(&format!("idx_{}_account", table_name)),
+            qualified_table,
+            quote_identifier(ACCOUNT_REFERENCE_COLUMN)
+        ));
+    }
+
+    ManagedSystemDdl {
+        leading_columns,
+        trailing_columns: TRAILING_SYSTEM_COLUMNS
+            .iter()
+            .map(|column| column.definition.to_string())
+            .collect(),
+        post_create_statements: vec![format!(
+            "CREATE TRIGGER bump_row_revision BEFORE UPDATE ON {} FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision()",
+            qualified_table
+        )],
+        index_statements,
+    }
+}
+
 pub(crate) async fn create_managed_table(
     tx: &mut Transaction<'_, Postgres>,
     definition: &ManagedTableDefinition,
 ) -> Result<CreatedManagedTable, Status> {
-    let (create_sql, index_sql) = generate_table_sql(tx, definition).await?;
+    let (create_sql, index_sql, post_create_sql) = generate_table_sql(tx, definition).await?;
     let stored_columns_json = serde_json::to_value(&definition.stored_columns)
         .map_err(|error| Status::internal(format!("Failed to serialize columns: {error}")))?;
     let stored_indexes_json = serde_json::to_value(&definition.indexes)
@@ -172,15 +227,14 @@ pub(crate) async fn create_managed_table(
         .await
         .map_err(|error| Status::internal(format!("Table creation failed: {error}")))?;
 
-    let revision_trigger_sql = format!(
-        "CREATE TRIGGER bump_row_revision BEFORE UPDATE ON {}.{} FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision()",
-        quote_identifier(&definition.profile_name),
-        quote_identifier(&definition.table_name),
-    );
-    sqlx::query(sqlx::AssertSqlSafe(revision_trigger_sql))
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| Status::internal(format!("Revision trigger creation failed: {error}")))?;
+    for sql in post_create_sql {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| {
+                Status::internal(format!("System table setup failed: {error}"))
+            })?;
+    }
 
     for sql in &index_sql {
         sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
@@ -199,16 +253,17 @@ pub(crate) async fn create_managed_table(
 async fn generate_table_sql(
     tx: &mut Transaction<'_, Postgres>,
     definition: &ManagedTableDefinition,
-) -> Result<(String, Vec<String>), Status> {
+) -> Result<(String, Vec<String>, Vec<String>), Status> {
     let qualified_table = format!(
         "{}.{}",
         quote_identifier(&definition.profile_name),
         quote_identifier(&definition.table_name)
     );
-    let mut system_columns = LEADING_SYSTEM_COLUMNS
-        .iter()
-        .map(|column| column.definition.to_string())
-        .collect::<Vec<_>>();
+    let system_ddl = managed_system_ddl(
+        &definition.profile_name,
+        &definition.table_name,
+        definition.account_reference,
+    );
 
     // A link renders as the column it is -- named by its ordinal like every
     // other -- so its target is resolved here and applied in the column loop.
@@ -216,15 +271,6 @@ async fn generate_table_sql(
     for (linked_id, link_name) in &definition.links {
         let linked_table = get_table_name_by_id(tx, *linked_id).await?;
         link_targets.insert(link_name.clone(), linked_table);
-    }
-
-    if definition.account_reference {
-        system_columns.push(format!(
-            "{} BIGINT NOT NULL REFERENCES {}.{}(id)",
-            quote_identifier(ACCOUNT_REFERENCE_COLUMN),
-            quote_identifier(&definition.profile_name),
-            quote_identifier("accounts")
-        ));
     }
 
     let index_columns = definition
@@ -268,14 +314,11 @@ async fn generate_table_sql(
             ))
         })
         .collect::<Result<Vec<_>, Status>>()?;
-    let all_columns = system_columns
+    let all_columns = system_ddl
+        .leading_columns
         .into_iter()
         .chain(user_columns)
-        .chain(
-            TRAILING_SYSTEM_COLUMNS
-                .iter()
-                .map(|column| column.definition.to_string()),
-        )
+        .chain(system_ddl.trailing_columns)
         .collect::<Vec<_>>();
     let create_sql = format!(
         "CREATE TABLE {} (\n    {}\n)",
@@ -283,7 +326,7 @@ async fn generate_table_sql(
         all_columns.join(",\n    ")
     );
 
-    let mut all_indexes = Vec::new();
+    let mut all_indexes = system_ddl.index_statements;
     for (_, link_name) in &definition.links {
         let column = definition
             .columns
@@ -300,14 +343,6 @@ async fn generate_table_sql(
             )),
             qualified_table,
             quote_identifier(&column.physical_name)
-        ));
-    }
-    if definition.account_reference {
-        all_indexes.push(format!(
-            "CREATE INDEX {} ON {} ({})",
-            quote_identifier(&format!("idx_{}_account", definition.table_name)),
-            qualified_table,
-            quote_identifier(ACCOUNT_REFERENCE_COLUMN)
         ));
     }
     if definition.accounting_transfer {
@@ -332,7 +367,7 @@ async fn generate_table_sql(
         ));
     }
 
-    Ok((create_sql, all_indexes))
+    Ok((create_sql, all_indexes, system_ddl.post_create_statements))
 }
 
 pub(crate) fn accounting_transfer_index_sql(
@@ -398,6 +433,23 @@ fn managed_sql_type(field_type: &str) -> Result<String, Status> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn managed_system_ddl_includes_conditional_account_infrastructure() {
+        let ordinary = managed_system_ddl("profile", "rows", false);
+        assert!(!ordinary.leading_columns.iter().any(|column| column.contains("account_id")));
+        assert!(ordinary.index_statements.is_empty());
+
+        let accounting = managed_system_ddl("profile", "rows", true);
+        assert!(accounting.leading_columns.iter().any(|column| {
+            column.contains("account_id") && column.contains("\"profile\".\"accounts\"")
+        }));
+        assert_eq!(
+            accounting.index_statements,
+            vec![r#"CREATE INDEX "idx_rows_account" ON "profile"."rows" ("account_id")"#]
+        );
+        assert_eq!(accounting.post_create_statements.len(), 1);
+    }
 
     #[test]
     fn accounting_transfer_adds_active_period_indexes() {
