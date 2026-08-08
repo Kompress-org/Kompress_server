@@ -228,9 +228,12 @@ async fn put_table_data_attempt(
             Status::internal(format!("Failed to isolate data transaction: {}", error))
         })?;
     let scripts = sqlx::query_as::<_, ScriptValidationRecord>(
-        r#"SELECT id, target_column, script
-           FROM table_scripts
-           WHERE table_definitions_id = $1"#,
+        r#"SELECT script.id, target_column.display_name AS target_column, script.script
+           FROM table_scripts script
+           JOIN table_definition_columns target_column
+             ON target_column.table_definition_id = script.table_definitions_id
+            AND target_column.physical_name = script.target_column
+           WHERE script.table_definitions_id = $1"#,
     )
     .bind(table_def.id)
     .fetch_all(&mut *tx)
@@ -263,11 +266,15 @@ async fn put_table_data_attempt(
         let dependencies = sqlx::query!(
             r#"SELECT sd.target_table_id, sd.dependency_type, sd.context_info,
                       td.table_name as target_table,
-                      link_column.display_name AS "link_column?"
+                      link_column.display_name AS "link_column?",
+                      column_meta.display_name AS "column_alias?"
                FROM script_dependencies sd
                JOIN table_definitions td ON sd.target_table_id = td.id
                LEFT JOIN table_definition_columns link_column
                  ON link_column.id = sd.link_column_id
+               LEFT JOIN table_definition_columns column_meta
+                 ON column_meta.table_definition_id = td.id
+                AND column_meta.physical_name = sd.context_info->>'column'
                WHERE sd.script_id = ANY($1)"#,
             &script_ids
         )
@@ -282,11 +289,11 @@ async fn put_table_data_attempt(
             if dep.target_table == table_name {
                 // Script references this table - add specific columns it uses
                 match dep.dependency_type.as_str() {
+                    // The row snapshot is keyed by alias, so the stored column
+                    // name is named back before it is asked for.
                     "column_access" => {
-                        if let Some(context) = dep.context_info {
-                            if let Some(column) = context.get("column").and_then(|v| v.as_str()) {
-                                required_columns.insert(column.to_string());
-                            }
+                        if let Some(column) = dep.column_alias {
+                            required_columns.insert(column);
                         }
                     }
                     _ => {}

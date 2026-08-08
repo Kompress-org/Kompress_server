@@ -621,12 +621,11 @@ impl DependencyAnalyzer {
         Ok(())
     }
 
-    /// Turns the name every dependency was written with into a concrete link.
+    /// Turns the name every dependency carries into a concrete link.
     ///
-    /// This is where access is decided: a name that matches no link and is not
-    /// the script's own table is rejected, and so is one that names a table
-    /// reached by more than one link. Resolving here, once, is what lets every
-    /// runtime path read a stored link instead of guessing a column name.
+    /// Dependencies are read off the stored script, so those names are already
+    /// real column names; this pairs each one with the link it belongs to so
+    /// the link's id can be stored alongside.
     ///
     /// Aggregates keep their name as a table name -- they travel a resolved
     /// path, not a single link -- so they are looked up by name.
@@ -672,7 +671,7 @@ impl DependencyAnalyzer {
 
             dependency.resolved = Some(
                 resolver
-                    .resolve(&dependency.name_in_script)
+                    .resolve_stored(&dependency.name_in_script)
                     .map_err(DependencyError::LinkResolution)?,
             );
         }

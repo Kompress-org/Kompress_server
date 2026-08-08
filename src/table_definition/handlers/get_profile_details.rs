@@ -1,4 +1,5 @@
 // src/table_definition/handlers/get_profile_details.rs
+use crate::shared::script_naming::ScriptNaming;
 use common::proto::komp_ac::table_definition::{
     ColumnBehavior, ColumnDefinition, GetProfileDetailsRequest, GetProfileDetailsResponse,
     ScriptInfo, TableDetail,
@@ -52,11 +53,16 @@ pub async fn get_profile_details(
 
     let script_records = sqlx::query!(
         r#"
-        SELECT ts.id, ts.table_definitions_id, ts.target_column, ts.target_column_type, ts.script, ts.description
+        SELECT ts.id, ts.table_definitions_id,
+               target_column.display_name AS target_column,
+               ts.target_column_type, ts.script, ts.description
         FROM table_scripts ts
         JOIN table_definitions td ON ts.table_definitions_id = td.id
+        JOIN table_definition_columns target_column
+          ON target_column.table_definition_id = ts.table_definitions_id
+         AND target_column.physical_name = ts.target_column
         WHERE td.schema_id = $1
-        ORDER BY ts.table_definitions_id, ts.target_column
+        ORDER BY ts.table_definitions_id, target_column.display_name
         "#,
         schema_id
     )
@@ -64,13 +70,21 @@ pub async fn get_profile_details(
     .await
     .map_err(|e| Status::internal(format!("Failed to fetch scripts: {}", e)))?;
 
+    // Scripts are kept in real column names, which mean nothing outside the
+    // server, so each is put back into the aliases its columns carry now.
+    let mut naming_tx = db_pool
+        .begin()
+        .await
+        .map_err(|e| Status::internal(format!("Failed to read column names: {}", e)))?;
     let mut scripts_by_table: HashMap<i64, Vec<ScriptInfo>> = HashMap::new();
     for rec in script_records {
+        let naming =
+            ScriptNaming::load(&mut naming_tx, schema_id, rec.table_definitions_id).await?;
         let script_info = ScriptInfo {
             script_id: rec.id,
             target_column: rec.target_column,
             target_column_type: rec.target_column_type,
-            script: rec.script,
+            script: naming.to_alias(&rec.script)?,
             description: rec.description.unwrap_or_default(),
         };
         scripts_by_table
@@ -78,6 +92,10 @@ pub async fn get_profile_details(
             .or_default()
             .push(script_info);
     }
+    naming_tx
+        .rollback()
+        .await
+        .map_err(|e| Status::internal(format!("Failed to read column names: {}", e)))?;
 
     let tables = table_records
         .into_iter()

@@ -231,10 +231,6 @@ async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: PgPool) 
     let indexer_tx = indexer_channel();
     invoice_and_lines(&pool).await;
 
-    // The rename comes before any rows exist, because renaming a column on a
-    // table that holds data is refused for unrelated reasons. What is under
-    // test is the stored path, which by then already names the old alias'
-    // column.
     rename_column_alias(
         &pool,
         RenameColumnAliasRequest {
@@ -282,3 +278,69 @@ async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: PgPool) 
     );
 }
 
+
+/// The point of the alias: an admin renames a column on a table full of data,
+/// and every script that reads it carries on without being touched.
+#[sqlx::test]
+async fn a_column_is_renamed_while_the_table_holds_data(pool: PgPool) {
+    use common::proto::komp_ac::table_definition::RenameColumnAliasRequest;
+    use server::table_definition::handlers::rename_column_alias::rename_column_alias;
+
+    let indexer_tx = indexer_channel();
+    invoice_and_lines(&pool).await;
+
+    let invoice = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "invoice".to_string(),
+            data: HashMap::from([("total".to_string(), text_value(""))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    add_line(&pool, &indexer_tx, invoice.inserted_id, 10.0).await;
+    add_line(&pool, &indexer_tx, invoice.inserted_id, 32.0).await;
+
+    // Both of the names the script uses: the column it sums, and the link it
+    // travels to reach it.
+    for (table, old, new) in [
+        ("line", "amount", "suma"),
+        ("line", "patri_k", "faktura"),
+    ] {
+        rename_column_alias(
+            &pool,
+            RenameColumnAliasRequest {
+                profile_name: PROFILE.to_string(),
+                table_name: table.to_string(),
+                old_column_name: old.to_string(),
+                new_column_name: new.to_string(),
+            },
+        )
+        .await
+        .unwrap_or_else(|error| {
+            panic!("renaming '{}' should not be refused over held data: {}", old, error)
+        });
+    }
+
+    put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "invoice".to_string(),
+            id: invoice.inserted_id,
+            data: HashMap::from([("total".to_string(), text_value("42"))]),
+            expected_revision: invoice.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("the script still reads the same columns");
+
+    assert_eq!(
+        invoice_total(&pool, invoice.inserted_id).await,
+        "42",
+        "renaming an alias must not disturb what a script computes"
+    );
+}

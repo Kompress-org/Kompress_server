@@ -9,6 +9,7 @@ pub mod link_resolution;
 pub mod money;
 pub mod phone_number;
 pub mod schema_qualifier;
+pub mod script_naming;
 pub mod system_table;
 pub mod table_data_state;
 pub mod temporal;

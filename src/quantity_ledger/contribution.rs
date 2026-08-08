@@ -252,13 +252,12 @@ async fn resolve_target(
     row_data: &HashMap<String, String>,
     effect: &QuantityEffect,
 ) -> Result<ResolvedTarget, Status> {
-    // A quantity effect arrives straight from the running script, so its first
-    // argument is still the name the author wrote. Resolve it through the same
-    // rule the script was saved under: an alias names its link outright, and a
-    // table name is accepted only where one link reaches it.
+    // A quantity effect arrives straight from the running script, which is the
+    // stored one, so both its arguments are real column names rather than the
+    // aliases its author typed.
     let resolved = LinkResolver::load(tx, source_table_definition_id)
         .await
-        .and_then(|resolver| resolver.resolve(&effect.target_table))
+        .and_then(|resolver| resolver.resolve_stored(&effect.target_table))
         .map_err(tonic::Status::from)?;
     let link = resolved.link.ok_or_else(|| {
         Status::failed_precondition(format!(
@@ -289,12 +288,13 @@ async fn resolve_target(
 
     let row = sqlx::query(
         r#"SELECT target.id, target.table_name, target.columns,
-                  column_meta.physical_name, column_meta.currency
+                  column_meta.physical_name, column_meta.display_name,
+                  column_meta.currency
            FROM table_definitions target
            JOIN schemas profile ON profile.id = target.schema_id
            JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
-            AND column_meta.display_name = $2
+            AND column_meta.physical_name = $2
            WHERE target.id = $1
              AND profile.name = $3"#,
     )
@@ -318,6 +318,9 @@ async fn resolve_target(
     let columns: serde_json::Value = row.try_get("columns").map_err(internal_row_error)?;
     let currency: Option<String> = row.try_get("currency").map_err(internal_row_error)?;
     let physical_column: String = row.try_get("physical_name").map_err(internal_row_error)?;
+    // The stored column definitions are the outward-facing ones, so the column
+    // is found among them by the alias it currently carries.
+    let column_alias: String = row.try_get("display_name").map_err(internal_row_error)?;
     let columns: Vec<ColumnDefinition> = serde_json::from_value(columns).map_err(|error| {
         Status::internal(format!(
             "Failed to parse quantity ledger target metadata: {error}"
@@ -325,17 +328,17 @@ async fn resolve_target(
     })?;
     let column = columns
         .iter()
-        .find(|column| column.name == effect.target_column)
+        .find(|column| column.name == column_alias)
         .ok_or_else(|| {
             Status::failed_precondition(format!(
                 "Quantity ledger target '{}.{}' does not exist",
-                resolved.target_table, effect.target_column
+                resolved.target_table, column_alias
             ))
         })?;
     if !column.quantity_ledger {
         return Err(Status::failed_precondition(format!(
             "Column '{}.{}' is not quantity-ledger backed",
-            resolved.target_table, effect.target_column
+            resolved.target_table, column_alias
         )));
     }
     validate_effect_amount(column, effect.amount)?;

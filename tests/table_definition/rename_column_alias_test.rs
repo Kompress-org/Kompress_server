@@ -579,8 +579,10 @@ async fn a_late_link_is_validated_before_the_table_is_altered() {
 /// script readable.
 #[tokio::test]
 #[parallel(db)]
-async fn renaming_a_link_alias_rewrites_the_scripts_that_travel_it() {
-    use common::proto::komp_ac::table_script::PostTableScriptRequest;
+async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
+    use common::proto::komp_ac::table_script::{GetTableScriptsRequest, PostTableScriptRequest};
+use common::proto::komp_ac::table_script::table_script_server::TableScript;
+use server::server::services::table_script_service::TableScriptService;
     use server::table_script::handlers::post_table_script::post_table_script;
 
     let pool = setup_isolated_db().await;
@@ -653,6 +655,12 @@ async fn renaming_a_link_alias_rewrites_the_scripts_that_travel_it() {
     .fetch_one(&pool)
     .await
     .expect("the dependency should be stored");
+    let script_before =
+        sqlx::query_scalar::<_, String>("SELECT script FROM table_scripts WHERE id = $1")
+            .bind(script_id)
+            .fetch_one(&pool)
+            .await
+            .expect("the script should be stored");
 
     rename_column_alias(
         &pool,
@@ -678,12 +686,45 @@ async fn renaming_a_link_alias_rewrites_the_scripts_that_travel_it() {
     .expect("the script and its dependency should survive the rename");
 
     assert_eq!(
-        script,
-        r#"(steel_get_column "kupujuci" "amount")"#,
-        "the script should read the way its author would write it now"
+        script, script_before,
+        "a stored script names real columns, so renaming an alias leaves it untouched"
     );
     assert_eq!(
         link_after, link_before,
         "the dependency points at a column id, which a rename does not move"
+    );
+
+    // What the outside world is handed is built from those real names, so it
+    // speaks the alias the column carries now.
+    let service = TableScriptService {
+        db_pool: pool.clone(),
+    };
+    let scripts = service
+        .get_table_scripts(tonic::Request::new(GetTableScriptsRequest {
+            profile_name: profile_name.clone(),
+            table_name: "faktura".into(),
+        }))
+        .await
+        .expect("the table's scripts should be readable")
+        .into_inner()
+        .scripts;
+
+    let stored = scripts
+        .iter()
+        .find(|stored| stored.id == script_id)
+        .expect("the script should still be there");
+    assert_eq!(
+        stored.script,
+        r#"(steel_get_column "kupujuci" "amount")"#,
+        "the script should read the way its author would write it now"
+    );
+    assert_eq!(
+        stored
+            .dependencies
+            .first()
+            .expect("the dependency should be reported")
+            .name_in_script,
+        "kupujuci",
+        "the dependency should name the link the way it is named now"
     );
 }

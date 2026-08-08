@@ -575,10 +575,13 @@ async fn insert_transfer_rows(
 ) -> Result<(), Status> {
     let table = qualified_transfer_table(definition);
     let scripts = sqlx::query_as::<_, TransferScript>(
-        r#"SELECT id, target_column, script
-           FROM table_scripts
-           WHERE table_definitions_id = $1
-           ORDER BY id"#,
+        r#"SELECT script.id, target_column.display_name AS target_column, script.script
+           FROM table_scripts script
+           JOIN table_definition_columns target_column
+             ON target_column.table_definition_id = script.table_definitions_id
+            AND target_column.physical_name = script.target_column
+           WHERE script.table_definitions_id = $1
+           ORDER BY script.id"#,
     )
     .bind(definition.table_definition_id)
     .fetch_all(&mut **tx)

@@ -4,6 +4,7 @@ use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
+use crate::shared::script_naming::ScriptNaming;
 use crate::shared::temporal::{TemporalType, read_temporal_text};
 use crate::table_script::handlers::dependency_analyzer::{
     RelationshipHop, ScriptDependencyContext,
@@ -23,13 +24,14 @@ pub async fn prepare_script_context(
     row_data: &HashMap<String, String>,
     value_overrides: &HashMap<(String, i64, String), String>,
 ) -> Result<SteelContext, Status> {
-    let target = sqlx::query_as::<_, (String, Option<String>)>(
-        r#"SELECT script.target_column_type, target_column.currency
+    let target = sqlx::query_as::<_, (String, Option<String>, i64, i64)>(
+        r#"SELECT script.target_column_type, target_column.currency,
+                  owner.id, owner.schema_id
            FROM table_scripts script
            JOIN table_definitions owner ON owner.id = script.table_definitions_id
            JOIN table_definition_columns target_column
              ON target_column.table_definition_id = owner.id
-            AND target_column.display_name = script.target_column
+            AND target_column.physical_name = script.target_column
            WHERE script.id = $1"#,
     )
     .bind(script_id)
@@ -44,6 +46,9 @@ pub async fn prepare_script_context(
         } else {
             None
         };
+    // The row snapshot came from outside and is keyed by alias, while every
+    // stored reference is a real column name. This names them for each other.
+    let naming = ScriptNaming::load(tx, target.3, target.2).await?;
 
     let dependencies = sqlx::query(
         r#"SELECT target.table_name, dependency.dependency_type,
@@ -54,7 +59,7 @@ pub async fn prepare_script_context(
            JOIN table_definitions target ON target.id = dependency.target_table_id
            LEFT JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
-            AND column_meta.display_name = dependency.context_info->>'column'
+            AND column_meta.physical_name = dependency.context_info->>'column'
            LEFT JOIN table_definition_columns link_column
              ON link_column.id = dependency.link_column_id
            WHERE dependency.script_id = $1"#,
@@ -95,21 +100,24 @@ pub async fn prepare_script_context(
                 else {
                     return Err(Status::internal("Column dependency has aggregate context"));
                 };
+                // Every message below names the column the way its owner does.
+                let column_alias = naming.column_to_alias(&table, &column)?;
                 if field_type
                     .as_deref()
                     .is_some_and(is_prohibited_reference_type)
                 {
                     return Err(Status::failed_precondition(format!(
                         "Script input '{}.{}' has a prohibited type",
-                        table, column
+                        table, column_alias
                     )));
                 }
 
                 let value = if table == current_table {
-                    let value = row_data.get(&column).ok_or_else(|| {
+                    // The row snapshot is the caller's, so it is keyed by alias.
+                    let value = row_data.get(&column_alias).ok_or_else(|| {
                         Status::failed_precondition(format!(
                             "Declared script input '{}.{}' is missing from the row snapshot",
-                            table, column
+                            table, column_alias
                         ))
                     })?;
                     script_value(value, field_type.as_deref(), currency.as_deref())?
@@ -123,7 +131,7 @@ pub async fn prepare_script_context(
                         .ok_or_else(|| {
                             Status::failed_precondition(format!(
                                 "Declared script input '{}.{}' has no resolved link",
-                                table, column
+                                table, column_alias
                             ))
                         })?;
                     let row_id = row_data
@@ -131,7 +139,7 @@ pub async fn prepare_script_context(
                         .ok_or_else(|| {
                             Status::failed_precondition(format!(
                                 "Declared script input '{}.{}' requires missing foreign key '{}'",
-                                table, column, foreign_key
+                                table, column_alias, foreign_key
                             ))
                         })?
                         .parse::<i64>()
@@ -153,7 +161,7 @@ pub async fn prepare_script_context(
                         let physical_column = physical_column.ok_or_else(|| {
                             Status::failed_precondition(format!(
                                 "Declared script input '{}.{}' no longer exists",
-                                table, column
+                                table, column_alias
                             ))
                         })?;
                         ensure_identifier(schema_name, "schema")?;
@@ -354,7 +362,7 @@ async fn prepare_aggregate_value(
                    JOIN schemas schema_meta ON schema_meta.id = table_meta.schema_id
                    WHERE schema_meta.name = $1
                      AND table_meta.table_name = $2
-                     AND column_meta.display_name = $3"#,
+                     AND column_meta.physical_name = $3"#,
             )
             .bind(schema_name)
             .bind(target_table)

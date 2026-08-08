@@ -1157,6 +1157,33 @@ mod steel_decimal_integration_tests {
     use server::steel::server::functions::{ScriptValue, SteelContext};
     use std::collections::HashMap;
 
+    /// Keys a row snapshot the way a stored script reads it: by the columns'
+    /// real names, which is what the server puts in the script when it saves.
+    async fn row_data_by_real_names(
+        helper: &TableScriptTestHelper,
+        table: &str,
+        row_data: HashMap<String, String>,
+    ) -> HashMap<String, String> {
+        let mut by_real_name = HashMap::new();
+        for (alias, value) in row_data {
+            let physical: String = sqlx::query_scalar(
+                r#"SELECT column_meta.physical_name
+                   FROM table_definition_columns column_meta
+                   JOIN table_definitions owner ON owner.id = column_meta.table_definition_id
+                   WHERE owner.schema_id = $1 AND owner.table_name = $2
+                     AND column_meta.display_name = $3"#,
+            )
+            .bind(helper.schema_id)
+            .bind(table)
+            .bind(&alias)
+            .fetch_one(&helper.pool)
+            .await
+            .unwrap_or_else(|_| panic!("column '{}' should exist on '{}'", alias, table));
+            by_real_name.insert(physical, value);
+        }
+        by_real_name
+    }
+
     fn script_context(table: &str, row_data: HashMap<String, String>) -> SteelContext {
         let present_variables = row_data.keys().cloned().collect();
         let column_values = row_data
@@ -1253,7 +1280,10 @@ mod steel_decimal_integration_tests {
         let result = execute_script(
             transformed_script, // ✅ Now using the transformed script
             "STRINGS",
-            script_context("test_execution_table", row_data),
+            script_context(
+                "test_execution_table",
+                row_data_by_real_names(&helper, "test_execution_table", row_data).await,
+            ),
         )
         .await;
 
@@ -1351,7 +1381,10 @@ mod steel_decimal_integration_tests {
         let result = execute_script(
             transformed_script, // ✅ Now using the transformed script
             "STRINGS",
-            script_context("precision_test_table", row_data),
+            script_context(
+                "precision_test_table",
+                row_data_by_real_names(&helper, "precision_test_table", row_data).await,
+            ),
         )
         .await;
 

@@ -12,6 +12,7 @@ use steel_decimal::SteelDecimal;
 use tonic::Status;
 
 use crate::shared::link_resolution::LinkResolver;
+use crate::shared::script_naming::ScriptNaming;
 use crate::shared::money::require_iso_currency_code;
 use crate::shared::table_data_state::table_column_has_data_in_tx;
 use crate::steel::server::script_safety::validate_script_is_read_only;
@@ -1301,12 +1302,20 @@ pub async fn post_table_script(
     )
     .await?;
 
+    // Validation is done, and every name in the script has been shown to mean
+    // something. From here on the script is kept in real column names, so that
+    // renaming an alias later is a change to one row and touches nothing else.
+    let naming = ScriptNaming::load(&mut tx, table_def.schema_id, table_def.id).await?;
+    let stored_script = naming.to_stored(&parsed_script)?;
+    let stored_target_column = naming.own_column_to_stored(&request.target_column)?;
+
     // Create dependency analyzer for this schema
     let analyzer = DependencyAnalyzer::new(table_def.schema_id);
 
-    // Analyze script dependencies
+    // Dependencies are read off the stored script, so they record real names
+    // too and nothing has to be translated when they are used.
     let mut dependencies = analyzer
-        .analyze_script_dependencies(&request.script)
+        .analyze_script_dependencies(&stored_script)
         .map_err(Status::from)?;
     analyzer
         .resolve_related_aggregate_paths(&mut tx, table_def.id, &mut dependencies)
@@ -1348,9 +1357,9 @@ pub async fn post_table_script(
     )
     .bind(request.table_definition_id)
     .bind(&table_def.table_name)
-    .bind(&request.target_column)
+    .bind(&stored_target_column)
     .bind(&column_type)
-    .bind(&parsed_script)
+    .bind(&stored_script)
     .bind(&request.description)
     .bind(table_def.schema_id)
     .fetch_one(&mut *tx)

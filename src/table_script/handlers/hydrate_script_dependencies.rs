@@ -72,13 +72,14 @@ pub async fn hydrate_script_dependencies(
         r#"SELECT target.table_name AS target_table, dependency.dependency_type,
                   dependency.context_info, column_meta.physical_name,
                   column_meta.field_type, column_meta.currency,
+                  column_meta.display_name AS column_alias,
                   link_column.display_name AS link_column
            FROM table_scripts script
            JOIN script_dependencies dependency ON dependency.script_id = script.id
            JOIN table_definitions target ON target.id = dependency.target_table_id
            LEFT JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
-            AND column_meta.display_name = dependency.context_info->>'column'
+            AND column_meta.physical_name = dependency.context_info->>'column'
            LEFT JOIN table_definition_columns link_column
              ON link_column.id = dependency.link_column_id
            WHERE script.schema_id = $1
@@ -114,6 +115,11 @@ pub async fn hydrate_script_dependencies(
         let currency: Option<String> = row
             .try_get("currency")
             .map_err(|error| Status::internal(format!("Invalid aggregate currency: {}", error)))?;
+        // Everything below this point is on its way to the client, which has
+        // only ever heard the alias.
+        let column_alias: Option<String> = row
+            .try_get("column_alias")
+            .map_err(|error| Status::internal(format!("Invalid dependency column: {}", error)))?;
         let link_column: Option<String> = row
             .try_get("link_column")
             .map_err(|error| Status::internal(format!("Invalid dependency link: {}", error)))?;
@@ -123,6 +129,7 @@ pub async fn hydrate_script_dependencies(
             ("column_access", ScriptDependencyContext::ColumnAccess { column, .. })
                 if target_table != request.table_name =>
             {
+                let column = column_alias.clone().unwrap_or(column);
                 // Two links to one table read the same column through
                 // different rows, so the link is part of the identity.
                 let link_column = link_column.ok_or_else(|| {
@@ -163,6 +170,7 @@ pub async fn hydrate_script_dependencies(
                     path,
                 },
             ) => {
+                let column = column.map(|stored| column_alias.clone().unwrap_or(stored));
                 let key = (
                     operation.clone(),
                     target_table.clone(),

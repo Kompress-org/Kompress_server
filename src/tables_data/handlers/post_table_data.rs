@@ -513,9 +513,12 @@ async fn post_table_data_attempt(
     }
     let phase_start = Instant::now();
     let scripts = sqlx::query_as::<_, ScriptValidationRecord>(
-        r#"SELECT id, target_column, script
-           FROM table_scripts
-           WHERE table_definitions_id = $1"#,
+        r#"SELECT script.id, target_column.display_name AS target_column, script.script
+           FROM table_scripts script
+           JOIN table_definition_columns target_column
+             ON target_column.table_definition_id = script.table_definitions_id
+            AND target_column.physical_name = script.target_column
+           WHERE script.table_definitions_id = $1"#,
     )
     .bind(table_def.id)
     .fetch_all(&mut *tx)

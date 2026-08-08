@@ -89,6 +89,9 @@ pub struct LinkResolver {
     source_table_id: i64,
     source_table: String,
     by_alias: HashMap<String, Link>,
+    /// The same links under the names they are stored by. Aliases are what
+    /// people write; this is what the server keeps.
+    by_physical: HashMap<String, Link>,
     by_target: HashMap<String, Vec<Link>>,
 }
 
@@ -122,6 +125,7 @@ impl LinkResolver {
         .map_err(|error| LinkResolutionError::Database(error.to_string()))?;
 
         let mut by_alias = HashMap::new();
+        let mut by_physical = HashMap::new();
         let mut by_target: HashMap<String, Vec<Link>> = HashMap::new();
         for row in rows {
             let read = |error: sqlx::Error| LinkResolutionError::Database(error.to_string());
@@ -138,6 +142,7 @@ impl LinkResolver {
                 .entry(link.target_table.clone())
                 .or_default()
                 .push(link.clone());
+            by_physical.insert(link.column.physical_name.clone(), link.clone());
             by_alias.insert(link.column.display_name.clone(), link);
         }
 
@@ -145,6 +150,7 @@ impl LinkResolver {
             source_table_id,
             source_table,
             by_alias,
+            by_physical,
             by_target,
         })
     }
@@ -195,6 +201,32 @@ impl LinkResolver {
         }
     }
 
+    /// Resolve a name as it is stored: a link column's real name, or the
+    /// script's own table where no link is travelled. This is the counterpart
+    /// of [`Self::resolve`], which reads what a person wrote.
+    pub fn resolve_stored(&self, stored_name: &str) -> Result<ResolvedLink, LinkResolutionError> {
+        if let Some(link) = self.by_physical.get(stored_name) {
+            return Ok(ResolvedLink {
+                target_table_id: link.target_table_id,
+                target_table: link.target_table.clone(),
+                link: Some(link.column.clone()),
+            });
+        }
+
+        if stored_name == self.source_table {
+            return Ok(ResolvedLink {
+                target_table_id: self.source_table_id,
+                target_table: self.source_table.clone(),
+                link: None,
+            });
+        }
+
+        Err(LinkResolutionError::NotLinked {
+            name_in_script: stored_name.to_string(),
+            source_table: self.source_table.clone(),
+        })
+    }
+
     /// The table a name refers to, for validations that check columns and types
     /// against the far end of the link.
     pub fn resolve_table(&self, name_in_script: &str) -> Result<String, LinkResolutionError> {
@@ -206,13 +238,14 @@ impl LinkResolver {
     #[cfg(test)]
     pub fn from_links(source_table: &str, links: &[(&str, &str, i64)]) -> Self {
         let mut by_alias = HashMap::new();
+        let mut by_physical = HashMap::new();
         let mut by_target: HashMap<String, Vec<Link>> = HashMap::new();
         for (index, (alias, target_table, target_table_id)) in links.iter().enumerate() {
             let link = Link {
                 column: LinkColumn {
                     column_id: index as i64 + 1,
                     display_name: (*alias).to_string(),
-                    physical_name: format!("c{}", index + 1),
+                    physical_name: (index + 1).to_string(),
                 },
                 target_table_id: *target_table_id,
                 target_table: (*target_table).to_string(),
@@ -221,12 +254,14 @@ impl LinkResolver {
                 .entry(link.target_table.clone())
                 .or_default()
                 .push(link.clone());
+            by_physical.insert(link.column.physical_name.clone(), link.clone());
             by_alias.insert(link.column.display_name.clone(), link);
         }
         Self {
             source_table_id: 1,
             source_table: source_table.to_string(),
             by_alias,
+            by_physical,
             by_target,
         }
     }
