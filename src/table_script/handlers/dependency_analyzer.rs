@@ -580,7 +580,7 @@ impl DependencyAnalyzer {
         })?;
 
         let links = sqlx::query_as::<_, (String, String, String)>(
-            r#"SELECT source.table_name, target.table_name, link_column.display_name
+            r#"SELECT source.table_name, target.table_name, link_column.physical_name
                FROM table_definition_links link
                JOIN table_definitions source ON source.id = link.source_table_id
                JOIN table_definitions target ON target.id = link.linked_table_id

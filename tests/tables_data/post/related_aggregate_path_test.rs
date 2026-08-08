@@ -1,0 +1,284 @@
+//! A related aggregate travels a stored path of links to reach the rows it
+//! sums. The path is stored in real column names, because it is read straight
+//! into SQL and because aliases change; the alias only ever appears where the
+//! outside world is doing the talking.
+//!
+//! These tests give the link an alias that is nothing like its table and
+//! nothing like its real column name, so an alias standing in for either would
+//! fail rather than pass by coincidence.
+
+use common::proto::komp_ac::table_definition::{
+    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
+};
+use common::proto::komp_ac::table_script::PostTableScriptRequest;
+use common::proto::komp_ac::tables_data::{
+    GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+};
+use prost_types::Value;
+use prost_types::value::Kind;
+use server::indexer::IndexCommand;
+use server::table_definition::handlers::post_table_definition::post_table_definition;
+use server::table_script::handlers::post_table_script::post_table_script;
+use server::tables_data::handlers::get_table_data::get_table_data;
+use server::tables_data::handlers::post_table_data::post_table_data;
+use server::tables_data::handlers::put_table_data::put_table_data;
+use sqlx::PgPool;
+use std::collections::HashMap;
+use tokio::sync::mpsc;
+
+const PROFILE: &str = "aggregate_path_naming";
+
+fn number_value(value: f64) -> Value {
+    Value {
+        kind: Some(Kind::NumberValue(value)),
+    }
+}
+
+/// A sum over no rows is empty rather than zero, which is what a fresh invoice
+/// has to be written with. The total is text so that empty is a legal value for
+/// it; what is under test is the path the aggregate travels, not the type.
+fn text_value(value: &str) -> Value {
+    Value {
+        kind: Some(Kind::StringValue(value.to_string())),
+    }
+}
+
+fn text_column(name: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        quantity_ledger: false,
+        name: name.to_string(),
+        field_type: "text".to_string(),
+        rounding: MoneyRounding::None.into(),
+        currency: String::new(),
+    }
+}
+
+fn indexer_channel() -> mpsc::Sender<IndexCommand> {
+    let (tx, mut rx) = mpsc::channel(100);
+    tokio::spawn(async move { while rx.recv().await.is_some() {} });
+    tx
+}
+
+fn int_column(name: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        quantity_ledger: false,
+        name: name.to_string(),
+        field_type: "int".to_string(),
+        rounding: MoneyRounding::None.into(),
+        currency: String::new(),
+    }
+}
+
+async fn table_id(pool: &PgPool, table: &str) -> i64 {
+    sqlx::query_scalar(
+        r#"SELECT td.id
+           FROM table_definitions td
+           JOIN schemas s ON s.id = td.schema_id
+           WHERE s.name = $1 AND td.table_name = $2"#,
+    )
+    .bind(PROFILE)
+    .bind(table)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn invoice_total(pool: &PgPool, row_id: i64) -> String {
+    get_table_data(
+        pool,
+        GetTableDataRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "invoice".to_string(),
+            id: row_id,
+        },
+    )
+    .await
+    .unwrap()
+    .data
+    .get("total")
+    .unwrap()
+    .clone()
+}
+
+/// Builds an invoice table and a line table linked to it under the alias
+/// `patri_k`, and puts a summing script on the invoice.
+async fn invoice_and_lines(pool: &PgPool) {
+    post_table_definition(
+        pool,
+        PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
+            profile_name: PROFILE.to_string(),
+            table_name: "invoice".to_string(),
+            columns: vec![text_column("total")],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    post_table_definition(
+        pool,
+        PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
+            profile_name: PROFILE.to_string(),
+            table_name: "line".to_string(),
+            columns: vec![
+                ColumnDefinition {
+                    name: "patri_k".into(),
+                    field_type: "link(invoice)".into(),
+                    rounding: 0,
+                    quantity_ledger: false,
+                    currency: String::new(),
+                },
+                int_column("amount"),
+            ],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    post_table_script(
+        pool,
+        PostTableScriptRequest {
+            table_definition_id: table_id(pool, "invoice").await,
+            target_column: "total".to_string(),
+            script: r#"(steel_related_aggregate "sum" "line" "amount" "line")"#.to_string(),
+            description: "Sum of the lines that belong to this invoice".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+/// Adds a line pointing at `invoice`, naming the link by whatever alias it
+/// currently carries -- data always speaks in aliases.
+async fn add_line_named(
+    pool: &PgPool,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    link_alias: &str,
+    invoice: i64,
+    amount: f64,
+) {
+    post_table_data(
+        pool,
+        PostTableDataRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "line".to_string(),
+            data: HashMap::from([
+                (link_alias.to_string(), number_value(invoice as f64)),
+                ("amount".to_string(), number_value(amount)),
+            ]),
+        },
+        indexer_tx,
+    )
+    .await
+    .unwrap();
+}
+
+async fn add_line(pool: &PgPool, indexer_tx: &mpsc::Sender<IndexCommand>, invoice: i64, amount: f64) {
+    add_line_named(pool, indexer_tx, "patri_k", invoice, amount).await;
+}
+
+#[sqlx::test]
+async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: PgPool) {
+    let indexer_tx = indexer_channel();
+    invoice_and_lines(&pool).await;
+
+    let invoice = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "invoice".to_string(),
+            data: HashMap::from([("total".to_string(), text_value(""))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+
+    add_line(&pool, &indexer_tx, invoice.inserted_id, 10.0).await;
+    add_line(&pool, &indexer_tx, invoice.inserted_id, 32.0).await;
+
+    // The owner's script runs when the owner is written, so the invoice is
+    // touched once the lines exist.
+    put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "invoice".to_string(),
+            id: invoice.inserted_id,
+            data: HashMap::from([("total".to_string(), text_value("42"))]),
+            expected_revision: invoice.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        invoice_total(&pool, invoice.inserted_id).await,
+        "42",
+        "the aggregate has to reach the lines through the link's real column"
+    );
+}
+
+#[sqlx::test]
+async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: PgPool) {
+    use common::proto::komp_ac::table_definition::RenameColumnAliasRequest;
+    use server::table_definition::handlers::rename_column_alias::rename_column_alias;
+
+    let indexer_tx = indexer_channel();
+    invoice_and_lines(&pool).await;
+
+    // The rename comes before any rows exist, because renaming a column on a
+    // table that holds data is refused for unrelated reasons. What is under
+    // test is the stored path, which by then already names the old alias'
+    // column.
+    rename_column_alias(
+        &pool,
+        RenameColumnAliasRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "line".to_string(),
+            old_column_name: "patri_k".to_string(),
+            new_column_name: "faktura".to_string(),
+        },
+    )
+    .await
+    .expect("renaming a link alias is a metadata change");
+
+    let invoice = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "invoice".to_string(),
+            data: HashMap::from([("total".to_string(), text_value(""))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+
+    add_line_named(&pool, &indexer_tx, "faktura", invoice.inserted_id, 42.0).await;
+
+    put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: PROFILE.to_string(),
+            table_name: "invoice".to_string(),
+            id: invoice.inserted_id,
+            data: HashMap::from([("total".to_string(), text_value("42"))]),
+            expected_revision: invoice.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        invoice_total(&pool, invoice.inserted_id).await,
+        "42",
+        "the stored path names the real column, so a new alias changes nothing"
+    );
+}
+

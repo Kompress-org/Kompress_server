@@ -362,7 +362,8 @@ async fn rewrite_affected_scripts(
               ts.table_definitions_id = $2
               OR (
                   sd.target_table_id = $2
-                  AND sd.dependency_type IN ('column_access', 'quantity_effect')
+                  AND sd.dependency_type IN
+                      ('column_access', 'quantity_effect', 'related_aggregate')
                   AND sd.context_info ->> 'column' = $3
               )
               OR sd.link_column_id = $4
@@ -418,6 +419,13 @@ async fn rewrite_affected_scripts(
 
         let mut dependencies = analyzer
             .analyze_script_dependencies(&rewritten)
+            .map_err(Status::from)?;
+        // An aggregate's path is rebuilt here for the same reason it is built
+        // when the script is saved: without it the stored dependency carries an
+        // empty path and the aggregate stops resolving.
+        analyzer
+            .resolve_related_aggregate_paths(tx, source_table_id, &mut dependencies)
+            .await
             .map_err(Status::from)?;
         analyzer
             .resolve_dependencies(tx, source_table_id, &mut dependencies)

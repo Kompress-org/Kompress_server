@@ -299,6 +299,37 @@ pub async fn prepare_script_context(
     ))
 }
 
+/// The alias a link column currently carries, for the one place a stored path
+/// has to meet data that came from outside keyed by alias.
+async fn link_column_alias(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_name: &str,
+    table_name: &str,
+    physical_name: &str,
+) -> Result<String, Status> {
+    sqlx::query_scalar::<_, String>(
+        r#"SELECT column_meta.display_name
+           FROM table_definition_columns column_meta
+           JOIN table_definitions table_meta
+             ON table_meta.id = column_meta.table_definition_id
+           JOIN schemas schema_meta ON schema_meta.id = table_meta.schema_id
+           WHERE schema_meta.name = $1
+             AND table_meta.table_name = $2
+             AND column_meta.physical_name = $3"#,
+    )
+    .bind(schema_name)
+    .bind(table_name)
+    .bind(physical_name)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| {
+        Status::failed_precondition(format!(
+            "Failed to name the link '{}.{}' this aggregate travels: {}",
+            table_name, physical_name, error
+        ))
+    })
+}
+
 async fn prepare_aggregate_value(
     tx: &mut Transaction<'_, Postgres>,
     schema_name: &str,
@@ -457,17 +488,15 @@ pub(crate) async fn aggregate_dependency_value(
         if first.fk_source_table != first.from_table {
             return empty_aggregate_value(operation, money_currency);
         }
-        let Some(row_id) = row_data
-            .get(&first.fk_column)
-            .filter(|value| !value.is_empty())
-        else {
+        // The path holds real column names; the row snapshot came from outside
+        // and is keyed by alias, so the link is named back before the lookup.
+        let alias =
+            link_column_alias(tx, schema_name, &first.from_table, &first.fk_column).await?;
+        let Some(row_id) = row_data.get(&alias).filter(|value| !value.is_empty()) else {
             return empty_aggregate_value(operation, money_currency);
         };
         let row_id = row_id.parse::<i64>().map_err(|_| {
-            Status::failed_precondition(format!(
-                "Foreign key '{}' is not a valid row id",
-                first.fk_column
-            ))
+            Status::failed_precondition(format!("Foreign key '{}' is not a valid row id", alias))
         })?;
         (row_id, first.to_table.as_str(), &path[1..])
     };
@@ -723,7 +752,7 @@ mod tests {
             from_table: "invoice".to_string(),
             to_table: "item".to_string(),
             fk_source_table: "item".to_string(),
-            fk_column: "invoice_id".to_string(),
+            fk_column: "4".to_string(),
         }];
 
         let sql = reachable_rows_sql("finance", "invoice", "item", &path, Some("column_2"))
@@ -733,7 +762,7 @@ mod tests {
         assert!(sql.contains("t1.\"column_2\" AS value"));
         assert!(sql.contains("t1.deleted = FALSE"));
         assert!(sql.contains("t0.deleted = FALSE"));
-        assert!(sql.contains("t1.\"invoice_id\" = t0.id"));
+        assert!(sql.contains("t1.\"4\" = t0.id"));
     }
 
     #[test]
@@ -754,7 +783,7 @@ mod tests {
             from_table: "invoice".to_string(),
             to_table: "item".to_string(),
             fk_source_table: "item".to_string(),
-            fk_column: "invoice_id".to_string(),
+            fk_column: "4".to_string(),
         }];
 
         let error = reachable_rows_sql("finance", "invoice", "payment", &path, None)

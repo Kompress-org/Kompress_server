@@ -151,7 +151,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: P
             data: HashMap::from([
                 ("quantity".to_string(), number_value(2.0)),
                 ("total".to_string(), number_value(20.0)),
-                ("item_id".to_string(), number_value(item.inserted_id as f64)),
+                ("item".to_string(), number_value(item.inserted_id as f64)),
             ]),
         },
         &indexer_tx,
