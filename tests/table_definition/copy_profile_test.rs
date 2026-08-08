@@ -19,7 +19,7 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
         PostTableDefinitionRequest {
             profile_name: source_profile.clone(),
             table_name: table_name.to_string(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { required: false,
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),
                 rounding: MoneyRounding::None.into(),

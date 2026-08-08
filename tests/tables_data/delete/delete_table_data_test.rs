@@ -122,7 +122,7 @@ async fn existing_table(
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
-        columns: vec![TableColumnDefinition {
+        columns: vec![TableColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "test_data".into(),
@@ -221,7 +221,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
         table_name: category_table.clone(),
-        columns: vec![TableColumnDefinition {
+        columns: vec![TableColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "name".into(),
@@ -238,14 +238,14 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
         profile_name: profile_name.clone(),
         table_name: product_table.clone(),
         columns: vec![
-        TableColumnDefinition {
+        TableColumnDefinition { required: false,
             name: category_table.to_string(),
             field_type: format!("link({})", category_table),
             rounding: 0,
             quantity_ledger: false,
             currency: String::new(),
         },
-        TableColumnDefinition {
+        TableColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "name".into(),

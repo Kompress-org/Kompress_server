@@ -167,7 +167,7 @@ async fn test_allowed_types_in_math_operations(
     // Create table with all allowed mathematical types plus a result column
     let mut columns: Vec<ColumnDefinition> = allowed_math_types
         .iter()
-        .map(|(name, field_type)| ColumnDefinition {
+        .map(|(name, field_type)| ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: name.to_string(),
@@ -175,7 +175,7 @@ async fn test_allowed_types_in_math_operations(
             currency: String::new(),
         })
         .collect();
-    columns.push(ColumnDefinition {
+    columns.push(ColumnDefinition { required: false,
         quantity_ledger: false,
         rounding: 0,
         name: "result".to_string(),
@@ -232,7 +232,7 @@ async fn test_prohibited_types_in_math_operations(
     // Create table with prohibited types plus a valid result column
     let mut columns: Vec<ColumnDefinition> = prohibited_math_types
         .iter()
-        .map(|(name, field_type)| ColumnDefinition {
+        .map(|(name, field_type)| ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: name.to_string(),
@@ -240,7 +240,7 @@ async fn test_prohibited_types_in_math_operations(
             currency: String::new(),
         })
         .collect();
-    columns.push(ColumnDefinition {
+    columns.push(ColumnDefinition { required: false,
         quantity_ledger: false,
         rounding: 0,
         name: "result".to_string(),
@@ -301,7 +301,7 @@ async fn test_prohibited_target_column_types(
     // Create table with prohibited target types plus some valid source columns
     let mut columns: Vec<ColumnDefinition> = prohibited_target_types
         .iter()
-        .map(|(name, field_type)| ColumnDefinition {
+        .map(|(name, field_type)| ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: name.to_string(),
@@ -309,7 +309,7 @@ async fn test_prohibited_target_column_types(
             currency: String::new(),
         })
         .collect();
-    columns.push(ColumnDefinition {
+    columns.push(ColumnDefinition { required: false,
         quantity_ledger: false,
         rounding: 0,
         name: "amount".to_string(),
@@ -353,7 +353,7 @@ async fn test_system_column_restrictions(#[case] target_column: &str, #[case] de
     let pool = setup_isolated_db().await;
     let schema_id = get_test_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { required: false,
         quantity_ledger: false,
         rounding: 0,
         name: "amount".to_string(),
@@ -391,21 +391,21 @@ async fn test_comprehensive_type_matrix() {
     // Create comprehensive table with all type categories
     let all_columns: Vec<ColumnDefinition> = vec![
         // Allowed math types
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "integer_col".to_string(),
             field_type: "INTEGER".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "numeric_col".to_string(),
             field_type: "NUMERIC(10, 2)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "high_precision".to_string(),
@@ -413,35 +413,35 @@ async fn test_comprehensive_type_matrix() {
             currency: String::new(),
         },
         // Prohibited math types
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "text_col".to_string(),
             field_type: "TEXT".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "boolean_col".to_string(),
             field_type: "BOOLEAN".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "bigint_col".to_string(),
             field_type: "BIGINT".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "date_col".to_string(),
             field_type: "DATE".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "timestamp_col".to_string(),
@@ -449,14 +449,14 @@ async fn test_comprehensive_type_matrix() {
             currency: String::new(),
         },
         // Result columns
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "result_numeric".to_string(),
             field_type: "NUMERIC(20, 8)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "result_text".to_string(),
@@ -526,28 +526,28 @@ async fn test_complex_mathematical_expressions() {
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "principal".to_string(),
             field_type: "NUMERIC(16, 2)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "rate".to_string(),
             field_type: "NUMERIC(6, 5)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "years".to_string(),
             field_type: "INTEGER".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "compound_result".to_string(),
@@ -588,14 +588,14 @@ async fn test_nonexistent_column_reference() {
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "amount".to_string(),
             field_type: "NUMERIC(10, 2)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "result".to_string(),
@@ -636,14 +636,14 @@ async fn test_nonexistent_table_reference() {
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "amount".to_string(),
             field_type: "NUMERIC(10, 2)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "result".to_string(),

@@ -297,6 +297,7 @@ pub fn expand_generated_columns(
                     } else {
                         String::new()
                     },
+                    required: false,
                 });
             }
             continue;
@@ -357,6 +358,7 @@ pub fn expand_generated_columns(
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: String::new(),
+                    required: false,
                 });
             }
             continue;
@@ -386,6 +388,7 @@ pub fn expand_generated_columns(
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: String::new(),
+                required: false,
             });
         }
     }
@@ -530,6 +533,7 @@ mod tests {
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
             currency: String::new(),
+        required: false,
         }
     }
 

@@ -112,16 +112,20 @@ async fn test_update_required_foreign_key_to_null_fails(
         put_table_data(&context.pool, update_request, &context.indexer_tx)
             .await;
 
-    // Assert: The operation should fail due to a database constraint.
+    // Assert: The operation should fail through server-side required-field validation.
     assert!(
         result.is_err(),
         "Update of required foreign key to NULL should fail"
     );
     let err = result.unwrap_err();
-    assert_eq!(err.code(), tonic::Code::Internal);
-    // Whatever the database said, it named the column by its ordinal, so none
-    // of it reaches the caller.
-    assert_eq!(err.message(), "Failed to update the row");
+    assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    assert_eq!(
+        err.message(),
+        format!(
+            "Validation failed for column '{}': value is required",
+            context.category_table
+        )
+    );
 }
 
 // tests/tables_data/handlers/put_table_data_test6.rs

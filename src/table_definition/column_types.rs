@@ -170,6 +170,7 @@ mod tests {
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
             currency: String::new(),
+            required: false,
         }
     }
 

@@ -29,14 +29,14 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "amount".to_string(),
                     field_type: "text".to_string(),
                     currency: String::new(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "status".to_string(),
@@ -221,7 +221,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
         AddTableColumnsRequest {
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "reference".to_string(),
@@ -528,14 +528,14 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             columns: vec![
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "dodavatel".to_string(),
                     field_type: "link(adresar)".to_string(),
                     currency: String::new(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "odberatel".to_string(),
@@ -636,7 +636,7 @@ async fn a_link_added_to_an_existing_table_creates_its_foreign_key() {
         AddTableColumnsRequest {
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "dodavatel".to_string(),
@@ -704,7 +704,7 @@ async fn a_column_alias_may_end_in_id() {
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "external_id".to_string(),
@@ -744,14 +744,14 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             columns: vec![
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "odberatel".to_string(),
                     field_type: "link(adresar)".to_string(),
                     currency: String::new(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "cislo".to_string(),
@@ -827,7 +827,7 @@ async fn a_table_name_may_end_in_id() {
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "zdroj".to_string(),
@@ -859,7 +859,7 @@ async fn a_late_link_is_validated_before_the_table_is_altered() {
     let add = |name: &str, field_type: &str| AddTableColumnsRequest {
         profile_name: profile_name.clone(),
         table_name: "faktura".into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: name.to_string(),
@@ -929,21 +929,21 @@ use server::server::services::table_script_service::TableScriptService;
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             columns: vec![
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "total".into(),
                     field_type: "decimal(10,2)".into(),
                     currency: String::new(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "dodavatel".into(),
                     field_type: "link(adresar)".into(),
                     currency: String::new(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "odberatel".into(),

@@ -32,6 +32,7 @@ struct PreparedColumn {
     rounding: MoneyRounding,
     currency: Option<String>,
     quantity_ledger: bool,
+    required: bool,
 }
 
 struct SqlColumnAddition {
@@ -43,6 +44,7 @@ struct SqlColumnAddition {
     rounding: MoneyRounding,
     currency: Option<String>,
     quantity_ledger: bool,
+    required: bool,
 }
 
 struct PreparedAddColumns {
@@ -166,6 +168,7 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
             rounding,
             currency,
             quantity_ledger: column.quantity_ledger,
+            required: column.required,
         });
     }
 
@@ -285,6 +288,7 @@ async fn execute_add_columns(
                 rounding: column.rounding,
                 currency: column.currency,
                 quantity_ledger: column.quantity_ledger,
+                required: column.required,
             }
         })
         .collect::<Vec<_>>();
@@ -338,6 +342,7 @@ async fn execute_add_columns(
             rounding: column.rounding.into(),
             quantity_ledger: column.quantity_ledger,
             currency: column.currency.clone().unwrap_or_default(),
+            required: column.required,
         });
     }
     stored_indexes.extend(prepared.indexes.iter().cloned());
@@ -392,8 +397,9 @@ async fn execute_add_columns(
         .await
         .map_err(|e| Status::internal(format!("Failed to save column mapping: {}", e)))?;
 
-        let default_cfg =
-            serialize_field_validation(&empty_field_validation(column.physical_name.clone()))?;
+        let mut validation = empty_field_validation(column.physical_name.clone());
+        validation.required = column.required;
+        let default_cfg = serialize_field_validation(&validation)?;
 
         sqlx::query(
             r#"

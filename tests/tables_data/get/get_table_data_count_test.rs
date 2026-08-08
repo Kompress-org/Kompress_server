@@ -31,7 +31,7 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "firma".to_string(),
@@ -229,7 +229,7 @@ async fn test_empty_table_count(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
         table_name: "adresar".to_string(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "name".to_string(),

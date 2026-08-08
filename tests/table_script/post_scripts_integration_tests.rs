@@ -165,28 +165,28 @@ mod integration_tests {
                 "comprehensive_table",
                 vec![
                     // Supported types for math operations
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "integer_col".to_string(),
                         field_type: "INTEGER".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "numeric_basic".to_string(),
                         field_type: "NUMERIC(10, 2)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "numeric_high_precision".to_string(),
                         field_type: "NUMERIC(28, 15)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "numeric_currency".to_string(),
@@ -194,14 +194,14 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     // Supported but not for math operations
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "text_col".to_string(),
                         field_type: "TEXT".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "boolean_col".to_string(),
@@ -209,21 +209,21 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     // Prohibited types entirely
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "bigint_col".to_string(),
                         field_type: "BIGINT".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "date_col".to_string(),
                         field_type: "DATE".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "timestamp_col".to_string(),
@@ -231,21 +231,21 @@ mod integration_tests {
                         currency: String::new(),
                     },
                     // Result columns of various types
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "result_integer".to_string(),
                         field_type: "INTEGER".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "result_numeric".to_string(),
                         field_type: "NUMERIC(15, 5)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "result_text".to_string(),
@@ -319,49 +319,49 @@ mod integration_tests {
             .create_table_with_types(
                 "precision_table",
                 vec![
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "low_precision".to_string(),
                         field_type: "NUMERIC(5, 2)".to_string(),
                         currency: String::new(),
                     }, // e.g., 999.99
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "medium_precision".to_string(),
                         field_type: "NUMERIC(10, 4)".to_string(),
                         currency: String::new(),
                     }, // e.g., 999999.9999
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "high_precision".to_string(),
                         field_type: "NUMERIC(28, 15)".to_string(),
                         currency: String::new(),
                     }, // Maximum PostgreSQL precision
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "currency".to_string(),
                         field_type: "NUMERIC(14, 4)".to_string(),
                         currency: String::new(),
                     }, // Standard currency precision
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "percentage".to_string(),
                         field_type: "NUMERIC(5, 4)".to_string(),
                         currency: String::new(),
                     }, // e.g., 0.9999 (99.99%)
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "integer_val".to_string(),
                         field_type: "INTEGER".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "result".to_string(),
@@ -416,42 +416,42 @@ mod integration_tests {
             .create_table_with_types(
                 "financial_instruments",
                 vec![
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "principal".to_string(),
                         field_type: "NUMERIC(16, 2)".to_string(),
                         currency: String::new(),
                     }, // Principal amount
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "annual_rate".to_string(),
                         field_type: "NUMERIC(6, 5)".to_string(),
                         currency: String::new(),
                     }, // Interest rate (e.g., 0.05250)
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "years".to_string(),
                         field_type: "INTEGER".to_string(),
                         currency: String::new(),
                     }, // Time period
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "compounding_periods".to_string(),
                         field_type: "INTEGER".to_string(),
                         currency: String::new(),
                     }, // Compounding frequency
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "fees".to_string(),
                         field_type: "NUMERIC(10, 2)".to_string(),
                         currency: String::new(),
                     }, // Transaction fees
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "compound_interest".to_string(),
@@ -495,21 +495,21 @@ mod integration_tests {
             .create_table_with_types(
                 "scientific_data",
                 vec![
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "large_number".to_string(),
                         field_type: "NUMERIC(30, 10)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "small_number".to_string(),
                         field_type: "NUMERIC(30, 20)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "result".to_string(),
@@ -546,14 +546,14 @@ mod integration_tests {
             .create_table_with_types(
                 "table_a",
                 vec![
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "value_a".to_string(),
                         field_type: "NUMERIC(10, 2)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "result_a".to_string(),
@@ -569,14 +569,14 @@ mod integration_tests {
             .create_table_with_types(
                 "table_b",
                 vec![
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "value_b".to_string(),
                         field_type: "NUMERIC(10, 2)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "result_b".to_string(),
@@ -678,14 +678,14 @@ mod integration_tests {
             .create_table_with_types(
                 "self_ref_table",
                 vec![
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "source_value".to_string(),
                         field_type: "NUMERIC(10, 2)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "result_column".to_string(),
@@ -737,28 +737,28 @@ mod integration_tests {
             .create_table_with_types(
                 "error_test_table",
                 vec![
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "text_field".to_string(),
                         field_type: "TEXT".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "numeric_field".to_string(),
                         field_type: "NUMERIC(10, 2)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "boolean_field".to_string(),
                         field_type: "BOOLEAN".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "bigint_field".to_string(),
@@ -833,35 +833,35 @@ mod integration_tests {
             .create_table_with_types(
                 "performance_table",
                 vec![
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "x".to_string(),
                         field_type: "NUMERIC(15, 8)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "y".to_string(),
                         field_type: "NUMERIC(15, 8)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "z".to_string(),
                         field_type: "NUMERIC(15, 8)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "w".to_string(),
                         field_type: "NUMERIC(15, 8)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "complex_result".to_string(),
@@ -910,35 +910,35 @@ mod integration_tests {
             .create_table_with_types(
                 "boundary_table",
                 vec![
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "min_numeric".to_string(),
                         field_type: "NUMERIC(1, 0)".to_string(),
                         currency: String::new(),
                     }, // Minimum: single digit, no decimal
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "max_numeric".to_string(),
                         field_type: "NUMERIC(1000, 999)".to_string(),
                         currency: String::new(),
                     }, // Maximum PostgreSQL allows
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "zero_scale".to_string(),
                         field_type: "NUMERIC(10, 0)".to_string(),
                         currency: String::new(),
                     }, // Integer-like numeric
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "max_scale".to_string(),
                         field_type: "NUMERIC(28, 28)".to_string(),
                         currency: String::new(),
                     }, // Maximum scale
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "result".to_string(),
@@ -972,7 +972,7 @@ mod integration_tests {
         let adresar_id = helper
             .create_table_with_types(
                 "adresar",
-                vec![ColumnDefinition {
+                vec![ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "zlava".to_string(),
@@ -984,7 +984,7 @@ mod integration_tests {
         let faktura_id = helper
             .create_table_with_types(
                 "faktura",
-                vec![ColumnDefinition {
+                vec![ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "total".to_string(),
@@ -1085,7 +1085,7 @@ mod integration_tests {
         let adresar_id = helper
             .create_table_with_types(
                 "adresar",
-                vec![ColumnDefinition {
+                vec![ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "zlava".to_string(),
@@ -1097,7 +1097,7 @@ mod integration_tests {
         let faktura_id = helper
             .create_table_with_types(
                 "faktura",
-                vec![ColumnDefinition {
+                vec![ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "total".to_string(),
@@ -1133,7 +1133,7 @@ mod integration_tests {
         helper
             .create_table_with_types(
                 "sklad",
-                vec![ColumnDefinition {
+                vec![ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "mnozstvo".to_string(),
@@ -1145,7 +1145,7 @@ mod integration_tests {
         let faktura_id = helper
             .create_table_with_types(
                 "faktura",
-                vec![ColumnDefinition {
+                vec![ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "total".to_string(),
@@ -1225,28 +1225,28 @@ mod steel_decimal_integration_tests {
             .create_table_with_types(
                 "test_execution_table",
                 vec![
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "amount".to_string(),
                         field_type: "NUMERIC(10, 2)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "quantity".to_string(),
                         field_type: "INTEGER".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "tax_rate".to_string(),
                         field_type: "NUMERIC(5, 4)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "result".to_string(),
@@ -1338,21 +1338,21 @@ mod steel_decimal_integration_tests {
             .create_table_with_types(
                 "precision_test_table",
                 vec![
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "precise_value".to_string(),
                         field_type: "NUMERIC(20, 12)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "multiplier".to_string(),
                         field_type: "NUMERIC(20, 12)".to_string(),
                         currency: String::new(),
                     },
-                    ColumnDefinition {
+                    ColumnDefinition { required: false,
                         quantity_ledger: false,
                         rounding: 0,
                         name: "result".to_string(),

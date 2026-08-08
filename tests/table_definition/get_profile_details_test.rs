@@ -37,14 +37,14 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
                     currency: String::new(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "computed".to_string(),
@@ -196,7 +196,7 @@ async fn managed_accounting_table_names_are_reserved() {
                 accounting_currency: "EUR".into(),
                 profile_name: profile_name.clone(),
                 table_name: table_name.to_string(),
-                columns: vec![ColumnDefinition {
+                columns: vec![ColumnDefinition { required: false,
                     quantity_ledger: false,
                     name: "custom".to_string(),
                     field_type: "text".to_string(),
@@ -290,7 +290,7 @@ async fn get_profile_details_describes_generated_phone_columns() {
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
             table_name: "contacts".to_string(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "work_phone".to_string(),
@@ -351,7 +351,7 @@ async fn get_profile_details_describes_generated_iban_columns() {
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
             table_name: "bank_accounts".to_string(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "account".to_string(),

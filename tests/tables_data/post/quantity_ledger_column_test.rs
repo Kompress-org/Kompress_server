@@ -121,14 +121,14 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
             profile_name: profile.to_string(),
             table_name: table.to_string(),
             columns: vec![
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: String::new(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -257,14 +257,14 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
             profile_name: profile.to_string(),
             table_name: product_table.to_string(),
             columns: vec![
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: String::new(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -283,21 +283,21 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             columns: vec![
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     name: product_table.to_string(),
                     field_type: format!("link({})", product_table),
                     rounding: 0,
                     quantity_ledger: false,
                     currency: String::new(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: String::new(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     name: "processed".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -477,14 +477,14 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             profile_name: profile.to_string(),
             table_name: product_table.to_string(),
             columns: vec![
-            ColumnDefinition {
+            ColumnDefinition { required: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: String::new(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -503,21 +503,21 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             columns: vec![
-            ColumnDefinition {
+            ColumnDefinition { required: false,
                 name: product_table.to_string(),
                 field_type: format!("link({})", product_table),
                 rounding: 0,
                 quantity_ledger: false,
                 currency: String::new(),
             },
-            ColumnDefinition {
+            ColumnDefinition { required: false,
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: String::new(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     name: "processed".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),

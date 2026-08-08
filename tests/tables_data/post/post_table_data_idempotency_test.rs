@@ -57,14 +57,14 @@ async fn setup_quantity_tables(pool: &PgPool, indexer_tx: &mpsc::Sender<IndexCom
             profile_name: PROFILE.to_string(),
             table_name: PRODUCT_TABLE.to_string(),
             columns: vec![
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     name: "name".to_string(),
                     field_type: "text".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: String::new(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     name: "stock".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
@@ -83,21 +83,21 @@ async fn setup_quantity_tables(pool: &PgPool, indexer_tx: &mpsc::Sender<IndexCom
             profile_name: PROFILE.to_string(),
             table_name: DELIVERY_TABLE.to_string(),
             columns: vec![
-            ColumnDefinition {
+            ColumnDefinition { required: false,
                 name: PRODUCT_TABLE.to_string(),
                 field_type: format!("link({})", PRODUCT_TABLE),
                 rounding: 0,
                 quantity_ledger: false,
                 currency: String::new(),
             },
-            ColumnDefinition {
+            ColumnDefinition { required: false,
                     name: "quantity".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: String::new(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     name: "processed".to_string(),
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),

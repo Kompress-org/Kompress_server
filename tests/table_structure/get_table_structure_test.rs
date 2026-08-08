@@ -30,7 +30,7 @@ async fn create_table(
             accounting_currency: "EUR".into(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: column_name.to_string(),

@@ -70,28 +70,28 @@ async fn table_definition(
             profile_name: schema_name.clone(),
             table_name: table_name.clone(),
             columns: vec![
-                TableColumnDefinition {
+                TableColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "name".into(),
                     field_type: "text".into(),
                     currency: String::new(),
                 },
-                TableColumnDefinition {
+                TableColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "age".into(),
                     field_type: "int".into(),
                     currency: String::new(),
                 },
-                TableColumnDefinition {
+                TableColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "email".into(),
                     field_type: "text".into(),
                     currency: String::new(),
                 },
-                TableColumnDefinition {
+                TableColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "is_active".into(),

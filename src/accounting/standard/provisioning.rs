@@ -402,6 +402,7 @@ fn managed_accounting_table(
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
             currency: String::new(),
+            required: table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME && *name != "note",
         })
         .collect::<Vec<_>>();
     let columns = columns

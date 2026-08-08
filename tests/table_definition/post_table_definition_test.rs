@@ -97,7 +97,7 @@ async fn pool_with_preexisting_table(#[future] pool: PgPool) -> PgPool {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "customers".into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "customer_name".into(),
@@ -209,14 +209,14 @@ async fn test_create_table_success(#[future] pool: PgPool) {
         profile_name: test_profile_name(&pool).await,
         table_name: "invoices".into(),
         columns: vec![
-            ColumnDefinition {
+            ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "invoice_number".into(),
                 field_type: "text".into(),
                 currency: String::new(),
             },
-            ColumnDefinition {
+            ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "amount".into(),
@@ -291,7 +291,7 @@ async fn test_fail_on_invalid_decimal_format(#[future] pool: PgPool) {
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("table_{}", invalid_type),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "amount".into(),
@@ -318,7 +318,7 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPo
         profile_name: test_profile_name(&pool).await,
         table_name: "orders".into(),
         columns: vec![
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             name: "customers".into(),
             field_type: "link(customers)".into(),
             rounding: 0,
@@ -411,7 +411,7 @@ async fn test_fail_on_invalid_column_type(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_col_type".into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "some_col".into(),
@@ -441,7 +441,7 @@ async fn test_fail_on_index_for_nonexistent_column(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_index".into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "real_column".into(),
@@ -473,7 +473,7 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_link".into(),
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { required: false,
             name: "missing".into(),
             field_type: "link(i_do_not_exist)".into(),
             rounding: 0,
@@ -535,7 +535,7 @@ async fn test_valid_decimal_variants(#[future] pool: PgPool) {
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("dec_valid_{}", i),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "amount".into(),
@@ -575,7 +575,7 @@ async fn test_fail_on_malformed_decimal_inputs(#[future] pool: PgPool) {
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("dec_bad_{}", i),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "amt".into(),
@@ -603,7 +603,7 @@ async fn test_fail_on_invalid_column_names(#[future] pool: PgPool) {
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
             table_name: "tbl_invalid_cols".into(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: name.into(),
@@ -629,7 +629,7 @@ async fn test_fail_on_system_column_name(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "valid_table".into(), // FIXED: Use valid table name
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "id".into(), // A system column name, unlike a plain `_id` suffix
@@ -656,14 +656,14 @@ async fn accounting_table_rejects_user_account_column(#[future] pool: PgPool) {
         profile_name: test_profile_name(&pool).await,
         table_name: "account_alias_collision".into(),
         columns: vec![
-            ColumnDefinition {
+            ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "accounting".into(),
                 field_type: "accounting".into(),
                 currency: "EUR".into(),
             },
-            ColumnDefinition {
+            ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "account".into(),
@@ -694,7 +694,7 @@ async fn test_invalid_characters_are_rejected(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "My-Table!".into(), // Invalid characters
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "col".into(),
@@ -727,7 +727,7 @@ async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "produits_😂".into(), // Invalid unicode
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "col_normal".into(), // Valid name
@@ -759,7 +759,7 @@ async fn test_sql_injection_attempts_are_rejected(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "users; DROP TABLE users;".into(), // SQL injection attempt
-        columns: vec![ColumnDefinition {
+        columns: vec![ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "col_normal".into(), // Valid name

@@ -369,6 +369,8 @@ pub(crate) fn prepare_table_definition(
             }
             None
         };
+        let required = col_def.required
+            || (accounting && col_name == ACCOUNTING_TAX_POINT_DATE_COLUMN);
         sql_columns.push(SqlColumnDefinition {
             ordinal: (idx + 1) as i32,
             display_name: col_name.clone(),
@@ -376,7 +378,7 @@ pub(crate) fn prepare_table_definition(
             field_type: col_def.field_type.clone(),
             rounding,
             currency,
-            required: accounting && col_name == ACCOUNTING_TAX_POINT_DATE_COLUMN,
+            required,
             quantity_ledger: col_def.quantity_ledger,
         });
         stored_columns.push(ColumnDefinition {
@@ -385,6 +387,7 @@ pub(crate) fn prepare_table_definition(
             rounding: rounding.into(),
             quantity_ledger: col_def.quantity_ledger,
             currency: col_def.currency,
+            required,
         });
     }
 
@@ -665,6 +668,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: "EUR".to_string(),
+            required: false,
             }],
             ..Default::default()
         }
@@ -679,6 +683,7 @@ mod tests {
                 rounding: MoneyRounding::HalfUp.into(),
                 quantity_ledger: false,
                 currency: "EUR".to_string(),
+            required: false,
             }],
             ..money_request()
         })
@@ -690,6 +695,27 @@ mod tests {
             "NUMERIC"
         );
         assert_eq!(prepared.sql_columns[0].rounding, MoneyRounding::HalfUp);
+    }
+
+    #[test]
+    fn required_link_is_preserved_in_table_definition() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "invoice".into(),
+            columns: vec![ColumnDefinition {
+                name: "customer".into(),
+                field_type: "link(customer)".into(),
+                rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
+                currency: String::new(),
+                required: true,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert!(prepared.sql_columns[0].required);
+        assert!(prepared.stored_columns[0].required);
     }
 
     #[test]
@@ -741,6 +767,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: String::new(),
+            required: false,
             }],
             ..money_request()
         })
@@ -792,6 +819,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: "EUR".to_string(),
+            required: false,
             }],
             ..Default::default()
         })
@@ -819,6 +847,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: String::new(),
+            required: false,
             }],
             ..Default::default()
         })
@@ -851,6 +880,7 @@ mod tests {
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: currency.into(),
+                required: false,
                 }],
                 indexes: vec![definition_name.into()],
                 ..Default::default()
@@ -877,6 +907,7 @@ mod tests {
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: "EUR".to_string(),
+                required: false,
                 },
                 ColumnDefinition {
                     name: "ucet".into(),
@@ -884,6 +915,7 @@ mod tests {
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: String::new(),
+                required: false,
                 },
             ],
             ..Default::default()
@@ -908,6 +940,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: String::new(),
+            required: false,
             }],
             ..Default::default()
         })
@@ -929,6 +962,7 @@ mod tests {
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: String::new(),
+                required: false,
                 },
                 ColumnDefinition {
                     name: "name".into(),
@@ -936,6 +970,7 @@ mod tests {
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: String::new(),
+                required: false,
                 },
             ],
             ..Default::default()
@@ -958,6 +993,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: String::new(),
+            required: false,
             }],
             ..Default::default()
         })
@@ -978,6 +1014,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: String::new(),
+            required: false,
             }],
             ..Default::default()
         })
@@ -1001,6 +1038,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: String::new(),
+            required: false,
             }],
             ..Default::default()
         })
@@ -1035,6 +1073,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: String::new(),
+            required: false,
             }],
             ..Default::default()
         })
@@ -1053,6 +1092,7 @@ mod tests {
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
             currency: String::new(),
+        required: false,
         }
     }
 

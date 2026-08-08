@@ -997,7 +997,7 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
         &pool,
         PostTableDefinitionRequest {
             table_name: "period_transfers".to_string(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { required: false,
                 name: "accounting_transfer".to_string(),
                 field_type: "accounting_transfer".to_string(),
                 rounding: MoneyRounding::None.into(),

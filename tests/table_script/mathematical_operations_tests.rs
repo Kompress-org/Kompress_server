@@ -152,7 +152,7 @@ async fn test_steel_decimal_literal_operations(
     let pool = setup_isolated_db().await;
     let schema_id = get_test_schema_id(&pool).await;
 
-    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition {
+    let columns: Vec<ColumnDefinition> = vec![ColumnDefinition { required: false,
         quantity_ledger: false,
         rounding: 0,
         name: "result".to_string(),
@@ -193,14 +193,14 @@ async fn test_steel_decimal_column_operations(#[case] column_type: &str, #[case]
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "test_value".to_string(),
             field_type: column_type.to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "result".to_string(),
@@ -252,35 +252,35 @@ async fn test_complex_financial_calculation(
 
     // Create a realistic financial calculation table
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "principal".to_string(),
             field_type: "NUMERIC(16, 2)".to_string(),
             currency: String::new(),
         }, // Principal amount
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "annual_rate".to_string(),
             field_type: "NUMERIC(6, 5)".to_string(),
             currency: String::new(),
         }, // Interest rate
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "years".to_string(),
             field_type: "INTEGER".to_string(),
             currency: String::new(),
         }, // Time period
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "compounding_periods".to_string(),
             field_type: "INTEGER".to_string(),
             currency: String::new(),
         }, // Compounding frequency
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "compound_interest".to_string(),
@@ -324,28 +324,28 @@ async fn test_scientific_precision_calculations() {
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "measurement_a".to_string(),
             field_type: "NUMERIC(25, 15)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "measurement_b".to_string(),
             field_type: "NUMERIC(25, 15)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "coefficient".to_string(),
             field_type: "NUMERIC(10, 8)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "scientific_result".to_string(),
@@ -391,14 +391,14 @@ async fn test_precision_boundary_conditions(#[case] numeric_type: &str, #[case] 
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "boundary_value".to_string(),
             field_type: numeric_type.to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "result".to_string(),
@@ -433,28 +433,28 @@ async fn test_mixed_integer_and_numeric_operations() {
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "integer_quantity".to_string(),
             field_type: "INTEGER".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "numeric_price".to_string(),
             field_type: "NUMERIC(10, 4)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "numeric_tax_rate".to_string(),
             field_type: "NUMERIC(5, 4)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "total_with_tax".to_string(),
@@ -502,14 +502,14 @@ async fn test_mathematical_edge_cases(
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "test_value".to_string(),
             field_type: "NUMERIC(15, 6)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "result".to_string(),
@@ -571,21 +571,21 @@ async fn test_comparison_operations_with_valid_types() {
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "value_a".to_string(),
             field_type: "NUMERIC(10, 2)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "value_b".to_string(),
             field_type: "INTEGER".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "comparison_result".to_string(),
@@ -628,28 +628,28 @@ async fn test_nested_mathematical_expressions() {
     let schema_id = get_test_schema_id(&pool).await;
 
     let columns: Vec<ColumnDefinition> = vec![
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "x".to_string(),
             field_type: "NUMERIC(15, 8)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "y".to_string(),
             field_type: "NUMERIC(15, 8)".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "z".to_string(),
             field_type: "INTEGER".to_string(),
             currency: String::new(),
         },
-        ColumnDefinition {
+        ColumnDefinition { required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "nested_result".to_string(),

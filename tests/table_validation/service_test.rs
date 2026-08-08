@@ -43,14 +43,14 @@ async fn setup_validation_table() -> ValidationTestContext {
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),
             columns: vec![
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "code".into(),
                     field_type: "text".into(),
                     currency: String::new(),
                 },
-                ColumnDefinition {
+                ColumnDefinition { required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "status".into(),

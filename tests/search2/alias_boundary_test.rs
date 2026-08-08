@@ -36,7 +36,7 @@ async fn search2_accepts_aliases_and_rejects_real_column_names() {
             accounting_currency: "EUR".to_string(),
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "customer_name".to_string(),
@@ -132,7 +132,7 @@ async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() 
             accounting_currency: "EUR".to_string(),
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
-            columns: vec![ColumnDefinition {
+            columns: vec![ColumnDefinition { required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "customer_name".to_string(),

@@ -214,17 +214,18 @@ fn table_request_for_scope(
     let mut columns = Vec::new();
     let mut column_names = HashSet::new();
     let mut linked_tables = HashSet::new();
-    let link_column = |linked_table: &str| ColumnDefinition {
+    let link_column = |linked_table: &str, required: bool| ColumnDefinition {
         name: linked_table.to_string(),
         field_type: format!("link({linked_table})"),
         rounding: MoneyRounding::None.into(),
         quantity_ledger: false,
         currency: String::new(),
+        required,
     };
     if let Some(parent_table_name) = parent_table_name {
         linked_tables.insert(parent_table_name.to_string());
         column_names.insert(parent_table_name.to_string());
-        columns.push(link_column(parent_table_name));
+        columns.push(link_column(parent_table_name, true));
     }
     for path in fields {
         let column = default_column_name(&path).to_string();
@@ -236,7 +237,7 @@ fn table_request_for_scope(
                         "Invoice field column '{reference_table}' collides with the link to that table"
                     )));
                 }
-                columns.push(link_column(&reference_table));
+                columns.push(link_column(&reference_table, false));
             }
             continue;
         }
@@ -252,6 +253,7 @@ fn table_request_for_scope(
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
             currency: String::new(),
+            required: false,
         });
     }
 
