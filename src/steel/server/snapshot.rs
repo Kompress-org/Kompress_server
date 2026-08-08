@@ -331,9 +331,16 @@ async fn link_column_alias(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
+        // Naming the column here is what this lookup failed to do, so the
+        // physical name is the operator's to see and not the caller's.
+        tracing::error!(
+            %error,
+            table = %table_name,
+            column = %physical_name,
+            "Link column has no alias"
+        );
         Status::failed_precondition(format!(
-            "Failed to name the link '{}.{}' this aggregate travels: {}",
-            table_name, physical_name, error
+            "A link on table '{table_name}' that this aggregate travels has no public alias"
         ))
     })
 }

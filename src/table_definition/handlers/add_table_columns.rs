@@ -1,5 +1,6 @@
 use crate::accounting::ACCOUNTS_TABLE_NAME;
 use crate::shared::money::normalize_currency_code;
+use crate::shared::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::handlers::post_table_definition::{
     is_reserved_schema, validate_column_identifier, validate_exact_identifier,
     validate_table_identifier,
@@ -428,9 +429,8 @@ async fn execute_add_columns(
         .map_err(|e| Status::internal(format!("Failed to save link: {}", e)))?;
 
         link_index_sql.push(format!(
-            r#"CREATE INDEX "idx_{}_{}_fk" ON "{}"."{}" ("{}")"#,
-            prepared.table_name,
-            physical_name,
+            r#"CREATE INDEX "{}" ON "{}"."{}" ("{}")"#,
+            foreign_key_index_name(&prepared.table_name, physical_name),
             prepared.profile_name,
             prepared.table_name,
             physical_name
@@ -470,8 +470,12 @@ fn generate_alter_table_sql(
             // the column been declared when the table was created.
             if let Some(linked_table) = link_target(&column.field_type) {
                 return format!(
-                    r#"ADD COLUMN "{}" {} REFERENCES "{}"."{}"(id)"#,
-                    column.physical_name, column.sql_type, profile_name, linked_table
+                    r#"ADD COLUMN "{}" {} CONSTRAINT "{}" REFERENCES "{}"."{}"(id)"#,
+                    column.physical_name,
+                    column.sql_type,
+                    foreign_key_name(&column.physical_name),
+                    profile_name,
+                    linked_table
                 );
             }
             let ledger_clause = if column.quantity_ledger {
@@ -511,8 +515,11 @@ fn generate_index_sql(
                 })?;
 
             Ok(format!(
-                r#"CREATE INDEX "idx_{}_{}" ON "{}"."{}" ("{}")"#,
-                table_name, display_name, profile_name, table_name, column.physical_name
+                r#"CREATE INDEX "{}" ON "{}"."{}" ("{}")"#,
+                column_index_name(table_name, &column.physical_name),
+                profile_name,
+                table_name,
+                column.physical_name
             ))
         })
         .collect()

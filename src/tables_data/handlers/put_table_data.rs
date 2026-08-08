@@ -12,11 +12,13 @@ use rust_decimal::Decimal;
 use std::collections::HashMap;
 
 use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
-use crate::ecb::validate_custom_rate_put_input;
+use crate::ecb::{duplicate_custom_rate_status, validate_custom_rate_put_input};
 use crate::indexer::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
-use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
+use crate::shared::column_mapping::{
+    dangling_link_status, display_to_physical_map, load_table_column_mappings,
+};
 use crate::shared::credit_card::validate_credit_card_values;
 use crate::shared::email_address::validate_email_address_values;
 use crate::shared::gtin::validate_gtin_values;
@@ -986,18 +988,26 @@ async fn put_table_data_attempt(
         Ok(Some(id)) => id,
         Ok(None) => return Err(Status::not_found("Record not found")),
         Err(e) => {
-            // Handle specific database errors with user-friendly messages
-            if let Some(db_err) = e.as_database_error() {
-                if db_err.code() == Some(std::borrow::Cow::Borrowed("22P02"))
-                    || db_err.code() == Some(std::borrow::Cow::Borrowed("22003"))
-                {
-                    return Err(Status::invalid_argument(format!(
-                        "Numeric field overflow or invalid format. Check precision and scale. Details: {}",
-                        db_err.message()
-                    )));
-                }
+            if let Some(status) = dangling_link_status(&e, &column_mappings) {
+                return Err(status);
             }
-            return Err(Status::internal(format!("Update failed: {}", e)));
+            if let Some(status) = duplicate_custom_rate_status(&e) {
+                return Err(status);
+            }
+            // These two say what the caller's own value was wrong about and
+            // name no column, so the database's wording is safe to pass on.
+            if let Some(db_err) = e.as_database_error()
+                && matches!(db_err.code().as_deref(), Some("22P02" | "22003"))
+            {
+                return Err(Status::invalid_argument(format!(
+                    "Numeric field overflow or invalid format. Check precision and scale. Details: {}",
+                    db_err.message()
+                )));
+            }
+            // A database error names columns physically, so it is logged for
+            // the operator and summarised for the caller.
+            tracing::error!(error = %e, table = %table_name, "Row update failed");
+            return Err(Status::internal("Failed to update the row"));
         }
     };
     for (script_id, effects) in quantity_effects_by_script {

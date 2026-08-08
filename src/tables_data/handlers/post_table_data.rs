@@ -23,12 +23,14 @@ use crate::steel::server::execution;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 
 use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
-use crate::ecb::validate_custom_rate_post_input;
+use crate::ecb::{duplicate_custom_rate_status, validate_custom_rate_post_input};
 use crate::indexer::{
     BulkIndexCommandData, IndexCommand, IndexCommandData, SearchIndexOperation,
     enqueue_search_index_job, notify_indexer,
 };
-use crate::shared::column_mapping::{display_to_physical_map, load_table_column_mappings};
+use crate::shared::column_mapping::{
+    dangling_link_status, display_to_physical_map, load_table_column_mappings,
+};
 use crate::shared::credit_card::validate_credit_card_values;
 use crate::shared::email_address::validate_email_address_values;
 use crate::shared::gtin::validate_gtin_values;
@@ -72,7 +74,6 @@ struct BulkPostPerformanceMetrics {
     schema_lookup_ms: u128,
     table_lookup_ms: u128,
     column_mapping_ms: u128,
-    foreign_key_lookup_ms: u128,
     validation_load_ms: u128,
     validation_run_ms: u128,
     script_fetch_ms: u128,
@@ -93,9 +94,6 @@ impl BulkPostPerformanceMetrics {
             column_mapping_ms: self
                 .column_mapping_ms
                 .saturating_sub(previous.column_mapping_ms),
-            foreign_key_lookup_ms: self
-                .foreign_key_lookup_ms
-                .saturating_sub(previous.foreign_key_lookup_ms),
             validation_load_ms: self
                 .validation_load_ms
                 .saturating_sub(previous.validation_load_ms),
@@ -366,10 +364,6 @@ async fn post_table_data_attempt(
     validate_gtin_values(&mut request.data, &logical_types)?;
     if table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
         validate_custom_rate_post_input(&request.data)?;
-    }
-    let phase_start = Instant::now();
-        if let Some(metrics) = bulk_metrics.as_deref_mut() {
-        metrics.foreign_key_lookup_ms += phase_start.elapsed().as_millis();
     }
 
     // A link is a user column, named by its alias like any other, so the only
@@ -953,34 +947,45 @@ async fn post_table_data_attempt(
     let inserted_id = match result {
         Ok(id) => id,
         Err(e) => {
-            // Handle specific database errors with user-friendly messages
+            if let Some(status) = dangling_link_status(&e, &column_mappings) {
+                return Err(status);
+            }
+            if let Some(status) = duplicate_custom_rate_status(&e) {
+                return Err(status);
+            }
             if let Some(db_err) = e.as_database_error() {
-                if db_err.code() == Some(std::borrow::Cow::Borrowed("22P02"))
-                    || db_err.code() == Some(std::borrow::Cow::Borrowed("22003"))
-                {
-                    return Err(Status::invalid_argument(format!(
-                        "Numeric field overflow or invalid format. Check precision and scale. Details: {}",
-                        db_err.message()
-                    )));
-                }
-                if db_err.code() == Some(std::borrow::Cow::Borrowed("42P01")) {
-                    return Err(Status::internal(format!(
-                        "Table '{}' is defined but does not physically exist in the database as {}",
-                        table_name, qualified_table
-                    )));
-                }
-                if db_err.code() == Some(std::borrow::Cow::Borrowed("23505"))
-                    && db_err
-                        .constraint()
-                        .is_some_and(|constraint| constraint.ends_with("_pkey"))
-                {
-                    return Err(row_id_conflict_status(format!(
-                        "The generated row ID is already occupied in table '{}'. No data was inserted.",
-                        table_name
-                    )));
+                match db_err.code().as_deref() {
+                    // Says what the caller's own value was wrong about and
+                    // names no column, so its wording is safe to pass on.
+                    Some("22P02" | "22003") => {
+                        return Err(Status::invalid_argument(format!(
+                            "Numeric field overflow or invalid format. Check precision and scale. Details: {}",
+                            db_err.message()
+                        )));
+                    }
+                    Some("42P01") => {
+                        return Err(Status::internal(format!(
+                            "Table '{}' is defined but does not physically exist in the database as {}",
+                            table_name, qualified_table
+                        )));
+                    }
+                    Some("23505")
+                        if db_err
+                            .constraint()
+                            .is_some_and(|constraint| constraint.ends_with("_pkey")) =>
+                    {
+                        return Err(row_id_conflict_status(format!(
+                            "The generated row ID is already occupied in table '{}'. No data was inserted.",
+                            table_name
+                        )));
+                    }
+                    _ => {}
                 }
             }
-            return Err(Status::internal(format!("Insert failed: {}", e)));
+            // A database error names columns physically, so it is logged for
+            // the operator and summarised for the caller.
+            tracing::error!(error = %e, table = %table_name, "Row insert failed");
+            return Err(Status::internal("Failed to insert the row"));
         }
     };
     let quantity_reconciliation_started = Instant::now();
@@ -1193,7 +1198,6 @@ pub async fn post_table_data_bulk_for_timezone(
                         schema_lookup_ms = row_metrics.schema_lookup_ms,
                         table_lookup_ms = row_metrics.table_lookup_ms,
                         column_mapping_ms = row_metrics.column_mapping_ms,
-                        foreign_key_lookup_ms = row_metrics.foreign_key_lookup_ms,
                         validation_load_ms = row_metrics.validation_load_ms,
                         validation_run_ms = row_metrics.validation_run_ms,
                         script_fetch_ms = row_metrics.script_fetch_ms,
@@ -1229,7 +1233,6 @@ pub async fn post_table_data_bulk_for_timezone(
                         schema_lookup_ms = perf_metrics.schema_lookup_ms,
                         table_lookup_ms = perf_metrics.table_lookup_ms,
                         column_mapping_ms = perf_metrics.column_mapping_ms,
-                        foreign_key_lookup_ms = perf_metrics.foreign_key_lookup_ms,
                         validation_load_ms = perf_metrics.validation_load_ms,
                         validation_run_ms = perf_metrics.validation_run_ms,
                         script_fetch_ms = perf_metrics.script_fetch_ms,
@@ -1252,7 +1255,6 @@ pub async fn post_table_data_bulk_for_timezone(
                     schema_lookup_ms = perf_metrics.schema_lookup_ms,
                     table_lookup_ms = perf_metrics.table_lookup_ms,
                     column_mapping_ms = perf_metrics.column_mapping_ms,
-                    foreign_key_lookup_ms = perf_metrics.foreign_key_lookup_ms,
                     validation_load_ms = perf_metrics.validation_load_ms,
                     validation_run_ms = perf_metrics.validation_run_ms,
                     script_fetch_ms = perf_metrics.script_fetch_ms,
@@ -1295,7 +1297,6 @@ pub async fn post_table_data_bulk_for_timezone(
         schema_lookup_ms = perf_metrics.schema_lookup_ms,
         table_lookup_ms = perf_metrics.table_lookup_ms,
         column_mapping_ms = perf_metrics.column_mapping_ms,
-        foreign_key_lookup_ms = perf_metrics.foreign_key_lookup_ms,
         validation_load_ms = perf_metrics.validation_load_ms,
         validation_run_ms = perf_metrics.validation_run_ms,
         script_fetch_ms = perf_metrics.script_fetch_ms,

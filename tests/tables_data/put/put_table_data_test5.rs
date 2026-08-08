@@ -118,10 +118,10 @@ async fn test_update_required_foreign_key_to_null_fails(
         "Update of required foreign key to NULL should fail"
     );
     let err = result.unwrap_err();
-    // The database will likely return a NOT NULL violation, which our handler
-    // wraps as an Internal error.
     assert_eq!(err.code(), tonic::Code::Internal);
-    assert!(err.message().contains("Update failed"));
+    // Whatever the database said, it named the column by its ordinal, so none
+    // of it reaches the caller.
+    assert_eq!(err.message(), "Failed to update the row");
 }
 
 // tests/tables_data/handlers/put_table_data_test6.rs

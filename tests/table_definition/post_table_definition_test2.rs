@@ -277,8 +277,8 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
         .await
         .expect("Failed to create orders table");
 
-    assert!(resp.sql.contains("\"1\" BIGINT REFERENCES"), "{:?}", resp.sql);
-    assert!(resp.sql.contains("\"2\" BIGINT REFERENCES"), "{:?}", resp.sql);
+    assert!(resp.sql.contains("\"1\" BIGINT CONSTRAINT \"fk_1\" REFERENCES"), "{:?}", resp.sql);
+    assert!(resp.sql.contains("\"2\" BIGINT CONSTRAINT \"fk_2\" REFERENCES"), "{:?}", resp.sql);
 
     // Check database-level nullability for optional FK
     let is_nullable: String = sqlx::query_scalar::<_, Option<String>>(
@@ -348,8 +348,8 @@ async fn test_multiple_links_to_the_same_table(#[future] pool: PgPool) {
         row_display_columns: Vec::new(),
     };
     let response = post_table_definition(&pool, req).await.unwrap();
-    assert!(response.sql.contains("\"1\" BIGINT REFERENCES"));
-    assert!(response.sql.contains("\"2\" BIGINT REFERENCES"));
+    assert!(response.sql.contains("\"1\" BIGINT CONSTRAINT \"fk_1\" REFERENCES"));
+    assert!(response.sql.contains("\"2\" BIGINT CONSTRAINT \"fk_2\" REFERENCES"));
 }
 
 // 9) Self‐referential FK: link child back to same‐profile parent.
@@ -392,7 +392,7 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
     assert!(
         resp.sql
             .contains(&format!(
-                "\"1\" BIGINT REFERENCES \"{}\".\"selfref\"(id)",
+                "\"1\" BIGINT CONSTRAINT \"fk_1\" REFERENCES \"{}\".\"selfref\"(id)",
                 test_profile_name(&pool).await
             )),
         "{:?}",
@@ -563,6 +563,61 @@ async fn test_long_identifier_length(#[future] pool: PgPool) {
     };
     let err = post_table_definition(&pool, req).await.unwrap_err();
     assert_eq!(err.code(), Code::InvalidArgument);
+}
+
+// 14b) A table name is the prefix of every index name built on the table, so
+// it is rejected well before the identifier limit. Accepting one that fits
+// Postgres but leaves no room for `idx_<table>_<column>` would push the
+// failure down into `CREATE INDEX`, where two columns whose index names differ
+// only past 63 bytes collide and the second one errors.
+#[rstest]
+#[tokio::test]
+#[parallel(db)]
+async fn test_table_name_leaves_room_for_its_index_names(#[future] pool: PgPool) {
+    use server::shared::object_naming::{MAX_IDENTIFIER_LENGTH, MAX_TABLE_NAME_LENGTH};
+
+    let pool = pool.await;
+    let profile_name = test_profile_name(&pool).await;
+    let column = |name: &str| ColumnDefinition {
+        quantity_ledger: false,
+        rounding: 0,
+        name: name.into(),
+        field_type: "text".into(),
+        currency: String::new(),
+    };
+    let definition = |table_name: String| PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
+        profile_name: profile_name.clone(),
+        table_name,
+        columns: vec![column("first"), column("second")],
+        indexes: vec!["first".into(), "second".into()],
+        row_display_columns: Vec::new(),
+    };
+
+    assert!(MAX_TABLE_NAME_LENGTH < MAX_IDENTIFIER_LENGTH);
+
+    let too_long = "t".repeat(MAX_TABLE_NAME_LENGTH + 1);
+    let err = post_table_definition(&pool, definition(too_long))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::InvalidArgument);
+
+    // The longest name the budget allows must still create both indexes.
+    let longest_allowed = "u".repeat(MAX_TABLE_NAME_LENGTH);
+    post_table_definition(&pool, definition(longest_allowed.clone()))
+        .await
+        .expect("a table at the budget must create its indexes without colliding");
+
+    let index_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM pg_indexes WHERE schemaname = $1 AND tablename = $2",
+    )
+    .bind(&profile_name)
+    .bind(&longest_allowed)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // Two requested indexes, plus the primary key.
+    assert_eq!(index_count, 3);
 }
 
 // 15) Decimal precision overflow must be caught by our parser.

@@ -17,7 +17,7 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::accounting::post_journal;
 use server::ecb::{
-    EcbConversionContext, EcbError, PostedValueReference, convert_to_eur,
+    ACTIVE_RATE_INDEX, EcbConversionContext, EcbError, PostedValueReference, convert_to_eur,
     convert_to_eur_with_custom_rate, preview_ecb_conversion,
     save_conversion_evidence_in_transaction,
 };
@@ -512,11 +512,51 @@ async fn two_active_rates_for_one_day_and_currency_are_refused() {
         .await
         .unwrap_err();
 
+    // The index name is the database's word for the rule, not the caller's.
+    assert_eq!(duplicate.code(), tonic::Code::AlreadyExists);
     assert!(
-        duplicate
-            .message()
-            .contains("custom_exchange_rates_active_rate")
+        !duplicate.message().contains(ACTIVE_RATE_INDEX),
+        "the index name must not reach the caller, got: {}",
+        duplicate.message()
     );
+    assert!(duplicate.message().contains("already exists"));
+}
+
+#[tokio::test]
+async fn updating_a_rate_into_an_active_duplicate_is_refused() {
+    let (pool, profile_name) = setup_profile_with_custom_rates().await;
+    enter_custom_rate(&pool, &profile_name, date(FRIDAY), "USD", dec!(1.10), "").await;
+    let monday = enter_custom_rate(
+        &pool,
+        &profile_name,
+        date(MONDAY),
+        "USD",
+        dec!(1.20),
+        "",
+    )
+    .await;
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+
+    let duplicate = put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name,
+            table_name: "custom_exchange_rates".to_string(),
+            id: monday.inserted_id,
+            data: HashMap::from([(
+                "rate_date".to_string(),
+                string_value(date(FRIDAY).to_string()),
+            )]),
+            expected_revision: monday.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(duplicate.code(), tonic::Code::AlreadyExists);
+    assert!(!duplicate.message().contains(ACTIVE_RATE_INDEX));
+    assert!(duplicate.message().contains("already exists"));
 }
 
 #[tokio::test]

@@ -1,5 +1,6 @@
 // tests/tables_data/post/mod.rs
 
+pub mod dangling_link_test;
 pub mod post_table_data_idempotency_test;
 pub mod post_table_data_steel_decimal_test;
 pub mod post_table_data_test;

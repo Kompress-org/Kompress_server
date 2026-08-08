@@ -532,8 +532,14 @@ async fn test_update_nonexistent_foreign_key_reference(
     assert!(result.is_err(), "Update with non-existent foreign key should fail");
 
     if let Err(err) = result {
-        assert_eq!(err.code(), tonic::Code::Internal);
-        assert!(err.message().contains("Update failed"));
+        // Naming a row that is not there is the caller's mistake, and the
+        // answer names the column in the caller's own vocabulary.
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+        assert!(
+            err.message().contains(&context.category_table),
+            "expected the alias in: {}",
+            err.message()
+        );
     }
 }
 

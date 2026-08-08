@@ -1,5 +1,6 @@
 use crate::table_definition::handlers::post_table_definition::{
-    is_reserved_schema, validate_exact_identifier, validate_table_identifier,
+    is_reserved_schema, validate_column_identifier, validate_exact_identifier,
+    validate_table_identifier,
 };
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, RenameColumnAliasRequest, RenameColumnAliasResponse,
@@ -25,8 +26,8 @@ pub async fn rename_column_alias(
         ));
     }
     let table_name = validate_table_identifier(&request.table_name, "Table name")?;
-    let old_column_name = validate_table_identifier(&request.old_column_name, "Old column name")?;
-    let new_column_name = validate_table_identifier(&request.new_column_name, "New column name")?;
+    let old_column_name = validate_column_identifier(&request.old_column_name, "Old column name")?;
+    let new_column_name = validate_column_identifier(&request.new_column_name, "New column name")?;
 
     if old_column_name == new_column_name {
         return Err(Status::invalid_argument(

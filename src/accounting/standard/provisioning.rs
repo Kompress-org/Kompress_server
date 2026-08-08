@@ -4,6 +4,7 @@ use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
+use crate::ecb::ACTIVE_RATE_INDEX;
 use crate::shared::money::normalize_currency_code;
 use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
@@ -351,7 +352,7 @@ pub async fn provision_journal_system_table(
         // inserts through the data API cannot be serialized in Rust.
         (
             format!(
-                "CREATE UNIQUE INDEX custom_exchange_rates_active_rate ON {custom_rates} (rate_date, currency) WHERE deleted = FALSE"
+                "CREATE UNIQUE INDEX {ACTIVE_RATE_INDEX} ON {custom_rates} (rate_date, currency) WHERE deleted = FALSE"
             ),
             "protect duplicate custom exchange rates",
         ),

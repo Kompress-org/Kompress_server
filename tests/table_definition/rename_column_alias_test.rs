@@ -5,6 +5,7 @@ use common::proto::komp_ac::table_definition::{
 use server::table_definition::handlers::delete_table::delete_table;
 use server::table_definition::handlers::post_table_definition::post_table_definition;
 use server::table_definition::handlers::rename_column_alias::rename_column_alias;
+use server::shared::object_naming::MAX_TABLE_NAME_LENGTH;
 use sqlx::{PgPool, Row};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::Code;
@@ -144,6 +145,27 @@ async fn rename_column_alias_records_history_and_keeps_it_after_table_delete() {
     .expect("failed to count rename history after delete");
 
     assert_eq!(remaining_history, 1);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn rename_column_alias_may_exceed_the_table_name_budget() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("rename_long_alias");
+    create_table(&pool, &profile_name, "orders").await;
+    let long_alias = "a".repeat(MAX_TABLE_NAME_LENGTH + 1);
+
+    rename_column_alias(
+        &pool,
+        RenameColumnAliasRequest {
+            profile_name,
+            table_name: "orders".to_string(),
+            old_column_name: "amount".to_string(),
+            new_column_name: long_alias,
+        },
+    )
+    .await
+    .expect("a column alias has the full identifier budget");
 }
 
 #[tokio::test]

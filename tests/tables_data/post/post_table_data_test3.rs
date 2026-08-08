@@ -559,8 +559,14 @@ async fn test_insert_with_nonexistent_foreign_key(#[future] foreign_key_test_con
     assert!(result.is_err(), "Insert with non-existent foreign key should fail");
 
     if let Err(err) = result {
-        assert_eq!(err.code(), tonic::Code::Internal);
-        assert!(err.message().contains("Insert failed"));
+        // Naming a row that is not there is the caller's mistake, and the
+        // answer names the column in the caller's own vocabulary.
+        assert_eq!(err.code(), tonic::Code::InvalidArgument);
+        assert!(
+            err.message().contains(&context.category_table),
+            "expected the alias in: {}",
+            err.message()
+        );
     }
 }
 

@@ -172,8 +172,8 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
     assert!(result.is_ok());
     let response = result.unwrap();
 
-    assert!(response.sql.contains("\"1\" BIGINT REFERENCES"));
-    assert!(response.sql.contains("\"2\" BIGINT REFERENCES"));
+    assert!(response.sql.contains("\"1\" BIGINT CONSTRAINT \"fk_1\" REFERENCES"));
+    assert!(response.sql.contains("\"2\" BIGINT CONSTRAINT \"fk_2\" REFERENCES"));
 }
 
 #[rstest]

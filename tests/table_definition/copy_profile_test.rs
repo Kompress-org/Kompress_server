@@ -94,7 +94,7 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
     )
     .bind(&target_profile)
     .bind(table_name)
-    .bind(format!("idx_{table_name}_account"))
+    .bind(format!("idx_{table_name}_account_id"))
     .fetch_one(&pool)
     .await
     .expect("copied indexes must be inspectable");

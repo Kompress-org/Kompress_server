@@ -1,7 +1,9 @@
+use crate::shared::object_naming::foreign_key_physical_column;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::system_column::is_system_column;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
+use tonic::Status;
 
 #[derive(Debug, Clone)]
 pub struct TableColumnMapping {
@@ -94,6 +96,41 @@ pub fn remap_row_json_to_display_names(
         }
         other => Ok(other),
     }
+}
+
+/// Postgres's `foreign_key_violation`.
+const FOREIGN_KEY_VIOLATION: &str = "23503";
+
+/// Explain a write that failed because it named a row that is not there.
+///
+/// A link is stored as a foreign key, so the database is what discovers a
+/// dangling reference -- and it reports the constraint, which is named after
+/// the physical column. Recovering the alias from it is the whole reason
+/// foreign keys are named by [`crate::shared::object_naming`] instead of by
+/// Postgres: without it the caller would be handed an ordinal, and with it the
+/// caller is handed the column they wrote.
+///
+/// A violation this cannot attribute to a column returns `None`, because
+/// guessing which column the caller got wrong is worse than saying nothing.
+pub fn dangling_link_status(
+    error: &sqlx::Error,
+    mappings: &[TableColumnMapping],
+) -> Option<Status> {
+    let database_error = error.as_database_error()?;
+    if database_error.code().as_deref() != Some(FOREIGN_KEY_VIOLATION) {
+        return None;
+    }
+
+    let physical_name = foreign_key_physical_column(database_error.constraint()?)?;
+    let alias = match physical_to_display_map(mappings).remove(physical_name) {
+        Some(alias) => alias,
+        None if is_system_column(physical_name) => physical_name.to_string(),
+        None => return None,
+    };
+
+    Some(Status::invalid_argument(format!(
+        "Column '{alias}' refers to a row that does not exist"
+    )))
 }
 
 #[cfg(test)]

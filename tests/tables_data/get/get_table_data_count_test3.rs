@@ -405,9 +405,11 @@ async fn test_performance_stress_large_dataset(#[future] pool: PgPool) {
 async fn test_maximum_identifier_lengths(#[future] pool: PgPool) {
     let pool = pool.await;
 
-    // Test with maximum length names (63 characters - PostgreSQL limit)
+    // A schema and an alias may spend the whole PostgreSQL identifier limit.
+    // A table name may not: it is the prefix of every index name built on the
+    // table, so it is budgeted down to leave room for them.
     let max_profile_name = "a".repeat(63);
-    let max_table_name = "b".repeat(63);
+    let max_table_name = "b".repeat(MAX_TABLE_NAME_LENGTH);
 
     let request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),

@@ -16,6 +16,34 @@ use super::{
 
 pub const CUSTOM_DETERMINATION_METHOD: &str = "custom_rate";
 
+/// The partial unique index behind "one active rate per day and currency".
+///
+/// The rule is enforced in the database rather than in Rust because two
+/// concurrent posts would each read no conflicting rate and then each insert
+/// one; only the index sees both.
+pub const ACTIVE_RATE_INDEX: &str = "custom_exchange_rates_active_rate";
+
+/// Postgres's `unique_violation`.
+const UNIQUE_VIOLATION: &str = "23505";
+
+/// Say what a rejected duplicate rate actually was.
+///
+/// The index is what discovers the clash, and its name is the only thing the
+/// database says about it. That name means nothing to a caller, so it is read
+/// here and answered in the terms the caller posted in.
+pub(crate) fn duplicate_custom_rate_status(error: &sqlx::Error) -> Option<Status> {
+    let database_error = error.as_database_error()?;
+    if database_error.code().as_deref() != Some(UNIQUE_VIOLATION)
+        || database_error.constraint() != Some(ACTIVE_RATE_INDEX)
+    {
+        return None;
+    }
+
+    Some(Status::already_exists(
+        "An active custom rate already exists for that date and currency",
+    ))
+}
+
 pub(crate) fn validate_custom_rate_post_input(data: &HashMap<String, Value>) -> Result<(), Status> {
     validate_rate_date(required_string(data, "rate_date")?)?;
     validate_currency(required_string(data, "currency")?)?;

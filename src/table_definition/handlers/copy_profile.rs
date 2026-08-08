@@ -6,6 +6,7 @@ use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::table_definition::handlers::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
+use crate::shared::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::managed_table::{accounting_transfer_index_sql, managed_system_ddl};
 use crate::table_definition::models::map_field_type;
 use crate::table_script::handlers::DependencyAnalyzer;
@@ -680,7 +681,7 @@ async fn add_foreign_key(
     profile_name: &str,
     link: &Link,
 ) -> Result<(), Status> {
-    let fk_name = format!("fk_{}_{}", link.source_table_name, link.physical_name);
+    let fk_name = foreign_key_name(&link.physical_name);
     let alter_sql = format!(
         r#"ALTER TABLE "{}"."{}" ADD CONSTRAINT "{}" FOREIGN KEY ("{}") REFERENCES "{}"."{}"(id)"#,
         profile_name,
@@ -710,8 +711,11 @@ async fn create_indexes<'a>(
 ) -> Result<(), Status> {
     for link in links {
         let index_sql = format!(
-            r#"CREATE INDEX "idx_{}_{}_fk" ON "{}"."{}" ("{}")"#,
-            table_name, link.physical_name, profile_name, table_name, link.physical_name
+            r#"CREATE INDEX "{}" ON "{}"."{}" ("{}")"#,
+            foreign_key_index_name(table_name, &link.physical_name),
+            profile_name,
+            table_name,
+            link.physical_name
         );
         sqlx::query(sqlx::AssertSqlSafe(index_sql.as_str()))
             .execute(&mut **tx)
@@ -754,8 +758,11 @@ async fn create_indexes<'a>(
             })?;
 
         let index_sql = format!(
-            r#"CREATE INDEX "idx_{}_{}" ON "{}"."{}" ("{}")"#,
-            table_name, display_name, profile_name, table_name, column.physical_name
+            r#"CREATE INDEX "{}" ON "{}"."{}" ("{}")"#,
+            column_index_name(table_name, &column.physical_name),
+            profile_name,
+            table_name,
+            column.physical_name
         );
         sqlx::query(sqlx::AssertSqlSafe(index_sql.as_str()))
             .execute(&mut **tx)

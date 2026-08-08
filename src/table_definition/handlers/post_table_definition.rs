@@ -7,6 +7,7 @@ use crate::accounting::{
 };
 use crate::quantity_ledger::{QUANTITY_LEDGER_TABLE_NAME, provision_quantity_ledger_system_table};
 use crate::shared::money::normalize_currency_code;
+use crate::shared::object_naming::{MAX_IDENTIFIER_LENGTH, MAX_TABLE_NAME_LENGTH};
 use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
 };
@@ -26,8 +27,6 @@ use common::system_column::{is_system_column, system_column_name_list};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashSet;
 use tonic::Status;
-
-const MAX_IDENTIFIER_LENGTH: usize = 63;
 
 #[derive(Debug)]
 pub(crate) struct PreparedTableDefinition {
@@ -157,6 +156,16 @@ pub(crate) fn validate_table_identifier(
     identifier_type: &str,
 ) -> Result<String, Status> {
     let table_name = validate_exact_identifier(table_name, identifier_type)?;
+
+    // A table name is also the prefix of every index name built on the table,
+    // so it has to leave room for the longest of them rather than spending the
+    // whole identifier limit on itself.
+    if table_name.len() > MAX_TABLE_NAME_LENGTH {
+        return Err(Status::invalid_argument(format!(
+            "{} '{}' exceeds the {} character limit. A table name is shorter than other identifiers because the indexes on its columns are named after it.",
+            identifier_type, table_name, MAX_TABLE_NAME_LENGTH
+        )));
+    }
 
     if identifier_type == "Table name"
         && matches!(

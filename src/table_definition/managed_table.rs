@@ -6,6 +6,7 @@ use sqlx::{Postgres, Transaction};
 use std::collections::HashMap;
 use tonic::Status;
 
+use crate::shared::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::models::{
     LINK_SQL_TYPE, TRANSFER_SOURCE_PERIOD_COLUMN, TRANSFER_TARGET_PERIOD_COLUMN, map_field_type,
 };
@@ -90,14 +91,15 @@ pub(crate) fn managed_system_ddl(
 
     if account_reference {
         leading_columns.push(format!(
-            "{} BIGINT NOT NULL REFERENCES {}.{}(id)",
+            "{} BIGINT NOT NULL CONSTRAINT {} REFERENCES {}.{}(id)",
             quote_identifier(ACCOUNT_REFERENCE_COLUMN),
+            quote_identifier(&foreign_key_name(ACCOUNT_REFERENCE_COLUMN)),
             quote_identifier(profile_name),
             quote_identifier("accounts")
         ));
         index_statements.push(format!(
             "CREATE INDEX {} ON {} ({})",
-            quote_identifier(&format!("idx_{}_account", table_name)),
+            quote_identifier(&column_index_name(table_name, ACCOUNT_REFERENCE_COLUMN)),
             qualified_table,
             quote_identifier(ACCOUNT_REFERENCE_COLUMN)
         ));
@@ -281,7 +283,7 @@ async fn generate_table_sql(
                 .columns
                 .iter()
                 .find(|column| &column.display_name == display_name)
-                .map(|column| (display_name, column.physical_name.as_str()))
+                .map(|column| column.physical_name.as_str())
                 .ok_or_else(|| {
                     Status::invalid_argument(format!("Index column '{display_name}' not found"))
                 })
@@ -294,9 +296,10 @@ async fn generate_table_sql(
         .map(|column| {
             if let Some(linked_table) = link_targets.get(&column.display_name) {
                 return Ok(format!(
-                    "{} {} REFERENCES {}.{}(id)",
+                    "{} {} CONSTRAINT {} REFERENCES {}.{}(id)",
                     quote_identifier(&column.physical_name),
                     LINK_SQL_TYPE,
+                    quote_identifier(&foreign_key_name(&column.physical_name)),
                     quote_identifier(&definition.profile_name),
                     quote_identifier(linked_table)
                 ));
@@ -337,9 +340,9 @@ async fn generate_table_sql(
             })?;
         all_indexes.push(format!(
             "CREATE INDEX {} ON {} ({})",
-            quote_identifier(&format!(
-                "idx_{}_{}_fk",
-                definition.table_name, column.physical_name
+            quote_identifier(&foreign_key_index_name(
+                &definition.table_name,
+                &column.physical_name
             )),
             qualified_table,
             quote_identifier(&column.physical_name)
@@ -358,10 +361,10 @@ async fn generate_table_sql(
             &definition.indexes,
         )?);
     }
-    for (display_name, physical_name) in index_columns {
+    for physical_name in index_columns {
         all_indexes.push(format!(
             "CREATE INDEX {} ON {} ({})",
-            quote_identifier(&format!("idx_{}_{}", definition.table_name, display_name)),
+            quote_identifier(&column_index_name(&definition.table_name, physical_name)),
             qualified_table,
             quote_identifier(physical_name)
         ));
@@ -397,7 +400,7 @@ pub(crate) fn accounting_transfer_index_sql(
                 })?;
             Ok(format!(
                 "CREATE INDEX {} ON {} ({}) WHERE deleted = FALSE",
-                quote_identifier(&format!("idx_{}_{}", table_name, display_name)),
+                quote_identifier(&column_index_name(table_name, physical_name)),
                 qualified_table,
                 quote_identifier(physical_name)
             ))
@@ -446,7 +449,7 @@ mod tests {
         }));
         assert_eq!(
             accounting.index_statements,
-            vec![r#"CREATE INDEX "idx_rows_account" ON "profile"."rows" ("account_id")"#]
+            vec![r#"CREATE INDEX "idx_rows_account_id" ON "profile"."rows" ("account_id")"#]
         );
         assert_eq!(accounting.post_create_statements.len(), 1);
     }
@@ -465,8 +468,8 @@ mod tests {
             )
             .unwrap(),
             vec![
-                r#"CREATE INDEX "idx_period_transfers_source_period_id" ON "default"."period_transfers" ("1") WHERE deleted = FALSE"#,
-                r#"CREATE INDEX "idx_period_transfers_target_period_id" ON "default"."period_transfers" ("7") WHERE deleted = FALSE"#,
+                r#"CREATE INDEX "idx_period_transfers_1" ON "default"."period_transfers" ("1") WHERE deleted = FALSE"#,
+                r#"CREATE INDEX "idx_period_transfers_7" ON "default"."period_transfers" ("7") WHERE deleted = FALSE"#,
             ]
         );
     }

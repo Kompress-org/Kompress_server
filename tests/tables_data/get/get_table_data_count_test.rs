@@ -3,6 +3,7 @@ use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::GetTableDataCountRequest;
 use rstest::{fixture, rstest};
+use server::shared::object_naming::MAX_TABLE_NAME_LENGTH;
 use server::table_definition::handlers::post_table_definition;
 use server::tables_data::handlers::get_table_data_count;
 use sqlx::PgPool;
