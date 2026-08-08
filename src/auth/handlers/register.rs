@@ -46,6 +46,21 @@ pub async fn register(
         &payload.role
     };
 
+    let role_exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM roles WHERE name = $1)",
+    )
+    .bind(role_to_insert)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| Status::internal(AuthError::DatabaseError(e.to_string()).to_string()))?;
+
+    if !role_exists {
+        return Err(Status::invalid_argument(format!(
+            "Invalid role specified: '{}'",
+            role_to_insert
+        )));
+    }
+
     // Insert user
     let user = sqlx::query_as::<_, RegisteredUser>(
         r#"
@@ -64,7 +79,7 @@ pub async fn register(
     .await
     .map_err(|e| {
         if let Some(db_err) = e.as_database_error() {
-            if db_err.constraint() == Some("valid_roles") {
+            if db_err.constraint() == Some("users_role_fkey") {
                 return Status::invalid_argument(format!(
                     "Invalid role specified: '{}'",
                     role_to_insert

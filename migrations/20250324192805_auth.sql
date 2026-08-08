@@ -1,22 +1,27 @@
 -- Add migration script here
 
+CREATE TABLE roles (
+    name TEXT PRIMARY KEY,
+    built_in BOOLEAN NOT NULL
+);
+
+INSERT INTO roles (name, built_in) VALUES
+    ('superadmin', TRUE),
+    ('admin', TRUE),
+    ('moderator', TRUE),
+    ('accountant', TRUE),
+    ('viewer', TRUE);
+
 CREATE TABLE IF NOT EXISTS users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     username VARCHAR(255) NOT NULL UNIQUE,
     email VARCHAR(255) UNIQUE,
     password_hash VARCHAR(255),
-    role VARCHAR(20) NOT NULL DEFAULT 'accountant',
+    role TEXT NOT NULL DEFAULT 'accountant' REFERENCES roles(name) ON DELETE RESTRICT,
     timezone TEXT NOT NULL DEFAULT 'UTC',
     phone_country TEXT NOT NULL,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT users_phone_country_format CHECK (phone_country ~ '^[A-Z]{2}$'),
-    CONSTRAINT valid_roles CHECK (role IN (
-        'superadmin',
-        'admin',
-        'moderator',
-        'accountant',
-        'viewer'
-    ))
+    CONSTRAINT users_phone_country_format CHECK (phone_country ~ '^[A-Z]{2}$')
 );
 
 -- Add an index for faster lookups

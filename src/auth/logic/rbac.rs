@@ -9,7 +9,6 @@
 //   superadmin > admin > moderator > accountant > viewer
 
 use casbin::{CoreApi, DefaultModel, Enforcer, MemoryAdapter, MgmtApi};
-use std::str::FromStr;
 use std::sync::OnceLock;
 use tonic::Status;
 
@@ -47,6 +46,7 @@ pub mod resource {
     pub const BACKUP: &str = "backup";
     pub const SEARCH: &str = "search";
     pub const ANALYTICS: &str = "analytics";
+    pub const AUTHORIZATION: &str = "authorization";
 }
 
 /// Actions a role can perform on a resource.
@@ -59,7 +59,7 @@ pub mod action {
     pub const MANAGE: &str = "manage";
 }
 
-pub const KNOWN_RESOURCES: [&str; 8] = [
+pub const KNOWN_RESOURCES: [&str; 9] = [
     resource::TABLES_DATA,
     resource::TABLE_DEFINITION,
     resource::TABLE_SCRIPT,
@@ -68,54 +68,10 @@ pub const KNOWN_RESOURCES: [&str; 8] = [
     resource::BACKUP,
     resource::SEARCH,
     resource::ANALYTICS,
+    resource::AUTHORIZATION,
 ];
 
 pub const KNOWN_ACTIONS: [&str; 4] = [action::READ, action::WRITE, action::BULK, action::MANAGE];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    Superadmin,
-    Admin,
-    Moderator,
-    Accountant,
-    Viewer,
-}
-
-impl Role {
-    pub const ALL: [Role; 5] = [
-        Role::Superadmin,
-        Role::Admin,
-        Role::Moderator,
-        Role::Accountant,
-        Role::Viewer,
-    ];
-
-    /// The string stored in `users.role` and carried in JWT claims.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Role::Superadmin => "superadmin",
-            Role::Admin => "admin",
-            Role::Moderator => "moderator",
-            Role::Accountant => "accountant",
-            Role::Viewer => "viewer",
-        }
-    }
-}
-
-impl FromStr for Role {
-    type Err = AuthError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "superadmin" => Ok(Role::Superadmin),
-            "admin" => Ok(Role::Admin),
-            "moderator" => Ok(Role::Moderator),
-            "accountant" => Ok(Role::Accountant),
-            "viewer" => Ok(Role::Viewer),
-            other => Err(AuthError::ConfigError(format!("Unknown role: '{other}'"))),
-        }
-    }
-}
 
 /// Role inheritance edges: (role, inherits_from).
 fn grouping_policies() -> Vec<Vec<String>> {
@@ -147,6 +103,7 @@ fn policies() -> Vec<Vec<String>> {
         // admin: bulk operations and backups on top of everything above
         ("admin", TABLES_DATA, BULK),
         ("admin", BACKUP, MANAGE),
+        ("admin", AUTHORIZATION, MANAGE),
         // superadmin: unrestricted
         ("superadmin", "*", "*"),
     ]
@@ -271,6 +228,7 @@ mod tests {
         assert!(enforce("admin", resource::TABLES_DATA, action::WRITE).unwrap());
         assert!(enforce("admin", resource::TABLES_DATA, action::BULK).unwrap());
         assert!(enforce("admin", resource::BACKUP, action::MANAGE).unwrap());
+        assert!(enforce("admin", resource::AUTHORIZATION, action::MANAGE).unwrap());
     }
 
     #[tokio::test]
@@ -289,11 +247,4 @@ mod tests {
         assert!(!enforce("intruder", resource::TABLES_DATA, action::READ).unwrap());
     }
 
-    #[test]
-    fn role_round_trips_through_strings() {
-        for role in Role::ALL {
-            assert_eq!(role.as_str().parse::<Role>().unwrap(), role);
-        }
-        assert!("bogus".parse::<Role>().is_err());
-    }
 }

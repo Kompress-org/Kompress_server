@@ -2,12 +2,14 @@
 use crate::auth::handlers::{
     login::{authorization_snapshot, login},
     register::register,
+    roles::{add_role, list_roles, remove_role},
     timezone::set_timezone as save_timezone,
 };
 use crate::auth::logic::jwt;
 use common::proto::komp_ac::auth::{
-    AuthResponse, AuthorizationSnapshot, GetAuthorizationRequest, LoginRequest, LoginResponse,
-    RegisterRequest, SetTimezoneRequest, UserPreferences, auth_service_server::AuthService,
+    AddRoleRequest, AuthResponse, AuthorizationSnapshot, GetAuthorizationRequest,
+    ListRolesRequest, ListRolesResponse, LoginRequest, LoginResponse, RegisterRequest,
+    RemoveRoleRequest, Role, SetTimezoneRequest, UserPreferences, auth_service_server::AuthService,
 };
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
@@ -57,5 +59,26 @@ impl AuthService for AuthServiceImpl {
         request: Request<SetTimezoneRequest>,
     ) -> Result<Response<UserPreferences>, Status> {
         save_timezone(&self.db_pool, request).await
+    }
+
+    async fn list_roles(
+        &self,
+        request: Request<ListRolesRequest>,
+    ) -> Result<Response<ListRolesResponse>, Status> {
+        list_roles(&self.db_pool, request).await
+    }
+
+    async fn add_role(
+        &self,
+        request: Request<AddRoleRequest>,
+    ) -> Result<Response<Role>, Status> {
+        add_role(&self.db_pool, request).await
+    }
+
+    async fn remove_role(
+        &self,
+        request: Request<RemoveRoleRequest>,
+    ) -> Result<Response<Role>, Status> {
+        remove_role(&self.db_pool, request).await
     }
 }
