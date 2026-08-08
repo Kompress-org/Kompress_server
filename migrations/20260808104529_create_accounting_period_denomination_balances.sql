@@ -19,8 +19,3 @@ CREATE INDEX accounting_period_denomination_balances_account_idx
     ON accounting_period_denomination_balances (
         account_segments, denomination_currency
     );
-
--- Existing closed periods predate this snapshot dimension. Leaving the marker
--- false makes them fail closed instead of treating a missing snapshot as zero.
-ALTER TABLE accounting_periods
-    ADD COLUMN denomination_balances_frozen BOOLEAN NOT NULL DEFAULT FALSE;

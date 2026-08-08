@@ -12,6 +12,10 @@ CREATE TABLE accounting_periods (
     closed_by_user_id UUID REFERENCES users(id),
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- Denominated (foreign-currency) totals for a closed period are frozen once
+    -- the marker is set; false by default so a missing snapshot fails closed
+    -- instead of reading as zero.
+    denomination_balances_frozen BOOLEAN NOT NULL DEFAULT FALSE,
     CHECK (period_end >= period_start),
     CONSTRAINT accounting_periods_period_type
         CHECK (period_type IN ('month', 'year', 'partial')),
@@ -20,6 +24,10 @@ CREATE TABLE accounting_periods (
     CONSTRAINT accounting_periods_close_record CHECK (
         (status = 'open' AND closed_at IS NULL AND closed_by_user_id IS NULL)
         OR (status = 'closed' AND closed_at IS NOT NULL AND closed_by_user_id IS NOT NULL)
+    ),
+    CONSTRAINT accounting_periods_no_overlap EXCLUDE USING gist (
+        schema_id WITH =,
+        daterange(period_start, period_end, '[]') WITH &&
     )
 );
 
@@ -33,13 +41,6 @@ CREATE UNIQUE INDEX accounting_periods_one_root_per_schema
 CREATE UNIQUE INDEX accounting_periods_one_successor
     ON accounting_periods (previous_period_id)
     WHERE previous_period_id IS NOT NULL;
-
-ALTER TABLE accounting_periods
-    ADD CONSTRAINT accounting_periods_no_overlap
-    EXCLUDE USING gist (
-        schema_id WITH =,
-        daterange(period_start, period_end, '[]') WITH &&
-    );
 
 -- Frozen per-account totals for a closed period. Accounts live in per-profile
 -- schemas, so this global table cannot reference them by id; it stores the
