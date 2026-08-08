@@ -663,8 +663,12 @@ mod tests {
         assert_eq!(rewritten, r#"(quantity-add "odberatel" "zasoba" 1)"#);
     }
 
+    /// A target table's name is not a link, so it reaches nothing and names no
+    /// column to rewrite. Such a script cannot be saved in the first place; the
+    /// point here is that the rewriter leaves it whole rather than editing half
+    /// of it.
     #[test]
-    fn rewrites_a_column_read_through_a_bare_table_name() {
+    fn leaves_a_bare_table_name_untouched() {
         let script = r#"(steel_get_column "adresar" "meno")"#;
 
         let rewritten = rewrite_script_alias_references(
@@ -676,6 +680,6 @@ mod tests {
             "nazov",
         );
 
-        assert_eq!(rewritten, r#"(steel_get_column "adresar" "nazov")"#);
+        assert_eq!(rewritten, script);
     }
 }

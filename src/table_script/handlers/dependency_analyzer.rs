@@ -237,13 +237,17 @@ pub enum ScriptDependencyContext {
     QuantityEffect {
         operation: String,
         column: String,
+        /// The link alias the effect was written against, stored for the same
+        /// reason as on `ColumnAccess`: a quantity operation takes the same
+        /// first argument and it cannot be reconstructed from the table.
+        name_in_script: String,
     },
     ColumnAccess {
         column: String,
         /// The first argument exactly as the script wrote it. The Steel runtime
         /// looks its inputs up by that text, so it is stored rather than
-        /// reconstructed -- an alias and the table it reaches are both valid
-        /// names, and only one of them appears in any given script.
+        /// reconstructed -- the alias naming the link is the only name the
+        /// script carries, and the table it reaches is not written anywhere.
         name_in_script: String,
     },
 }
@@ -260,6 +264,7 @@ impl DependencyType {
                 ScriptDependencyContext::QuantityEffect {
                     operation: operation.clone(),
                     column: column.clone(),
+                    name_in_script: name_in_script.to_string(),
                 }
             }
             DependencyType::RelatedAggregate {

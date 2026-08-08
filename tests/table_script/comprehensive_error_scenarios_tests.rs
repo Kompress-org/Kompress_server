@@ -331,11 +331,41 @@ async fn test_advanced_validation_scenarios(#[case] script: &str, #[case] descri
     // Don't assert failure here - these are edge cases that might be handled differently
 }
 
-async fn create_table_link(pool: &PgPool, source_table_id: i64, linked_table_id: i64) {
+/// Adds a link column named `alias` to the source table and points it at the
+/// linked table. Scripts reach the link by that alias, so it has to be a column
+/// of its own rather than a data column pressed into service.
+async fn create_table_link(
+    pool: &PgPool,
+    source_table_id: i64,
+    linked_table_id: i64,
+    alias: &str,
+) {
+    let ordinal: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(ordinal), 0) + 1 FROM table_definition_columns
+         WHERE table_definition_id = $1",
+    )
+    .bind(source_table_id)
+    .fetch_one(pool)
+    .await
+    .expect("Failed to pick link ordinal");
+
+    let column_id: i64 = sqlx::query_scalar(
+        r#"INSERT INTO table_definition_columns
+           (table_definition_id, ordinal, physical_name, display_name, field_type)
+           VALUES ($1, $2, $3, $4, 'BIGINT') RETURNING id"#,
+    )
+    .bind(source_table_id)
+    .bind(ordinal)
+    .bind(ordinal.to_string())
+    .bind(alias)
+    .fetch_one(pool)
+    .await
+    .expect("Failed to insert link column");
+
     sqlx::query!(
         "INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id)
-         SELECT tdc.id, $1, $2 FROM table_definition_columns tdc
-         WHERE tdc.table_definition_id = $1 ORDER BY tdc.ordinal LIMIT 1",
+         VALUES ($1, $2, $3)",
+        column_id,
         source_table_id,
         linked_table_id
     )
@@ -389,11 +419,11 @@ async fn test_circular_dependency_is_recorded() {
     let table_a_id = create_test_table(&pool, schema_id, "table_a", table_a_columns).await;
 
     // Create both links so each structured access is valid.
-    create_table_link(&pool, table_a_id, table_b_id).await; // table_a -> table_b
-    create_table_link(&pool, table_b_id, table_a_id).await; // table_b -> table_a
+    create_table_link(&pool, table_a_id, table_b_id, "b_side").await; // table_a -> table_b
+    create_table_link(&pool, table_b_id, table_a_id, "a_side").await; // table_b -> table_a
 
     // First dependency should work
-    let script_a = r#"(+ (steel_get_column "table_b" "value_b") "10")"#;
+    let script_a = r#"(+ (steel_get_column "b_side" "value_b") "10")"#;
     let request_a = PostTableScriptRequest {
         table_definition_id: table_a_id,
         target_column: "result_a".to_string(),
@@ -406,7 +436,7 @@ async fn test_circular_dependency_is_recorded() {
 
     // The second script closes a dependency cycle. The graph is metadata and
     // must not block a valid linked-table script.
-    let script_b = r#"(* (steel_get_column "table_a" "result_a") "2")"#;
+    let script_b = r#"(* (steel_get_column "a_side" "result_a") "2")"#;
     let request_b = PostTableScriptRequest {
         table_definition_id: table_b_id,
         target_column: "result_b".to_string(),

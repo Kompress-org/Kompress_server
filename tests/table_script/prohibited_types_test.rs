@@ -76,16 +76,41 @@ async fn create_test_table(
 }
 
 /// Helper function to create a table link (for cross-table references)
+/// Adds a link column named `alias` to the source table and points it at the
+/// linked table. Scripts reach the link by that alias, so it has to be a column
+/// of its own rather than a data column pressed into service.
 async fn create_table_link(
     pool: &PgPool,
     source_table_id: i64,
     linked_table_id: i64,
+    alias: &str,
 ) {
+    let ordinal: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(ordinal), 0) + 1 FROM table_definition_columns
+         WHERE table_definition_id = $1",
+    )
+    .bind(source_table_id)
+    .fetch_one(pool)
+    .await
+    .expect("Failed to pick link ordinal");
+
+    let column_id: i64 = sqlx::query_scalar(
+        r#"INSERT INTO table_definition_columns
+           (table_definition_id, ordinal, physical_name, display_name, field_type)
+           VALUES ($1, $2, $3, $4, 'BIGINT') RETURNING id"#,
+    )
+    .bind(source_table_id)
+    .bind(ordinal)
+    .bind(ordinal.to_string())
+    .bind(alias)
+    .fetch_one(pool)
+    .await
+    .expect("Failed to insert link column");
+
     sqlx::query!(
         r#"INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id)
-           SELECT tdc.id, $1, $2 FROM table_definition_columns tdc
-           WHERE tdc.table_definition_id = $1 ORDER BY tdc.ordinal LIMIT 1
-           ON CONFLICT (column_id) DO NOTHING"#,
+           VALUES ($1, $2, $3)"#,
+        column_id,
         source_table_id,
         linked_table_id
     )
@@ -666,12 +691,12 @@ async fn test_script_with_table_links_should_succeed() {
     .await;
 
     // Create a link between the tables (table_a can access table_b)
-    create_table_link(&pool, table_a_id, table_b_id).await;
+    create_table_link(&pool, table_a_id, table_b_id, "linked_b").await;
 
     let request = PostTableScriptRequest {
         table_definition_id: table_a_id,
         target_column: "result".to_string(),
-        script: r#"(+ (steel_get_column "linked_table_b" "value_b") "10")"#.to_string(),
+        script: r#"(+ (steel_get_column "linked_b" "value_b") "10")"#.to_string(),
         description: "Script accessing properly linked table".to_string(),
     };
 

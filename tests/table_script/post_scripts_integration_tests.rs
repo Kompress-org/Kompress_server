@@ -1058,11 +1058,11 @@ mod integration_tests {
         );
     }
 
-    /// One link makes the target's own name unambiguous, so scripts written
-    /// before aliases existed keep working untouched.
+    /// A lone link does not license naming its target either. Accepting it
+    /// would make the script valid until someone adds a second link elsewhere.
     #[tokio::test]
     #[parallel(db)]
-    async fn a_single_link_still_accepts_the_target_table_name() {
+    async fn naming_the_target_table_is_refused_even_with_one_link() {
         let helper = TableScriptTestHelper::new().await;
         let adresar_id = helper
             .create_table_with_types(
@@ -1090,19 +1090,20 @@ mod integration_tests {
             .await;
         helper.link_tables(faktura_id, adresar_id, "odberatel").await;
 
-        let response = helper
+        let error = helper
             .create_script(
                 faktura_id,
                 "total",
                 r#"(* (steel_get_column "adresar" "zlava") "2")"#,
             )
             .await
-            .expect("one link makes the table name unambiguous");
+            .expect_err("a table name never names a link, however few links there are");
 
-        assert_eq!(
-            stored_link_alias(&helper, response.id).await.as_deref(),
-            Some("odberatel"),
-            "the table name has to be resolved to the single link that reaches it"
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(
+            error.message().contains("odberatel"),
+            "the one link that goes there has to be offered, got: {}",
+            error.message()
         );
     }
 

@@ -98,9 +98,11 @@ impl TableScript for TableScriptService {
                             via_table,
                             dep.target_table_name.clone(),
                         ),
-                        Some(ScriptDependencyContext::QuantityEffect { operation, column }) => {
-                            (column, operation, String::new(), dep.target_table_name.clone())
-                        }
+                        Some(ScriptDependencyContext::QuantityEffect {
+                            operation,
+                            column,
+                            name_in_script,
+                        }) => (column, operation, String::new(), name_in_script),
                         None => (
                             String::new(),
                             String::new(),

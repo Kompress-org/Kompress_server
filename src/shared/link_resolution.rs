@@ -1,10 +1,10 @@
 //! Turning the first argument of a script's database call into a concrete link.
 //!
-//! A script writes `(steel_get_column "buyer" "name")`. The name `buyer` is
-//! whatever the author typed: usually a link's alias, and — when a table links
-//! to a target exactly once — allowably the target table's own name. Neither
-//! form can be turned into a column by string manipulation, because a table may
-//! point at one target several times under different aliases.
+//! A script writes `(steel_get_column "buyer" "name")`. The name `buyer` is a
+//! link's alias — the only thing that names one link out of the several a table
+//! may have pointing at one target. A target table's own name is not accepted
+//! in its place: it says where to arrive, never which way to travel, so its
+//! meaning would depend on how many links happen to exist at the time.
 //!
 //! Every such name is therefore resolved here, against the links a table
 //! actually declares, and the resolution is stored so nothing downstream has to
@@ -39,9 +39,10 @@ pub enum LinkResolutionError {
         name_in_script: String,
         source_table: String,
     },
-    /// The name is a table this one links to more than once, so the author has
-    /// to say which link they meant.
-    Ambiguous {
+    /// The name is a table this one links to, written where a link belongs.
+    /// Arriving at a table does not say which way you travelled, so the author
+    /// has to name a link.
+    TableNamedInsteadOfLink {
         name_in_script: String,
         source_table: String,
         aliases: Vec<String>,
@@ -59,14 +60,13 @@ impl From<LinkResolutionError> for tonic::Status {
                 "'{name_in_script}' is neither a link on '{source_table}' nor '{source_table}' itself. \
                  Add a link in the table definition to reach it."
             )),
-            LinkResolutionError::Ambiguous {
+            LinkResolutionError::TableNamedInsteadOfLink {
                 name_in_script,
                 source_table,
                 aliases,
             } => tonic::Status::invalid_argument(format!(
-                "'{source_table}' links to '{name_in_script}' {} times, so '{name_in_script}' does not say which \
-                 link to follow. Name one of: {}.",
-                aliases.len(),
+                "'{name_in_script}' is a table '{source_table}' links to, not a link on it. \
+                 Name the link to follow: {}.",
                 aliases.join(", ")
             )),
             LinkResolutionError::Database(error) => {
@@ -155,12 +155,11 @@ impl LinkResolver {
 
     /// Resolve one name written in a script.
     ///
-    /// An exact alias match wins, because an alias is what the author writes to
-    /// pick a link. Otherwise the name is a table name: the script's own table
-    /// means no link is travelled, and a linked table resolves only when a
-    /// single link reaches it. A table name can never collide with an alias
-    /// match here — table names are unique within a profile and a table cannot
-    /// link to itself, so the two tiers cannot both claim the same name.
+    /// A name is a link's alias, or the script's own table when it reads its
+    /// own row and travels no link at all. Nothing else resolves: naming a
+    /// linked table is refused even where exactly one link reaches it, because
+    /// that would make the script's meaning depend on how many links exist
+    /// rather than on what the script says.
     pub fn resolve(&self, name_in_script: &str) -> Result<ResolvedLink, LinkResolutionError> {
         if let Some(link) = self.by_alias.get(name_in_script) {
             return Ok(ResolvedLink {
@@ -178,13 +177,10 @@ impl LinkResolver {
             });
         }
 
-        match self.by_target.get(name_in_script).map(Vec::as_slice) {
-            Some([link]) => Ok(ResolvedLink {
-                target_table_id: link.target_table_id,
-                target_table: link.target_table.clone(),
-                link: Some(link.column.clone()),
-            }),
-            Some(links) if links.len() > 1 => Err(LinkResolutionError::Ambiguous {
+        // Known target tables are kept only to answer this case well: the
+        // author named a destination, so tell them which links go there.
+        match self.by_target.get(name_in_script) {
+            Some(links) => Err(LinkResolutionError::TableNamedInsteadOfLink {
                 name_in_script: name_in_script.to_string(),
                 source_table: self.source_table.clone(),
                 aliases: links
@@ -192,7 +188,7 @@ impl LinkResolver {
                     .map(|link| link.column.display_name.clone())
                     .collect(),
             }),
-            _ => Err(LinkResolutionError::NotLinked {
+            None => Err(LinkResolutionError::NotLinked {
                 name_in_script: name_in_script.to_string(),
                 source_table: self.source_table.clone(),
             }),
@@ -267,27 +263,21 @@ mod tests {
     }
 
     #[test]
-    fn a_table_name_resolves_only_while_one_link_reaches_it() {
-        let single = LinkResolver::from_links("faktura", &[("odberatel", "adresar", 2)]);
-        let resolved = single
-            .resolve("adresar")
-            .expect("one link makes the table name unambiguous");
-        assert_eq!(
-            resolved.link.expect("a link was travelled").display_name,
-            "odberatel"
-        );
+    fn naming_the_target_table_is_refused_however_many_links_reach_it() {
+        for links in [
+            &[("odberatel", "adresar", 2)][..],
+            &[("odberatel", "adresar", 2), ("dodavatel", "adresar", 2)][..],
+        ] {
+            let resolver = LinkResolver::from_links("faktura", links);
 
-        let double = LinkResolver::from_links(
-            "faktura",
-            &[("odberatel", "adresar", 2), ("dodavatel", "adresar", 2)],
-        );
-        let error = double
-            .resolve("adresar")
-            .expect_err("two links make the table name ambiguous");
-        let LinkResolutionError::Ambiguous { aliases, .. } = error else {
-            panic!("a second link must be reported as ambiguity, not as a missing link");
-        };
-        assert_eq!(aliases.len(), 2);
+            let error = resolver
+                .resolve("adresar")
+                .expect_err("a destination does not name the way there");
+            let LinkResolutionError::TableNamedInsteadOfLink { aliases, .. } = error else {
+                panic!("naming a linked table must point the author at its links");
+            };
+            assert_eq!(aliases.len(), links.len(), "every link there is offered");
+        }
     }
 
     #[test]
