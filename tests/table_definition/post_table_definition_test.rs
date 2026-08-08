@@ -649,6 +649,44 @@ async fn test_fail_on_system_column_name(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
+async fn accounting_table_rejects_user_account_column(#[future] pool: PgPool) {
+    let pool = pool.await;
+    let request = PostTableDefinitionRequest {
+        accounting_currency: "EUR".into(),
+        profile_name: test_profile_name(&pool).await,
+        table_name: "account_alias_collision".into(),
+        columns: vec![
+            ColumnDefinition {
+                quantity_ledger: false,
+                rounding: 0,
+                name: "accounting".into(),
+                field_type: "accounting".into(),
+                currency: "EUR".into(),
+            },
+            ColumnDefinition {
+                quantity_ledger: false,
+                rounding: 0,
+                name: "account".into(),
+                field_type: "text".into(),
+                currency: String::new(),
+            },
+        ],
+        indexes: vec![],
+        row_display_columns: vec![],
+    };
+
+    let error = post_table_definition(&pool, request).await.unwrap_err();
+
+    assert_eq!(error.code(), Code::InvalidArgument);
+    assert_eq!(
+        error.message(),
+        "Column name 'account' conflicts with the ACCOUNTING system field"
+    );
+}
+
+#[rstest]
+#[tokio::test]
+#[parallel(db)]
 async fn test_invalid_characters_are_rejected(#[future] pool: PgPool) {
     // RENAMED: was test_name_sanitization
     let pool = pool.await;

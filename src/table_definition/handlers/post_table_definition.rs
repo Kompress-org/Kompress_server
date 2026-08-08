@@ -23,7 +23,9 @@ use common::proto::komp_ac::table_definition::{
     PostTableDefinitionRequest, TableDefinitionResponse,
 };
 use common::search::JOURNAL_TABLE_NAME;
-use common::system_column::{is_system_column, system_column_name_list};
+use common::system_column::{
+    ACCOUNT_API_COLUMN, is_system_column, system_column_name_list, system_column_names,
+};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashSet;
 use tonic::Status;
@@ -140,15 +142,30 @@ pub(crate) fn validate_column_identifier(
 ) -> Result<String, Status> {
     let column_name = validate_exact_identifier(column_name, identifier_type)?;
 
-    if is_system_column(&column_name) {
+    if column_name != ACCOUNT_API_COLUMN && is_system_column(&column_name) {
         return Err(Status::invalid_argument(format!(
             "{} cannot be a system column name: {}",
             identifier_type,
-            system_column_name_list()
+            system_column_names()
+                .map(|name| format!("'{name}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
         )));
     }
 
     Ok(column_name)
+}
+
+pub(crate) fn reject_account_alias_on_accounting_table(
+    accounting: bool,
+    column_name: &str,
+) -> Result<(), Status> {
+    if accounting && column_name == ACCOUNT_API_COLUMN {
+        return Err(Status::invalid_argument(
+            "Column name 'account' conflicts with the ACCOUNTING system field",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn validate_table_identifier(
@@ -300,6 +317,7 @@ pub(crate) fn prepare_table_definition(
         } else {
             validate_column_identifier(&col_def.name, "Column name")?
         };
+        reject_account_alias_on_accounting_table(accounting, &col_name)?;
 
         if !seen_columns.insert(col_name.clone()) {
             return Err(Status::invalid_argument(format!(

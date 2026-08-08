@@ -268,9 +268,9 @@ pub fn expand_generated_columns(
                     "The ACCOUNTING definition row must be named 'accounting'",
                 ));
             }
-            // Frontend contract: ACCOUNTING deliberately does not generate an
-            // account column. The table creator must provide either a column
-            // named `account` or a link to a table named `account`.
+            // ACCOUNTING deliberately does not generate a user column named
+            // `account`. The managed table adds `account_id`, which the data
+            // API exposes as the virtual `account` field.
             for (name, companion_type, rounding) in [
                 (ACCOUNTING_NAME_COLUMN, "text", MoneyRounding::None.into()),
                 (

@@ -2,8 +2,8 @@ use crate::accounting::ACCOUNTS_TABLE_NAME;
 use crate::shared::money::normalize_currency_code;
 use crate::shared::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::handlers::post_table_definition::{
-    is_reserved_schema, validate_column_identifier, validate_exact_identifier,
-    validate_table_identifier,
+    is_reserved_schema, reject_account_alias_on_accounting_table, validate_column_identifier,
+    validate_exact_identifier, validate_table_identifier,
 };
 use crate::table_definition::models::{
     expand_generated_columns, link_target, map_field_type, validate_quantity_ledger_column,
@@ -22,6 +22,7 @@ struct ExistingTableDefinition {
     columns: serde_json::Value,
     indexes: serde_json::Value,
     table_kind: String,
+    accounting: bool,
 }
 
 struct PreparedColumn {
@@ -211,9 +212,14 @@ async fn execute_add_columns(
 
     let table_def = sqlx::query_as::<_, ExistingTableDefinition>(
         r#"
-        SELECT id, columns, indexes, table_kind
-        FROM table_definitions
-        WHERE schema_id = $1 AND table_name = $2
+        SELECT definition.id, definition.columns, definition.indexes, definition.table_kind,
+               EXISTS (
+                   SELECT 1
+                   FROM table_accounting_definitions accounting
+                   WHERE accounting.table_definition_id = definition.id
+               ) AS accounting
+        FROM table_definitions definition
+        WHERE definition.schema_id = $1 AND definition.table_name = $2
         "#,
     )
     .bind(schema.id)
@@ -227,6 +233,12 @@ async fn execute_add_columns(
         return Err(Status::failed_precondition(
             "System tables can only be modified through their dedicated backend APIs",
         ));
+    }
+    for column in &prepared.columns {
+        reject_account_alias_on_accounting_table(
+            table_def.accounting,
+            &column.display_name,
+        )?;
     }
 
     let mut stored_columns: Vec<ColumnDefinition> =

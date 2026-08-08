@@ -1,6 +1,6 @@
 use crate::table_definition::handlers::post_table_definition::{
-    is_reserved_schema, validate_column_identifier, validate_exact_identifier,
-    validate_table_identifier,
+    is_reserved_schema, reject_account_alias_on_accounting_table, validate_column_identifier,
+    validate_exact_identifier, validate_table_identifier,
 };
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, RenameColumnAliasRequest, RenameColumnAliasResponse,
@@ -13,6 +13,7 @@ struct RenameTableDefinition {
     id: i64,
     columns: serde_json::Value,
     table_kind: String,
+    accounting: bool,
 }
 
 pub async fn rename_column_alias(
@@ -71,9 +72,14 @@ async fn execute_rename_column_alias(
 
     let table_def = sqlx::query_as::<_, RenameTableDefinition>(
         r#"
-        SELECT id, columns, table_kind
-        FROM table_definitions
-        WHERE schema_id = $1 AND table_name = $2
+        SELECT definition.id, definition.columns, definition.table_kind,
+               EXISTS (
+                   SELECT 1
+                   FROM table_accounting_definitions accounting
+                   WHERE accounting.table_definition_id = definition.id
+               ) AS accounting
+        FROM table_definitions definition
+        WHERE definition.schema_id = $1 AND definition.table_name = $2
         "#,
     )
     .bind(schema.id)
@@ -88,6 +94,7 @@ async fn execute_rename_column_alias(
             "System tables can only be modified through their dedicated backend APIs",
         ));
     }
+    reject_account_alias_on_accounting_table(table_def.accounting, &new_column_name)?;
 
     let generated_accounting_column = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
