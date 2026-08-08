@@ -6,6 +6,7 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
 use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
+use crate::shared::link_resolution::LinkResolver;
 use crate::steel::server::functions::{QuantityEffect, QuantityEffectOperation};
 
 use super::ledger::post_quantity_entry_in_transaction;
@@ -251,9 +252,22 @@ async fn resolve_target(
     row_data: &HashMap<String, String>,
     effect: &QuantityEffect,
 ) -> Result<ResolvedTarget, Status> {
-    // A quantity effect names the link it travels along, not the table at the
-    // far end: a table may link to one target several times.
-    let foreign_key = effect.target_table.clone();
+    // A quantity effect arrives straight from the running script, so its first
+    // argument is still the name the author wrote. Resolve it through the same
+    // rule the script was saved under: an alias names its link outright, and a
+    // table name is accepted only where one link reaches it.
+    let resolved = LinkResolver::load(tx, source_table_definition_id)
+        .await
+        .and_then(|resolver| resolver.resolve(&effect.target_table))
+        .map_err(tonic::Status::from)?;
+    let link = resolved.link.ok_or_else(|| {
+        Status::failed_precondition(format!(
+            "Quantity ledger operation on '{}' must travel a link",
+            effect.target_table
+        ))
+    })?;
+
+    let foreign_key = link.display_name.clone();
     let row_id = row_data
         .get(&foreign_key)
         .ok_or_else(|| {
@@ -276,20 +290,15 @@ async fn resolve_target(
     let row = sqlx::query(
         r#"SELECT target.id, target.table_name, target.columns,
                   column_meta.physical_name, column_meta.currency
-           FROM table_definition_links link
-           JOIN table_definitions target ON target.id = link.linked_table_id
+           FROM table_definitions target
            JOIN schemas profile ON profile.id = target.schema_id
-           JOIN table_definition_columns link_column
-             ON link_column.id = link.column_id
            JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
-            AND column_meta.display_name = $3
-           WHERE link.source_table_id = $1
-             AND link_column.display_name = $2
-             AND profile.name = $4"#,
+            AND column_meta.display_name = $2
+           WHERE target.id = $1
+             AND profile.name = $3"#,
     )
-    .bind(source_table_definition_id)
-    .bind(&effect.target_table)
+    .bind(resolved.target_table_id)
     .bind(&effect.target_column)
     .bind(profile_name)
     .fetch_optional(&mut **tx)
@@ -299,8 +308,8 @@ async fn resolve_target(
     })?
     .ok_or_else(|| {
         Status::failed_precondition(format!(
-            "Quantity ledger target '{}.{}' is not reachable through a link",
-            effect.target_table, effect.target_column
+            "Quantity ledger target '{}.{}' does not exist",
+            resolved.target_table, effect.target_column
         ))
     })?;
 
@@ -320,13 +329,13 @@ async fn resolve_target(
         .ok_or_else(|| {
             Status::failed_precondition(format!(
                 "Quantity ledger target '{}.{}' does not exist",
-                effect.target_table, effect.target_column
+                resolved.target_table, effect.target_column
             ))
         })?;
     if !column.quantity_ledger {
         return Err(Status::failed_precondition(format!(
             "Column '{}.{}' is not quantity-ledger backed",
-            effect.target_table, effect.target_column
+            resolved.target_table, effect.target_column
         )));
     }
     validate_effect_amount(column, effect.amount)?;

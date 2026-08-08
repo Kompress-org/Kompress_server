@@ -261,9 +261,13 @@ async fn put_table_data_attempt(
         let script_ids: Vec<i64> = scripts.iter().map(|s| s.id).collect();
 
         let dependencies = sqlx::query!(
-            r#"SELECT sd.target_table_id, sd.dependency_type, sd.context_info, td.table_name as target_table
+            r#"SELECT sd.target_table_id, sd.dependency_type, sd.context_info,
+                      td.table_name as target_table,
+                      link_column.display_name AS "link_column?"
                FROM script_dependencies sd
                JOIN table_definitions td ON sd.target_table_id = td.id
+               LEFT JOIN table_definition_columns link_column
+                 ON link_column.id = sd.link_column_id
                WHERE sd.script_id = ANY($1)"#,
             &script_ids
         )
@@ -287,9 +291,10 @@ async fn put_table_data_attempt(
                     }
                     _ => {}
                 }
-            } else {
-                // Script references a link, which is named by its alias.
-                required_columns.insert(dep.target_table.clone());
+            } else if let Some(link_column) = dep.link_column {
+                // The script reaches another table through a link resolved at
+                // save time; that link's column carries the row id it needs.
+                required_columns.insert(link_column);
             }
         }
     }

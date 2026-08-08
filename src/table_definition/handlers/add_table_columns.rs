@@ -1,3 +1,4 @@
+use crate::accounting::ACCOUNTS_TABLE_NAME;
 use crate::shared::money::normalize_currency_code;
 use crate::table_definition::handlers::post_table_definition::{
     is_reserved_schema, validate_column_identifier, validate_exact_identifier,
@@ -275,15 +276,46 @@ async fn execute_add_columns(
         })
         .collect::<Vec<_>>();
 
+    // Every link is settled before any DDL runs: a target that does not exist,
+    // or one that may not be linked to, must fail as a bad request rather than
+    // as a database error halfway through altering the table.
+    let mut resolved_links = Vec::new();
     for column in &additions {
-        if link_target(&column.field_type).is_some()
-            && prepared.indexes.contains(&column.display_name)
-        {
+        let Some(linked_table) = link_target(&column.field_type) else {
+            continue;
+        };
+
+        if prepared.indexes.contains(&column.display_name) {
             return Err(Status::invalid_argument(format!(
                 "Link '{}' is indexed automatically",
                 column.display_name
             )));
         }
+
+        if linked_table == prepared.table_name {
+            return Err(Status::invalid_argument(format!(
+                "Link '{}' cannot point at the table being created",
+                column.display_name
+            )));
+        }
+
+        if linked_table == ACCOUNTS_TABLE_NAME {
+            return Err(Status::invalid_argument(
+                "The account relationship is built into ACCOUNTING and cannot be declared as a link",
+            ));
+        }
+
+        let linked_id = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
+        )
+        .bind(schema.id)
+        .bind(&linked_table)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| Status::internal(format!("Linked table lookup failed: {}", e)))?
+        .ok_or_else(|| Status::not_found(format!("Linked table {} not found", linked_table)))?;
+
+        resolved_links.push((column.physical_name.clone(), linked_id));
     }
 
     for column in &additions {
@@ -373,26 +405,13 @@ async fn execute_add_columns(
     // A link needs its metadata row and its index, the same two things
     // PostTableDefinition gives it.
     let mut link_index_sql = Vec::new();
-    for column in &additions {
-        let Some(linked_table) = link_target(&column.field_type) else {
-            continue;
-        };
-        let linked_id = sqlx::query_scalar::<_, i64>(
-            "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
-        )
-        .bind(schema.id)
-        .bind(&linked_table)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|e| Status::internal(format!("Linked table lookup failed: {}", e)))?
-        .ok_or_else(|| Status::not_found(format!("Linked table {} not found", linked_table)))?;
-
+    for (physical_name, linked_id) in &resolved_links {
         let column_id = sqlx::query_scalar::<_, i64>(
             r#"SELECT id FROM table_definition_columns
                WHERE table_definition_id = $1 AND physical_name = $2"#,
         )
         .bind(table_def.id)
-        .bind(&column.physical_name)
+        .bind(physical_name)
         .fetch_one(&mut **tx)
         .await
         .map_err(|e| Status::internal(format!("Added link column lookup failed: {}", e)))?;
@@ -411,10 +430,10 @@ async fn execute_add_columns(
         link_index_sql.push(format!(
             r#"CREATE INDEX "idx_{}_{}_fk" ON "{}"."{}" ("{}")"#,
             prepared.table_name,
-            column.physical_name,
+            physical_name,
             prepared.profile_name,
             prepared.table_name,
-            column.physical_name
+            physical_name
         ));
     }
 

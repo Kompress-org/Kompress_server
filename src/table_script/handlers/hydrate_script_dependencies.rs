@@ -27,6 +27,9 @@ struct RequestedAggregate {
 
 struct RequestedColumnDependency {
     target_table: String,
+    /// The link travelled to reach the target row, resolved when the script was
+    /// saved. This is the field of the current row holding that row's id.
+    link_column: String,
     column: String,
     physical_name: String,
     field_type: String,
@@ -68,13 +71,16 @@ pub async fn hydrate_script_dependencies(
     let dependency_rows = sqlx::query(
         r#"SELECT target.table_name AS target_table, dependency.dependency_type,
                   dependency.context_info, column_meta.physical_name,
-                  column_meta.field_type, column_meta.currency
+                  column_meta.field_type, column_meta.currency,
+                  link_column.display_name AS link_column
            FROM table_scripts script
            JOIN script_dependencies dependency ON dependency.script_id = script.id
            JOIN table_definitions target ON target.id = dependency.target_table_id
            LEFT JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
             AND column_meta.display_name = dependency.context_info->>'column'
+           LEFT JOIN table_definition_columns link_column
+             ON link_column.id = dependency.link_column_id
            WHERE script.schema_id = $1
              AND script.target_table = $2
              AND dependency.dependency_type IN ('column_access', 'related_aggregate')
@@ -108,13 +114,24 @@ pub async fn hydrate_script_dependencies(
         let currency: Option<String> = row
             .try_get("currency")
             .map_err(|error| Status::internal(format!("Invalid aggregate currency: {}", error)))?;
+        let link_column: Option<String> = row
+            .try_get("link_column")
+            .map_err(|error| Status::internal(format!("Invalid dependency link: {}", error)))?;
         let context: ScriptDependencyContext = serde_json::from_value(context)
             .map_err(|error| Status::internal(format!("Invalid dependency context: {}", error)))?;
         match (dependency_type.as_str(), context) {
-            ("column_access", ScriptDependencyContext::ColumnAccess { column })
+            ("column_access", ScriptDependencyContext::ColumnAccess { column, .. })
                 if target_table != request.table_name =>
             {
-                if seen_columns.insert((target_table.clone(), column.clone())) {
+                // Two links to one table read the same column through
+                // different rows, so the link is part of the identity.
+                let link_column = link_column.ok_or_else(|| {
+                    Status::failed_precondition(format!(
+                        "Script dependency '{}.{}' has no resolved link",
+                        target_table, column
+                    ))
+                })?;
+                if seen_columns.insert((link_column.clone(), column.clone())) {
                     let physical_name = physical_name.ok_or_else(|| {
                         Status::failed_precondition(format!(
                             "Script dependency '{}.{}' has no physical column mapping",
@@ -129,6 +146,7 @@ pub async fn hydrate_script_dependencies(
                     })?;
                     requested_columns.push(RequestedColumnDependency {
                         target_table,
+                        link_column,
                         column,
                         physical_name,
                         field_type,
@@ -217,8 +235,7 @@ async fn hydrate_column_values(
 ) -> Result<Vec<HydratedColumnValue>, Status> {
     let mut grouped = HashMap::<(String, i64), Vec<RequestedColumnDependency>>::new();
     for column in requested {
-        // A script names the link it travels along; that name is the column.
-        let foreign_key = column.target_table.clone();
+        let foreign_key = column.link_column.clone();
         let Some(raw_row_id) = request
             .row_data
             .get(&foreign_key)

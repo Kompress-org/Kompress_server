@@ -82,20 +82,31 @@ impl TableScript for TableScriptService {
             let dependencies = deps
                 .into_iter()
                 .map(|dep| {
-                    let (column, operation, via_table) = match dep.context {
-                        Some(ScriptDependencyContext::ColumnAccess { column }) => {
-                            (column, String::new(), String::new())
-                        }
+                    let (column, operation, via_table, name_in_script) = match dep.context {
+                        Some(ScriptDependencyContext::ColumnAccess {
+                            column,
+                            name_in_script,
+                        }) => (column, String::new(), String::new(), name_in_script),
                         Some(ScriptDependencyContext::RelatedAggregate {
                             operation,
                             column,
                             via_table,
                             ..
-                        }) => (column.unwrap_or_default(), operation, via_table),
+                        }) => (
+                            column.unwrap_or_default(),
+                            operation,
+                            via_table,
+                            dep.target_table_name.clone(),
+                        ),
                         Some(ScriptDependencyContext::QuantityEffect { operation, column }) => {
-                            (column, operation, String::new())
+                            (column, operation, String::new(), dep.target_table_name.clone())
                         }
-                        None => (String::new(), String::new(), String::new()),
+                        None => (
+                            String::new(),
+                            String::new(),
+                            String::new(),
+                            dep.target_table_name.clone(),
+                        ),
                     };
 
                     ScriptDependency {
@@ -104,6 +115,8 @@ impl TableScript for TableScriptService {
                         column,
                         operation,
                         via_table,
+                        link_column: dep.link_column.unwrap_or_default(),
+                        name_in_script,
                     }
                 })
                 .collect();

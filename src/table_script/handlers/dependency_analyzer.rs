@@ -12,6 +12,8 @@ pub use common::relationship::{
     RelationshipHop, RelationshipLink, resolve_anchored_relationship_path,
 };
 
+use crate::shared::link_resolution::{LinkResolutionError, LinkResolver, ResolvedLink};
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -50,7 +52,7 @@ mod tests {
 
         assert_eq!(dependencies.len(), 3);
         assert!(dependencies.iter().any(|dependency| {
-            dependency.target_table == "c"
+            dependency.name_in_script == "c"
                 && matches!(
                     &dependency.dependency_type,
                     DependencyType::RelatedAggregate { operation, column, .. }
@@ -65,7 +67,7 @@ mod tests {
             )
         }));
         assert!(dependencies.iter().any(|dependency| {
-            dependency.target_table == "d"
+            dependency.name_in_script == "d"
                 && matches!(
                     &dependency.dependency_type,
                     DependencyType::RelatedAggregate { operation, column, .. }
@@ -84,7 +86,7 @@ mod tests {
             .expect("valid Steel should parse");
 
         assert_eq!(dependencies.len(), 1);
-        assert_eq!(dependencies[0].target_table, "orders");
+        assert_eq!(dependencies[0].name_in_script, "orders");
     }
 
     #[test]
@@ -125,7 +127,7 @@ mod tests {
             .unwrap();
 
         assert!(dependencies.iter().any(|dependency| {
-            dependency.target_table == "product"
+            dependency.name_in_script == "product"
                 && matches!(
                     &dependency.dependency_type,
                     DependencyType::QuantityEffect { operation, column }
@@ -133,7 +135,7 @@ mod tests {
                 )
         }));
         assert!(dependencies.iter().any(|dependency| {
-            dependency.target_table == "delivery"
+            dependency.name_in_script == "delivery"
                 && matches!(
                     &dependency.dependency_type,
                     DependencyType::ColumnAccess { column } if column == "quantity"
@@ -149,7 +151,7 @@ mod tests {
             })
             .unwrap();
         let stored =
-            serde_json::to_value(quantity_dependency.dependency_type.to_context()).unwrap();
+            serde_json::to_value(quantity_dependency.dependency_type.to_context("product")).unwrap();
         assert!(matches!(
             serde_json::from_value::<super::ScriptDependencyContext>(stored).unwrap(),
             super::ScriptDependencyContext::QuantityEffect { .. }
@@ -160,9 +162,34 @@ mod tests {
 /// Represents a dependency relationship between tables in Steel scripts.
 #[derive(Debug, Clone)]
 pub struct Dependency {
-    pub target_table: String,
+    /// The first argument of the call, exactly as the script wrote it: a link
+    /// alias, or a table name where one link makes it unambiguous. Meaningless
+    /// on its own -- read `resolved` for what it points at.
+    pub name_in_script: String,
     pub dependency_type: DependencyType,
     pub context: Option<Value>,
+    /// What that name turned out to mean. Filled in by
+    /// [`DependencyAnalyzer::resolve_dependencies`] before the dependency is
+    /// stored or validated against.
+    pub resolved: Option<ResolvedLink>,
+}
+
+impl Dependency {
+    pub(crate) fn new(name_in_script: String, dependency_type: DependencyType) -> Self {
+        Self {
+            name_in_script,
+            dependency_type,
+            context: None,
+            resolved: None,
+        }
+    }
+
+    /// The table this dependency ends at, once resolved.
+    pub fn target_table(&self) -> Option<&str> {
+        self.resolved
+            .as_ref()
+            .map(|resolved| resolved.target_table.as_str())
+    }
 }
 
 /// Types of dependencies that can exist between tables in Steel scripts.
@@ -213,15 +240,21 @@ pub enum ScriptDependencyContext {
     },
     ColumnAccess {
         column: String,
+        /// The first argument exactly as the script wrote it. The Steel runtime
+        /// looks its inputs up by that text, so it is stored rather than
+        /// reconstructed -- an alias and the table it reaches are both valid
+        /// names, and only one of them appears in any given script.
+        name_in_script: String,
     },
 }
 
 impl DependencyType {
     /// Convert this dependency into its JSON context struct.
-    pub fn to_context(&self) -> ScriptDependencyContext {
+    pub fn to_context(&self, name_in_script: &str) -> ScriptDependencyContext {
         match self {
             DependencyType::ColumnAccess { column } => ScriptDependencyContext::ColumnAccess {
                 column: column.clone(),
+                name_in_script: name_in_script.to_string(),
             },
             DependencyType::QuantityEffect { operation, column } => {
                 ScriptDependencyContext::QuantityEffect {
@@ -257,6 +290,8 @@ pub enum DependencyError {
     DatabaseError {
         error: String,
     },
+    /// A name in a script matched no link, or a table reached by several.
+    LinkResolution(LinkResolutionError),
 }
 
 impl From<DependencyError> for Status {
@@ -275,6 +310,7 @@ impl From<DependencyError> for Status {
             DependencyError::DatabaseError { error } => {
                 Status::internal(format!("Database error: {}", error))
             }
+            DependencyError::LinkResolution(error) => error.into(),
         }
     }
 }
@@ -326,11 +362,7 @@ impl DatabaseDependencyExtractor {
                     Ok(value) => value,
                     Err(error) => return self.set_error(error),
                 };
-                Dependency {
-                    target_table: table,
-                    dependency_type: DependencyType::ColumnAccess { column },
-                    context: None,
-                }
+                Dependency::new(table, DependencyType::ColumnAccess { column })
             }
             "quantity-add" | "quantity-subtract" => {
                 if list.args.len() != 4 {
@@ -347,9 +379,9 @@ impl DatabaseDependencyExtractor {
                     Ok(value) => value,
                     Err(error) => return self.set_error(error),
                 };
-                Dependency {
-                    target_table: table,
-                    dependency_type: DependencyType::QuantityEffect {
+                Dependency::new(
+                    table,
+                    DependencyType::QuantityEffect {
                         operation: if function == "quantity-add" {
                             "add".to_string()
                         } else {
@@ -357,8 +389,7 @@ impl DatabaseDependencyExtractor {
                         },
                         column,
                     },
-                    context: None,
-                }
+                )
             }
             "steel_related_aggregate" => {
                 if list.args.len() != 5 {
@@ -381,16 +412,15 @@ impl DatabaseDependencyExtractor {
                     Ok(value) => value,
                     Err(error) => return self.set_error(error),
                 };
-                Dependency {
-                    target_table: table,
-                    dependency_type: DependencyType::RelatedAggregate {
+                Dependency::new(
+                    table,
+                    DependencyType::RelatedAggregate {
                         operation,
                         column: Some(column),
                         via_table,
                         path: Vec::new(),
                     },
-                    context: None,
-                }
+                )
             }
             "steel_related_count_rows" | "steel_related_exists" => {
                 if list.args.len() != 3 {
@@ -404,9 +434,9 @@ impl DatabaseDependencyExtractor {
                     Ok(value) => value,
                     Err(error) => return self.set_error(error),
                 };
-                Dependency {
-                    target_table: table,
-                    dependency_type: DependencyType::RelatedAggregate {
+                Dependency::new(
+                    table,
+                    DependencyType::RelatedAggregate {
                         operation: if function == "steel_related_count_rows" {
                             "count_rows".to_string()
                         } else {
@@ -416,8 +446,7 @@ impl DatabaseDependencyExtractor {
                         via_table,
                         path: Vec::new(),
                     },
-                    context: None,
-                }
+                )
             }
             _ => return,
         };
@@ -497,11 +526,16 @@ impl DependencyAnalyzer {
         // Extract different types of dependencies using regex patterns
         dependencies.extend(self.extract_function_calls(script)?);
 
+        // Deduplication keys on the name as written rather than the table it
+        // resolves to:
+        // "buyer" and "seller" read the same column of the same table through
+        // different links, and both dependencies have to survive.
         let mut seen = HashSet::new();
         dependencies.retain(|dependency| {
             let context =
-                serde_json::to_string(&dependency.dependency_type.to_context()).unwrap_or_default();
-            seen.insert((dependency.target_table.clone(), context))
+                serde_json::to_string(&dependency.dependency_type.to_context(&dependency.name_in_script))
+                    .unwrap_or_default();
+            seen.insert((dependency.name_in_script.clone(), context))
         });
 
         Ok(dependencies)
@@ -569,93 +603,73 @@ impl DependencyAnalyzer {
             else {
                 continue;
             };
-            *path = resolve_anchored_relationship_path(
-                &source_table,
-                &dependency.target_table,
-                via_table,
-                &links,
-            )
-            .map_err(|message| DependencyError::InvalidTableReference {
-                table_name: dependency.target_table.clone(),
-                script_context: message,
-            })?;
+            // An aggregate names the table at the far end of a path, not a
+            // link, so its first argument is a table name and needs no link
+            // resolution.
+            *path =
+                resolve_anchored_relationship_path(&source_table, &dependency.name_in_script, via_table, &links)
+                    .map_err(|message| DependencyError::InvalidTableReference {
+                        table_name: dependency.name_in_script.clone(),
+                        script_context: message,
+                    })?;
         }
         Ok(())
     }
 
-    /// Validates that structured table access respects table link constraints.
+    /// Turns the name every dependency was written with into a concrete link.
     ///
-    /// # Access Rules
-    /// - Self-references are always allowed (table can access its own columns)
-    /// - Structured access (steel_get_column functions) requires explicit table links
+    /// This is where access is decided: a name that matches no link and is not
+    /// the script's own table is rejected, and so is one that names a table
+    /// reached by more than one link. Resolving here, once, is what lets every
+    /// runtime path read a stored link instead of guessing a column name.
     ///
-    /// # Arguments
-    /// * `tx` - Database transaction for querying table links
-    /// * `source_table_id` - ID of the table with the script
-    /// * `dependencies` - Dependencies to validate
-    pub async fn validate_link_constraints(
+    /// Aggregates keep their name as a table name -- they travel a resolved
+    /// path, not a single link -- so they are looked up by name.
+    pub async fn resolve_dependencies(
         &self,
         tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         source_table_id: i64,
-        dependencies: &[Dependency],
+        dependencies: &mut [Dependency],
     ) -> Result<(), DependencyError> {
-        let current_table_name = sqlx::query_scalar!(
-            "SELECT table_name FROM table_definitions WHERE id = $1",
-            source_table_id
-        )
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|e| DependencyError::DatabaseError {
-            error: e.to_string(),
-        })?;
+        let resolver = LinkResolver::load(tx, source_table_id)
+            .await
+            .map_err(|error| DependencyError::LinkResolution(error))?;
 
-        // Get all valid linked tables for the source table
-        let linked_tables = sqlx::query!(
-            r#"SELECT td.table_name, tdc.display_name AS link_name
-               FROM table_definition_links tdl
-               JOIN table_definitions td ON tdl.linked_table_id = td.id
-               JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
-               WHERE tdl.source_table_id = $1"#,
-            source_table_id
-        )
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(|e| DependencyError::DatabaseError {
-            error: e.to_string(),
-        })?;
-
-        let mut allowed_tables: std::collections::HashSet<String> = linked_tables
-            .into_iter()
-            .map(|row| row.table_name)
-            .collect();
-
-        // Self-references are always allowed
-        allowed_tables.insert(current_table_name.clone());
-
-        // Validate each dependency
-        for dep in dependencies {
-            let column = match &dep.dependency_type {
-                DependencyType::ColumnAccess { column } => column,
-                DependencyType::QuantityEffect { column, .. } => column,
-                DependencyType::RelatedAggregate { .. } => continue,
-            };
-            // Allow self-references
-            if dep.target_table == current_table_name
-                && matches!(&dep.dependency_type, DependencyType::ColumnAccess { .. })
-            {
+        for dependency in dependencies.iter_mut() {
+            if matches!(
+                dependency.dependency_type,
+                DependencyType::RelatedAggregate { .. }
+            ) {
+                let target_table_id = sqlx::query_scalar!(
+                    "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
+                    self.schema_id,
+                    dependency.name_in_script
+                )
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(|error| DependencyError::DatabaseError {
+                    error: error.to_string(),
+                })?
+                .ok_or_else(|| DependencyError::InvalidTableReference {
+                    table_name: dependency.name_in_script.clone(),
+                    script_context: format!(
+                        "Aggregate references table '{}', which does not exist",
+                        dependency.name_in_script
+                    ),
+                })?;
+                dependency.resolved = Some(ResolvedLink {
+                    target_table_id,
+                    target_table: dependency.name_in_script.clone(),
+                    link: None,
+                });
                 continue;
             }
 
-            // Check if table is linked
-            if !allowed_tables.contains(&dep.target_table) {
-                return Err(DependencyError::InvalidTableReference {
-                    table_name: dep.target_table.clone(),
-                    script_context: format!(
-                        "Table '{}' is not linked to '{}'. Add a link in the table definition to access '{}' via steel_get_column functions. Column attempted: '{}'. Note: Self-references are always allowed.",
-                        dep.target_table, current_table_name, dep.target_table, column
-                    ),
-                });
-            }
+            dependency.resolved = Some(
+                resolver
+                    .resolve(&dependency.name_in_script)
+                    .map_err(DependencyError::LinkResolution)?,
+            );
         }
 
         Ok(())
@@ -691,35 +705,32 @@ impl DependencyAnalyzer {
 
         // Insert new dependencies
         for dep in dependencies {
-            let target_id = sqlx::query_scalar!(
-                "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
-                self.schema_id,
-                dep.target_table
-            )
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|e| DependencyError::DatabaseError {
-                error: e.to_string(),
-            })?
-            .ok_or_else(|| DependencyError::InvalidTableReference {
-                table_name: dep.target_table.clone(),
-                script_context: format!("script_id_{}", script_id),
+            let resolved = dep.resolved.as_ref().ok_or_else(|| {
+                DependencyError::DatabaseError {
+                    error: format!(
+                        "Dependency on '{}' was never resolved to a link",
+                        dep.name_in_script
+                    ),
+                }
             })?;
 
-            let value = serde_json::to_value(dep.dependency_type.to_context()).map_err(|e| {
+            let value = serde_json::to_value(dep.dependency_type.to_context(&dep.name_in_script)).map_err(|e| {
                 DependencyError::DatabaseError {
                     error: format!("Failed to serialize dependency type: {}", e),
                 }
             })?;
+            let link_column_id = resolved.link.as_ref().map(|link| link.column_id);
             sqlx::query!(
                 r#"INSERT INTO script_dependencies
-                   (script_id, source_table_id, target_table_id, dependency_type, context_info)
-                   VALUES ($1, $2, $3, $4, $5)"#,
+                   (script_id, source_table_id, target_table_id, dependency_type, context_info,
+                    link_column_id)
+                   VALUES ($1, $2, $3, $4, $5, $6)"#,
                 script_id,
                 table_id,
-                target_id,
+                resolved.target_table_id,
                 dep.dependency_type.as_str(),
                 value,
+                link_column_id,
             )
             .execute(&mut **tx)
             .await

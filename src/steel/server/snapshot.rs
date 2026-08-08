@@ -48,12 +48,15 @@ pub async fn prepare_script_context(
     let dependencies = sqlx::query(
         r#"SELECT target.table_name, dependency.dependency_type,
                   dependency.context_info, column_meta.physical_name,
-                  column_meta.field_type, column_meta.currency
+                  column_meta.field_type, column_meta.currency,
+                  link_column.display_name AS link_column
            FROM script_dependencies dependency
            JOIN table_definitions target ON target.id = dependency.target_table_id
            LEFT JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
             AND column_meta.display_name = dependency.context_info->>'column'
+           LEFT JOIN table_definition_columns link_column
+             ON link_column.id = dependency.link_column_id
            WHERE dependency.script_id = $1"#,
     )
     .bind(script_id)
@@ -82,7 +85,10 @@ pub async fn prepare_script_context(
 
         match dependency_type.as_str() {
             "column_access" => {
-                let ScriptDependencyContext::ColumnAccess { column } =
+                let ScriptDependencyContext::ColumnAccess {
+                    column,
+                    name_in_script,
+                } =
                     serde_json::from_value(context).map_err(|error| {
                         Status::internal(format!("Invalid column dependency: {}", error))
                     })?
@@ -108,9 +114,18 @@ pub async fn prepare_script_context(
                     })?;
                     script_value(value, field_type.as_deref(), currency.as_deref())?
                 } else {
-                    // A script names the link it travels along; that name is
-                    // the column holding the referenced row's id.
-                    let foreign_key = table.clone();
+                    // The link this dependency travels was resolved when the
+                    // script was saved; its column is the one holding the
+                    // referenced row's id.
+                    let foreign_key: String = dependency
+                        .try_get::<Option<String>, _>("link_column")
+                        .map_err(internal_row_error)?
+                        .ok_or_else(|| {
+                            Status::failed_precondition(format!(
+                                "Declared script input '{}.{}' has no resolved link",
+                                table, column
+                            ))
+                        })?;
                     let row_id = row_data
                         .get(&foreign_key)
                         .ok_or_else(|| {
@@ -230,7 +245,10 @@ pub async fn prepare_script_context(
                     }
                 };
 
-                column_values.insert((table, column), value);
+                // The Steel runtime asks for its inputs by the text the script
+                // wrote, so that text -- not the table it resolves to -- keys
+                // the context.
+                column_values.insert((name_in_script, column), value);
             }
             "related_aggregate" => {
                 let ScriptDependencyContext::RelatedAggregate {

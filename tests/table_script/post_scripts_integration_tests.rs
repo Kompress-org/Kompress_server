@@ -95,6 +95,44 @@ impl TableScriptTestHelper {
         table_id
     }
 
+    /// Declares a link from one table to another, the way a script has to reach
+    /// across tables. `alias` is the column carrying it, which is also the
+    /// name a script may refer to it by.
+    pub async fn link_tables(&self, source_table_id: i64, target_table_id: i64, alias: &str) {
+        let ordinal: i32 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(ordinal), 0) + 1 FROM table_definition_columns
+             WHERE table_definition_id = $1",
+        )
+        .bind(source_table_id)
+        .fetch_one(&self.pool)
+        .await
+        .expect("Failed to pick link ordinal");
+
+        let column_id: i64 = sqlx::query_scalar(
+            r#"INSERT INTO table_definition_columns
+               (table_definition_id, ordinal, physical_name, display_name, field_type)
+               VALUES ($1, $2, $3, $4, 'BIGINT') RETURNING id"#,
+        )
+        .bind(source_table_id)
+        .bind(ordinal)
+        .bind(ordinal.to_string())
+        .bind(alias)
+        .fetch_one(&self.pool)
+        .await
+        .expect("Failed to insert link column");
+
+        sqlx::query(
+            r#"INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id)
+               VALUES ($1, $2, $3)"#,
+        )
+        .bind(column_id)
+        .bind(source_table_id)
+        .bind(target_table_id)
+        .execute(&self.pool)
+        .await
+        .expect("Failed to insert link");
+    }
+
     pub async fn create_script(
         &self,
         table_id: i64,
@@ -568,6 +606,11 @@ mod integration_tests {
                 .collect::<Vec<_>>()
         );
 
+        // A script only reaches another table through a link, so the cycle is
+        // declared before the scripts that travel it.
+        helper.link_tables(table_a_id, table_b_id, "table_b").await;
+        helper.link_tables(table_b_id, table_a_id, "table_a").await;
+
         // Create first script: table_a.result_a depends on table_b.value_b
         let script_a = r#"(+ (steel_get_column "table_b" "value_b") "10")"#;
         println!("Testing cross-table script: {}", script_a);
@@ -919,6 +962,190 @@ mod integration_tests {
             result.is_ok(),
             "Boundary condition numeric types should be supported"
         );
+    }
+
+    /// An invoice names the same address book twice. Each name has to resolve
+    /// to its own link, which is the whole reason a dependency stores a column
+    /// rather than a table.
+    async fn invoice_with_two_links() -> (TableScriptTestHelper, i64) {
+        let helper = TableScriptTestHelper::new().await;
+        let adresar_id = helper
+            .create_table_with_types(
+                "adresar",
+                vec![ColumnDefinition {
+                    quantity_ledger: false,
+                    rounding: 0,
+                    name: "zlava".to_string(),
+                    field_type: "NUMERIC(10, 2)".to_string(),
+                    currency: String::new(),
+                }],
+            )
+            .await;
+        let faktura_id = helper
+            .create_table_with_types(
+                "faktura",
+                vec![ColumnDefinition {
+                    quantity_ledger: false,
+                    rounding: 0,
+                    name: "total".to_string(),
+                    field_type: "NUMERIC(10, 2)".to_string(),
+                    currency: String::new(),
+                }],
+            )
+            .await;
+        helper.link_tables(faktura_id, adresar_id, "odberatel").await;
+        helper.link_tables(faktura_id, adresar_id, "dodavatel").await;
+        (helper, faktura_id)
+    }
+
+    async fn stored_link_alias(helper: &TableScriptTestHelper, script_id: i64) -> Option<String> {
+        sqlx::query_scalar::<_, Option<String>>(
+            r#"SELECT link_column.display_name
+               FROM script_dependencies dependency
+               LEFT JOIN table_definition_columns link_column
+                 ON link_column.id = dependency.link_column_id
+               WHERE dependency.script_id = $1 AND dependency.dependency_type = 'column_access'"#,
+        )
+        .bind(script_id)
+        .fetch_one(&helper.pool)
+        .await
+        .expect("the dependency should be stored")
+    }
+
+    #[tokio::test]
+    #[parallel(db)]
+    async fn an_alias_stores_the_link_it_names() {
+        let (helper, faktura_id) = invoice_with_two_links().await;
+
+        let response = helper
+            .create_script(
+                faktura_id,
+                "total",
+                r#"(* (steel_get_column "dodavatel" "zlava") "2")"#,
+            )
+            .await
+            .expect("an alias names exactly one link");
+
+        assert_eq!(
+            stored_link_alias(&helper, response.id).await.as_deref(),
+            Some("dodavatel"),
+            "the dependency must point at the link the script named, not merely at its table"
+        );
+    }
+
+    /// Two links reach `adresar`, so the table's own name says nothing about
+    /// which one to follow. That has to be refused while the script is being
+    /// saved -- no runtime lookup can recover the missing choice.
+    #[tokio::test]
+    #[parallel(db)]
+    async fn an_ambiguous_table_name_is_refused_when_the_script_is_saved() {
+        let (helper, faktura_id) = invoice_with_two_links().await;
+
+        let error = helper
+            .create_script(
+                faktura_id,
+                "total",
+                r#"(* (steel_get_column "adresar" "zlava") "2")"#,
+            )
+            .await
+            .expect_err("a table reached twice cannot be named by its table name");
+
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(
+            error.message().contains("odberatel") && error.message().contains("dodavatel"),
+            "the author has to be told which links to choose between, got: {}",
+            error.message()
+        );
+    }
+
+    /// One link makes the target's own name unambiguous, so scripts written
+    /// before aliases existed keep working untouched.
+    #[tokio::test]
+    #[parallel(db)]
+    async fn a_single_link_still_accepts_the_target_table_name() {
+        let helper = TableScriptTestHelper::new().await;
+        let adresar_id = helper
+            .create_table_with_types(
+                "adresar",
+                vec![ColumnDefinition {
+                    quantity_ledger: false,
+                    rounding: 0,
+                    name: "zlava".to_string(),
+                    field_type: "NUMERIC(10, 2)".to_string(),
+                    currency: String::new(),
+                }],
+            )
+            .await;
+        let faktura_id = helper
+            .create_table_with_types(
+                "faktura",
+                vec![ColumnDefinition {
+                    quantity_ledger: false,
+                    rounding: 0,
+                    name: "total".to_string(),
+                    field_type: "NUMERIC(10, 2)".to_string(),
+                    currency: String::new(),
+                }],
+            )
+            .await;
+        helper.link_tables(faktura_id, adresar_id, "odberatel").await;
+
+        let response = helper
+            .create_script(
+                faktura_id,
+                "total",
+                r#"(* (steel_get_column "adresar" "zlava") "2")"#,
+            )
+            .await
+            .expect("one link makes the table name unambiguous");
+
+        assert_eq!(
+            stored_link_alias(&helper, response.id).await.as_deref(),
+            Some("odberatel"),
+            "the table name has to be resolved to the single link that reaches it"
+        );
+    }
+
+    /// A table this one does not link to is refused outright.
+    #[tokio::test]
+    #[parallel(db)]
+    async fn an_unlinked_table_is_refused() {
+        let helper = TableScriptTestHelper::new().await;
+        helper
+            .create_table_with_types(
+                "sklad",
+                vec![ColumnDefinition {
+                    quantity_ledger: false,
+                    rounding: 0,
+                    name: "mnozstvo".to_string(),
+                    field_type: "NUMERIC(10, 2)".to_string(),
+                    currency: String::new(),
+                }],
+            )
+            .await;
+        let faktura_id = helper
+            .create_table_with_types(
+                "faktura",
+                vec![ColumnDefinition {
+                    quantity_ledger: false,
+                    rounding: 0,
+                    name: "total".to_string(),
+                    field_type: "NUMERIC(10, 2)".to_string(),
+                    currency: String::new(),
+                }],
+            )
+            .await;
+
+        let error = helper
+            .create_script(
+                faktura_id,
+                "total",
+                r#"(* (steel_get_column "sklad" "mnozstvo") "2")"#,
+            )
+            .await
+            .expect_err("a script cannot reach a table it has no link to");
+
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
     }
 }
 

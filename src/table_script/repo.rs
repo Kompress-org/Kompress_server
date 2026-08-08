@@ -19,6 +19,10 @@ pub struct ScriptDependencyRecord {
     pub source_table_id: i64,
     pub target_table_id: i64,
     pub target_table_name: String,
+    /// The link this dependency travels, by the name it currently carries.
+    /// `None` for a self-reference or an aggregate, neither of which travels a
+    /// single link.
+    pub link_column: Option<String>,
     pub dependency_type: String,
     pub context: Option<ScriptDependencyContext>,
 }
@@ -29,9 +33,13 @@ pub async fn get_dependencies_for_script(
 ) -> Result<Vec<ScriptDependencyRecord>> {
     let rows = sqlx::query!(
         r#"
-        SELECT sd.script_id, sd.source_table_id, sd.target_table_id, td.table_name as target_table_name, sd.dependency_type, sd.context_info
+        SELECT sd.script_id, sd.source_table_id, sd.target_table_id,
+               td.table_name as target_table_name,
+               link_column.display_name AS "link_column?",
+               sd.dependency_type, sd.context_info
         FROM script_dependencies sd
         JOIN table_definitions td ON td.id = sd.target_table_id
+        LEFT JOIN table_definition_columns link_column ON link_column.id = sd.link_column_id
         WHERE script_id = $1
         ORDER BY sd.source_table_id, sd.target_table_id
         "#,
@@ -52,6 +60,7 @@ pub async fn get_dependencies_for_script(
             source_table_id: r.source_table_id,
             target_table_id: r.target_table_id,
             target_table_name: r.target_table_name,
+            link_column: r.link_column,
             dependency_type: r.dependency_type,
             context,
         });

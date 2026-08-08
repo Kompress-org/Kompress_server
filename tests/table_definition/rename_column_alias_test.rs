@@ -508,3 +508,182 @@ async fn a_table_name_may_end_in_id() {
     .await
     .expect("a table whose name ends in _id can be linked to");
 }
+
+/// A link added later is validated the same way one declared at creation is,
+/// and validated *before* the table is altered: a bad request must not leave
+/// half an ALTER behind or surface as a database error.
+#[tokio::test]
+#[parallel(db)]
+async fn a_late_link_is_validated_before_the_table_is_altered() {
+    use common::proto::komp_ac::table_definition::AddTableColumnsRequest;
+    use server::table_definition::handlers::add_table_columns::add_table_columns;
+    use tonic::Code;
+
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("late_link_guard");
+    create_table(&pool, &profile_name, "faktura").await;
+
+    let add = |name: &str, field_type: &str| AddTableColumnsRequest {
+        profile_name: profile_name.clone(),
+        table_name: "faktura".into(),
+        columns: vec![ColumnDefinition {
+            quantity_ledger: false,
+            rounding: 0,
+            name: name.to_string(),
+            field_type: field_type.to_string(),
+            currency: String::new(),
+        }],
+        indexes: vec![],
+    };
+
+    let error = add_table_columns(&pool, add("ja", "link(faktura)"))
+        .await
+        .expect_err("a table cannot link to itself");
+    assert_eq!(error.code(), Code::InvalidArgument);
+    assert!(error.message().contains("cannot point at the table"));
+
+    let error = add_table_columns(&pool, add("ucet", "link(accounts)"))
+        .await
+        .expect_err("the account relationship is not a table link");
+    assert_eq!(error.code(), Code::InvalidArgument);
+
+    let error = add_table_columns(&pool, add("kdesi", "link(neexistuje)"))
+        .await
+        .expect_err("a link needs a target that exists");
+    assert_eq!(
+        error.code(),
+        Code::NotFound,
+        "a missing target is a bad request, not a database error"
+    );
+
+    // None of the rejected requests may have altered the table.
+    let columns: Vec<String> = sqlx::query_scalar(
+        r#"SELECT column_name::TEXT FROM information_schema.columns
+           WHERE table_schema = $1 AND table_name = 'faktura'"#,
+    )
+    .bind(&profile_name)
+    .fetch_all(&pool)
+    .await
+    .expect("columns should be readable");
+    for rejected in ["ja", "ucet", "kdesi"] {
+        assert!(
+            !columns.iter().any(|column| column == rejected),
+            "a rejected link must leave no column behind, got {columns:?}"
+        );
+    }
+}
+
+/// Renaming a link alias moves the word a script writes in its *first*
+/// argument. The dependency itself is kept correct by the column id it stores,
+/// which the rename does not move; the text rewrite is what keeps the stored
+/// script readable.
+#[tokio::test]
+#[parallel(db)]
+async fn renaming_a_link_alias_rewrites_the_scripts_that_travel_it() {
+    use common::proto::komp_ac::table_script::PostTableScriptRequest;
+    use server::table_script::handlers::post_table_script::post_table_script;
+
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("link_alias_rewrite");
+
+    create_table(&pool, &profile_name, "adresar").await;
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
+            profile_name: profile_name.clone(),
+            table_name: "faktura".into(),
+            columns: vec![
+                ColumnDefinition {
+                    quantity_ledger: false,
+                    rounding: 0,
+                    name: "total".into(),
+                    field_type: "decimal(10,2)".into(),
+                    currency: String::new(),
+                },
+                ColumnDefinition {
+                    quantity_ledger: false,
+                    rounding: 0,
+                    name: "dodavatel".into(),
+                    field_type: "link(adresar)".into(),
+                    currency: String::new(),
+                },
+                ColumnDefinition {
+                    quantity_ledger: false,
+                    rounding: 0,
+                    name: "odberatel".into(),
+                    field_type: "link(adresar)".into(),
+                    currency: String::new(),
+                },
+            ],
+            indexes: vec![],
+            row_display_columns: Vec::new(),
+        },
+    )
+    .await
+    .expect("an invoice may name one address book twice");
+
+    let faktura_id = sqlx::query_scalar::<_, i64>(
+        r#"SELECT td.id FROM table_definitions td
+           JOIN schemas s ON s.id = td.schema_id
+           WHERE s.name = $1 AND td.table_name = 'faktura'"#,
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .expect("the invoice table should exist");
+
+    let script_id = post_table_script(
+        &pool,
+        PostTableScriptRequest {
+            table_definition_id: faktura_id,
+            target_column: "total".into(),
+            script: r#"(steel_get_column "odberatel" "amount")"#.into(),
+            description: String::new(),
+        },
+    )
+    .await
+    .expect("a script may travel a named link")
+    .id;
+
+    let link_before = sqlx::query_scalar::<_, Option<i64>>(
+        "SELECT link_column_id FROM script_dependencies WHERE script_id = $1",
+    )
+    .bind(script_id)
+    .fetch_one(&pool)
+    .await
+    .expect("the dependency should be stored");
+
+    rename_column_alias(
+        &pool,
+        RenameColumnAliasRequest {
+            profile_name: profile_name.clone(),
+            table_name: "faktura".into(),
+            old_column_name: "odberatel".into(),
+            new_column_name: "kupujuci".into(),
+        },
+    )
+    .await
+    .expect("a link renames like any other column");
+
+    let (script, link_after) = sqlx::query_as::<_, (String, Option<i64>)>(
+        r#"SELECT ts.script, sd.link_column_id
+           FROM table_scripts ts
+           JOIN script_dependencies sd ON sd.script_id = ts.id
+           WHERE ts.id = $1"#,
+    )
+    .bind(script_id)
+    .fetch_one(&pool)
+    .await
+    .expect("the script and its dependency should survive the rename");
+
+    assert_eq!(
+        script,
+        r#"(steel_get_column "kupujuci" "amount")"#,
+        "the script should read the way its author would write it now"
+    );
+    assert_eq!(
+        link_after, link_before,
+        "the dependency points at a column id, which a rename does not move"
+    );
+}

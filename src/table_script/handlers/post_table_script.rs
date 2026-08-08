@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use steel_decimal::SteelDecimal;
 use tonic::Status;
 
+use crate::shared::link_resolution::LinkResolver;
 use crate::shared::money::require_iso_currency_code;
 use crate::shared::table_data_state::table_column_has_data_in_tx;
 use crate::steel::server::script_safety::validate_script_is_read_only;
@@ -322,7 +323,7 @@ fn extract_math_column_references(script: &str) -> Result<Vec<(String, String)>,
 
 fn validate_no_target_column_self_reference(
     script: &str,
-    current_table_name: &str,
+    resolver: &LinkResolver,
     target_column: &str,
 ) -> Result<(), Status> {
     let mut parser = Parser::new(script);
@@ -331,7 +332,7 @@ fn validate_no_target_column_self_reference(
         .map_err(|e| Status::invalid_argument(format!("Script parsing failed: {}", e)))?;
 
     for expr in &expressions {
-        validate_expr_no_target_self_reference(expr, current_table_name, target_column)?;
+        validate_expr_no_target_self_reference(expr, resolver, target_column)?;
     }
 
     Ok(())
@@ -339,7 +340,7 @@ fn validate_no_target_column_self_reference(
 
 fn validate_expr_no_target_self_reference(
     expr: &SExpr,
-    current_table_name: &str,
+    resolver: &LinkResolver,
     target_column: &str,
 ) -> Result<(), Status> {
     match expr {
@@ -354,10 +355,18 @@ fn validate_expr_no_target_self_reference(
                             let table_name = unquote_string(table)?;
                             let column_name = unquote_string(column)?;
 
-                            if table_name == current_table_name && column_name == target_column {
+                            // A name is the script's own table only when it
+                            // travels no link: an alias always names a link,
+                            // even one spelled like the table it sits on.
+                            let reads_own_row = matches!(
+                                resolver.resolve(&table_name),
+                                Ok(resolved) if resolved.link.is_none()
+                            );
+                            if reads_own_row && column_name == target_column {
                                 return Err(Status::invalid_argument(format!(
                                     "Self-reference detected: script for column '{}' in table '{}' cannot reference its own target column",
-                                    target_column, current_table_name
+                                    target_column,
+                                    resolver.source_table()
                                 )));
                             }
                         }
@@ -367,7 +376,7 @@ fn validate_expr_no_target_self_reference(
             }
 
             for element in elements {
-                validate_expr_no_target_self_reference(element, current_table_name, target_column)?;
+                validate_expr_no_target_self_reference(element, resolver, target_column)?;
             }
 
             Ok(())
@@ -390,11 +399,18 @@ fn unquote_string(s: &str) -> Result<String, Status> {
 async fn validate_math_operations_column_types(
     db_pool: &PgPool,
     schema_id: i64,
+    resolver: &LinkResolver,
     script: &str,
 ) -> Result<(), Status> {
     // Extract column references from mathematical contexts using proper S-expression parsing
     let column_refs = extract_math_column_references(script)
         .map_err(|e| Status::invalid_argument(format!("Script parsing failed: {}", e)))?;
+    // Columns live on the table a name resolves to, never on the name as
+    // written: an alias such as `odberatel` is not the name of any table.
+    let column_refs = column_refs
+        .into_iter()
+        .map(|(name, column)| (resolved_table_name(resolver, &name), column))
+        .collect::<Vec<_>>();
 
     if column_refs.is_empty() {
         return Ok(()); // No column references in math operations
@@ -545,6 +561,17 @@ fn normalize_data_type(data_type: &str) -> String {
     normalized.trim().to_string()
 }
 
+/// The table a name written in a script refers to.
+///
+/// An unresolvable name is handed back unchanged so the validator that owns the
+/// clearer message -- "table does not exist", or the link resolution error
+/// raised when dependencies are resolved -- is the one that reports it.
+fn resolved_table_name(resolver: &LinkResolver, name_in_script: &str) -> String {
+    resolver
+        .resolve_table(name_in_script)
+        .unwrap_or_else(|_| name_in_script.to_string())
+}
+
 /// Parse Steel script to extract all table/column references
 fn extract_column_references_from_script(script: &str) -> Vec<(String, String)> {
     let mut references = Vec::new();
@@ -572,10 +599,15 @@ fn extract_column_references_from_script(script: &str) -> Vec<(String, String)> 
 async fn validate_script_column_references(
     db_pool: &PgPool,
     schema_id: i64,
+    resolver: &LinkResolver,
     script: &str,
 ) -> Result<(), Status> {
-    // Extract all table/column references from the script
-    let references = extract_column_references_from_script(script);
+    // Extract all table/column references from the script, each named by the
+    // table each name resolves to.
+    let references = extract_column_references_from_script(script)
+        .into_iter()
+        .map(|(name, column)| (resolved_table_name(resolver, &name), column))
+        .collect::<Vec<_>>();
 
     if references.is_empty() {
         return Ok(()); // No column references to validate
@@ -1004,7 +1036,7 @@ fn collect_quantity_effect_targets(
 
 async fn validate_quantity_effect_targets(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    source_table_definition_id: i64,
+    resolver: &LinkResolver,
     script: &str,
 ) -> Result<(), Status> {
     let expressions = Parser::new(script)
@@ -1016,27 +1048,25 @@ async fn validate_quantity_effect_targets(
             .map_err(Status::invalid_argument)?;
     }
 
-    for (target_table, target_column) in targets {
+    for (name_in_script, target_column) in targets {
+        // A quantity effect always crosses a link: it writes a balance onto
+        // another table's row, so the name has to resolve to one.
+        let resolved = resolver.resolve(&name_in_script).map_err(Status::from)?;
+        if resolved.link.is_none() {
+            return Err(Status::invalid_argument(format!(
+                "Quantity operation target '{name_in_script}' must be a link, not this table itself"
+            )));
+        }
+        let target_table = resolved.target_table;
         let columns = sqlx::query_scalar::<_, serde_json::Value>(
-            r#"SELECT target.columns
-               FROM table_definition_links link
-               JOIN table_definitions target ON target.id = link.linked_table_id
-               JOIN table_definition_columns link_column ON link_column.id = link.column_id
-               WHERE link.source_table_id = $1 AND link_column.display_name = $2"#,
+            "SELECT columns FROM table_definitions WHERE id = $1",
         )
-        .bind(source_table_definition_id)
-        .bind(&target_table)
-        .fetch_optional(&mut **tx)
+        .bind(resolved.target_table_id)
+        .fetch_one(&mut **tx)
         .await
         .map_err(|error| {
             Status::internal(format!(
                 "Failed to validate quantity ledger target: {error}"
-            ))
-        })?
-        .ok_or_else(|| {
-            Status::invalid_argument(format!(
-                "Quantity operation target '{}' is not a link on this table",
-                target_table
             ))
         })?;
         let columns: Vec<ColumnDefinition> = serde_json::from_value(columns).map_err(|error| {
@@ -1066,6 +1096,7 @@ async fn validate_quantity_effect_targets(
 async fn validate_money_expression(
     db_pool: &PgPool,
     schema_id: i64,
+    resolver: &LinkResolver,
     script: &str,
     target_type: &str,
     target_currency: Option<&str>,
@@ -1104,6 +1135,18 @@ async fn validate_money_expression(
             };
             column_types.insert((table.clone(), column.name), value_type);
         }
+    }
+    // The script names links by alias, so each alias needs the columns of the
+    // table it reaches, under the name the script actually writes.
+    for (alias, target_table) in resolver.aliases() {
+        let aliased = column_types
+            .iter()
+            .filter(|((table, _), _)| table == target_table)
+            .map(|((_, column), value_type)| {
+                ((alias.to_string(), column.clone()), value_type.clone())
+            })
+            .collect::<Vec<_>>();
+        column_types.extend(aliased);
     }
 
     let mut parser = Parser::new(script);
@@ -1231,22 +1274,27 @@ pub async fn post_table_script(
         )));
     }
 
-    validate_no_target_column_self_reference(
-        &request.script,
-        &table_def.table_name,
-        &request.target_column,
-    )?;
-    validate_quantity_effect_targets(&mut tx, table_def.id, &request.script).await?;
+    // Every validation below reads columns and types from the table a script
+    // name refers to, so the links this table declares are loaded first.
+    let resolver = LinkResolver::load(&mut tx, table_def.id)
+        .await
+        .map_err(Status::from)?;
+
+    validate_no_target_column_self_reference(&request.script, &resolver, &request.target_column)?;
+    validate_quantity_effect_targets(&mut tx, &resolver, &request.script).await?;
 
     // REORDER: Math validation FIRST so we get specific error messages for math operations
-    validate_math_operations_column_types(db_pool, table_def.schema_id, &request.script).await?;
+    validate_math_operations_column_types(db_pool, table_def.schema_id, &resolver, &request.script)
+        .await?;
 
     // THEN general column validation (catches non-math prohibited access)
-    validate_script_column_references(db_pool, table_def.schema_id, &request.script).await?;
+    validate_script_column_references(db_pool, table_def.schema_id, &resolver, &request.script)
+        .await?;
     validate_related_aggregates(db_pool, table_def.schema_id, &request.script).await?;
     validate_money_expression(
         db_pool,
         table_def.schema_id,
+        &resolver,
         &request.script,
         &column_type,
         target_currency.as_deref(),
@@ -1264,6 +1312,12 @@ pub async fn post_table_script(
         .resolve_related_aggregate_paths(&mut tx, table_def.id, &mut dependencies)
         .await
         .map_err(Status::from)?;
+    // Deciding what every name means -- and refusing the ones that name no
+    // link or an ambiguous one -- happens here, before anything is stored.
+    analyzer
+        .resolve_dependencies(&mut tx, table_def.id, &mut dependencies)
+        .await
+        .map_err(Status::from)?;
     let aggregate_count = dependencies
         .iter()
         .filter(|dependency| {
@@ -1279,10 +1333,6 @@ pub async fn post_table_script(
         ));
     }
 
-    analyzer
-        .validate_link_constraints(&mut tx, table_def.id, &dependencies)
-        .await
-        .map_err(Status::from)?;
     // Insert or update the script
     let script_record = sqlx::query(
         r#"INSERT INTO table_scripts
@@ -1369,29 +1419,28 @@ mod tests {
         validate_no_target_column_self_reference, validate_script_is_read_only,
         validate_target_column,
     };
+    use crate::shared::link_resolution::LinkResolver;
     use crate::table_script::handlers::dependency_analyzer::{Dependency, DependencyType};
     use std::collections::HashMap;
 
     #[test]
     fn supported_dependencies_do_not_generate_warnings() {
         let dependencies = vec![
-            Dependency {
-                target_table: "polozka".to_string(),
-                dependency_type: DependencyType::ColumnAccess {
+            Dependency::new(
+                "polozka".to_string(),
+                DependencyType::ColumnAccess {
                     column: "cena".to_string(),
                 },
-                context: None,
-            },
-            Dependency {
-                target_table: "polozka".to_string(),
-                dependency_type: DependencyType::RelatedAggregate {
+            ),
+            Dependency::new(
+                "polozka".to_string(),
+                DependencyType::RelatedAggregate {
                     operation: "sum".to_string(),
                     column: Some("bez".to_string()),
                     via_table: "faktura".to_string(),
                     path: Vec::new(),
                 },
-                context: None,
-            },
+            ),
         ];
 
         assert!(generate_warnings(&dependencies).is_empty());
@@ -1400,12 +1449,13 @@ mod tests {
     #[test]
     fn many_dependencies_generate_an_actionable_warning() {
         let dependencies = (0..6)
-            .map(|index| Dependency {
-                target_table: "polozka".to_string(),
-                dependency_type: DependencyType::ColumnAccess {
-                    column: format!("column_{index}"),
-                },
-                context: None,
+            .map(|index| {
+                Dependency::new(
+                    "polozka".to_string(),
+                    DependencyType::ColumnAccess {
+                        column: format!("column_{index}"),
+                    },
+                )
             })
             .collect::<Vec<_>>();
 
@@ -1419,7 +1469,7 @@ mod tests {
     fn rejects_explicit_self_reference_via_steel_get_column() {
         let result = validate_no_target_column_self_reference(
             r#"(+ (steel_get_column "orders" "amount") (steel_get_column "orders" "total"))"#,
-            "orders",
+            &LinkResolver::from_links("orders", &[]),
             "total",
         );
 
@@ -1431,7 +1481,21 @@ mod tests {
     fn allows_same_table_reference_to_other_columns() {
         let result = validate_no_target_column_self_reference(
             r#"(+ (steel_get_column "orders" "amount") (steel_get_column "orders" "tax"))"#,
-            "orders",
+            &LinkResolver::from_links("orders", &[]),
+            "total",
+        );
+
+        assert!(result.is_ok());
+    }
+
+    /// A link may be aliased with the name of the table that declares it. The
+    /// name then refers to the link, so reading the target's column of the same
+    /// name is not a self-reference.
+    #[test]
+    fn an_alias_spelled_like_the_table_is_not_a_self_reference() {
+        let result = validate_no_target_column_self_reference(
+            r#"(steel_get_column "orders" "total")"#,
+            &LinkResolver::from_links("orders", &[("orders", "archived_orders", 2)]),
             "total",
         );
 

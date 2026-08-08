@@ -5,6 +5,7 @@ pub mod date_utils;
 pub mod email_address;
 pub mod gtin;
 pub mod iban;
+pub mod link_resolution;
 pub mod money;
 pub mod phone_number;
 pub mod schema_qualifier;

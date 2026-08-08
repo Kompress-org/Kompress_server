@@ -843,8 +843,12 @@ async fn copy_scripts(
         .map_err(|e| Status::internal(format!("Failed to copy script: {}", e)))?
         .get::<i64, _>("id");
 
-        let dependencies = analyzer
+        let mut dependencies = analyzer
             .analyze_script_dependencies(&script)
+            .map_err(Status::from)?;
+        analyzer
+            .resolve_dependencies(tx, target_table_id, &mut dependencies)
+            .await
             .map_err(Status::from)?;
         analyzer
             .save_dependencies(tx, new_script_id, target_table_id, &dependencies)
