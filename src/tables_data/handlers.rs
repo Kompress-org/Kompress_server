@@ -21,6 +21,7 @@ async fn resolve_account_input(
     profile_name: &str,
     table_definition_id: i64,
     has_account_reference: bool,
+    account_required: bool,
     data: &mut HashMap<String, Value>,
 ) -> Result<(), Status> {
     if data.contains_key(ACCOUNT_REFERENCE_COLUMN) {
@@ -30,6 +31,12 @@ async fn resolve_account_input(
         )));
     }
     let Some(value) = data.remove(ACCOUNT_API_COLUMN) else {
+        if has_account_reference && account_required {
+            return Err(Status::invalid_argument(format!(
+                "'{}' is required for an accounting-enabled table",
+                ACCOUNT_API_COLUMN
+            )));
+        }
         return Ok(());
     };
     if !has_account_reference {
@@ -39,9 +46,12 @@ async fn resolve_account_input(
         )));
     }
     let resolved = match value.kind {
-        None | Some(Kind::NullValue(_)) => Value {
-            kind: Some(Kind::NullValue(0)),
-        },
+        None | Some(Kind::NullValue(_)) => {
+            return Err(Status::invalid_argument(format!(
+                "'{}' cannot be null",
+                ACCOUNT_API_COLUMN
+            )));
+        }
         Some(Kind::StringValue(account)) => {
             let currency = crate::accounting::accounting_reference_currency(
                 db_pool,

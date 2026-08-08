@@ -393,6 +393,7 @@ async fn post_table_data_attempt(
         &profile_name,
         table_def.id,
         has_account_reference,
+        true,
         &mut request.data,
     )
     .await?;

@@ -7,7 +7,9 @@ use common::proto::komp_ac::accounting::{
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
+use common::proto::komp_ac::tables_data::{
+    GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+};
 use common::search::JOURNAL_TABLE_NAME;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -23,7 +25,7 @@ use server::accounting::{
 use server::indexer::IndexCommand;
 use server::quantity_ledger::provision_quantity_ledger_system_table;
 use server::table_definition::handlers::post_table_definition;
-use server::tables_data::handlers::{get_table_data, post_table_data};
+use server::tables_data::handlers::{get_table_data, post_table_data, put_table_data};
 use sqlx::{PgPool, Row};
 use tonic::Code;
 use uuid::Uuid;
@@ -279,6 +281,148 @@ async fn an_account_path_cannot_be_recreated_in_another_currency() {
     .await
     .expect("the account hierarchy must remain readable");
     assert_eq!(leaf_count, 1);
+}
+
+#[tokio::test]
+#[serial]
+async fn table_data_uses_account_strings_for_post_put_and_get() {
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    create_accounting_table(&pool, &profile_name, "account_boundary_rows").await;
+    for account in ["311/10", "311/20"] {
+        ensure_account(
+            &pool,
+            EnsureAccountRequest {
+                profile_name: profile_name.clone(),
+                account: account.to_string(),
+                denomination_currency: "EUR".to_string(),
+            },
+        )
+        .await
+        .expect("test account path must be created");
+    }
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+
+    let missing_error = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "account_boundary_rows".to_string(),
+            data: std::collections::HashMap::from([
+                ("name".to_string(), text_value("MISSING-ACCOUNT")),
+                ("tax_point_date".to_string(), text_value("2026-01-01")),
+                ("debit".to_string(), text_value("1")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect_err("POST must require an account");
+    assert_eq!(missing_error.code(), Code::InvalidArgument);
+
+    let null_error = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "account_boundary_rows".to_string(),
+            data: std::collections::HashMap::from([
+                ("name".to_string(), text_value("NULL-ACCOUNT")),
+                ("tax_point_date".to_string(), text_value("2026-01-01")),
+                (
+                    "account".to_string(),
+                    Value {
+                        kind: Some(Kind::NullValue(0)),
+                    },
+                ),
+                ("debit".to_string(), text_value("1")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect_err("POST must reject a null account");
+    assert_eq!(null_error.code(), Code::InvalidArgument);
+
+    let inserted = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "account_boundary_rows".to_string(),
+            data: std::collections::HashMap::from([
+                ("name".to_string(), text_value("ACCOUNT-BOUNDARY")),
+                ("tax_point_date".to_string(), text_value("2026-01-01")),
+                ("account".to_string(), text_value("311/10")),
+                ("debit".to_string(), text_value("10")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("POST must resolve an account string");
+
+    let posted = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "account_boundary_rows".to_string(),
+            id: inserted.inserted_id,
+        },
+    )
+    .await
+    .expect("GET must reconstruct the posted account string");
+    assert_eq!(posted.data["account"], "311/10");
+    assert!(!posted.data.contains_key("account_id"));
+
+    let null_update_error = put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "account_boundary_rows".to_string(),
+            id: inserted.inserted_id,
+            data: std::collections::HashMap::from([(
+                "account".to_string(),
+                Value {
+                    kind: Some(Kind::NullValue(0)),
+                },
+            )]),
+            expected_revision: inserted.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect_err("PUT must reject a null account");
+    assert_eq!(null_update_error.code(), Code::InvalidArgument);
+
+    let updated = put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "account_boundary_rows".to_string(),
+            id: inserted.inserted_id,
+            data: std::collections::HashMap::from([(
+                "account".to_string(),
+                text_value("311/20"),
+            )]),
+            expected_revision: inserted.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("PUT must resolve the replacement account string");
+
+    let loaded = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name,
+            table_name: "account_boundary_rows".to_string(),
+            id: inserted.inserted_id,
+        },
+    )
+    .await
+    .expect("GET must reconstruct the updated account string");
+    assert_eq!(loaded.data["account"], "311/20");
+    assert!(!loaded.data.contains_key("account_id"));
+    assert_eq!(loaded.data["row_revision"], updated.row_revision.to_string());
 }
 
 #[tokio::test]

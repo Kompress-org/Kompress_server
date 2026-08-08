@@ -205,6 +205,7 @@ async fn put_table_data_attempt(
         &profile_name,
         table_def.id,
         has_account_reference,
+        false,
         &mut request.data,
     )
     .await?;
