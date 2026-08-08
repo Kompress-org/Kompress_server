@@ -77,15 +77,13 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
     assert_eq!(
         err.code(),
         Code::InvalidArgument,
-        "Expected InvalidArgument due to column name ending in _id, got: {:?}",
+        "Expected InvalidArgument due to duplicate aliases, got: {:?}",
         err
     );
 
     assert!(
-        err.message().contains("Column name") &&
-        err.message().contains("cannot be") &&
-        err.message().contains("end with '_id'"),
-        "Error message should mention the invalid column name: {}",
+        err.message().contains(&format!("Duplicate column name '{}'", fk_column_name)),
+        "Error message should mention the duplicate alias: {}",
         err.message()
     );
 }
@@ -212,6 +210,13 @@ async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "employees".into(),
+        columns: vec![ColumnDefinition {
+            name: "manager".into(),
+            field_type: "link(employees)".into(),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        }],
         row_display_columns: Vec::new(),
         ..Default::default()
     };
@@ -219,8 +224,8 @@ async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
     let result = post_table_definition(&pool, request).await;
 
     let err = result.unwrap_err();
-    assert_eq!(err.code(), Code::NotFound);
-    assert!(err.message().contains("Linked table employees not found"));
+    assert_eq!(err.code(), Code::InvalidArgument);
+    assert!(err.message().contains("cannot point at the table being created"));
 }
 
 #[rstest]
@@ -265,13 +270,6 @@ async fn test_race_condition_on_table_creation(#[future] pool: PgPool) {
         profile_name: format!("concurrent_profile_{}", unique_id),
         table_name: "racy_table".into(),
         columns: vec![
-        ColumnDefinition {
-            name: "employees".into(),
-            field_type: "link(employees)".into(),
-            rounding: 0,
-            quantity_ledger: false,
-            currency: String::new(),
-        },
         ColumnDefinition { quantity_ledger: false, rounding: 0, name: "test_col".into(),
             field_type: "text".into(),
             currency: String::new(),

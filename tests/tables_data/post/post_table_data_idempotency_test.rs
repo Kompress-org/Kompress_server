@@ -149,7 +149,7 @@ fn delivery_request(product_id: i64, quantity: i64, processed: i64) -> PostTable
         data: HashMap::from([
             ("quantity".to_string(), number_value(quantity as f64)),
             ("processed".to_string(), number_value(processed as f64)),
-            ("product_id".to_string(), number_value(product_id as f64)),
+            ("product".to_string(), number_value(product_id as f64)),
         ]),
     }
 }

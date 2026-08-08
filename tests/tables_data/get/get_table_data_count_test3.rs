@@ -52,6 +52,8 @@ async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
     let parent_name_column = resolve_db_column_name(&pool, &profile_name, parent_table, "name").await;
     let child_description_column =
         resolve_db_column_name(&pool, &profile_name, child_table, "description").await;
+    let parent_link_column =
+        resolve_db_column_name(&pool, &profile_name, child_table, parent_table).await;
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
@@ -64,16 +66,16 @@ async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
     .unwrap();
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{}"."{}" (parent_table_id, "{}") VALUES ({}, 'Child 1')"#,
-        profile_name, child_table, child_description_column, parent_id
+        r#"INSERT INTO "{}"."{}" ("{}", "{}") VALUES ({}, 'Child 1')"#,
+        profile_name, child_table, parent_link_column, child_description_column, parent_id
     )))
     .execute(&mut *tx)
     .await
     .unwrap();
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{}"."{}" (parent_table_id, "{}") VALUES ({}, 'Child 2')"#,
-        profile_name, child_table, child_description_column, parent_id
+        r#"INSERT INTO "{}"."{}" ("{}", "{}") VALUES ({}, 'Child 2')"#,
+        profile_name, child_table, parent_link_column, child_description_column, parent_id
     )))
     .execute(&mut *tx)
     .await
@@ -175,6 +177,10 @@ async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
         resolve_db_column_name(&pool, &profile_name, "categories", "name").await;
     let tag_name_column = resolve_db_column_name(&pool, &profile_name, "tags", "name").await;
     let post_title_column = resolve_db_column_name(&pool, &profile_name, "posts", "title").await;
+    let users_link_column = resolve_db_column_name(&pool, &profile_name, "posts", "users").await;
+    let categories_link_column =
+        resolve_db_column_name(&pool, &profile_name, "posts", "categories").await;
+    let tags_link_column = resolve_db_column_name(&pool, &profile_name, "posts", "tags").await;
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
@@ -196,13 +202,15 @@ async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
 
     // Insert posts with foreign keys
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{}"."{}" ("{}", users_id, categories_id, tags_id) VALUES ('Post 1', {}, {}, {})"#,
-        profile_name, "posts", post_title_column, user_id, category_id, tag_id
+        r#"INSERT INTO "{}"."{}" ("{}", "{}", "{}", "{}") VALUES ('Post 1', {}, {}, {})"#,
+        profile_name, "posts", post_title_column, users_link_column, categories_link_column,
+        tags_link_column, user_id, category_id, tag_id
     ))).execute(&mut *tx).await.unwrap();
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{}"."{}" ("{}", users_id, categories_id) VALUES ('Post 2', {}, {})"#,
-        profile_name, "posts", post_title_column, user_id, category_id
+        r#"INSERT INTO "{}"."{}" ("{}", "{}", "{}") VALUES ('Post 2', {}, {})"#,
+        profile_name, "posts", post_title_column, users_link_column, categories_link_column,
+        user_id, category_id
     ))).execute(&mut *tx).await.unwrap();
 
     tx.commit().await.unwrap();
@@ -226,7 +234,7 @@ async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_required_vs_optional_foreign_keys(#[future] pool: PgPool) {
+async fn test_table_with_nullable_foreign_key(#[future] pool: PgPool) {
     let pool = pool.await;
     let profile_name = format!("req_opt_fk_test_{}", jiff::Timestamp::now().as_nanosecond());
 
@@ -246,7 +254,7 @@ async fn test_required_vs_optional_foreign_keys(#[future] pool: PgPool) {
     };
     post_table_definition(&pool, parent_request).await.unwrap();
 
-    // Create child table with required and optional links
+    // Create a child table with a link column.
     let child_request = PostTableDefinitionRequest {
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
@@ -272,6 +280,8 @@ async fn test_required_vs_optional_foreign_keys(#[future] pool: PgPool) {
         resolve_db_column_name(&pool, &profile_name, "companies", "name").await;
     let employee_name_column =
         resolve_db_column_name(&pool, &profile_name, "employees", "name").await;
+    let company_link_column =
+        resolve_db_column_name(&pool, &profile_name, "employees", "companies").await;
 
     // Insert test data
     let mut tx = pool.begin().await.unwrap();
@@ -281,11 +291,11 @@ async fn test_required_vs_optional_foreign_keys(#[future] pool: PgPool) {
         profile_name, "companies", company_name_column
     ))).fetch_one(&mut *tx).await.unwrap();
 
-    // Insert employees with required foreign key
+    // Insert employees through the link's physical column.
     for i in 1..=5 {
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"INSERT INTO "{}"."{}" ("{}", companies_id) VALUES ('Employee {}', {})"#,
-            profile_name, "employees", employee_name_column, i, company_id
+            r#"INSERT INTO "{}"."{}" ("{}", "{}") VALUES ('Employee {}', {})"#,
+            profile_name, "employees", employee_name_column, company_link_column, i, company_id
         ))).execute(&mut *tx).await.unwrap();
     }
 
@@ -499,6 +509,9 @@ async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
     let b_data_column = resolve_db_column_name(&pool, &profile_name, tables[1], "data").await;
     let c_data_column = resolve_db_column_name(&pool, &profile_name, tables[2], "data").await;
     let d_data_column = resolve_db_column_name(&pool, &profile_name, tables[3], "data").await;
+    let b_parent_column = resolve_db_column_name(&pool, &profile_name, tables[1], tables[0]).await;
+    let c_parent_column = resolve_db_column_name(&pool, &profile_name, tables[2], tables[1]).await;
+    let d_parent_column = resolve_db_column_name(&pool, &profile_name, tables[3], tables[2]).await;
 
     let a_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Root') RETURNING id"#,
@@ -506,18 +519,18 @@ async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
     ))).fetch_one(&mut *tx).await.unwrap();
 
     let b_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{}"."{}" ("{}", table_a_id) VALUES ('Level B', {}) RETURNING id"#,
-        profile_name, tables[1], b_data_column, a_id
+        r#"INSERT INTO "{}"."{}" ("{}", "{}") VALUES ('Level B', {}) RETURNING id"#,
+        profile_name, tables[1], b_data_column, b_parent_column, a_id
     ))).fetch_one(&mut *tx).await.unwrap();
 
     let c_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{}"."{}" ("{}", table_b_id) VALUES ('Level C', {}) RETURNING id"#,
-        profile_name, tables[2], c_data_column, b_id
+        r#"INSERT INTO "{}"."{}" ("{}", "{}") VALUES ('Level C', {}) RETURNING id"#,
+        profile_name, tables[2], c_data_column, c_parent_column, b_id
     ))).fetch_one(&mut *tx).await.unwrap();
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{}"."{}" ("{}", table_c_id) VALUES ('Level D', {})"#,
-        profile_name, tables[3], d_data_column, c_id
+        r#"INSERT INTO "{}"."{}" ("{}", "{}") VALUES ('Level D', {})"#,
+        profile_name, tables[3], d_data_column, d_parent_column, c_id
     ))).execute(&mut *tx).await.unwrap();
 
     tx.commit().await.unwrap();

@@ -172,11 +172,8 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
     assert!(result.is_ok());
     let response = result.unwrap();
 
-    assert!(response.sql.contains("\"customers_146053_id\""));
-    assert!(response.sql.contains("\"suppliers_146053_id\""));
-
-    assert!(response.sql.contains("\"customers_146053_id\" BIGINT NOT NULL"));
-    assert!(response.sql.contains("\"suppliers_146053_id\" BIGINT NOT NULL"));
+    assert!(response.sql.contains("\"1\" BIGINT REFERENCES"));
+    assert!(response.sql.contains("\"2\" BIGINT REFERENCES"));
 }
 
 #[rstest]

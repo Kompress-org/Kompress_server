@@ -460,11 +460,18 @@ async fn test_update_valid_foreign_key_reference(
     assert!(result.is_ok(), "Update with valid foreign key should succeed");
     let name_column =
         db_column_for(&context.pool, &context.profile_name, &context.product_table, "name").await;
+    let category_column = db_column_for(
+        &context.pool,
+        &context.profile_name,
+        &context.product_table,
+        &context.category_table,
+    )
+    .await;
 
     // Verify the foreign key was updated
     let query = format!(
-        r#"SELECT "{}" AS name, "{}_id" FROM "{}"."{}" WHERE id = $1"#,
-        name_column, context.category_table, context.profile_name, context.product_table
+        r#"SELECT "{}" AS name, "{}" AS category_id FROM "{}"."{}" WHERE id = $1"#,
+        name_column, category_column, context.profile_name, context.product_table
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(product_response.inserted_id)
@@ -473,7 +480,7 @@ async fn test_update_valid_foreign_key_reference(
         .unwrap();
 
     let name: String = row.get("name");
-    let category_id: i64 = row.get(context.category_table.to_string().as_str());
+    let category_id: i64 = row.get("category_id");
 
     assert_eq!(name, "Programming Book");
     assert_eq!(category_id, category2_response.inserted_id);
@@ -591,11 +598,18 @@ async fn test_update_optional_foreign_key_to_null(
     assert!(result.is_ok(), "Update optional foreign key to null should succeed");
     let notes_column =
         db_column_for(&context.pool, &context.profile_name, &context.order_table, "notes").await;
+    let category_column = db_column_for(
+        &context.pool,
+        &context.profile_name,
+        &context.order_table,
+        &context.category_table,
+    )
+    .await;
 
     // Verify the optional foreign key is now null
     let query = format!(
-        r#"SELECT "{}" AS notes, "{}_id" FROM "{}"."{}" WHERE id = $1"#,
-        notes_column, context.category_table, context.profile_name, context.order_table
+        r#"SELECT "{}" AS notes, "{}" AS category_id FROM "{}"."{}" WHERE id = $1"#,
+        notes_column, category_column, context.profile_name, context.order_table
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(query.as_str()))
         .bind(order_response.inserted_id)
@@ -604,7 +618,7 @@ async fn test_update_optional_foreign_key_to_null(
         .unwrap();
 
     let notes: String = row.get("notes");
-    let category_id: Option<i64> = row.get(context.category_table.to_string().as_str());
+    let category_id: Option<i64> = row.get("category_id");
 
     assert_eq!(notes, "Updated order - no category");
     assert!(category_id.is_none());

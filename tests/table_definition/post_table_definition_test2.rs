@@ -195,7 +195,7 @@ async fn test_create_minimal_table(#[future] pool: PgPool) {
     .await;
 }
 
-// 7) Required & optional links: NOT NULL vs NULL.
+// 7) Multiple links are separate, nullable physical columns.
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
@@ -277,21 +277,8 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
         .await
         .expect("Failed to create orders table");
 
-    // FIXED: Check for the actual generated FK column names
-    assert!(
-        resp.sql.contains(&format!(
-            "\"customers_{}_id\" BIGINT NOT NULL",
-            unique_suffix
-        )),
-        "Should contain required customers FK: {:?}",
-        resp.sql
-    );
-    assert!(
-        resp.sql
-            .contains(&format!("\"suppliers_{}_id\" BIGINT", unique_suffix)),
-        "Should contain optional suppliers FK: {:?}",
-        resp.sql
-    );
+    assert!(resp.sql.contains("\"1\" BIGINT REFERENCES"), "{:?}", resp.sql);
+    assert!(resp.sql.contains("\"2\" BIGINT REFERENCES"), "{:?}", resp.sql);
 
     // Check database-level nullability for optional FK
     let is_nullable: String = sqlx::query_scalar::<_, Option<String>>(
@@ -303,7 +290,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
     )
     .bind(test_profile_name(&pool).await)
     .bind(orders_table)
-    .bind(format!("suppliers_{}_id", unique_suffix))
+    .bind("2")
     .fetch_one(&pool)
     .await
     .unwrap()
@@ -311,11 +298,11 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
     assert_eq!(is_nullable, "YES");
 }
 
-// 8) Duplicate links in one request → Internal.
+// 8) Multiple distinctly named links to one table are supported.
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
+async fn test_multiple_links_to_the_same_table(#[future] pool: PgPool) {
     let pool = pool.await;
     let unique_id = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -343,7 +330,14 @@ async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
         table_name: format!("dup_links_{}", unique_id),
         columns: vec![
         ColumnDefinition {
-            name: customers_table.to_string(),
+            name: "buyer".to_string(),
+            field_type: format!("link({})", customers_table),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        },
+        ColumnDefinition {
+            name: "seller".to_string(),
             field_type: format!("link({})", customers_table),
             rounding: 0,
             quantity_ledger: false,
@@ -353,12 +347,9 @@ async fn test_fail_on_duplicate_links(#[future] pool: PgPool) {
         indexes: vec![],
         row_display_columns: Vec::new(),
     };
-    let err = post_table_definition(&pool, req).await.unwrap_err();
-    assert_eq!(err.code(), Code::InvalidArgument);
-    assert!(
-        err.message()
-            .contains(&format!("Duplicate link to table '{}'", customers_table))
-    );
+    let response = post_table_definition(&pool, req).await.unwrap();
+    assert!(response.sql.contains("\"1\" BIGINT REFERENCES"));
+    assert!(response.sql.contains("\"2\" BIGINT REFERENCES"));
 }
 
 // 9) Self‐referential FK: link child back to same‐profile parent.
@@ -385,6 +376,13 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
             table_name: "selfref_child".into(),
+            columns: vec![ColumnDefinition {
+                name: "parent".into(),
+                field_type: "link(selfref)".into(),
+                rounding: 0,
+                quantity_ledger: false,
+                currency: String::new(),
+            }],
             row_display_columns: Vec::new(),
             ..Default::default()
         },
@@ -394,7 +392,7 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
     assert!(
         resp.sql
             .contains(&format!(
-                "\"selfref_id\" BIGINT NOT NULL REFERENCES \"{}\".\"selfref\"(id)",
+                "\"1\" BIGINT REFERENCES \"{}\".\"selfref\"(id)",
                 test_profile_name(&pool).await
             )),
         "{:?}",
@@ -417,19 +415,10 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
             accounting_currency: "EUR".into(),
             profile_name: profile_a.clone(),
             table_name: "foo".into(),
-            columns: vec![
-            ColumnDefinition {
-                name: "selfref".into(),
-                field_type: "link(selfref)".into(),
-                rounding: 0,
-                quantity_ledger: false,
-                currency: String::new(),
-            },
-            ColumnDefinition { quantity_ledger: false, rounding: 0, name: "col".into(),
+            columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: "col".into(),
                 field_type: "text".into(),
                 currency: String::new(),
-            },
-        ],
+            }],
             row_display_columns: Vec::new(),
             ..Default::default()
         },

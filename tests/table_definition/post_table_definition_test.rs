@@ -338,13 +338,13 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPo
     // Assert
     assert!(response.success);
     assert!(response.sql.contains(&format!(
-        "\"customers_id\" BIGINT NOT NULL REFERENCES \"{}\".\"customers\"(id)",
+        "\"1\" BIGINT REFERENCES \"{}\".\"customers\"(id)",
         test_profile_name(&pool).await
     )));
     assert!(
         response
             .sql
-            .contains("CREATE INDEX \"idx_orders_customers_fk\"")
+            .contains("CREATE INDEX \"idx_orders_1_fk\"")
     );
 
     // Verify actual DB state - FIXED: Added schema parameter
@@ -352,7 +352,7 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPo
         &pool,
         &test_profile_name(&pool).await, // Schema name parameter
         "orders",
-        &[("customers_id", "bigint")],
+        &[("1", "bigint")],
     )
     .await;
 }
@@ -475,6 +475,13 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "bad_link".into(),
+        columns: vec![ColumnDefinition {
+            name: "missing".into(),
+            field_type: "link(i_do_not_exist)".into(),
+            rounding: 0,
+            quantity_ledger: false,
+            currency: String::new(),
+        }],
         row_display_columns: Vec::new(),
         ..Default::default()
     };
@@ -530,22 +537,13 @@ async fn test_valid_decimal_variants(#[future] pool: PgPool) {
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("dec_valid_{}", i),
-            columns: vec![
-        ColumnDefinition {
-            name: "i_do_not_exist".into(),
-            field_type: "link(i_do_not_exist)".into(),
-            rounding: 0,
-            quantity_ledger: false,
-            currency: String::new(),
-        },
-        ColumnDefinition {
+            columns: vec![ColumnDefinition {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "amount".into(),
                 field_type: typ.into(),
                 currency: String::new(),
-            },
-    ],
+            }],
             row_display_columns: Vec::new(),
             ..Default::default()
         };

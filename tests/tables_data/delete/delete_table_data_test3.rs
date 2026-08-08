@@ -591,9 +591,16 @@ async fn test_delete_maintains_foreign_key_constraints(
     assert!(delete_res.success);
     
     // The product should still exist and reference the soft-deleted category
+    let category_column = db_column_for(
+        &context.pool,
+        &context.profile_name,
+        &context.product_table,
+        &context.category_table,
+    )
+    .await;
     let fk_query = format!(
-        "SELECT \"{}_id\" FROM \"{}\".\"{}\" WHERE id = $1",
-        context.category_table, context.profile_name, context.product_table
+        "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1",
+        category_column, context.profile_name, context.product_table
     );
     let fk_value: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(fk_query.as_str()))
         .bind(product_res.inserted_id)

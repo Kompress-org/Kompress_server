@@ -28,6 +28,10 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "tasks".into(),
+        columns: vec![
+            ColumnDefinition { name: "team1".into(), field_type: "link(team1_users)".into(), rounding: 0, quantity_ledger: false, currency: String::new() },
+            ColumnDefinition { name: "team2".into(), field_type: "link(team2_users)".into(), rounding: 0, quantity_ledger: false, currency: String::new() },
+        ],
         row_display_columns: Vec::new(),
         ..Default::default()
     };
@@ -37,10 +41,8 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
     let response = result.unwrap();
     assert!(response.success);
 
-    assert!(response.sql.contains("\"team1_users_id\""),
-           "SQL should contain team1_users_id column");
-    assert!(response.sql.contains("\"team2_users_id\""),
-           "SQL should contain team2_users_id column");
+    assert!(response.sql.contains("\"1\" BIGINT REFERENCES"));
+    assert!(response.sql.contains("\"2\" BIGINT REFERENCES"));
 
     let profile_name = test_profile_name(&pool).await;
     assert!(response.sql.contains(&format!(
@@ -52,8 +54,6 @@ async fn test_fail_on_fk_base_name_collision(#[future] pool: PgPool) {
         profile_name
     )));
 
-    assert!(response.sql.contains("\"team1_users_id\" BIGINT NOT NULL"));
-    assert!(response.sql.contains("\"team2_users_id\" BIGINT  REFERENCES"));
 }
 
 #[rstest]
@@ -72,26 +72,10 @@ async fn test_sql_reserved_keywords_as_identifiers_are_allowed(#[future] pool: P
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
             table_name: table_name.clone(),
-            columns: vec![
-        ColumnDefinition {
-            name: "team1_users".into(),
-            field_type: "link(team1_users)".into(),
-            rounding: 0,
-            quantity_ledger: false,
-            currency: String::new(),
-        },
-        ColumnDefinition {
-            name: "team2_users".into(),
-            field_type: "link(team2_users)".into(),
-            rounding: 0,
-            quantity_ledger: false,
-            currency: String::new(),
-        },
-        ColumnDefinition { quantity_ledger: false, rounding: 0, name: keyword.into(),
+            columns: vec![ColumnDefinition { quantity_ledger: false, rounding: 0, name: keyword.into(),
                 field_type: "text".into(),
                 currency: String::new(),
-            },
-    ],
+            }],
             row_display_columns: Vec::new(),
             ..Default::default()
         };

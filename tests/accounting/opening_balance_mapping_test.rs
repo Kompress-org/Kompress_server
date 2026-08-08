@@ -788,7 +788,7 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
     .expect("admin must be created");
     import_ecb_rate(
         &pool,
-        Date::new(2027, 1, 15).expect("valid rate date"),
+        Date::new(2027, 1, 14).expect("valid rate date"),
         "CZK",
         Decimal::new(26, 0),
     )
@@ -931,7 +931,7 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
     .expect("accountant must be created");
     import_ecb_rate(
         &pool,
-        Date::new(2029, 1, 15).expect("valid rate date"),
+        Date::new(2029, 1, 12).expect("valid rate date"),
         "CZK",
         Decimal::new(25, 0),
     )
@@ -952,7 +952,7 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
     post_closed_in_currency(
         &pool,
         &source_profile,
-        "TRANSFER-SOURCE",
+        "TRANSFER",
         "2029-01-15",
         "CZK",
         lines("311", "602", "25000"),

@@ -47,9 +47,16 @@ async fn test_soft_delete_does_not_break_foreign_key_references(
     assert!(delete_res.success);
 
     // Assert: The product record still exists and its foreign key still points to the (now soft-deleted) category ID.
+    let category_column = db_column_for(
+        &context.pool,
+        &context.profile_name,
+        &context.product_table,
+        &context.category_table,
+    )
+    .await;
     let query = format!(
-        r#"SELECT "{}_id" FROM "{}"."{}" WHERE id = $1"#,
-        context.category_table, context.profile_name, context.product_table
+        r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
+        category_column, context.profile_name, context.product_table
     );
     let fk_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
         .bind(product_id)
