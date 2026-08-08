@@ -1,7 +1,7 @@
 // src/table_structure/handlers/table_structure.rs
 use crate::accounting::ACCOUNTS_TABLE_NAME;
 use crate::shared::column_mapping::{load_table_column_mappings, physical_to_display_map};
-use common::system_column::is_system_column;
+use common::system_column::{ACCOUNT_API_COLUMN, ACCOUNT_REFERENCE_COLUMN, is_system_column};
 use crate::shared::system_table::is_user_maintained_system_table;
 use crate::table_definition::models::column_behavior;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
@@ -232,14 +232,18 @@ pub async fn get_table_structure(
             .get(&table_name)
             .and_then(|mappings| mappings.get(&db_col.column_name))
             .cloned();
-        let display_name = match mapped_display_name {
-            Some(display_name) => display_name,
-            None if is_system_column(&db_col.column_name) => db_col.column_name,
-            None => {
-                return Err(Status::failed_precondition(format!(
-                    "Table '{}' contains a column with no public alias mapping",
-                    table_name
-                )));
+        let display_name = if db_col.column_name == ACCOUNT_REFERENCE_COLUMN {
+            ACCOUNT_API_COLUMN.to_string()
+        } else {
+            match mapped_display_name {
+                Some(display_name) => display_name,
+                None if is_system_column(&db_col.column_name) => db_col.column_name.clone(),
+                None => {
+                    return Err(Status::failed_precondition(format!(
+                        "Table '{}' contains a column with no public alias mapping",
+                        table_name
+                    )));
+                }
             }
         };
         let behavior = behavior_by_table
@@ -259,7 +263,11 @@ pub async fn get_table_structure(
             .or_default()
             .push(TableColumn {
                 name: display_name,
-                data_type: db_col.formatted_data_type,
+                data_type: if db_col.column_name == ACCOUNT_REFERENCE_COLUMN {
+                    "TEXT".to_string()
+                } else {
+                    db_col.formatted_data_type
+                },
                 is_nullable: db_col.is_nullable,
                 is_primary_key: db_col.is_primary_key,
                 quantity_ledger,

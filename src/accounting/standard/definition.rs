@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use sqlx::{Postgres, Row, Transaction};
+use sqlx::PgPool;
 use tonic::Status;
 
 pub(super) fn validate_accounting_columns(
@@ -68,6 +69,28 @@ pub async fn register_accounting_definition(
     .map_err(|error| Status::internal(format!("Failed to save accounting definition: {error}")))?;
 
     Ok(())
+}
+
+pub async fn accounting_reference_currency(
+    db_pool: &PgPool,
+    table_definition_id: i64,
+) -> Result<Option<String>, Status> {
+    sqlx::query_scalar(
+        r#"SELECT column_definition.currency
+           FROM table_accounting_definitions accounting
+           JOIN table_definition_columns column_definition
+             ON column_definition.table_definition_id = accounting.table_definition_id
+            AND column_definition.physical_name = accounting.debit_physical_column
+           WHERE accounting.table_definition_id = $1"#,
+    )
+    .bind(table_definition_id)
+    .fetch_optional(db_pool)
+    .await
+    .map_err(|error| {
+        Status::internal(format!(
+            "Failed to load accounting reference currency: {error}"
+        ))
+    })
 }
 
 /// Copies the accounting definitions of an entire profile.

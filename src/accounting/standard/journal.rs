@@ -811,7 +811,7 @@ fn validate_manual_posting(
                 money_from_strings(currency.to_string(), input.amount).map_err(|error| {
                     Status::invalid_argument(format!("Journal line {}: {}", line_number, error))
                 })?;
-            let account = AccountPath::from_segments(input.account_segments).map_err(|error| {
+            let account = AccountPath::parse(&input.account).map_err(|error| {
                 Status::invalid_argument(format!("Journal line {}: {}", line_number, error))
             })?;
             let line = match side {
@@ -971,11 +971,14 @@ async fn load_journal(
             id: row.try_get("id").map_err(row_error)?,
             line_number: row.try_get("line_number").map_err(row_error)?,
             side: side.into(),
-            account_segments: {
+            account: {
                 let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
-                account_paths.get(&account_id).cloned().ok_or_else(|| {
+                let segments = account_paths.get(&account_id).cloned().ok_or_else(|| {
                     Status::internal(format!("Account {account_id} was not found"))
-                })?
+                })?;
+                AccountPath::from_segments(segments)
+                    .map_err(Status::internal)?
+                    .as_external()
             },
             amount: amount.amount().to_string(),
             description: row.try_get("description").map_err(row_error)?,
@@ -1376,13 +1379,13 @@ mod tests {
             vec![
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
-                    account_segments: vec!["311".to_string()],
+                    account: "311".to_string(),
                     amount: "120".to_string(),
                     description: "Receivable".to_string(),
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
-                    account_segments: vec!["604".to_string()],
+                    account: "604".to_string(),
                     amount: "100".to_string(),
                     description: "Revenue".to_string(),
                 },
@@ -1402,22 +1405,18 @@ mod tests {
     }
 
     #[test]
-    fn manual_posting_rejects_malformed_account_segments() {
-        for account_segments in [
-            Vec::new(),
-            vec!["".to_string()],
-            vec!["Region EU".to_string()],
-        ] {
+    fn manual_posting_rejects_malformed_accounts() {
+        for account in ["", "/311", "311/", "Region EU"] {
             let error = validate_manual_posting(
                 "EUR",
                 vec![JournalLineInput {
                     side: JournalSide::Debit.into(),
-                    account_segments,
+                    account: account.to_string(),
                     amount: "1".to_string(),
                     description: String::new(),
                 }],
             )
-            .expect_err("malformed account segments must be rejected");
+            .expect_err("malformed account must be rejected");
             assert_eq!(error.code(), tonic::Code::InvalidArgument);
         }
     }
@@ -1437,7 +1436,7 @@ mod tests {
                 "EUR",
                 vec![JournalLineInput {
                     side: JournalSide::Debit.into(),
-                    account_segments: vec!["311".to_string()],
+                    account: "311".to_string(),
                     amount: amount.to_string(),
                     description: String::new(),
                 }],

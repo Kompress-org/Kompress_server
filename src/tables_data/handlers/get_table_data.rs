@@ -7,7 +7,9 @@ use crate::shared::temporal::{
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, GetTableDataResponse};
-use common::system_column::{ACCOUNT_REFERENCE_COLUMN, LEADING_SYSTEM_COLUMNS};
+use common::system_column::{
+    ACCOUNT_API_COLUMN, ACCOUNT_REFERENCE_COLUMN, LEADING_SYSTEM_COLUMNS,
+};
 use jiff_sqlx::{
     Date as SqlxDate, DateTime as SqlxDateTime, Span as SqlxSpan, Time as SqlxTime,
     Timestamp as SqlxTimestamp,
@@ -18,6 +20,7 @@ use std::collections::HashMap;
 use tonic::Status;
 
 use crate::shared::money::money_from_decimal;
+use super::expose_account_output;
 
 pub async fn get_table_data(
     db_pool: &PgPool,
@@ -63,7 +66,7 @@ pub async fn get_table_data_for_timezone(
     let stored_columns_json: serde_json::Value = table_def
         .try_get("columns")
         .map_err(|e| Status::internal(format!("Column metadata read error: {}", e)))?;
-    let row_display_columns: Vec<String> = table_def
+    let mut row_display_columns: Vec<String> = table_def
         .try_get("row_display_columns")
         .map_err(|e| Status::internal(format!("Row display columns read error: {}", e)))?;
     // Parse user-defined columns from JSON
@@ -248,6 +251,12 @@ pub async fn get_table_data_for_timezone(
                 })?
         };
         data.insert(column_name.clone(), value);
+    }
+    expose_account_output(db_pool, &profile_name, &mut data).await?;
+    for column in &mut row_display_columns {
+        if column == ACCOUNT_REFERENCE_COLUMN {
+            *column = ACCOUNT_API_COLUMN.to_string();
+        }
     }
 
     // One value per display column, positionally aligned with them, so a column

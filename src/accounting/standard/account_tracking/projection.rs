@@ -68,20 +68,30 @@ pub(crate) async fn ensure_account_path(
         } else {
             &accounting_currency
         };
-        let account_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-            r#"INSERT INTO {} (segment, parent_account_id, denomination_currency)
-               VALUES ($1, $2, $3)
-               ON CONFLICT ON CONSTRAINT accounts_sibling_unique DO UPDATE
-               SET segment = EXCLUDED.segment
-               RETURNING id"#,
-            accounts.table()
-        )))
+        let (account_id, stored_currency) = sqlx::query_as::<_, (i64, String)>(
+            sqlx::AssertSqlSafe(format!(
+                r#"INSERT INTO {} (segment, parent_account_id, denomination_currency)
+                   VALUES ($1, $2, $3)
+                   ON CONFLICT ON CONSTRAINT accounts_sibling_unique DO UPDATE
+                   SET segment = EXCLUDED.segment
+                   RETURNING id, denomination_currency"#,
+                accounts.table()
+            )),
+        )
         .bind(segment)
         .bind(parent_account_id)
         .bind(currency)
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| Status::internal(format!("Failed to resolve account path: {error}")))?;
+        if stored_currency != *currency {
+            return Err(Status::failed_precondition(format!(
+                "Account '{}' already exists with denomination currency {}, not {}",
+                account.segments()[..=index].join("/"),
+                stored_currency,
+                currency
+            )));
+        }
         parent_account_id = Some(account_id);
     }
     parent_account_id.ok_or_else(|| Status::internal("Validated account path was empty"))
@@ -91,7 +101,7 @@ pub async fn ensure_account(
     db_pool: &PgPool,
     request: EnsureAccountRequest,
 ) -> Result<Account, Status> {
-    let path = AccountPath::from_segments(request.segments).map_err(Status::invalid_argument)?;
+    let path = AccountPath::parse(&request.account).map_err(Status::invalid_argument)?;
     let mut tx = db_pool.begin().await.map_err(|error| {
         Status::internal(format!("Failed to start account transaction: {error}"))
     })?;
@@ -125,13 +135,67 @@ pub async fn ensure_account(
             .last()
             .cloned()
             .ok_or_else(|| Status::internal("Validated account path was empty"))?,
-        segments,
+        account: path.as_external(),
         denomination_currency,
     };
     tx.commit().await.map_err(|error| {
         Status::internal(format!("Failed to commit account transaction: {error}"))
     })?;
     Ok(account)
+}
+
+pub async fn resolve_external_account_id(
+    db_pool: &PgPool,
+    profile_name: &str,
+    account: &str,
+    denomination_currency: &str,
+) -> Result<i64, Status> {
+    let path = AccountPath::parse(account).map_err(Status::invalid_argument)?;
+    let denomination_currency = normalize_currency_code(denomination_currency)?;
+    let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
+    let paths = load_account_paths(db_pool, &accounts).await?;
+    let ids = paths
+        .into_iter()
+        .filter_map(|(id, segments)| (segments == path.segments()).then_some(id))
+        .collect::<Vec<_>>();
+    if ids.is_empty() {
+        return Err(Status::not_found(format!(
+            "Account '{}' was not found",
+            path.as_external()
+        )));
+    }
+    let account_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {} WHERE id = ANY($1) AND denomination_currency = $2 AND deleted = FALSE",
+        accounts.table()
+    )))
+    .bind(&ids)
+    .bind(&denomination_currency)
+    .fetch_optional(db_pool)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to resolve account: {error}")))?
+    .ok_or_else(|| {
+        Status::failed_precondition(format!(
+            "Account '{}' does not accept {}",
+            path.as_external(),
+            denomination_currency
+        ))
+    })?;
+    Ok(account_id)
+}
+
+pub async fn external_account_for_id(
+    db_pool: &PgPool,
+    profile_name: &str,
+    account_id: i64,
+) -> Result<String, Status> {
+    let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
+    let segments = load_account_paths(db_pool, &accounts)
+        .await?
+        .remove(&account_id)
+        .ok_or_else(|| Status::internal(format!("Account {account_id} was not found")))?;
+    AccountPath::from_segments(segments)
+        .map(|path| path.as_external())
+        .map_err(Status::internal)
 }
 
 pub(crate) async fn record_inserted_journal_lines(

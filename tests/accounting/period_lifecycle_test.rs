@@ -59,13 +59,13 @@ fn balanced_lines() -> Vec<JournalLineInput> {
     vec![
         JournalLineInput {
             side: JournalSide::Debit.into(),
-            account_segments: vec!["221".to_string()],
+            account: ["221".to_string()].join("/"),
             amount: "1000".to_string(),
             description: "cash".to_string(),
         },
         JournalLineInput {
             side: JournalSide::Credit.into(),
-            account_segments: vec!["311".to_string()],
+            account: ["311".to_string()].join("/"),
             amount: "1000".to_string(),
             description: "receivable".to_string(),
         },
@@ -151,7 +151,7 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     let cash = balances
         .balances
         .iter()
-        .find(|balance| balance.account_segments == ["221"])
+        .find(|balance| balance.account == ["221"].join("/"))
         .expect("cash balance must exist");
     assert_eq!(cash.opening_balance, "0");
     assert_eq!(cash.period_debit, "1000");
@@ -218,13 +218,13 @@ async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
             lines: vec![
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
-                    account_segments: vec!["311".to_string(), "105".to_string(), "11".to_string()],
+                    account: ["311".to_string(), "105".to_string(), "11".to_string()].join("/"),
                     amount: "120".to_string(),
                     description: String::new(),
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
-                    account_segments: vec!["604".to_string()],
+                    account: ["604".to_string()].join("/"),
                     amount: "120".to_string(),
                     description: String::new(),
                 },
@@ -277,7 +277,7 @@ async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
         let balance = balances
             .balances
             .iter()
-            .find(|balance| balance.account_segments == account_segments)
+            .find(|balance| balance.account == account_segments.join("/"))
             .expect("analytic and synthetic balances must both exist");
         assert_eq!(balance.period_debit, "120");
         assert_eq!(balance.period_credit, "0");
@@ -592,7 +592,7 @@ async fn successor_uses_closed_predecessor_and_freezes_all_earlier_dates() {
     let cash = balances
         .balances
         .iter()
-        .find(|balance| balance.account_segments == ["221"])
+        .find(|balance| balance.account == ["221"].join("/"))
         .expect("cash balance must exist");
     assert_eq!(cash.opening_balance, "1000");
     assert_eq!(cash.period_debit, "1000");

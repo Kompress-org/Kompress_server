@@ -38,7 +38,8 @@ use tokio::sync::mpsc;
 use tracing::{error, warn};
 
 use super::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
+    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, resolve_account_input,
+    wait_before_transaction_retry,
 };
 use super::{computed_value_mismatch_status, row_stale_status};
 
@@ -199,6 +200,14 @@ async fn put_table_data_attempt(
     if has_account_reference {
         system_columns.push(ACCOUNT_REFERENCE_COLUMN.to_string());
     }
+    resolve_account_input(
+        db_pool,
+        &profile_name,
+        table_def.id,
+        has_account_reference,
+        &mut request.data,
+    )
+    .await?;
 
     let system_columns_set: std::collections::HashSet<_> =
         system_columns.iter().map(|s| s.as_str()).collect();

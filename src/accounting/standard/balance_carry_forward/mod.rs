@@ -209,8 +209,8 @@ pub async fn map_opening_balance_account(
     created_by_user_id: Uuid,
 ) -> Result<OpeningBalanceAccountMapping, Status> {
     validate_period_id(request.target_period_id)?;
-    let source_segments = validated_segments(request.source_account_segments, "source account")?;
-    let target_segments = validated_segments(request.target_account_segments, "target account")?;
+    let source_segments = parsed_segments(&request.source_account, "source account")?;
+    let target_segments = parsed_segments(&request.target_account, "target account")?;
     let mut tx = db_pool.begin().await.map_err(internal_start)?;
     lock_opening_balance_mappings(&mut tx, request.target_period_id).await?;
     let target = load_period_context(&mut tx, request.target_period_id).await?;
@@ -318,7 +318,7 @@ pub async fn unmap_opening_balance_account(
     request: UnmapOpeningBalanceAccountRequest,
 ) -> Result<UnmapOpeningBalanceAccountResponse, Status> {
     validate_period_id(request.target_period_id)?;
-    let target_segments = validated_segments(request.target_account_segments, "target account")?;
+    let target_segments = parsed_segments(&request.target_account, "target account")?;
     let mut tx = db_pool.begin().await.map_err(internal_start)?;
     lock_opening_balance_mappings(&mut tx, request.target_period_id).await?;
     let target = load_period_context(&mut tx, request.target_period_id).await?;
@@ -880,7 +880,7 @@ async fn load_unmapped_source_balances(
         unmapped.push(UnmappedSourceBalance {
             source_period_id: source.id,
             source_profile_name: source.profile_name.clone(),
-            source_account_segments: segments,
+            source_account: external_account(segments)?,
             currency,
             unmapped_balance: decimal_text(balance),
             status: if source.status == "closed" {
@@ -898,7 +898,7 @@ async fn load_unmapped_source_balances(
         unmapped_denominations.push(UnmappedSourceDenominationBalance {
             source_period_id: source.id,
             source_profile_name: source.profile_name.clone(),
-            source_account_segments: segments,
+            source_account: external_account(segments)?,
             denomination_currency,
             unmapped_quantity: decimal_text(balance),
             status: if source.status == "closed" {
@@ -1493,9 +1493,9 @@ async fn load_mapping(
         target_period_id: target.id,
         source_period_id: source.id,
         source_profile_name: source.profile_name,
-        source_account_segments: source_segments,
+        source_account: external_account(source_segments)?,
         target_profile_name: target.profile_name,
-        target_account_segments: stored_target_segments,
+        target_account: external_account(stored_target_segments)?,
         currency: target.currency,
         opening_balance: decimal_text(opening_balance),
         period_debit: decimal_text(period_debit),
@@ -2474,10 +2474,22 @@ pub(super) async fn lock_opening_balance_mappings(
     Ok(())
 }
 
+fn parsed_segments(account: &str, field: &str) -> Result<Vec<String>, Status> {
+    AccountPath::parse(account)
+        .map(|path| path.segments().to_vec())
+        .map_err(|error| Status::invalid_argument(format!("Invalid {field}: {error}")))
+}
+
 fn validated_segments(segments: Vec<String>, field: &str) -> Result<Vec<String>, Status> {
     AccountPath::from_segments(segments)
         .map(|path| path.segments().to_vec())
         .map_err(|error| Status::invalid_argument(format!("Invalid {field}: {error}")))
+}
+
+fn external_account(segments: Vec<String>) -> Result<String, Status> {
+    AccountPath::from_segments(segments)
+        .map(|path| path.as_external())
+        .map_err(Status::internal)
 }
 
 fn paths_overlap(left: &[String], right: &[String]) -> bool {

@@ -1,15 +1,19 @@
 const MAX_ACCOUNT_SEGMENTS: usize = 16;
 const MAX_ACCOUNT_PATH_LENGTH: usize = 128;
+const ACCOUNT_SEGMENT_SEPARATOR: char = '/';
 
-/// A root-to-leaf account path, held as its segments. Nothing here joins them:
-/// the delimiter is a client presentation concern, and the server addresses
-/// accounts by id or by segments everywhere.
+/// A root-to-leaf account path, held internally as segments and encoded with
+/// slashes only at the external API boundary.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountPath {
     segments: Vec<String>,
 }
 
 impl AccountPath {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        Self::from_segments(value.split(ACCOUNT_SEGMENT_SEPARATOR).map(str::to_string).collect())
+    }
+
     pub fn from_segments(segments: Vec<String>) -> Result<Self, String> {
         if segments.is_empty() {
             return Err("Posting account must contain at least one segment".to_string());
@@ -39,6 +43,13 @@ impl AccountPath {
                     index + 1
                 ));
             }
+            if segment.contains(ACCOUNT_SEGMENT_SEPARATOR) {
+                return Err(format!(
+                    "Posting account segment {} cannot contain '{}'",
+                    index + 1,
+                    ACCOUNT_SEGMENT_SEPARATOR
+                ));
+            }
         }
         let length = segments
             .iter()
@@ -55,6 +66,10 @@ impl AccountPath {
 
     pub fn segments(&self) -> &[String] {
         &self.segments
+    }
+
+    pub fn as_external(&self) -> String {
+        self.segments.join("/")
     }
 }
 
@@ -82,16 +97,32 @@ mod tests {
     }
 
     #[test]
+    fn parses_and_serializes_external_account() {
+        let path = AccountPath::parse("123/12/1").unwrap();
+
+        assert_eq!(path.segments(), ["123", "12", "1"]);
+        assert_eq!(path.as_external(), "123/12/1");
+    }
+
+    #[test]
     fn rejects_malformed_structured_segments() {
         for segments in [
             Vec::new(),
             vec!["".to_string()],
             vec!["Region EU".to_string()],
             vec!["Store\n15".to_string()],
+            vec!["123/12".to_string()],
             vec!["a".to_string(); 17],
             vec!["a".repeat(129)],
         ] {
             assert!(AccountPath::from_segments(segments).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_external_accounts() {
+        for account in ["", "/123", "123/", "123//1"] {
+            assert!(AccountPath::parse(account).is_err());
         }
     }
 }

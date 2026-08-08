@@ -1,4 +1,11 @@
 // server/src/tables_data/handlers.rs
+use std::collections::HashMap;
+
+use common::system_column::{ACCOUNT_API_COLUMN, ACCOUNT_REFERENCE_COLUMN};
+use prost_types::{Value, value::Kind};
+use sqlx::PgPool;
+use tonic::Status;
+
 pub mod delete_table_data;
 pub mod get_ecb_conversion_evidence;
 pub mod get_table_data;
@@ -8,6 +15,81 @@ pub mod post_table_data;
 pub mod put_table_data;
 
 const TRANSACTION_MAX_ATTEMPTS: usize = 10;
+
+async fn resolve_account_input(
+    db_pool: &PgPool,
+    profile_name: &str,
+    table_definition_id: i64,
+    has_account_reference: bool,
+    data: &mut HashMap<String, Value>,
+) -> Result<(), Status> {
+    if data.contains_key(ACCOUNT_REFERENCE_COLUMN) {
+        return Err(Status::invalid_argument(format!(
+            "'{}' is internal; use '{}' with a slash-delimited account",
+            ACCOUNT_REFERENCE_COLUMN, ACCOUNT_API_COLUMN
+        )));
+    }
+    let Some(value) = data.remove(ACCOUNT_API_COLUMN) else {
+        return Ok(());
+    };
+    if !has_account_reference {
+        return Err(Status::invalid_argument(format!(
+            "Invalid column: {}",
+            ACCOUNT_API_COLUMN
+        )));
+    }
+    let resolved = match value.kind {
+        None | Some(Kind::NullValue(_)) => Value {
+            kind: Some(Kind::NullValue(0)),
+        },
+        Some(Kind::StringValue(account)) => {
+            let currency = crate::accounting::accounting_reference_currency(
+                db_pool,
+                table_definition_id,
+            )
+            .await?
+            .ok_or_else(|| Status::internal("Accounting table has no account currency"))?;
+            let account_id = crate::accounting::resolve_external_account_id(
+                db_pool,
+                profile_name,
+                &account,
+                &currency,
+            )
+            .await?;
+            Value {
+                kind: Some(Kind::StringValue(account_id.to_string())),
+            }
+        }
+        _ => {
+            return Err(Status::invalid_argument(format!(
+                "'{}' must be a slash-delimited string",
+                ACCOUNT_API_COLUMN
+            )));
+        }
+    };
+    data.insert(ACCOUNT_REFERENCE_COLUMN.to_string(), resolved);
+    Ok(())
+}
+
+async fn expose_account_output(
+    db_pool: &PgPool,
+    profile_name: &str,
+    data: &mut HashMap<String, String>,
+) -> Result<(), Status> {
+    let Some(stored) = data.remove(ACCOUNT_REFERENCE_COLUMN) else {
+        return Ok(());
+    };
+    let account = if stored.is_empty() {
+        String::new()
+    } else {
+        let account_id = stored.parse::<i64>().map_err(|_| {
+            Status::internal(format!("Stored account reference '{stored}' is invalid"))
+        })?;
+        crate::accounting::external_account_for_id(db_pool, profile_name, account_id).await?
+    };
+    data.insert(ACCOUNT_API_COLUMN.to_string(), account);
+    Ok(())
+}
 
 fn is_retryable_transaction_failure(status: &tonic::Status) -> bool {
     database_message_starts_with(status, "could not serialize access")

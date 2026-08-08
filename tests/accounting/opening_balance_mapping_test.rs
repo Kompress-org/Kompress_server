@@ -65,13 +65,13 @@ fn lines(debit: &str, credit: &str, amount: &str) -> Vec<JournalLineInput> {
     vec![
         JournalLineInput {
             side: JournalSide::Debit.into(),
-            account_segments: vec![debit.to_string()],
+            account: [debit.to_string()].join("/"),
             amount: amount.to_string(),
             description: debit.to_string(),
         },
         JournalLineInput {
             side: JournalSide::Credit.into(),
-            account_segments: vec![credit.to_string()],
+            account: [credit.to_string()].join("/"),
             amount: amount.to_string(),
             description: credit.to_string(),
         },
@@ -230,7 +230,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         &pool,
         EnsureAccountRequest {
             profile_name: source_profile.clone(),
-            segments: vec!["321".to_string()],
+            account: ["321".to_string()].join("/"),
             denomination_currency: String::new(),
         },
     )
@@ -262,7 +262,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         &pool,
         EnsureAccountRequest {
             profile_name: target_profile.clone(),
-            segments: vec!["315".to_string()],
+            account: ["315".to_string()].join("/"),
             denomination_currency: String::new(),
         },
     )
@@ -272,7 +272,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         &pool,
         EnsureAccountRequest {
             profile_name: target_profile.clone(),
-            segments: vec!["315".to_string(), "CZK".to_string()],
+            account: ["315".to_string(), "CZK".to_string()].join("/"),
             denomination_currency: "CZK".to_string(),
         },
     )
@@ -281,8 +281,8 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
 
     let mapping_request = MapOpeningBalanceAccountRequest {
         target_period_id: target_period.id,
-        source_account_segments: vec!["311".to_string()],
-        target_account_segments: vec!["311".to_string()],
+        source_account: ["311".to_string()].join("/"),
+        target_account: ["311".to_string()].join("/"),
     };
     let january = map_opening_balance_account(&pool, mapping_request.clone(), admin_id)
         .await
@@ -295,13 +295,13 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     let duplicate = map_opening_balance_account(&pool, mapping_request, admin_id)
         .await
         .expect("the same mapping must be idempotent");
-    assert_eq!(duplicate.target_account_segments, ["311"]);
+    assert_eq!(duplicate.target_account, "311");
     let denomination_mismatch = map_opening_balance_account(
         &pool,
         MapOpeningBalanceAccountRequest {
             target_period_id: target_period.id,
-            source_account_segments: vec!["321".to_string()],
-            target_account_segments: vec!["315".to_string(), "CZK".to_string()],
+            source_account: ["321".to_string()].join("/"),
+            target_account: ["315".to_string(), "CZK".to_string()].join("/"),
         },
         admin_id,
     )
@@ -317,8 +317,8 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         &pool,
         MapOpeningBalanceAccountRequest {
             target_period_id: target_period.id,
-            source_account_segments: vec!["321".to_string()],
-            target_account_segments: vec!["311".to_string()],
+            source_account: ["321".to_string()].join("/"),
+            target_account: ["311".to_string()].join("/"),
         },
         admin_id,
     )
@@ -329,8 +329,8 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         &pool,
         MapOpeningBalanceAccountRequest {
             target_period_id: target_period.id,
-            source_account_segments: vec!["311".to_string()],
-            target_account_segments: vec!["315".to_string()],
+            source_account: ["311".to_string()].join("/"),
+            target_account: ["315".to_string()].join("/"),
         },
         admin_id,
     )
@@ -390,7 +390,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         &pool,
         EnsureAccountRequest {
             profile_name: target_profile.clone(),
-            segments: vec!["602".to_string()],
+            account: ["602".to_string()].join("/"),
             denomination_currency: String::new(),
         },
     )
@@ -400,8 +400,8 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
         &pool,
         MapOpeningBalanceAccountRequest {
             target_period_id: target_period.id,
-            source_account_segments: vec!["602".to_string()],
-            target_account_segments: vec!["602".to_string()],
+            source_account: ["602".to_string()].join("/"),
+            target_account: ["602".to_string()].join("/"),
         },
         admin_id,
     )
@@ -428,7 +428,7 @@ async fn mapped_opening_balance_tracks_open_predecessor_then_freezes() {
     let receivable = balances
         .balances
         .iter()
-        .find(|balance| balance.account_segments == ["311"])
+        .find(|balance| balance.account == ["311"].join("/"))
         .expect("mapped receivable must be present");
     assert_eq!(receivable.opening_balance, "10500");
     assert_eq!(receivable.period_credit, "2000");
@@ -495,7 +495,7 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
         &pool,
         EnsureAccountRequest {
             profile_name: profile_name.clone(),
-            segments: vec!["315".to_string()],
+            account: ["315".to_string()].join("/"),
             denomination_currency: String::new(),
         },
     )
@@ -506,8 +506,8 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
         &pool,
         MapOpeningBalanceAccountRequest {
             target_period_id: february.id,
-            source_account_segments: vec!["311".to_string()],
-            target_account_segments: vec!["315".to_string()],
+            source_account: ["311".to_string()].join("/"),
+            target_account: ["315".to_string()].join("/"),
         },
         admin_id,
     )
@@ -550,8 +550,8 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
         &pool,
         MapOpeningBalanceAccountRequest {
             target_period_id: february.id,
-            source_account_segments: vec!["602".to_string()],
-            target_account_segments: vec!["602".to_string()],
+            source_account: ["602".to_string()].join("/"),
+            target_account: ["602".to_string()].join("/"),
         },
         admin_id,
     )
@@ -578,7 +578,7 @@ async fn mapped_opening_balance_transfers_between_months_in_the_same_profile() {
     let receivable = balances
         .balances
         .iter()
-        .find(|balance| balance.account_segments == ["315"])
+        .find(|balance| balance.account == ["315"].join("/"))
         .expect("mapped target account must be present");
     assert_eq!(receivable.opening_balance, "10000");
     assert_eq!(receivable.period_credit, "2000");
@@ -640,13 +640,13 @@ async fn unmapped_source_balances_report_value_left_behind() {
         vec![
             JournalLineInput {
                 side: JournalSide::Debit.into(),
-                account_segments: vec!["311".to_string(), "10".to_string()],
+                account: ["311".to_string(), "10".to_string()].join("/"),
                 amount: "10000".to_string(),
                 description: "receivable".to_string(),
             },
             JournalLineInput {
                 side: JournalSide::Credit.into(),
-                account_segments: vec!["602".to_string()],
+                account: ["602".to_string()].join("/"),
                 amount: "10000".to_string(),
                 description: "revenue".to_string(),
             },
@@ -658,7 +658,7 @@ async fn unmapped_source_balances_report_value_left_behind() {
         &pool,
         EnsureAccountRequest {
             profile_name: profile_name.clone(),
-            segments: vec!["315".to_string()],
+            account: ["315".to_string()].join("/"),
             denomination_currency: String::new(),
         },
     )
@@ -682,8 +682,8 @@ async fn unmapped_source_balances_report_value_left_behind() {
         &pool,
         MapOpeningBalanceAccountRequest {
             target_period_id: february.id,
-            source_account_segments: vec!["311".to_string()],
-            target_account_segments: vec!["315".to_string()],
+            source_account: ["311".to_string()].join("/"),
+            target_account: ["315".to_string()].join("/"),
         },
         admin_id,
     )
@@ -702,9 +702,9 @@ async fn unmapped_source_balances_report_value_left_behind() {
         provisional
             .unmapped_source_balances
             .iter()
-            .map(|account| account.source_account_segments.clone())
+            .map(|account| account.source_account.clone())
             .collect::<Vec<_>>(),
-        vec![vec!["602".to_string()]],
+        vec!["602".to_string()],
         "the mapped parent covers 311/10, so only revenue is left behind"
     );
     let revenue = &provisional.unmapped_source_balances[0];
@@ -741,8 +741,8 @@ async fn unmapped_source_balances_report_value_left_behind() {
         &pool,
         MapOpeningBalanceAccountRequest {
             target_period_id: february.id,
-            source_account_segments: vec!["602".to_string()],
-            target_account_segments: vec!["602".to_string()],
+            source_account: ["602".to_string()].join("/"),
+            target_account: ["602".to_string()].join("/"),
         },
         admin_id,
     )
@@ -837,7 +837,7 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
     let source_receivable = source_snapshot
         .denomination_balances
         .iter()
-        .find(|balance| balance.account_segments == ["311"])
+        .find(|balance| balance.account == ["311"].join("/"))
         .expect("source CZK quantity must be frozen");
     assert_eq!(source_receivable.denomination_currency, "CZK");
     assert_eq!(source_receivable.closing_quantity, "26000");
@@ -847,7 +847,7 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
             &pool,
             EnsureAccountRequest {
                 profile_name: target_profile.clone(),
-                segments: vec![account.to_string()],
+                account: [account.to_string()].join("/"),
                 denomination_currency: "CZK".to_string(),
             },
         )
@@ -871,8 +871,8 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
             &pool,
             MapOpeningBalanceAccountRequest {
                 target_period_id: target_period.id,
-                source_account_segments: vec![account.to_string()],
-                target_account_segments: vec![account.to_string()],
+                source_account: [account.to_string()].join("/"),
+                target_account: [account.to_string()].join("/"),
             },
             admin_id,
         )
@@ -900,14 +900,14 @@ async fn foreign_denomination_balance_is_frozen_and_carried_without_conversion()
     let target_receivable = target_snapshot
         .denomination_balances
         .iter()
-        .find(|balance| balance.account_segments == ["311"])
+        .find(|balance| balance.account == ["311"].join("/"))
         .expect("target CZK quantity must be carried");
     assert_eq!(target_receivable.opening_quantity, "26000");
     assert_eq!(target_receivable.closing_quantity, "26000");
     let target_book_receivable = target_snapshot
         .balances
         .iter()
-        .find(|balance| balance.account_segments == ["311"])
+        .find(|balance| balance.account == ["311"].join("/"))
         .expect("target EUR carrying amount must be carried");
     assert_eq!(target_book_receivable.opening_balance, "1000");
     assert_eq!(target_book_receivable.closing_balance, "1000");
@@ -974,7 +974,7 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
             &pool,
             EnsureAccountRequest {
                 profile_name: target_profile.clone(),
-                segments: vec![account.to_string()],
+                account: [account.to_string()].join("/"),
                 denomination_currency: "CZK".to_string(),
             },
         )
@@ -1045,13 +1045,13 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
     let book = target_snapshot
         .balances
         .iter()
-        .find(|balance| balance.account_segments == ["311"])
+        .find(|balance| balance.account == ["311"].join("/"))
         .expect("book opening must be carried");
     assert_eq!(book.opening_balance, "1000");
     let denomination = target_snapshot
         .denomination_balances
         .iter()
-        .find(|balance| balance.account_segments == ["311"])
+        .find(|balance| balance.account == ["311"].join("/"))
         .expect("denomination opening must be carried");
     assert_eq!(denomination.opening_quantity, "25000");
     assert_eq!(denomination.denomination_currency, "CZK");
@@ -1121,13 +1121,13 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
         vec![
             JournalLineInput {
                 side: JournalSide::Debit.into(),
-                account_segments: vec!["311".to_string(), "10".to_string()],
+                account: ["311".to_string(), "10".to_string()].join("/"),
                 amount: "10000".to_string(),
                 description: "child receivable".to_string(),
             },
             JournalLineInput {
                 side: JournalSide::Credit.into(),
-                account_segments: vec!["604".to_string()],
+                account: ["604".to_string()].join("/"),
                 amount: "10000".to_string(),
                 description: "child revenue".to_string(),
             },
@@ -1139,7 +1139,7 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
         &pool,
         EnsureAccountRequest {
             profile_name: profile_name.clone(),
-            segments: vec!["315".to_string()],
+            account: ["315".to_string()].join("/"),
             denomination_currency: String::new(),
         },
     )
@@ -1149,8 +1149,8 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
         &pool,
         MapOpeningBalanceAccountRequest {
             target_period_id: february.id,
-            source_account_segments: vec!["311".to_string(), "10".to_string()],
-            target_account_segments: vec!["315".to_string()],
+            source_account: ["311".to_string(), "10".to_string()].join("/"),
+            target_account: ["315".to_string()].join("/"),
         },
         admin_id,
     )
@@ -1168,7 +1168,7 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     let parent = provisional
         .unmapped_source_balances
         .iter()
-        .find(|account| account.source_account_segments == ["311"])
+        .find(|account| account.source_account == ["311"].join("/"))
         .expect("the parent's direct balance must not be hidden by its child");
     assert_eq!(parent.unmapped_balance, "3000");
     assert_eq!(parent.status, i32::from(OpeningBalanceStatus::Provisional));
@@ -1193,7 +1193,7 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
     let parent = frozen
         .unmapped_source_balances
         .iter()
-        .find(|account| account.source_account_segments == ["311"])
+        .find(|account| account.source_account == ["311"].join("/"))
         .expect("the frozen parent's direct balance must remain visible");
     assert_eq!(parent.unmapped_balance, "3000");
     assert_eq!(parent.status, i32::from(OpeningBalanceStatus::Final));

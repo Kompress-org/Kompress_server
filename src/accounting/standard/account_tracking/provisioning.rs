@@ -118,7 +118,7 @@ pub async fn provision_accounts_system_table(
                        CHECK (subaccount_credit >= 0),
                    ADD CONSTRAINT accounts_sibling_unique
                        UNIQUE NULLS NOT DISTINCT (
-                           parent_account_id, segment, denomination_currency
+                           parent_account_id, segment
                        )"#,
             currency.replace('\'', "''")
         ),

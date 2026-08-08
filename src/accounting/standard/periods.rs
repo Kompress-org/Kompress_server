@@ -14,6 +14,7 @@ use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
+use super::AccountPath;
 use super::relations::{
     AccountingRelations, accounting_currency, resolve_accounting_relations,
     resolve_accounting_relations_in_transaction,
@@ -597,7 +598,11 @@ pub async fn list_period_balances(
         let currency: String = row.try_get("currency").map_err(period_row_error)?;
         balances.push(PeriodBalance {
             period_id: row.try_get("period_id").map_err(period_row_error)?,
-            account_segments: row.try_get("account_segments").map_err(period_row_error)?,
+            account: AccountPath::from_segments(
+                row.try_get("account_segments").map_err(period_row_error)?,
+            )
+            .map_err(Status::internal)?
+            .as_external(),
             currency: currency.clone(),
             opening_balance: decimal_text(&row, "opening_balance")?,
             period_debit: decimal_text(&row, "period_debit")?,
@@ -625,7 +630,11 @@ pub async fn list_period_balances(
     for row in denomination_rows {
         denomination_balances.push(PeriodDenominationBalance {
             period_id: row.try_get("period_id").map_err(period_row_error)?,
-            account_segments: row.try_get("account_segments").map_err(period_row_error)?,
+            account: AccountPath::from_segments(
+                row.try_get("account_segments").map_err(period_row_error)?,
+            )
+            .map_err(Status::internal)?
+            .as_external(),
             denomination_currency: row
                 .try_get("denomination_currency")
                 .map_err(period_row_error)?,
