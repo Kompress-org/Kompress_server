@@ -1058,6 +1058,24 @@ mod integration_tests {
         );
     }
 
+    /// A commented-out call is not a call. The rewriter that stores a script
+    /// learned this; the validators that inspect it beforehand must agree, or a
+    /// note in the margin can refuse a save.
+    #[tokio::test]
+    #[parallel(db)]
+    async fn a_commented_out_call_does_not_refuse_the_save() {
+        let (helper, faktura_id) = invoice_with_two_links().await;
+
+        helper
+            .create_script(
+                faktura_id,
+                "total",
+                "(* (steel_get_column \"odberatel\" \"zlava\") \"2\") ; (steel_get_column \"duch\" \"neexistuje\")",
+            )
+            .await
+            .expect("a name written in a comment names nothing and must not be looked up");
+    }
+
     /// A lone link does not license naming its target either. Accepting it
     /// would make the script valid until someone adds a second link elsewhere.
     #[tokio::test]

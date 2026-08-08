@@ -1,24 +1,27 @@
 // src/table_script/handlers/post_table_script.rs
-// TODO MAKE THE SCRIPTS PUSH ONLY TO THE EMPTY FILES
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_script::{PostTableScriptRequest, TableScriptResponse};
-use regex::Regex;
 use serde_json::Value;
 use sqlx::{Error as SqlxError, PgPool, Row};
 use std::collections::HashMap;
 use std::collections::HashSet;
+use steel::parser::ast::{ExprKind, List};
+use steel::parser::parser::Parser as SteelParser;
 use steel_decimal::SteelDecimal;
 use tonic::Status;
 
+use crate::shared::database_calls::roles_of;
 use crate::shared::link_resolution::LinkResolver;
-use crate::shared::script_naming::ScriptNaming;
 use crate::shared::money::require_iso_currency_code;
+use crate::shared::script_naming::ScriptNaming;
 use crate::shared::table_data_state::table_column_has_data_in_tx;
 use crate::steel::server::script_safety::validate_script_is_read_only;
 use crate::steel::server::script_whitelist::validate_script_before_storage;
 use crate::table_definition::models::is_accounting_transfer_source_type;
-use crate::table_script::handlers::dependency_analyzer::DependencyAnalyzer;
+use crate::table_script::handlers::dependency_analyzer::{
+    Dependency, DependencyAnalyzer, DependencyType,
+};
 
 const SYSTEM_COLUMNS: &[&str] = &["id", "deleted", "created_at", "row_revision"];
 
@@ -79,227 +82,15 @@ const MATH_OPERATIONS: &[&str] = &[
     "round", "ln", "log", "log10", "exp", "sin", "cos", "tan",
 ];
 
-#[derive(Debug, Clone)]
-enum SExpr {
-    Atom(String),
-    List(Vec<SExpr>),
-}
-
-#[derive(Debug)]
-struct Parser {
-    tokens: Vec<String>,
-    position: usize,
-}
-
-impl Parser {
-    fn new(script: &str) -> Self {
-        let tokens = Self::tokenize(script);
-        Self {
-            tokens,
-            position: 0,
-        }
-    }
-
-    fn tokenize(script: &str) -> Vec<String> {
-        let mut tokens = Vec::new();
-        let mut current_token = String::new();
-        let mut in_string = false;
-        let mut escape_next = false;
-
-        for ch in script.chars() {
-            if escape_next {
-                current_token.push(ch);
-                escape_next = false;
-                continue;
-            }
-
-            match ch {
-                '\\' if in_string => {
-                    escape_next = true;
-                    current_token.push(ch);
-                }
-                '"' => {
-                    current_token.push(ch);
-                    if in_string {
-                        // End of string - push the complete string token
-                        tokens.push(current_token.clone());
-                        current_token.clear();
-                    }
-                    in_string = !in_string;
-                }
-                '(' | ')' if !in_string => {
-                    if !current_token.is_empty() {
-                        tokens.push(current_token.clone());
-                        current_token.clear();
-                    }
-                    tokens.push(ch.to_string());
-                }
-                ch if ch.is_whitespace() && !in_string => {
-                    if !current_token.is_empty() {
-                        tokens.push(current_token.clone());
-                        current_token.clear();
-                    }
-                }
-                _ => {
-                    current_token.push(ch);
-                }
-            }
-        }
-
-        if !current_token.is_empty() {
-            tokens.push(current_token);
-        }
-
-        tokens
-    }
-
-    fn parse(&mut self) -> Result<Vec<SExpr>, String> {
-        let mut expressions = Vec::new();
-
-        while self.position < self.tokens.len() {
-            expressions.push(self.parse_expr()?);
-        }
-
-        Ok(expressions)
-    }
-
-    fn parse_expr(&mut self) -> Result<SExpr, String> {
-        if self.position >= self.tokens.len() {
-            return Err("Unexpected end of input".to_string());
-        }
-
-        let token = &self.tokens[self.position];
-
-        if token == "(" {
-            self.position += 1; // consume '('
-            let mut elements = Vec::new();
-
-            while self.position < self.tokens.len() && self.tokens[self.position] != ")" {
-                elements.push(self.parse_expr()?);
-            }
-
-            if self.position >= self.tokens.len() {
-                return Err("Missing closing parenthesis".to_string());
-            }
-
-            self.position += 1; // consume ')'
-            Ok(SExpr::List(elements))
-        } else {
-            self.position += 1;
-            Ok(SExpr::Atom(token.clone()))
-        }
-    }
-}
-
-#[derive(Debug)]
-struct MathValidator {
-    column_references: Vec<(String, String)>, // (table, column) pairs found in math contexts
-}
-
-impl MathValidator {
-    fn new() -> Self {
-        Self {
-            column_references: Vec::new(),
-        }
-    }
-
-    fn validate_expressions(&mut self, expressions: &[SExpr]) -> Result<(), String> {
-        for expr in expressions {
-            self.check_expression(expr, false)?;
-        }
-        Ok(())
-    }
-
-    fn check_expression(&mut self, expr: &SExpr, in_math_context: bool) -> Result<(), String> {
-        match expr {
-            SExpr::Atom(_) => Ok(()),
-            SExpr::List(elements) => {
-                if elements.is_empty() {
-                    return Ok(());
-                }
-
-                // Check if this is a math operation
-                let is_math = if let SExpr::Atom(op) = &elements[0] {
-                    MATH_OPERATIONS.contains(&op.as_str())
-                } else {
-                    false
-                };
-
-                // Check if this is a column access function
-                if let SExpr::Atom(func) = &elements[0] {
-                    if func == "steel_get_column" && in_math_context {
-                        self.extract_column_reference_from_steel_get_column(elements)?;
-                    }
-                }
-
-                // Recursively check all elements, marking math context appropriately
-                for element in &elements[1..] {
-                    // Skip the operator/function name
-                    self.check_expression(element, in_math_context || is_math)?;
-                }
-
-                Ok(())
-            }
-        }
-    }
-
-    fn extract_column_reference_from_steel_get_column(
-        &mut self,
-        elements: &[SExpr],
-    ) -> Result<(), String> {
-        // (steel_get_column "table" "column")
-        if elements.len() >= 3 {
-            if let (SExpr::Atom(table), SExpr::Atom(column)) = (&elements[1], &elements[2]) {
-                let table_name = self.unquote_string(table)?;
-                let column_name = self.unquote_string(column)?;
-                self.column_references.push((table_name, column_name));
-            }
-        }
-        Ok(())
-    }
-
-    fn unquote_string(&self, s: &str) -> Result<String, String> {
-        if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
-            Ok(s[1..s.len() - 1].to_string())
-        } else {
-            Err(format!("Expected quoted string, got: {}", s))
-        }
-    }
-}
-
-/// Valide script is not empty
+/// Checks a script is a non-empty S-expression before anything tries to read
+/// it. Whether the parentheses actually balance is Steel's parser's business.
 fn validate_script_basic_syntax(script: &str) -> Result<(), Status> {
     let trimmed = script.trim();
 
-    // Check for empty script
     if trimmed.is_empty() {
         return Err(Status::invalid_argument("Script cannot be empty"));
     }
 
-    // Basic parentheses balance check
-    let mut paren_count = 0;
-    for ch in trimmed.chars() {
-        match ch {
-            '(' => paren_count += 1,
-            ')' => {
-                paren_count -= 1;
-                if paren_count < 0 {
-                    return Err(Status::invalid_argument(
-                        "Unbalanced parentheses: closing ')' without matching opening '('",
-                    ));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if paren_count != 0 {
-        return Err(Status::invalid_argument(
-            "Unbalanced parentheses: missing closing parentheses",
-        ));
-    }
-
-    // Check for basic S-expression structure
     if !trimmed.starts_with('(') {
         return Err(Status::invalid_argument(
             "Script must start with an opening parenthesis '('",
@@ -309,91 +100,112 @@ fn validate_script_basic_syntax(script: &str) -> Result<(), Status> {
     Ok(())
 }
 
-/// Parse Steel script and extract column references used in mathematical contexts
-fn extract_math_column_references(script: &str) -> Result<Vec<(String, String)>, String> {
-    let mut parser = Parser::new(script);
-    let expressions = parser.parse().map_err(|e| format!("Parse error: {}", e))?;
+/// The (table, column) pairs a script reads from inside an arithmetic
+/// expression, which are the ones whose type has to allow arithmetic.
+///
+/// Walked over Steel's own syntax tree: a comment or a quoted string that
+/// spells out a call is not a call, and never becomes a reference.
+fn collect_math_column_references(
+    expression: &ExprKind,
+    in_math: bool,
+    found: &mut Vec<(String, String)>,
+) -> Result<(), String> {
+    match expression {
+        ExprKind::Atom(_) => Ok(()),
+        ExprKind::List(list) => {
+            let function = list
+                .first_ident()
+                .map(|identifier| identifier.resolve().to_string());
+            let is_math = function
+                .as_deref()
+                .is_some_and(|function| MATH_OPERATIONS.contains(&function));
 
-    let mut validator = MathValidator::new();
-    validator
-        .validate_expressions(&expressions)
-        .map_err(|e| format!("Validation error: {}", e))?;
-
-    Ok(validator.column_references)
-}
-
-fn validate_no_target_column_self_reference(
-    script: &str,
-    resolver: &LinkResolver,
-    target_column: &str,
-) -> Result<(), Status> {
-    let mut parser = Parser::new(script);
-    let expressions = parser
-        .parse()
-        .map_err(|e| Status::invalid_argument(format!("Script parsing failed: {}", e)))?;
-
-    for expr in &expressions {
-        validate_expr_no_target_self_reference(expr, resolver, target_column)?;
-    }
-
-    Ok(())
-}
-
-fn validate_expr_no_target_self_reference(
-    expr: &SExpr,
-    resolver: &LinkResolver,
-    target_column: &str,
-) -> Result<(), Status> {
-    match expr {
-        SExpr::Atom(_) => Ok(()),
-        SExpr::List(elements) => {
-            if let Some(SExpr::Atom(func)) = elements.first() {
-                match func.as_str() {
-                    "steel_get_column" if elements.len() >= 3 => {
-                        if let (SExpr::Atom(table), SExpr::Atom(column)) =
-                            (&elements[1], &elements[2])
-                        {
-                            let table_name = unquote_string(table)?;
-                            let column_name = unquote_string(column)?;
-
-                            // A name is the script's own table only when it
-                            // travels no link: an alias always names a link,
-                            // even one spelled like the table it sits on.
-                            let reads_own_row = matches!(
-                                resolver.resolve(&table_name),
-                                Ok(resolved) if resolved.link.is_none()
-                            );
-                            if reads_own_row && column_name == target_column {
-                                return Err(Status::invalid_argument(format!(
-                                    "Self-reference detected: script for column '{}' in table '{}' cannot reference its own target column",
-                                    target_column,
-                                    resolver.source_table()
-                                )));
-                            }
-                        }
-                    }
-                    _ => {}
+            if function.as_deref() == Some("steel_get_column") && in_math {
+                if let (Some(table), Some(column)) = (
+                    list.args.get(1).and_then(ExprKind::to_string_literal),
+                    list.args.get(2).and_then(ExprKind::to_string_literal),
+                ) {
+                    found.push((table, column));
                 }
             }
 
-            for element in elements {
-                validate_expr_no_target_self_reference(element, resolver, target_column)?;
+            for argument in list.args.iter().skip(1) {
+                collect_math_column_references(argument, in_math || is_math, found)?;
             }
-
             Ok(())
         }
+        // Neither a branch nor a block is arithmetic, so whatever context they
+        // sit in carries through to what they hold.
+        ExprKind::If(node) => {
+            for part in [&node.test_expr, &node.then_expr, &node.else_expr] {
+                collect_math_column_references(part, in_math, found)?;
+            }
+            Ok(())
+        }
+        ExprKind::Begin(node) => {
+            for part in &node.exprs {
+                collect_math_column_references(part, in_math, found)?;
+            }
+            Ok(())
+        }
+        ExprKind::Let(node) => {
+            for (binding, value) in &node.bindings {
+                collect_math_column_references(binding, in_math, found)?;
+                collect_math_column_references(value, in_math, found)?;
+            }
+            collect_math_column_references(&node.body_expr, in_math, found)
+        }
+        ExprKind::LambdaFunction(node) => {
+            collect_math_column_references(&node.body, in_math, found)
+        }
+        ExprKind::Vector(node) => {
+            for part in &node.args {
+                collect_math_column_references(part, in_math, found)?;
+            }
+            Ok(())
+        }
+        // Quoted text is data whatever it spells.
+        ExprKind::Quote(_) => Ok(()),
+        // SAFETY: every remaining Steel form is rejected earlier by
+        // `validate_script_before_storage`. If the whitelist ever permits one
+        // of those forms, its executable children must be walked here too.
+        _ => Ok(()),
     }
 }
 
-fn unquote_string(s: &str) -> Result<String, Status> {
-    if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
-        Ok(s[1..s.len() - 1].to_string())
-    } else {
-        Err(Status::invalid_argument(format!(
-            "Expected quoted string, got: {}",
-            s
-        )))
+fn math_column_references(expressions: &[ExprKind]) -> Result<Vec<(String, String)>, String> {
+    let mut found = Vec::new();
+    for expression in expressions {
+        collect_math_column_references(expression, false, &mut found)?;
     }
+    Ok(found)
+}
+
+fn validate_no_target_column_self_reference(
+    dependencies: &[Dependency],
+    resolver: &LinkResolver,
+    target_column: &str,
+) -> Result<(), Status> {
+    for dependency in dependencies {
+        let DependencyType::ColumnAccess { column } = &dependency.dependency_type else {
+            continue;
+        };
+        // A name is the script's own table only when it travels no link: an
+        // alias always names a link, even one spelled like the table it sits on.
+        let reads_own_row = matches!(
+            resolver.resolve(&dependency.name_in_script),
+            Ok(resolved) if resolved.link.is_none()
+        );
+        if reads_own_row && column == target_column {
+            return Err(Status::invalid_argument(format!(
+                "Self-reference detected: script for column '{}' in table '{}' cannot reference its own target column",
+                target_column,
+                resolver.source_table()
+            )));
+        }
+    }
+
+    Ok(())
 }
 
 /// Validate that mathematical operations don't use TEXT or BOOLEAN columns
@@ -401,10 +213,9 @@ async fn validate_math_operations_column_types(
     db_pool: &PgPool,
     schema_id: i64,
     resolver: &LinkResolver,
-    script: &str,
+    expressions: &[ExprKind],
 ) -> Result<(), Status> {
-    // Extract column references from mathematical contexts using proper S-expression parsing
-    let column_refs = extract_math_column_references(script)
+    let column_refs = math_column_references(expressions)
         .map_err(|e| Status::invalid_argument(format!("Script parsing failed: {}", e)))?;
     // Columns live on the table a name resolves to, never on the name as
     // written: an alias such as `odberatel` is not the name of any table.
@@ -573,41 +384,24 @@ fn resolved_table_name(resolver: &LinkResolver, name_in_script: &str) -> String 
         .unwrap_or_else(|_| name_in_script.to_string())
 }
 
-/// Parse Steel script to extract all table/column references
-fn extract_column_references_from_script(script: &str) -> Vec<(String, String)> {
-    let mut references = Vec::new();
-
-    // Regex patterns to match Steel function calls
-    let patterns = [
-        // (steel_get_column "table_name" "column_name")
-        r#"\(steel_get_column\s+"([^"]+)"\s+"([^"]+)"\)"#,
-    ];
-
-    for pattern in &patterns {
-        if let Ok(re) = Regex::new(pattern) {
-            for cap in re.captures_iter(script) {
-                if let (Some(table), Some(column)) = (cap.get(1), cap.get(2)) {
-                    references.push((table.as_str().to_string(), column.as_str().to_string()));
-                }
-            }
-        }
-    }
-
-    references
-}
-
 /// Validate that script doesn't reference prohibited column types by checking actual DB schema
 async fn validate_script_column_references(
     db_pool: &PgPool,
     schema_id: i64,
     resolver: &LinkResolver,
-    script: &str,
+    dependencies: &[Dependency],
 ) -> Result<(), Status> {
-    // Extract all table/column references from the script, each named by the
-    // table each name resolves to.
-    let references = extract_column_references_from_script(script)
-        .into_iter()
-        .map(|(name, column)| (resolved_table_name(resolver, &name), column))
+    // Dependencies came from Steel's parser, so comments and quoted data never
+    // become references merely because their text resembles a call.
+    let references = dependencies
+        .iter()
+        .filter_map(|dependency| match &dependency.dependency_type {
+            DependencyType::ColumnAccess { column } => Some((
+                resolved_table_name(resolver, &dependency.name_in_script),
+                column.clone(),
+            )),
+            _ => None,
+        })
         .collect::<Vec<_>>();
 
     if references.is_empty() {
@@ -661,19 +455,20 @@ async fn validate_script_column_references(
 async fn validate_related_aggregates(
     db_pool: &PgPool,
     schema_id: i64,
-    script: &str,
+    dependencies: &[Dependency],
 ) -> Result<(), Status> {
-    let pattern = Regex::new(
-        r#"\(\s*steel_related_aggregate\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)""#,
-    )
-    .map_err(|error| Status::internal(format!("Aggregate parser failed: {}", error)))?;
-
-    for captures in pattern.captures_iter(script) {
-        let operation = &captures[1];
-        let table = &captures[2];
-        let column = &captures[3];
-        if !matches!(
+    for dependency in dependencies {
+        let DependencyType::RelatedAggregate {
             operation,
+            column: Some(column),
+            ..
+        } = &dependency.dependency_type
+        else {
+            continue;
+        };
+        let table = &dependency.name_in_script;
+        if !matches!(
+            operation.as_str(),
             "sum" | "min" | "max" | "count" | "count_distinct" | "any" | "all"
         ) {
             return Err(Status::invalid_argument(format!(
@@ -695,13 +490,13 @@ async fn validate_related_aggregates(
             .map_err(|error| Status::internal(format!("Invalid column metadata: {}", error)))?;
         let field_type = columns
             .iter()
-            .find(|definition| definition.name == column)
+            .find(|definition| definition.name == column.as_str())
             .map(|definition| definition.field_type.to_lowercase())
             .ok_or_else(|| {
                 Status::invalid_argument(format!("Column '{}.{}' does not exist", table, column))
             })?;
 
-        if matches!(operation, "sum" | "min" | "max")
+        if matches!(operation.as_str(), "sum" | "min" | "max")
             && field_type != "int"
             && field_type != "money"
             && !field_type.starts_with("decimal(")
@@ -711,7 +506,7 @@ async fn validate_related_aggregates(
                 operation, field_type, table, column
             )));
         }
-        if matches!(operation, "any" | "all") && field_type != "boolean" {
+        if matches!(operation.as_str(), "any" | "all") && field_type != "boolean" {
             return Err(Status::invalid_argument(format!(
                 "Aggregate '{}' requires a boolean column, got '{}' for '{}.{}'",
                 operation, field_type, table, column
@@ -769,10 +564,6 @@ enum ScriptValueType {
     Unknown,
 }
 
-fn unquote_type_literal(value: &str) -> Result<String, String> {
-    unquote_string(value).map_err(|error| error.message().to_string())
-}
-
 fn is_generic_arithmetic(function: &str) -> bool {
     MATH_OPERATIONS.contains(&function)
         || matches!(
@@ -801,82 +592,139 @@ fn is_generic_arithmetic(function: &str) -> bool {
         )
 }
 
+/// The type an expression produces, so that money never silently becomes a
+/// plain number or lands in a column of another currency.
 fn infer_money_expression_type(
-    expression: &SExpr,
+    expression: &ExprKind,
     column_types: &HashMap<(String, String), ScriptValueType>,
 ) -> Result<ScriptValueType, String> {
-    let SExpr::List(elements) = expression else {
-        return match expression {
-            SExpr::Atom(value) if matches!(value.as_str(), "#true" | "#false") => {
-                Ok(ScriptValueType::Boolean)
+    match expression {
+        ExprKind::Atom(atom) => {
+            if let Some(_literal) = expression.to_string_literal() {
+                return Ok(ScriptValueType::Decimal);
             }
-            SExpr::Atom(value)
-                if value.starts_with('"') || value.parse::<rust_decimal::Decimal>().is_ok() =>
+            let text = atom.to_string();
+            if matches!(text.as_str(), "#true" | "#t" | "#false" | "#f") {
+                return Ok(ScriptValueType::Boolean);
+            }
+            if text.parse::<rust_decimal::Decimal>().is_ok() {
+                return Ok(ScriptValueType::Decimal);
+            }
+            Ok(ScriptValueType::Unknown)
+        }
+        ExprKind::If(node) => {
+            infer_money_expression_type(&node.test_expr, column_types)?;
+            let branches = [
+                infer_money_expression_type(&node.then_expr, column_types)?,
+                infer_money_expression_type(&node.else_expr, column_types)?,
+            ];
+            let first = &branches[0];
+            if branches.iter().all(|branch| branch == first) {
+                Ok(first.clone())
+            } else if branches
+                .iter()
+                .any(|branch| matches!(branch, ScriptValueType::Money(_)))
             {
-                Ok(ScriptValueType::Decimal)
+                Err("All branches returning money must return the same currency".to_string())
+            } else {
+                Ok(ScriptValueType::Unknown)
             }
-            _ => Ok(ScriptValueType::Unknown),
-        };
-    };
-    if elements.is_empty() {
+        }
+        ExprKind::List(list) => infer_call_type(list, column_types),
+        // Anything else is a form money may not be handed to. Its parts are
+        // still inspected so a money value cannot be smuggled through one.
+        other => {
+            for part in child_expressions(other) {
+                if matches!(
+                    infer_money_expression_type(part, column_types)?,
+                    ScriptValueType::Money(_)
+                ) {
+                    return Err(
+                        "Money may only be passed to an explicit money-* function".to_string()
+                    );
+                }
+            }
+            Ok(ScriptValueType::Unknown)
+        }
+    }
+}
+
+/// The parts of a form that are themselves expressions.
+fn child_expressions(expression: &ExprKind) -> Vec<&ExprKind> {
+    match expression {
+        ExprKind::Begin(node) => node.exprs.iter().collect(),
+        ExprKind::Let(node) => node
+            .bindings
+            .iter()
+            .flat_map(|(binding, value)| [binding, value])
+            .chain(std::iter::once(&node.body_expr))
+            .collect(),
+        ExprKind::LambdaFunction(node) => vec![&node.body],
+        ExprKind::Vector(node) => node.args.iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn infer_call_type(
+    list: &List,
+    column_types: &HashMap<(String, String), ScriptValueType>,
+) -> Result<ScriptValueType, String> {
+    if list.args.is_empty() {
         return Ok(ScriptValueType::Other);
     }
-    let SExpr::Atom(function) = &elements[0] else {
+    let Some(function) = list
+        .first_ident()
+        .map(|identifier| identifier.resolve().to_string())
+    else {
         return Err("Money values may only be passed to direct function calls".to_string());
     };
 
-    if function == "steel_get_column" {
-        if elements.len() != 3 {
-            return Err("steel_get_column requires exactly two arguments".to_string());
-        }
-        let (SExpr::Atom(table), SExpr::Atom(column)) = (&elements[1], &elements[2]) else {
-            return Err("steel_get_column arguments must be string literals".to_string());
-        };
-        return column_types
-            .get(&(unquote_type_literal(table)?, unquote_type_literal(column)?))
-            .cloned()
-            .ok_or_else(|| "Referenced column metadata is unavailable".to_string());
-    }
+    let literal = |index: usize| -> Result<String, String> {
+        list.args
+            .get(index)
+            .and_then(ExprKind::to_string_literal)
+            .ok_or_else(|| format!("{} argument {} must be a string literal", function, index))
+    };
 
-    if function == "steel_related_aggregate" {
-        if elements.len() != 5 {
-            return Err("steel_related_aggregate requires exactly four arguments".to_string());
-        }
-        let (SExpr::Atom(operation), SExpr::Atom(table), SExpr::Atom(column)) =
-            (&elements[1], &elements[2], &elements[3])
-        else {
-            return Err("Aggregate arguments must be string literals".to_string());
-        };
-        let operation = unquote_type_literal(operation)?;
-        if matches!(operation.as_str(), "count" | "count_distinct") {
-            return Ok(ScriptValueType::Decimal);
-        }
-        if matches!(operation.as_str(), "any" | "all") {
-            return Ok(ScriptValueType::Boolean);
-        }
-        return column_types
-            .get(&(unquote_type_literal(table)?, unquote_type_literal(column)?))
-            .cloned()
-            .ok_or_else(|| "Aggregate column metadata is unavailable".to_string());
-    }
-
-    if function == "steel_related_count_rows" {
-        return Ok(ScriptValueType::Decimal);
-    }
-    if function == "steel_related_exists" {
-        return Ok(ScriptValueType::Boolean);
-    }
-    if matches!(function.as_str(), "quantity-add" | "quantity-subtract") {
-        if elements.len() != 4 {
+    if let Some(call) = roles_of(&function) {
+        if list.args.len() != call.argument_count {
             return Err(format!(
-                "{} requires a linked table, target column, and amount",
-                function
+                "{} requires exactly {} arguments",
+                function,
+                call.argument_count - 1
             ));
         }
-        return infer_money_expression_type(&elements[3], column_types);
     }
 
-    let argument_types = elements[1..]
+    match function.as_str() {
+        "steel_get_column" => {
+            return column_types
+                .get(&(literal(1)?, literal(2)?))
+                .cloned()
+                .ok_or_else(|| "Referenced column metadata is unavailable".to_string());
+        }
+        "steel_related_aggregate" => {
+            let operation = literal(1)?;
+            if matches!(operation.as_str(), "count" | "count_distinct") {
+                return Ok(ScriptValueType::Decimal);
+            }
+            if matches!(operation.as_str(), "any" | "all") {
+                return Ok(ScriptValueType::Boolean);
+            }
+            return column_types
+                .get(&(literal(2)?, literal(3)?))
+                .cloned()
+                .ok_or_else(|| "Aggregate column metadata is unavailable".to_string());
+        }
+        "steel_related_count_rows" => return Ok(ScriptValueType::Decimal),
+        "steel_related_exists" => return Ok(ScriptValueType::Boolean),
+        "quantity-add" | "quantity-subtract" => {
+            return infer_money_expression_type(&list.args[3], column_types);
+        }
+        _ => {}
+    }
+
+    let argument_types = list.args[1..]
         .iter()
         .map(|argument| infer_money_expression_type(argument, column_types))
         .collect::<Result<Vec<_>, _>>()?;
@@ -902,13 +750,10 @@ fn infer_money_expression_type(
 
     match function.as_str() {
         "money-new" => {
-            if elements.len() != 3 {
+            if list.args.len() != 3 {
                 return Err("money-new requires a currency and decimal amount".to_string());
             }
-            let SExpr::Atom(currency) = &elements[1] else {
-                return Err("money-new currency must be a string literal".to_string());
-            };
-            let currency = unquote_type_literal(currency)?;
+            let currency = literal(1)?;
             require_iso_currency_code(&currency)?;
             if matches!(argument_types.get(1), Some(ScriptValueType::Money(_))) {
                 return Err("money-new amount must be a non-money decimal".to_string());
@@ -928,14 +773,11 @@ fn infer_money_expression_type(
         }
         "money-abs" => Ok(ScriptValueType::Money(require_money(0)?)),
         "money-amount" => {
-            if elements.len() != 3 {
+            if list.args.len() != 3 {
                 return Err("money-amount requires a money value and expected currency".to_string());
             }
             let actual_currency = require_money(0)?;
-            let SExpr::Atom(expected_currency) = &elements[2] else {
-                return Err("money-amount currency must be a string literal".to_string());
-            };
-            let expected_currency = unquote_type_literal(expected_currency)?;
+            let expected_currency = literal(2)?;
             require_iso_currency_code(&expected_currency)?;
             if actual_currency != expected_currency {
                 return Err(format!(
@@ -948,22 +790,6 @@ fn infer_money_expression_type(
         "money-eq" | "money-gt" | "money-gte" | "money-lt" | "money-lte" => {
             require_same_money()?;
             Ok(ScriptValueType::Boolean)
-        }
-        "if" => {
-            let branches = argument_types.get(1..).unwrap_or_default();
-            let Some(first) = branches.first() else {
-                return Ok(ScriptValueType::Other);
-            };
-            if branches.iter().all(|branch| branch == first) {
-                Ok(first.clone())
-            } else if branches
-                .iter()
-                .any(|branch| matches!(branch, ScriptValueType::Money(_)))
-            {
-                Err("All branches returning money must return the same currency".to_string())
-            } else {
-                Ok(ScriptValueType::Unknown)
-            }
         }
         function if is_generic_arithmetic(function) => {
             if argument_types
@@ -1008,51 +834,23 @@ fn infer_money_expression_type(
     }
 }
 
-fn collect_quantity_effect_targets(
-    expression: &SExpr,
-    targets: &mut Vec<(String, String)>,
-) -> Result<(), String> {
-    let SExpr::List(elements) = expression else {
-        return Ok(());
-    };
-    if let Some(SExpr::Atom(function)) = elements.first() {
-        if matches!(function.as_str(), "quantity-add" | "quantity-subtract") {
-            if elements.len() != 4 {
-                return Err(format!(
-                    "{} requires a linked table, target column, and amount",
-                    function
-                ));
-            }
-            let (SExpr::Atom(table), SExpr::Atom(column)) = (&elements[1], &elements[2]) else {
-                return Err(format!("{} target must use string literals", function));
-            };
-            targets.push((unquote_type_literal(table)?, unquote_type_literal(column)?));
-        }
-    }
-    for element in elements {
-        collect_quantity_effect_targets(element, targets)?;
-    }
-    Ok(())
-}
-
 async fn validate_quantity_effect_targets(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     resolver: &LinkResolver,
-    script: &str,
+    dependencies: &[Dependency],
 ) -> Result<(), Status> {
-    let expressions = Parser::new(script)
-        .parse()
-        .map_err(Status::invalid_argument)?;
-    let mut targets = Vec::new();
-    for expression in &expressions {
-        collect_quantity_effect_targets(expression, &mut targets)
-            .map_err(Status::invalid_argument)?;
-    }
-
-    for (name_in_script, target_column) in targets {
+    for dependency in dependencies {
+        let DependencyType::QuantityEffect {
+            column: target_column,
+            ..
+        } = &dependency.dependency_type
+        else {
+            continue;
+        };
+        let name_in_script = &dependency.name_in_script;
         // A quantity effect always crosses a link: it writes a balance onto
         // another table's row, so the name has to resolve to one.
-        let resolved = resolver.resolve(&name_in_script).map_err(Status::from)?;
+        let resolved = resolver.resolve(name_in_script).map_err(Status::from)?;
         if resolved.link.is_none() {
             return Err(Status::invalid_argument(format!(
                 "Quantity operation target '{name_in_script}' must be a link, not this table itself"
@@ -1077,7 +875,7 @@ async fn validate_quantity_effect_targets(
         })?;
         let column = columns
             .iter()
-            .find(|column| column.name == target_column)
+            .find(|column| column.name == target_column.as_str())
             .ok_or_else(|| {
                 Status::invalid_argument(format!(
                     "Quantity operation target column '{}.{}' does not exist",
@@ -1098,7 +896,7 @@ async fn validate_money_expression(
     db_pool: &PgPool,
     schema_id: i64,
     resolver: &LinkResolver,
-    script: &str,
+    expressions: &[ExprKind],
     target_type: &str,
     target_currency: Option<&str>,
 ) -> Result<(), Status> {
@@ -1150,10 +948,6 @@ async fn validate_money_expression(
         column_types.extend(aliased);
     }
 
-    let mut parser = Parser::new(script);
-    let expressions = parser
-        .parse()
-        .map_err(|error| Status::invalid_argument(format!("Script parsing failed: {}", error)))?;
     let result_type = expressions
         .last()
         .map(|expression| infer_money_expression_type(expression, &column_types))
@@ -1194,6 +988,10 @@ pub async fn post_table_script(
     // Basic script validation first
     validate_script_basic_syntax(&request.script)?;
     validate_script_is_read_only(&request.script).map_err(Status::invalid_argument)?;
+    // Every validator below reads the script as Steel parses it, so a comment
+    // or a quoted string is never mistaken for code.
+    let expressions = SteelParser::parse(&request.script)
+        .map_err(|error| Status::invalid_argument(format!("Script parsing failed: {}", error)))?;
     let steel_decimal = SteelDecimal::new();
     let parsed_script = steel_decimal.transform(&request.script);
     validate_script_before_storage(&parsed_script).map_err(Status::invalid_argument)?;
@@ -1239,8 +1037,7 @@ pub async fn post_table_script(
             request.target_column
         )));
     }
-    let target_currency =
-        (!target_column.currency.is_empty()).then_some(target_column.currency);
+    let target_currency = (!target_column.currency.is_empty()).then_some(target_column.currency);
 
     let target_physical_column = sqlx::query_scalar::<_, Option<String>>(
         r#"
@@ -1280,23 +1077,36 @@ pub async fn post_table_script(
     let resolver = LinkResolver::load(&mut tx, table_def.id)
         .await
         .map_err(Status::from)?;
+    let analyzer = DependencyAnalyzer::new(table_def.schema_id);
+    let validation_dependencies = analyzer
+        .analyze_script_dependencies(&request.script)
+        .map_err(Status::from)?;
 
-    validate_no_target_column_self_reference(&request.script, &resolver, &request.target_column)?;
-    validate_quantity_effect_targets(&mut tx, &resolver, &request.script).await?;
+    validate_no_target_column_self_reference(
+        &validation_dependencies,
+        &resolver,
+        &request.target_column,
+    )?;
+    validate_quantity_effect_targets(&mut tx, &resolver, &validation_dependencies).await?;
 
     // REORDER: Math validation FIRST so we get specific error messages for math operations
-    validate_math_operations_column_types(db_pool, table_def.schema_id, &resolver, &request.script)
+    validate_math_operations_column_types(db_pool, table_def.schema_id, &resolver, &expressions)
         .await?;
 
     // THEN general column validation (catches non-math prohibited access)
-    validate_script_column_references(db_pool, table_def.schema_id, &resolver, &request.script)
-        .await?;
-    validate_related_aggregates(db_pool, table_def.schema_id, &request.script).await?;
+    validate_script_column_references(
+        db_pool,
+        table_def.schema_id,
+        &resolver,
+        &validation_dependencies,
+    )
+    .await?;
+    validate_related_aggregates(db_pool, table_def.schema_id, &validation_dependencies).await?;
     validate_money_expression(
         db_pool,
         table_def.schema_id,
         &resolver,
-        &request.script,
+        &expressions,
         &column_type,
         target_currency.as_deref(),
     )
@@ -1308,9 +1118,6 @@ pub async fn post_table_script(
     let naming = ScriptNaming::load(&mut tx, table_def.schema_id, table_def.id).await?;
     let stored_script = naming.to_stored(&parsed_script)?;
     let stored_target_column = naming.own_column_to_stored(&request.target_column)?;
-
-    // Create dependency analyzer for this schema
-    let analyzer = DependencyAnalyzer::new(table_def.schema_id);
 
     // Dependencies are read off the stored script, so they record real names
     // too and nothing has to be translated when they are used.
@@ -1422,15 +1229,24 @@ fn generate_warnings(
 
 #[cfg(test)]
 mod tests {
+    use super::SteelParser;
     use super::{
-        Parser, ScriptValueType, generate_warnings, infer_money_expression_type,
+        ScriptValueType, generate_warnings, infer_money_expression_type,
         is_prohibited_reference_type, is_prohibited_target_type,
         validate_no_target_column_self_reference, validate_script_is_read_only,
         validate_target_column,
     };
     use crate::shared::link_resolution::LinkResolver;
-    use crate::table_script::handlers::dependency_analyzer::{Dependency, DependencyType};
+    use crate::table_script::handlers::dependency_analyzer::{
+        Dependency, DependencyAnalyzer, DependencyType,
+    };
     use std::collections::HashMap;
+
+    fn dependencies(script: &str) -> Vec<Dependency> {
+        DependencyAnalyzer::new(1)
+            .analyze_script_dependencies(script)
+            .expect("the test script should parse")
+    }
 
     #[test]
     fn supported_dependencies_do_not_generate_warnings() {
@@ -1476,8 +1292,11 @@ mod tests {
 
     #[test]
     fn rejects_explicit_self_reference_via_steel_get_column() {
-        let result = validate_no_target_column_self_reference(
+        let dependencies = dependencies(
             r#"(+ (steel_get_column "orders" "amount") (steel_get_column "orders" "total"))"#,
+        );
+        let result = validate_no_target_column_self_reference(
+            &dependencies,
             &LinkResolver::from_links("orders", &[]),
             "total",
         );
@@ -1488,8 +1307,11 @@ mod tests {
 
     #[test]
     fn allows_same_table_reference_to_other_columns() {
-        let result = validate_no_target_column_self_reference(
+        let dependencies = dependencies(
             r#"(+ (steel_get_column "orders" "amount") (steel_get_column "orders" "tax"))"#,
+        );
+        let result = validate_no_target_column_self_reference(
+            &dependencies,
             &LinkResolver::from_links("orders", &[]),
             "total",
         );
@@ -1502,8 +1324,9 @@ mod tests {
     /// name is not a self-reference.
     #[test]
     fn an_alias_spelled_like_the_table_is_not_a_self_reference() {
+        let dependencies = dependencies(r#"(steel_get_column "orders" "total")"#);
         let result = validate_no_target_column_self_reference(
-            r#"(steel_get_column "orders" "total")"#,
+            &dependencies,
             &LinkResolver::from_links("orders", &[("orders", "archived_orders", 2)]),
             "total",
         );
@@ -1561,9 +1384,9 @@ mod tests {
 
     #[test]
     fn money_type_inference_accepts_scalar_math_before_money_mul() {
-        let mut parser =
-            Parser::new(r#"(money-mul (steel_get_column "invoice" "price") (+ "1" "1.5"))"#);
-        let expressions = parser.parse().unwrap();
+        let expressions =
+            SteelParser::parse(r#"(money-mul (steel_get_column "invoice" "price") (+ "1" "1.5"))"#)
+                .unwrap();
         let columns = HashMap::from([(
             ("invoice".to_string(), "price".to_string()),
             ScriptValueType::Money("EUR".to_string()),
@@ -1577,8 +1400,9 @@ mod tests {
 
     #[test]
     fn money_type_inference_rejects_generic_decimal_arithmetic() {
-        let mut parser = Parser::new(r#"(decimal-add (steel_get_column "invoice" "price") "1")"#);
-        let expressions = parser.parse().unwrap();
+        let expressions =
+            SteelParser::parse(r#"(decimal-add (steel_get_column "invoice" "price") "1")"#)
+                .unwrap();
         let columns = HashMap::from([(
             ("invoice".to_string(), "price".to_string()),
             ScriptValueType::Money("EUR".to_string()),
@@ -1590,10 +1414,10 @@ mod tests {
 
     #[test]
     fn money_type_inference_allows_decimal_arithmetic_after_amount_extraction() {
-        let mut parser = Parser::new(
+        let expressions = SteelParser::parse(
             r#"(decimal-add (money-amount (steel_get_column "invoice" "price") "EUR") "1")"#,
-        );
-        let expressions = parser.parse().unwrap();
+        )
+        .unwrap();
         let columns = HashMap::from([(
             ("invoice".to_string(), "price".to_string()),
             ScriptValueType::Money("EUR".to_string()),
@@ -1607,9 +1431,9 @@ mod tests {
 
     #[test]
     fn money_type_inference_rejects_amount_currency_mismatch() {
-        let mut parser =
-            Parser::new(r#"(money-amount (steel_get_column "invoice" "price") "USD")"#);
-        let expressions = parser.parse().unwrap();
+        let expressions =
+            SteelParser::parse(r#"(money-amount (steel_get_column "invoice" "price") "USD")"#)
+                .unwrap();
         let columns = HashMap::from([(
             ("invoice".to_string(), "price".to_string()),
             ScriptValueType::Money("EUR".to_string()),
@@ -1630,10 +1454,33 @@ mod tests {
             r#"(money-new "eur" "10")"#,
             r#"(money-amount (steel_get_column "invoice" "price") "eur")"#,
         ] {
-            let mut parser = Parser::new(script);
-            let expressions = parser.parse().unwrap();
+            let expressions = SteelParser::parse(script).unwrap();
             let error = infer_money_expression_type(&expressions[0], &columns).unwrap_err();
             assert!(error.contains("canonical uppercase ISO-4217"));
         }
+    }
+
+    /// Arithmetic type checking reads the same syntax tree everything else
+    /// does, so a comment or a quoted string spelling out a call is not one.
+    #[test]
+    fn only_real_calls_inside_arithmetic_are_type_checked() {
+        let written = r#"; (steel_get_column "duch" "nic")
+(if #true
+    (* (steel_get_column "faktura" "amount") (steel_get_column "odberatel" "zlava"))
+    "(steel_get_column \"tiez\" \"nie\")")"#;
+
+        let references =
+            super::math_column_references(&SteelParser::parse(written).expect("the script parses"))
+                .expect("the tree is readable");
+
+        assert_eq!(
+            references,
+            vec![
+                ("faktura".to_string(), "amount".to_string()),
+                ("odberatel".to_string(), "zlava".to_string()),
+            ],
+            "only the two calls that are really code may be found, and they must \
+             keep both of their arguments"
+        );
     }
 }

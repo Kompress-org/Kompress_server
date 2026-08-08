@@ -13,6 +13,9 @@ pub use common::relationship::{
 };
 
 use crate::shared::link_resolution::{LinkResolutionError, LinkResolver, ResolvedLink};
+use crate::shared::database_calls::{
+    is_database_function, nested_expressions_start_at, roles_of,
+};
 
 #[cfg(test)]
 mod tests {
@@ -356,9 +359,6 @@ impl DatabaseDependencyExtractor {
     fn extract_direct_call(&mut self, list: &List, function: &str) {
         let dependency = match function {
             "steel_get_column" => {
-                if list.args.len() != 3 {
-                    return self.set_error("steel_get_column requires exactly two arguments");
-                }
                 let table = match Self::literal_argument(list, 1, function) {
                     Ok(value) => value,
                     Err(error) => return self.set_error(error),
@@ -370,12 +370,6 @@ impl DatabaseDependencyExtractor {
                 Dependency::new(table, DependencyType::ColumnAccess { column })
             }
             "quantity-add" | "quantity-subtract" => {
-                if list.args.len() != 4 {
-                    return self.set_error(format!(
-                        "{} requires a linked table, target column, and amount",
-                        function
-                    ));
-                }
                 let table = match Self::literal_argument(list, 1, function) {
                     Ok(value) => value,
                     Err(error) => return self.set_error(error),
@@ -397,10 +391,6 @@ impl DatabaseDependencyExtractor {
                 )
             }
             "steel_related_aggregate" => {
-                if list.args.len() != 5 {
-                    return self
-                        .set_error("steel_related_aggregate requires exactly four arguments");
-                }
                 let operation = match Self::literal_argument(list, 1, function) {
                     Ok(value) => value,
                     Err(error) => return self.set_error(error),
@@ -428,9 +418,6 @@ impl DatabaseDependencyExtractor {
                 )
             }
             "steel_related_count_rows" | "steel_related_exists" => {
-                if list.args.len() != 3 {
-                    return self.set_error(format!("{} requires exactly two arguments", function));
-                }
                 let table = match Self::literal_argument(list, 1, function) {
                     Ok(value) => value,
                     Err(error) => return self.set_error(error),
@@ -465,10 +452,17 @@ impl<'a> VisitorMutUnitRef<'a> for DatabaseDependencyExtractor {
             return;
         }
         if let Some(function) = list.first_ident().map(|identifier| identifier.resolve()) {
-            if is_database_function(function) {
+            if let Some(call) = roles_of(function) {
+                if list.args.len() != call.argument_count {
+                    return self.set_error(format!(
+                        "{} requires exactly {} arguments",
+                        function,
+                        call.argument_count - 1
+                    ));
+                }
                 self.extract_direct_call(list, function);
-                if matches!(function, "quantity-add" | "quantity-subtract") {
-                    for expression in list.args.iter().skip(3) {
+                if let Some(first_nested) = nested_expressions_start_at(function) {
+                    for expression in list.args.iter().skip(first_nested) {
                         self.visit(expression);
                     }
                 }
@@ -494,11 +488,6 @@ impl<'a> VisitorMutUnitRef<'a> for DatabaseDependencyExtractor {
     fn visit_quote(&mut self, _quote: &'a Quote) {}
 }
 
-// One definition of what a database call is, shared with the rewriter that
-// puts scripts into and out of storage. The two walk the tree separately; they
-// must not disagree about what they are looking at.
-use crate::shared::database_calls::is_database_function;
-
 impl DependencyAnalyzer {
     /// Creates a new dependency analyzer for the specified schema.
     pub fn new(schema_id: i64) -> Self {
@@ -507,8 +496,8 @@ impl DependencyAnalyzer {
 
     /// Analyzes a Steel script to extract all table dependencies.
     ///
-    /// Uses regex patterns to identify function calls that create dependencies:
-    /// - `steel_get_column` calls for direct column access
+    /// Uses Steel's syntax tree to identify direct database calls. Their names,
+    /// arities, and nested-expression positions come from `database_calls`.
     ///
     /// # Arguments
     /// * `script` - The Steel script code to analyze
@@ -521,7 +510,8 @@ impl DependencyAnalyzer {
     ) -> Result<Vec<Dependency>, DependencyError> {
         let mut dependencies = Vec::new();
 
-        // Extract different types of dependencies using regex patterns
+        // Extract dependencies from executable syntax, excluding comments and
+        // quoted data.
         dependencies.extend(self.extract_function_calls(script)?);
 
         // Deduplication keys on the name as written rather than the table it
