@@ -12,17 +12,24 @@
 //!
 //! Only column positions are translated. A table has one name and no alias, so
 //! table positions -- an aggregate's table and its anchor, and the script's own
-//! table where it reads its own row -- are left alone. The two can never be
-//! confused: a real column name is digits, a table name must start with a
-//! letter.
+//! table where it reads its own row -- are left alone.
+//!
+//! Which positions those are is decided by parsing the script, never by
+//! searching its text. A comment or a string that happens to spell out a call
+//! is not a call, and the parser is the only thing that knows the difference.
+//! Rewriting then replaces exactly the source ranges the parser pointed at, so
+//! every other byte -- comments, spacing, unrelated strings -- comes through
+//! untouched.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 
-use regex::Regex;
 use sqlx::{Postgres, Row, Transaction};
+use steel::compiler::passes::VisitorMutUnitRef;
+use steel::parser::ast::{ExprKind, List, Quote};
+use steel::parser::parser::Parser;
 use tonic::Status;
 
+use crate::shared::database_calls::{ArgumentRole, nested_expressions_start_at, roles_of};
 use crate::shared::link_resolution::LinkResolver;
 
 /// One table's two vocabularies.
@@ -158,121 +165,179 @@ impl ScriptNaming {
     }
 
     fn rewrite(&self, script: &str, direction: Direction) -> Result<String, Status> {
-        // A rewrite that fails has to surface, and `replace_all` cannot carry
-        // an error out, so the first failure is parked and returned after.
-        let mut failure: Option<Status> = None;
+        let expressions = Parser::parse(script).map_err(|error| {
+            Status::invalid_argument(format!("Script does not parse: {}", error))
+        })?;
 
-        let script = read_column_re().replace_all(script, |caps: &regex::Captures| {
-            self.rewrite_read(caps, direction, &mut failure)
-        });
-        let script = quantity_re().replace_all(&script, |caps: &regex::Captures| {
-            self.rewrite_quantity(caps, direction, &mut failure)
-        });
-        let script = aggregate_re().replace_all(&script, |caps: &regex::Captures| {
-            self.rewrite_aggregate(caps, direction, &mut failure)
-        });
-
-        match failure {
+        let mut collector = EditCollector {
+            naming: self,
+            direction,
+            edits: Vec::new(),
+            error: None,
+        };
+        for expression in &expressions {
+            collector.visit(expression);
+        }
+        match collector.error {
             Some(error) => Err(error),
-            None => Ok(script.into_owned()),
+            None => Ok(splice(script, collector.edits)),
         }
     }
 
-    fn rewrite_read(
+    /// What one named column or link should be called in `direction`.
+    fn rename(
         &self,
-        caps: &regex::Captures,
+        list: &List,
+        role: ArgumentRole,
+        written: &str,
         direction: Direction,
-        failure: &mut Option<Status>,
-    ) -> String {
-        let whole = caps[0].to_string();
-        let (anchor, column) = (&caps[1], &caps[2]);
-        match self
-            .anchor(anchor, direction)
-            .and_then(|(table, anchor)| Ok((anchor, self.column(&table, column, direction)?)))
-        {
-            Ok((anchor, column)) => {
-                format!(r#"(steel_get_column "{}" "{}")"#, anchor, column)
+    ) -> Result<String, Status> {
+        match role {
+            ArgumentRole::LinkAnchor => self.anchor(written, direction).map(|(_, anchor)| anchor),
+            ArgumentRole::ColumnOfAnchor { anchor } => {
+                let (anchor_name, _) = literal_at(list, anchor)?;
+                let (table, _) = self.anchor(&anchor_name, direction)?;
+                self.column(&table, written, direction)
             }
-            Err(error) => {
-                failure.get_or_insert(error);
-                whole
-            }
-        }
-    }
-
-    fn rewrite_quantity(
-        &self,
-        caps: &regex::Captures,
-        direction: Direction,
-        failure: &mut Option<Status>,
-    ) -> String {
-        let whole = caps[0].to_string();
-        let (function, anchor, column) = (&caps[1], &caps[2], &caps[3]);
-        match self
-            .anchor(anchor, direction)
-            .and_then(|(table, anchor)| Ok((anchor, self.column(&table, column, direction)?)))
-        {
-            Ok((anchor, column)) => format!(r#"({} "{}" "{}""#, function, anchor, column),
-            Err(error) => {
-                failure.get_or_insert(error);
-                whole
-            }
-        }
-    }
-
-    fn rewrite_aggregate(
-        &self,
-        caps: &regex::Captures,
-        direction: Direction,
-        failure: &mut Option<Status>,
-    ) -> String {
-        let whole = caps[0].to_string();
-        // An aggregate names the table it gathers from and the table it travels
-        // through. Only its column argument has an alias.
-        let (operation, table, column, anchor) = (&caps[1], &caps[2], &caps[3], &caps[4]);
-        match self.column(table, column, direction) {
-            Ok(column) => format!(
-                r#"(steel_related_aggregate "{}" "{}" "{}" "{}")"#,
-                operation, table, column, anchor
-            ),
-            Err(error) => {
-                failure.get_or_insert(error);
-                whole
+            ArgumentRole::ColumnOfTable { table } => {
+                let (table_name, _) = literal_at(list, table)?;
+                self.column(&table_name, written, direction)
             }
         }
     }
 }
 
+/// Notes where every column name sits in the source, and what belongs there.
+///
+/// Traversal is Steel's own, so a call reaches this wherever it is written --
+/// inside an `if`, a `let`, an arithmetic expression -- and quoted data never
+/// does, because quoted data is not code.
+struct EditCollector<'a> {
+    naming: &'a ScriptNaming,
+    direction: Direction,
+    edits: Vec<Edit>,
+    error: Option<Status>,
+}
+
+impl EditCollector<'_> {
+    fn note_call(&mut self, list: &List, function: &str) {
+        let Some(call) = roles_of(function) else {
+            return;
+        };
+        // A call of the wrong shape is left to the validator that owns the
+        // clearer message for it.
+        if list.args.len() != call.argument_count {
+            return;
+        }
+        for (index, role) in &call.named_columns {
+            let noted = literal_at(list, *index).and_then(|(written, span)| {
+                let replacement = self.naming.rename(list, *role, &written, self.direction)?;
+                Ok(Edit { span, replacement })
+            });
+            match noted {
+                Ok(edit) => self.edits.push(edit),
+                Err(error) => {
+                    self.error.get_or_insert(error);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+impl<'a> VisitorMutUnitRef<'a> for EditCollector<'_> {
+    fn visit_list(&mut self, list: &'a List) {
+        if self.error.is_some() {
+            return;
+        }
+        if let Some(function) = list.first_ident().map(|identifier| identifier.resolve().to_string())
+        {
+            if let Some(first_nested) = nested_expressions_start_at(&function) {
+                self.note_call(list, &function);
+                for argument in list.args.iter().skip(first_nested) {
+                    self.visit(argument);
+                }
+                return;
+            }
+            if roles_of(&function).is_some() {
+                self.note_call(list, &function);
+                return;
+            }
+        }
+        for argument in &list.args {
+            self.visit(argument);
+        }
+    }
+
+    /// Quoted text is data. Whatever it spells, it is never a call.
+    fn visit_quote(&mut self, _quote: &'a Quote) {}
+}
+
+/// Which way a name is being translated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Direction {
+    /// Aliases in, real names out: on the way into storage.
     ToStored,
+    /// Real names in, aliases out: on the way to anyone outside.
     ToAlias,
 }
 
-fn read_column_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r#"\(\s*steel_get_column\s+"([^"]+)"\s+"([^"]+)"\s*\)"#)
-            .expect("the steel_get_column pattern is a literal")
-    })
+/// One source range and what belongs there instead.
+#[derive(Debug, Clone)]
+struct Edit {
+    span: (usize, usize),
+    replacement: String,
 }
 
-fn quantity_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r#"\(\s*(quantity-add|quantity-subtract)\s+"([^"]+)"\s+"([^"]+)""#)
-            .expect("the quantity pattern is a literal")
-    })
-}
-
-fn aggregate_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r#"\(\s*steel_related_aggregate\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)"\s+"([^"]+)"\s*\)"#,
+/// The literal text of an argument and the source range it occupies.
+///
+/// The range covers the quotes as written, so the replacement is re-quoted the
+/// same way rather than assuming a form.
+fn literal_at(list: &List, index: usize) -> Result<(String, (usize, usize)), Status> {
+    let argument = list.args.get(index).ok_or_else(|| {
+        Status::invalid_argument("A database call is missing an argument".to_string())
+    })?;
+    let written = argument.to_string_literal().ok_or_else(|| {
+        Status::invalid_argument(
+            "A database call names its table and column with string literals".to_string(),
         )
-        .expect("the aggregate pattern is a literal")
-    })
+    })?;
+    let ExprKind::Atom(atom) = argument else {
+        return Err(Status::internal("A string literal is not an atom"));
+    };
+    let span = (atom.syn.span.start as usize, atom.syn.span.end as usize);
+    Ok((written, span))
+}
+
+/// Rebuilds the script with the noted ranges replaced.
+///
+/// Every byte outside a range is copied, so whatever the parser did not point
+/// at cannot change -- which is what makes a comment safe.
+fn splice(source: &str, mut edits: Vec<Edit>) -> String {
+    edits.sort_by_key(|edit| edit.span.0);
+
+    let mut out = String::with_capacity(source.len());
+    let mut cursor = 0;
+    for edit in edits {
+        let (start, end) = edit.span;
+        if start < cursor {
+            continue;
+        }
+        out.push_str(&source[cursor..start]);
+        // The parser's range takes in the quotes, so they are put back exactly
+        // as they were found.
+        let written = &source[start..end];
+        if written.starts_with('"') && written.ends_with('"') && written.len() >= 2 {
+            out.push('"');
+            out.push_str(&edit.replacement);
+            out.push('"');
+        } else {
+            out.push_str(&edit.replacement);
+        }
+        cursor = end;
+    }
+    out.push_str(&source[cursor..]);
+    out
 }
 
 #[cfg(test)]
@@ -378,5 +443,130 @@ mod tests {
             .expect_err("a column that does not exist cannot be stored");
 
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    }
+
+    /// The whole point of parsing rather than searching: text that merely looks
+    /// like a call is not one.
+    #[test]
+    fn a_line_comment_is_never_touched() {
+        let script = "; (steel_get_column \"nesmysl\" \"nic\")\n(steel_get_column \"dodavatel\" \"meno\")";
+
+        let stored = naming()
+            .to_stored(script)
+            .expect("a name in a comment names nothing and is not looked up");
+
+        assert_eq!(
+            stored,
+            "; (steel_get_column \"nesmysl\" \"nic\")\n(steel_get_column \"2\" \"1\")"
+        );
+    }
+
+    #[test]
+    fn a_block_comment_is_never_touched() {
+        let script = "#| (steel_get_column \"nesmysl\" \"nic\") |#\n(steel_get_column \"dodavatel\" \"meno\")";
+
+        let stored = naming().to_stored(script).expect("a comment is not code");
+
+        assert!(
+            stored.contains("#| (steel_get_column \"nesmysl\" \"nic\") |#"),
+            "the comment has to survive word for word, got: {stored}"
+        );
+    }
+
+    #[test]
+    fn a_call_inside_a_string_is_data_not_code() {
+        let script = r#"(if #true "(steel_get_column \"nesmysl\" \"nic\")" (steel_get_column "dodavatel" "meno"))"#;
+
+        let stored = naming()
+            .to_stored(script)
+            .expect("a string is a value, whatever it spells");
+
+        assert!(
+            stored.contains(r#""(steel_get_column \"nesmysl\" \"nic\")""#),
+            "the string has to survive word for word, got: {stored}"
+        );
+        assert!(stored.contains(r#"(steel_get_column "2" "1")"#));
+    }
+
+    #[test]
+    fn a_call_split_over_lines_is_still_one_call() {
+        let script = "(steel_get_column\n    \"dodavatel\"\n    \"meno\")";
+
+        let stored = naming().to_stored(script).expect("layout is not syntax");
+
+        assert_eq!(stored, "(steel_get_column\n    \"2\"\n    \"1\")");
+    }
+
+    #[test]
+    fn several_calls_are_all_rewritten_and_the_spacing_kept() {
+        let script = "(*  (steel_get_column \"odberatel\" \"zlava\")\n    (steel_get_column \"dodavatel\" \"meno\"))";
+
+        let stored = naming().to_stored(script).expect("both resolve");
+
+        assert_eq!(
+            stored,
+            "(*  (steel_get_column \"1\" \"2\")\n    (steel_get_column \"2\" \"1\"))"
+        );
+    }
+
+    /// Spans are byte offsets. Anything multi-byte before a call moves the
+    /// bytes without moving the characters, so this is where an offset mistake
+    /// would show up.
+    #[test]
+    fn multi_byte_text_before_a_call_does_not_shift_it() {
+        let script = "; poznámka č. 1 — dodávateľ\n(steel_get_column \"dodavatel\" \"meno\")";
+
+        let stored = naming().to_stored(script).expect("the call still resolves");
+
+        assert_eq!(
+            stored,
+            "; poznámka č. 1 — dodávateľ\n(steel_get_column \"2\" \"1\")"
+        );
+    }
+
+    #[test]
+    fn a_nested_amount_is_rewritten_too() {
+        let script = r#"(quantity-add "odberatel" "zlava" (steel_get_column "dodavatel" "meno"))"#;
+
+        let stored = naming().to_stored(script).expect("both calls resolve");
+
+        assert_eq!(
+            stored,
+            r#"(quantity-add "1" "2" (steel_get_column "2" "1"))"#
+        );
+    }
+
+    #[test]
+    fn everything_outside_the_names_comes_back_byte_for_byte() {
+        let naming = naming();
+        let script = "; note č.1\n#| blok |#\n(*  (steel_get_column \"odberatel\" \"zlava\")\n    (steel_related_aggregate \"sum\" \"adresar\" \"zlava\" \"adresar\"))";
+
+        let stored = naming.to_stored(script).expect("stores");
+        let shown = naming.to_alias(&stored).expect("shows");
+
+        assert_eq!(shown, script, "a round trip has to be the identity");
+    }
+
+    #[test]
+    fn a_stored_name_that_no_longer_exists_is_reported_not_hidden() {
+        let error = naming()
+            .to_alias(r#"(steel_get_column "2" "99")"#)
+            .expect_err("a column that is gone is a broken invariant, not a display problem");
+
+        assert_eq!(error.code(), tonic::Code::Internal);
+    }
+
+    /// A call is a call wherever it is written. `if` is its own kind of node,
+    /// not a plain list, and a walk that only knew about lists would miss this.
+    #[test]
+    fn a_call_nested_in_a_branch_is_still_rewritten() {
+        let script = r#"(if (> (steel_get_column "faktura" "total") 0) (steel_get_column "dodavatel" "meno") "")"#;
+
+        let stored = naming().to_stored(script).expect("both calls resolve");
+
+        assert_eq!(
+            stored,
+            r#"(if (> (steel_get_column "faktura" "3") 0) (steel_get_column "2" "1") "")"#
+        );
     }
 }

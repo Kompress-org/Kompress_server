@@ -494,17 +494,10 @@ impl<'a> VisitorMutUnitRef<'a> for DatabaseDependencyExtractor {
     fn visit_quote(&mut self, _quote: &'a Quote) {}
 }
 
-fn is_database_function(identifier: &str) -> bool {
-    matches!(
-        identifier,
-        "steel_get_column"
-            | "quantity-add"
-            | "quantity-subtract"
-            | "steel_related_aggregate"
-            | "steel_related_count_rows"
-            | "steel_related_exists"
-    )
-}
+// One definition of what a database call is, shared with the rewriter that
+// puts scripts into and out of storage. The two walk the tree separately; they
+// must not disagree about what they are looking at.
+use crate::shared::database_calls::is_database_function;
 
 impl DependencyAnalyzer {
     /// Creates a new dependency analyzer for the specified schema.

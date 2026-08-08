@@ -1,6 +1,7 @@
 // src/shared/mod.rs
 pub mod column_mapping;
 pub mod credit_card;
+pub mod database_calls;
 pub mod date_utils;
 pub mod email_address;
 pub mod gtin;
