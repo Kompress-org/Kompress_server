@@ -1,8 +1,7 @@
 // src/table_structure/handlers/table_structure.rs
 use crate::accounting::ACCOUNTS_TABLE_NAME;
-use crate::shared::column_mapping::{
-    is_public_system_column, load_table_column_mappings, physical_to_display_map,
-};
+use crate::shared::column_mapping::{load_table_column_mappings, physical_to_display_map};
+use common::system_column::is_system_column;
 use crate::shared::system_table::is_user_maintained_system_table;
 use crate::table_definition::models::column_behavior;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
@@ -235,7 +234,7 @@ pub async fn get_table_structure(
             .cloned();
         let display_name = match mapped_display_name {
             Some(display_name) => display_name,
-            None if is_public_system_column(&db_col.column_name) => db_col.column_name,
+            None if is_system_column(&db_col.column_name) => db_col.column_name,
             None => {
                 return Err(Status::failed_precondition(format!(
                     "Table '{}' contains a column with no public alias mapping",

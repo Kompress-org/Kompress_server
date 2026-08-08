@@ -1,9 +1,9 @@
 // src/server/services/search2_service.rs
 use crate::shared::column_mapping::{
-    TableColumnMapping, display_to_physical_map, is_public_system_column,
-    load_table_column_mappings,
+    TableColumnMapping, display_to_physical_map, load_table_column_mappings,
     remap_row_json_to_display_names,
 };
+use common::system_column::is_system_column;
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
 use crate::shared::temporal::{TemporalType, read_temporal_text};
 use crate::table_definition::handlers::post_table_definition::validate_identifier_format;
@@ -268,7 +268,7 @@ fn resolve_public_column<'a>(
     if let Some(physical_name) = display_to_physical.get(public_name) {
         return Ok(physical_name);
     }
-    if is_public_system_column(public_name) {
+    if is_system_column(public_name) {
         return Ok(public_name);
     }
     Err(format!("Column alias '{}' was not found", public_name))

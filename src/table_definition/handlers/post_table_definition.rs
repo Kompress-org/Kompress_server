@@ -22,6 +22,7 @@ use common::proto::komp_ac::table_definition::{
     PostTableDefinitionRequest, TableDefinitionResponse,
 };
 use common::search::JOURNAL_TABLE_NAME;
+use common::system_column::{is_system_column, system_column_name_list};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashSet;
 use tonic::Status;
@@ -91,12 +92,6 @@ pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Resu
     Ok(())
 }
 
-/// System columns every managed table has. A name here would be ambiguous in a
-/// data request, where system and user columns share one namespace.
-fn is_system_column_name(name: &str) -> bool {
-    name == "id" || name == "deleted" || name == "created_at" || name == "row_revision"
-}
-
 /// A table may not be named after a system column, which would be ambiguous
 /// wherever a table and a column are named side by side.
 ///
@@ -104,7 +99,7 @@ fn is_system_column_name(name: &str) -> bool {
 /// `<linked_table>_id`, and nothing derives a column name from a table name any
 /// more.
 fn is_invalid_table_name(table_name: &str) -> bool {
-    is_system_column_name(table_name)
+    is_system_column(table_name)
 }
 
 pub(crate) fn is_reserved_schema(schema_name: &str) -> bool {
@@ -146,10 +141,11 @@ pub(crate) fn validate_column_identifier(
 ) -> Result<String, Status> {
     let column_name = validate_exact_identifier(column_name, identifier_type)?;
 
-    if is_system_column_name(&column_name) {
+    if is_system_column(&column_name) {
         return Err(Status::invalid_argument(format!(
-            "{} cannot be 'id', 'deleted', 'created_at' or 'row_revision'",
-            identifier_type
+            "{} cannot be a system column name: {}",
+            identifier_type,
+            system_column_name_list()
         )));
     }
 
@@ -180,8 +176,9 @@ pub(crate) fn validate_table_identifier(
 
     if is_invalid_table_name(&table_name) {
         return Err(Status::invalid_argument(format!(
-            "{} cannot be 'id', 'deleted', 'created_at' or 'row_revision'",
-            identifier_type
+            "{} cannot be a system column name: {}",
+            identifier_type,
+            system_column_name_list()
         )));
     }
 

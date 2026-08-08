@@ -2,6 +2,7 @@
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{PutTableDataRequest, PutTableDataResponse};
+use common::system_column::ACCOUNT_REFERENCE_COLUMN;
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool, Row};
 use tonic::Status;
@@ -196,7 +197,7 @@ async fn put_table_data_attempt(
     .await
     .map_err(|e| Status::internal(format!("Accounting reference lookup error: {e}")))?;
     if has_account_reference {
-        system_columns.push("account_id".to_string());
+        system_columns.push(ACCOUNT_REFERENCE_COLUMN.to_string());
     }
 
     let system_columns_set: std::collections::HashSet<_> =

@@ -7,6 +7,7 @@ use crate::shared::temporal::{TemporalType, read_temporal_text};
 #[cfg(test)]
 use common::search::JOURNAL_TABLE_NAME;
 use common::search::normalize_column_name;
+use common::system_column::is_system_column;
 use serde_json::{Map, Value};
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
@@ -606,11 +607,9 @@ fn project_for_index(raw: &Value) -> Value {
     let mut out = Map::new();
     for (key, value) in object {
         let normalized_key = normalize_column_name(key);
-        if normalized_key == "id"
-            || normalized_key == "deleted"
-            || normalized_key == "created_at"
-            || normalized_key == "row_revision"
-        {
+        // A system column is the server's bookkeeping, not the user's content,
+        // so none of them are searchable text.
+        if is_system_column(&normalized_key) {
             continue;
         }
 

@@ -1,4 +1,7 @@
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
+use common::system_column::{
+    ACCOUNT_REFERENCE_COLUMN, LEADING_SYSTEM_COLUMNS, TRAILING_SYSTEM_COLUMNS,
+};
 use sqlx::{Postgres, Transaction};
 use std::collections::HashMap;
 use tonic::Status;
@@ -202,11 +205,10 @@ async fn generate_table_sql(
         quote_identifier(&definition.profile_name),
         quote_identifier(&definition.table_name)
     );
-    let mut system_columns = vec![
-        "id BIGSERIAL PRIMARY KEY".to_string(),
-        "deleted BOOLEAN NOT NULL DEFAULT FALSE".to_string(),
-        "row_revision BIGINT NOT NULL DEFAULT 1".to_string(),
-    ];
+    let mut system_columns = LEADING_SYSTEM_COLUMNS
+        .iter()
+        .map(|column| column.definition.to_string())
+        .collect::<Vec<_>>();
 
     // A link renders as the column it is -- named by its ordinal like every
     // other -- so its target is resolved here and applied in the column loop.
@@ -219,7 +221,7 @@ async fn generate_table_sql(
     if definition.account_reference {
         system_columns.push(format!(
             "{} BIGINT NOT NULL REFERENCES {}.{}(id)",
-            quote_identifier("account_id"),
+            quote_identifier(ACCOUNT_REFERENCE_COLUMN),
             quote_identifier(&definition.profile_name),
             quote_identifier("accounts")
         ));
@@ -267,12 +269,16 @@ async fn generate_table_sql(
         })
         .collect::<Result<Vec<_>, Status>>()?;
     let all_columns = system_columns
-        .iter()
-        .chain(user_columns.iter())
-        .cloned()
+        .into_iter()
+        .chain(user_columns)
+        .chain(
+            TRAILING_SYSTEM_COLUMNS
+                .iter()
+                .map(|column| column.definition.to_string()),
+        )
         .collect::<Vec<_>>();
     let create_sql = format!(
-        "CREATE TABLE {} (\n    {},\n    created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP\n)",
+        "CREATE TABLE {} (\n    {}\n)",
         qualified_table,
         all_columns.join(",\n    ")
     );
@@ -301,7 +307,7 @@ async fn generate_table_sql(
             "CREATE INDEX {} ON {} ({})",
             quote_identifier(&format!("idx_{}_account", definition.table_name)),
             qualified_table,
-            quote_identifier("account_id")
+            quote_identifier(ACCOUNT_REFERENCE_COLUMN)
         ));
     }
     if definition.accounting_transfer {

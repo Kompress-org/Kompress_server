@@ -4,6 +4,7 @@ use crate::table_definition::models::{
     is_accounting_transfer_source_type, map_field_type,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::system_column::ACCOUNT_REFERENCE_COLUMN;
 use common::proto::komp_ac::tables_data::{
     PostTableDataBulkRequest, PostTableDataBulkResponse, PostTableDataRequest,
     PostTableDataResponse,
@@ -384,7 +385,7 @@ async fn post_table_data_attempt(
     .await
     .map_err(|e| Status::internal(format!("Accounting reference lookup error: {e}")))?;
     if has_account_reference {
-        system_columns.push("account_id".to_string());
+        system_columns.push(ACCOUNT_REFERENCE_COLUMN.to_string());
     }
 
     let system_columns_set: std::collections::HashSet<_> =

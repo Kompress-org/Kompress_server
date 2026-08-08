@@ -1,4 +1,5 @@
 use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::system_column::is_system_column;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 
@@ -70,13 +71,6 @@ pub fn ordered_display_names(mappings: &[TableColumnMapping]) -> Vec<String> {
         .collect()
 }
 
-pub fn is_public_system_column(name: &str) -> bool {
-    matches!(
-        name,
-        "id" | "deleted" | "created_at" | "row_revision" | "account_id"
-    )
-}
-
 pub fn remap_row_json_to_display_names(
     value: serde_json::Value,
     mappings: &[TableColumnMapping],
@@ -89,7 +83,7 @@ pub fn remap_row_json_to_display_names(
             for (key, value) in object {
                 let final_key = match physical_to_display.get(&key) {
                     Some(display_name) => display_name.clone(),
-                    None if is_public_system_column(&key) => key,
+                    None if is_system_column(&key) => key,
                     None => {
                         return Err("A table column has no public alias mapping".to_string());
                     }

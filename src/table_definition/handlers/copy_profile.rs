@@ -10,6 +10,7 @@ use crate::table_definition::managed_table::accounting_transfer_index_sql;
 use crate::table_definition::models::map_field_type;
 use crate::table_script::handlers::DependencyAnalyzer;
 use common::proto::komp_ac::table_definition::{CopyProfileRequest, CopyProfileResponse};
+use common::system_column::{LEADING_SYSTEM_COLUMNS, TRAILING_SYSTEM_COLUMNS};
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
@@ -619,18 +620,21 @@ async fn create_physical_table(
     table_name: &str,
     columns: &[ColumnMapping],
 ) -> Result<(), Status> {
-    let mut sql_columns = vec![
-        "id BIGSERIAL PRIMARY KEY".to_string(),
-        "deleted BOOLEAN NOT NULL DEFAULT FALSE".to_string(),
-        "row_revision BIGINT NOT NULL DEFAULT 1".to_string(),
-    ];
+    let mut sql_columns = LEADING_SYSTEM_COLUMNS
+        .iter()
+        .map(|column| column.definition.to_string())
+        .collect::<Vec<_>>();
 
     sql_columns.extend(
         columns
             .iter()
             .map(|column| format!(r#""{}" {}"#, column.physical_name, column.sql_type)),
     );
-    sql_columns.push("created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP".to_string());
+    sql_columns.extend(
+        TRAILING_SYSTEM_COLUMNS
+            .iter()
+            .map(|column| column.definition.to_string()),
+    );
 
     let create_sql = format!(
         r#"CREATE TABLE "{}"."{}" ({})"#,

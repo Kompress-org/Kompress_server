@@ -7,6 +7,7 @@ use crate::shared::temporal::{
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, GetTableDataResponse};
+use common::system_column::{ACCOUNT_REFERENCE_COLUMN, LEADING_SYSTEM_COLUMNS};
 use jiff_sqlx::{
     Date as SqlxDate, DateTime as SqlxDateTime, Span as SqlxSpan, Time as SqlxTime,
     Timestamp as SqlxTimestamp,
@@ -96,14 +97,15 @@ pub async fn get_table_data_for_timezone(
     .await
     .map_err(|e| Status::internal(format!("Accounting reference lookup error: {e}")))?;
     if has_account_reference {
-        foreign_key_columns.push("account_id".to_string());
+        foreign_key_columns.push(ACCOUNT_REFERENCE_COLUMN.to_string());
     }
 
-    let mut all_column_names = vec![
-        "id".to_string(),
-        "deleted".to_string(),
-        "row_revision".to_string(),
-    ];
+    // The system columns that precede the user columns. `created_at` follows
+    // them in the table but is not part of a data response.
+    let mut all_column_names = LEADING_SYSTEM_COLUMNS
+        .iter()
+        .map(|column| column.name.to_string())
+        .collect::<Vec<_>>();
     all_column_names.extend(user_columns.clone());
     all_column_names.extend(foreign_key_columns);
 
