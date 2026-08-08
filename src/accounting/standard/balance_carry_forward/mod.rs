@@ -2298,8 +2298,9 @@ async fn period_denomination_activity(
         ))
     })?;
     let currencies = row
-        .try_get::<Vec<String>, _>("currencies")
-        .map_err(row_error)?;
+        .try_get::<Option<Vec<String>>, _>("currencies")
+        .map_err(row_error)?
+        .unwrap_or_default();
     if let Some(currency) = currencies
         .iter()
         .find(|currency| currency.as_str() != denomination_currency)
