@@ -70,21 +70,69 @@ pub fn ordered_display_names(mappings: &[TableColumnMapping]) -> Vec<String> {
         .collect()
 }
 
+pub fn is_public_system_column(name: &str) -> bool {
+    matches!(
+        name,
+        "id" | "deleted" | "created_at" | "row_revision" | "account_id"
+    )
+}
+
 pub fn remap_row_json_to_display_names(
     value: serde_json::Value,
     mappings: &[TableColumnMapping],
-) -> serde_json::Value {
+) -> Result<serde_json::Value, String> {
     let physical_to_display = physical_to_display_map(mappings);
 
     match value {
         serde_json::Value::Object(object) => {
             let mut remapped = serde_json::Map::with_capacity(object.len());
             for (key, value) in object {
-                let final_key = physical_to_display.get(&key).cloned().unwrap_or(key);
+                let final_key = match physical_to_display.get(&key) {
+                    Some(display_name) => display_name.clone(),
+                    None if is_public_system_column(&key) => key,
+                    None => {
+                        return Err("A table column has no public alias mapping".to_string());
+                    }
+                };
                 remapped.insert(final_key, value);
             }
-            serde_json::Value::Object(remapped)
+            Ok(serde_json::Value::Object(remapped))
         }
-        other => other,
+        other => Ok(other),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TableColumnMapping, remap_row_json_to_display_names};
+
+    fn mapping(physical_name: &str, display_name: &str) -> TableColumnMapping {
+        TableColumnMapping {
+            ordinal: 1,
+            physical_name: physical_name.to_string(),
+            display_name: display_name.to_string(),
+            field_type: "text".to_string(),
+            rounding: "none".to_string(),
+            currency: None,
+        }
+    }
+
+    #[test]
+    fn row_mapping_exposes_aliases_and_public_system_columns_only() {
+        let row = serde_json::json!({"1": "value", "id": 7});
+        let mapped = remap_row_json_to_display_names(row, &[mapping("1", "code")]).unwrap();
+
+        assert_eq!(mapped, serde_json::json!({"code": "value", "id": 7}));
+    }
+
+    #[test]
+    fn row_mapping_does_not_leak_an_unmapped_physical_column() {
+        let error = remap_row_json_to_display_names(
+            serde_json::json!({"1": "value", "2": "secret"}),
+            &[mapping("1", "code")],
+        )
+        .unwrap_err();
+
+        assert!(!error.contains("'2'"));
     }
 }

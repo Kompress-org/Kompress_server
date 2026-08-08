@@ -380,7 +380,7 @@ async fn execute_add_columns(
         .map_err(|e| Status::internal(format!("Failed to save column mapping: {}", e)))?;
 
         let default_cfg =
-            serialize_field_validation(&empty_field_validation(column.display_name.clone()))?;
+            serialize_field_validation(&empty_field_validation(column.physical_name.clone()))?;
 
         sqlx::query(
             r#"
@@ -390,7 +390,7 @@ async fn execute_add_columns(
             "#,
         )
         .bind(table_def.id)
-        .bind(&column.display_name)
+        .bind(&column.physical_name)
         .bind(default_cfg)
         .execute(&mut **tx)
         .await

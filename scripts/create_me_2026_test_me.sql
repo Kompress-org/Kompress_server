@@ -67,15 +67,15 @@ inserted_columns AS (
         columns.field_type
     FROM new_table
     CROSS JOIN columns
-    RETURNING table_definition_id, display_name
+    RETURNING table_definition_id, physical_name
 ),
 validation_rows AS (
     INSERT INTO table_validation_rules (table_def_id, data_key, config)
     SELECT
         table_definition_id,
-        display_name,
+        physical_name,
         jsonb_build_object(
-            'data_key', display_name,
+            'data_key', physical_name,
             'limits', NULL,
             'pattern', NULL,
             'allowed_values', NULL,

@@ -9,6 +9,7 @@ pub mod analytics;
 pub mod common;
 pub mod ecb;
 pub mod quantity_ledger;
+pub mod search2;
 pub mod table_definition;
 pub mod table_script;
 pub mod table_structure;

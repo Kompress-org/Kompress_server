@@ -946,8 +946,12 @@ INSERT INTO table_validation_rules (
 )
 SELECT
     table_definitions.id,
-    validation_fixture_fields.display_name,
-    validation_fixture_fields.config,
+    validation_fixture_fields.ordinal::TEXT,
+    jsonb_set(
+        validation_fixture_fields.config,
+        '{data_key}',
+        to_jsonb(validation_fixture_fields.ordinal::TEXT)
+    ),
     (validation_fixture_fields.config ->> 'locked')::BOOLEAN
 FROM validation_fixture_fields
 JOIN schemas

@@ -35,8 +35,11 @@ pub async fn load_runtime_validations(
 
     let mut validations = HashMap::with_capacity(rules.len());
     for rule in rules {
+        let display_name = rule.display_name.ok_or_else(|| {
+            Status::failed_precondition("A stored validation column has no public alias mapping")
+        })?;
         let validation =
-            deserialize_field_validation(rule.data_key.clone(), rule.config).map_err(|e| {
+            deserialize_field_validation(display_name.clone(), rule.config).map_err(|e| {
                 Status::internal(format!(
                     "Stored validation config for column '{}' is invalid: {}",
                     rule.data_key, e
@@ -44,7 +47,7 @@ pub async fn load_runtime_validations(
             })?;
 
         if has_meaningful_validation(&validation) {
-            validations.insert(rule.data_key, validation);
+            validations.insert(display_name, validation);
         }
     }
 

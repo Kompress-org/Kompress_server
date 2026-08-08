@@ -169,28 +169,6 @@ async fn execute_rename_column_alias(
         )));
     }
 
-    let validation_locked = sqlx::query_scalar::<_, bool>(
-        r#"
-        SELECT COALESCE((
-            SELECT locked
-            FROM table_validation_rules
-            WHERE table_def_id = $1 AND data_key = $2
-        ), FALSE)
-        "#,
-    )
-    .bind(table_def.id)
-    .bind(&old_column_name)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|e| Status::internal(format!("Failed to check validation lock: {}", e)))?;
-
-    if validation_locked {
-        return Err(Status::failed_precondition(format!(
-            "Validation for column '{}' is locked and the column cannot be renamed",
-            old_column_name
-        )));
-    }
-
     if columns.iter().any(|column| column.name == new_column_name) {
         return Err(Status::already_exists(format!(
             "Column '{}' already exists in table '{}'",
@@ -271,21 +249,6 @@ async fn execute_rename_column_alias(
             old_column_name, table_name
         )));
     }
-
-    sqlx::query!(
-        r#"
-        UPDATE table_validation_rules
-        SET data_key = $1
-        WHERE table_def_id = $2 AND data_key = $3
-        "#,
-        &new_column_name,
-        table_def.id,
-        &old_column_name
-    )
-    .execute(&mut **tx)
-    .await
-    .map_err(|e| Status::internal(format!("Failed to update validation rules: {}", e)))?;
-
 
     record_column_alias_rename_history(
         tx,

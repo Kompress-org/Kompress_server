@@ -26,6 +26,22 @@ pub struct TableValidationSvc {
     pub db: PgPool,
 }
 
+async fn resolve_data_key(
+    db: &PgPool,
+    table_def_id: i64,
+    alias: &str,
+) -> Result<String, Status> {
+    repo::resolve_column_alias(db, table_def_id, alias)
+        .await
+        .map_err(|e| Status::internal(format!("Column mapping lookup failed: {e}")))?
+        .ok_or_else(|| {
+            Status::invalid_argument(format!(
+                "Validation can only target user-defined column aliases. Column '{}' was not found",
+                alias
+            ))
+        })
+}
+
 #[tonic::async_trait]
 impl TableValidationService for TableValidationSvc {
     async fn get_table_validation(
@@ -44,9 +60,14 @@ impl TableValidationService for TableValidationSvc {
 
         let mut fields_out = Vec::new();
         for r in rules {
-            match deserialize_field_validation(r.data_key.clone(), r.config) {
+            let alias = r.display_name.ok_or_else(|| {
+                Status::failed_precondition(
+                    "A stored validation column has no public alias mapping",
+                )
+            })?;
+            match deserialize_field_validation(alias.clone(), r.config) {
                 Ok(mut fv) => {
-                    fv.data_key = r.data_key;
+                    fv.data_key = alias;
                     fv.locked = r.locked;
                     if !has_meaningful_validation(&fv) {
                         continue;
@@ -76,9 +97,10 @@ impl TableValidationService for TableValidationSvc {
             .await
             .map_err(|_| Status::not_found("Table definition not found"))?;
         crate::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
+        let stored_data_key = resolve_data_key(&self.db, table_def_id, &req.data_key).await?;
 
         if let Some(validation) = req.validation {
-            if repo::is_field_validation_locked(&self.db, table_def_id, &req.data_key)
+            if repo::is_field_validation_locked(&self.db, table_def_id, &stored_data_key)
                 .await
                 .map_err(|e| Status::internal(format!("DB error: {e}")))?
             {
@@ -96,7 +118,9 @@ impl TableValidationService for TableValidationSvc {
             )
             .await?;
 
-            let json_value = serialize_field_validation(&validation)?;
+            let mut stored_validation = validation.clone();
+            stored_validation.data_key = stored_data_key.clone();
+            let json_value = serialize_field_validation(&stored_validation)?;
 
             sqlx::query(
                 r#"
@@ -112,7 +136,7 @@ impl TableValidationService for TableValidationSvc {
                 "#,
             )
             .bind(table_def_id)
-            .bind(&req.data_key)
+            .bind(&stored_data_key)
             .bind(json_value)
             .bind(validation.locked)
             .execute(&self.db)
@@ -175,10 +199,16 @@ impl TableValidationService for TableValidationSvc {
         let mut normalized_fields = Vec::with_capacity(req.fields.len());
         for field in req.fields {
             let data_key = field.data_key.clone();
-            normalized_fields.push(
-                validate_and_normalize_field_validation(&self.db, table_def_id, &data_key, field)
-                    .await?,
-            );
+            let stored_data_key = resolve_data_key(&self.db, table_def_id, &data_key).await?;
+            let mut normalized = validate_and_normalize_field_validation(
+                &self.db,
+                table_def_id,
+                &data_key,
+                field,
+            )
+            .await?;
+            normalized.data_key = stored_data_key.clone();
+            normalized_fields.push((stored_data_key, normalized));
         }
 
         let mut tx = self
@@ -195,7 +225,7 @@ impl TableValidationService for TableValidationSvc {
         .await
         .map_err(|e| Status::internal(format!("DB error: {e}")))?;
 
-        for field in &normalized_fields {
+        for (stored_data_key, field) in &normalized_fields {
             let json_value = serialize_field_validation(field)?;
 
             sqlx::query(
@@ -207,7 +237,7 @@ impl TableValidationService for TableValidationSvc {
                 "#,
             )
             .bind(table_def_id)
-            .bind(&field.data_key)
+            .bind(stored_data_key)
             .bind(json_value)
             .bind(field.locked)
             .execute(&mut *tx)
@@ -373,8 +403,9 @@ impl TableValidationService for TableValidationSvc {
             .map_err(|_| Status::not_found("Table definition not found"))?;
         crate::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
         let set_name = normalize_name(&req.set_name, "Validation set name")?;
+        let stored_data_key = resolve_data_key(&self.db, table_def_id, &req.data_key).await?;
 
-        if repo::is_field_validation_locked(&self.db, table_def_id, &req.data_key)
+        if repo::is_field_validation_locked(&self.db, table_def_id, &stored_data_key)
             .await
             .map_err(|e| Status::internal(format!("DB error: {e}")))?
         {
@@ -400,7 +431,9 @@ impl TableValidationService for TableValidationSvc {
             validation,
         )
         .await?;
-        let json_value = serialize_field_validation(&validation)?;
+        let mut stored_validation = validation.clone();
+        stored_validation.data_key = stored_data_key.clone();
+        let json_value = serialize_field_validation(&stored_validation)?;
 
         sqlx::query(
             r#"
@@ -415,7 +448,7 @@ impl TableValidationService for TableValidationSvc {
             "#,
         )
         .bind(table_def_id)
-        .bind(&req.data_key)
+        .bind(&stored_data_key)
         .bind(json_value)
         .execute(&self.db)
         .await
@@ -441,6 +474,7 @@ impl TableValidationService for TableValidationSvc {
             .await
             .map_err(|_| Status::not_found("Table definition not found"))?;
         crate::shared::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
+        let stored_data_key = resolve_data_key(&self.db, table_def_id, &req.data_key).await?;
 
         validate_field_keys_exist(&self.db, table_def_id, [req.data_key.clone()]).await?;
 
@@ -453,9 +487,10 @@ impl TableValidationService for TableValidationSvc {
         )
         .await?;
         validation.locked = true;
+        validation.data_key = stored_data_key.clone();
         let json_value = serialize_field_validation(&validation)?;
 
-        repo::lock_field_validation(&self.db, table_def_id, &req.data_key, json_value)
+        repo::lock_field_validation(&self.db, table_def_id, &stored_data_key, json_value)
             .await
             .map_err(|e| Status::internal(format!("DB error: {e}")))?;
 

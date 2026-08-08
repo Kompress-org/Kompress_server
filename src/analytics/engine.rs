@@ -269,7 +269,7 @@ fn alias_view(
         .iter()
         .map(|field| field.name().as_str())
         .collect::<HashSet<_>>();
-    let mut expressions = Vec::with_capacity(table.columns.len() + table.links.len() + 2);
+    let mut expressions = Vec::with_capacity(table.columns.len() + 2);
     let mut public_names = HashSet::new();
 
     if provider_names.contains("id") {
@@ -279,18 +279,12 @@ fn alias_view(
     for column in &table.columns {
         if !provider_names.contains(column.physical_name.as_str()) {
             return Err(AnalyticsError::FailedPrecondition(format!(
-                "Analytics metadata for '{}.{}' points to missing physical column '{}'",
-                table.table_name, column.display_name, column.physical_name
+                "Analytics metadata for '{}.{}' points to a missing stored column",
+                table.table_name, column.display_name
             )));
         }
         ensure_unique_public_name(&mut public_names, &table.table_name, &column.display_name)?;
         expressions.push(col(&column.physical_name).alias(&column.display_name));
-    }
-    for link in &table.links {
-        if provider_names.contains(link.physical_name.as_str()) {
-            ensure_unique_public_name(&mut public_names, &table.table_name, &link.display_name)?;
-            expressions.push(col(&link.physical_name).alias(&link.display_name));
-        }
     }
     if provider_names.contains("created_at") {
         ensure_unique_public_name(&mut public_names, &table.table_name, "created_at")?;
@@ -384,7 +378,9 @@ mod tests {
     use super::{
         DEFAULT_MAX_ROWS, MAX_ROWS, alias_view, normalize_max_rows, validate_read_only_query,
     };
-    use crate::analytics::catalog::{AnalyticsColumnMetadata, AnalyticsTableMetadata};
+    use crate::analytics::catalog::{
+        AnalyticsColumnMetadata, AnalyticsLinkMetadata, AnalyticsTableMetadata,
+    };
     use datafusion::arrow::array::{ArrayRef, BooleanArray, Int64Array};
     use datafusion::arrow::datatypes::{DataType, Field, Schema};
     use datafusion::arrow::record_batch::RecordBatch;
@@ -437,7 +433,11 @@ mod tests {
                 rounding: "none".to_string(),
                 currency: None,
             }],
-            links: Vec::new(),
+            links: vec![AnalyticsLinkMetadata {
+                linked_table: "customers".to_string(),
+                physical_name: "1".to_string(),
+                display_name: "invoice_total".to_string(),
+            }],
         };
         let context = SessionContext::new();
         let view = alias_view(&context, provider, &table).unwrap();

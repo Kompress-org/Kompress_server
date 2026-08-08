@@ -118,7 +118,7 @@ pub(crate) async fn create_managed_table(
     }
 
     for column in &definition.columns {
-        let mut validation = empty_field_validation(column.display_name.clone());
+        let mut validation = empty_field_validation(column.physical_name.clone());
         validation.required = column.required;
         let default_config = serialize_field_validation(&validation)?;
         sqlx::query(
@@ -127,7 +127,7 @@ pub(crate) async fn create_managed_table(
                ON CONFLICT (table_def_id, data_key) DO NOTHING"#,
         )
         .bind(table_definition_id)
-        .bind(&column.display_name)
+        .bind(&column.physical_name)
         .bind(default_config)
         .execute(&mut **tx)
         .await

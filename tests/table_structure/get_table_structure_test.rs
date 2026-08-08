@@ -248,3 +248,34 @@ async fn get_table_structure_rejects_duplicate_table_names() {
     assert_eq!(err.code(), Code::InvalidArgument);
     assert!(err.message().contains(table_name));
 }
+
+#[tokio::test]
+#[parallel(db)]
+async fn get_table_structure_fails_closed_for_an_unmapped_real_column() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("table_structure_unmapped");
+    let table_name = "customers";
+    create_table(&pool, &profile_name, table_name, "full_name", "text").await;
+
+    let alter = format!(
+        "ALTER TABLE \"{}\".\"{}\" ADD COLUMN hidden_physical TEXT",
+        profile_name, table_name
+    );
+    sqlx::query(sqlx::AssertSqlSafe(alter))
+        .execute(&pool)
+        .await
+        .expect("test should create an inconsistent physical column");
+
+    let error = get_table_structure(
+        &pool,
+        GetTableStructureRequest {
+            profile_name,
+            table_names: vec![table_name.to_string()],
+        },
+    )
+    .await
+    .expect_err("an unmapped real column must not leak into the public response");
+
+    assert_eq!(error.code(), Code::FailedPrecondition);
+    assert!(!error.message().contains("hidden_physical"));
+}

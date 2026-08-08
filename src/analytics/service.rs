@@ -105,7 +105,7 @@ fn analytics_status(error: AnalyticsError) -> Status {
 }
 
 fn catalog_table(table: &AnalyticsTableMetadata) -> AnalyticsTable {
-    let mut columns = Vec::with_capacity(table.columns.len() + table.links.len() + 2);
+    let mut columns = Vec::with_capacity(table.columns.len() + 2);
     columns.push(system_column("id", "bigint"));
     columns.extend(table.columns.iter().map(|column| AnalyticsCatalogColumn {
         name: column.display_name.clone(),
@@ -114,12 +114,6 @@ fn catalog_table(table: &AnalyticsTableMetadata) -> AnalyticsTable {
         rounding: column.rounding.clone(),
         currency: column.currency.clone().unwrap_or_default(),
     }));
-    columns.extend(
-        table
-            .links
-            .iter()
-            .map(|link| system_column(&link.physical_name, "bigint")),
-    );
     columns.push(system_column("created_at", "timestamptz"));
 
     AnalyticsTable {
@@ -130,7 +124,7 @@ fn catalog_table(table: &AnalyticsTableMetadata) -> AnalyticsTable {
             .links
             .iter()
             .map(|link| AnalyticsTableLink {
-                source_column: link.physical_name.clone(),
+                source_column: link.display_name.clone(),
                 linked_table: link.linked_table.clone(),
                 // Whether a link must be filled in is a validation rule now, so
                 // a link never forces an inner join on its own.
@@ -341,11 +335,45 @@ fn checked_bytes(value: &[u8]) -> Result<Kind, Status> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, analytics_status, analytics_value};
+    use super::{Kind, analytics_status, analytics_value, catalog_table};
+    use crate::analytics::catalog::{
+        AnalyticsColumnMetadata, AnalyticsLinkMetadata, AnalyticsTableMetadata,
+    };
     use crate::analytics::error::AnalyticsError;
     use datafusion::arrow::array::{ArrayRef, Int64Array, StringArray};
     use std::sync::Arc;
     use tonic::Code;
+
+    #[test]
+    fn catalog_exposes_a_link_by_alias_only() {
+        let table = catalog_table(&AnalyticsTableMetadata {
+            id: 1,
+            table_name: "invoice".to_string(),
+            columns: vec![AnalyticsColumnMetadata {
+                physical_name: "1".to_string(),
+                display_name: "customer".to_string(),
+                field_type: "link(address_book)".to_string(),
+                rounding: "none".to_string(),
+                currency: None,
+            }],
+            links: vec![AnalyticsLinkMetadata {
+                linked_table: "address_book".to_string(),
+                physical_name: "1".to_string(),
+                display_name: "customer".to_string(),
+            }],
+        });
+
+        assert_eq!(
+            table
+                .columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect::<Vec<_>>(),
+            ["id", "customer", "created_at"]
+        );
+        assert_eq!(table.links[0].source_column, "customer");
+        assert!(!table.columns.iter().any(|column| column.name == "1"));
+    }
 
     #[test]
     fn maps_domain_errors_at_the_grpc_boundary() {

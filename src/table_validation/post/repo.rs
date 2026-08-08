@@ -6,6 +6,7 @@ use sqlx::{PgPool, Row};
 
 pub struct ValidationRuleRow {
     pub data_key: String,
+    pub display_name: Option<String>,
     pub config: Value,
     pub locked: bool,
 }
@@ -77,9 +78,13 @@ pub async fn get_schema_id(db: &PgPool, profile_name: &str) -> Result<i64> {
 pub async fn get_validations(db: &PgPool, table_def_id: i64) -> Result<Vec<ValidationRuleRow>> {
     let rows = sqlx::query(
         r#"
-        SELECT data_key, config, locked
-        FROM table_validation_rules
-        WHERE table_def_id = $1
+        SELECT validation.data_key, column_meta.display_name, validation.config,
+               validation.locked
+        FROM table_validation_rules validation
+        LEFT JOIN table_definition_columns column_meta
+          ON column_meta.table_definition_id = validation.table_def_id
+         AND column_meta.physical_name = validation.data_key
+        WHERE validation.table_def_id = $1
         "#,
     )
     .bind(table_def_id)
@@ -90,10 +95,29 @@ pub async fn get_validations(db: &PgPool, table_def_id: i64) -> Result<Vec<Valid
         .into_iter()
         .map(|r| ValidationRuleRow {
             data_key: r.get("data_key"),
+            display_name: r.get("display_name"),
             config: r.get("config"),
             locked: r.get("locked"),
         })
         .collect())
+}
+
+pub async fn resolve_column_alias(
+    db: &PgPool,
+    table_def_id: i64,
+    alias: &str,
+) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar::<_, String>(
+        r#"
+        SELECT physical_name
+        FROM table_definition_columns
+        WHERE table_definition_id = $1 AND display_name = $2
+        "#,
+    )
+    .bind(table_def_id)
+    .bind(alias)
+    .fetch_optional(db)
+    .await?)
 }
 
 pub async fn is_field_validation_locked(

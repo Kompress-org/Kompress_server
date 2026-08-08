@@ -126,10 +126,15 @@ pub async fn hydrate_script_dependencies(
         let context: ScriptDependencyContext = serde_json::from_value(context)
             .map_err(|error| Status::internal(format!("Invalid dependency context: {}", error)))?;
         match (dependency_type.as_str(), context) {
-            ("column_access", ScriptDependencyContext::ColumnAccess { column, .. })
+            ("column_access", ScriptDependencyContext::ColumnAccess { column: _, .. })
                 if target_table != request.table_name =>
             {
-                let column = column_alias.clone().unwrap_or(column);
+                let column = column_alias.clone().ok_or_else(|| {
+                    Status::failed_precondition(format!(
+                        "A stored script column in table '{}' has no public alias mapping",
+                        target_table
+                    ))
+                })?;
                 // Two links to one table read the same column through
                 // different rows, so the link is part of the identity.
                 let link_column = link_column.ok_or_else(|| {
@@ -170,7 +175,15 @@ pub async fn hydrate_script_dependencies(
                     path,
                 },
             ) => {
-                let column = column.map(|stored| column_alias.clone().unwrap_or(stored));
+                let column = match column {
+                    Some(_) => Some(column_alias.clone().ok_or_else(|| {
+                        Status::failed_precondition(format!(
+                            "A stored aggregate column in table '{}' has no public alias mapping",
+                            target_table
+                        ))
+                    })?),
+                    None => None,
+                };
                 let key = (
                     operation.clone(),
                     target_table.clone(),

@@ -178,6 +178,317 @@ async fn rename_column_alias_does_not_record_history_when_transaction_fails() {
     assert_eq!(history_count, 0);
 }
 
+#[tokio::test]
+#[parallel(db)]
+async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
+    use common::proto::komp_ac::table_definition::AddTableColumnsRequest;
+    use common::proto::komp_ac::table_validation::{
+        FieldValidation, GetTableValidationRequest, LockFieldValidationRequest,
+        UpdateFieldValidationRequest,
+        table_validation_service_server::TableValidationService,
+    };
+    use server::table_validation::get::service::TableValidationSvc;
+    use server::table_definition::handlers::add_table_columns::add_table_columns;
+    use tonic::Request;
+
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("validation_real_name");
+    let table_id = create_table(&pool, &profile_name, "orders").await;
+    add_table_columns(
+        &pool,
+        AddTableColumnsRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            columns: vec![ColumnDefinition {
+                quantity_ledger: false,
+                rounding: 0,
+                name: "reference".to_string(),
+                field_type: "text".to_string(),
+                currency: String::new(),
+            }],
+            indexes: Vec::new(),
+        },
+    )
+    .await
+    .expect("a late column should be added");
+    let physical_name: String = sqlx::query_scalar(
+        r#"SELECT physical_name FROM table_definition_columns
+           WHERE table_definition_id = $1 AND display_name = 'amount'"#,
+    )
+    .bind(table_id)
+    .fetch_one(&pool)
+    .await
+    .expect("amount should have a real column name");
+    let default_validation_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT data_key FROM table_validation_rules WHERE table_def_id = $1 ORDER BY data_key",
+    )
+    .bind(table_id)
+    .fetch_all(&pool)
+    .await
+    .expect("default validations should be readable");
+    let physical_column_names: Vec<String> = sqlx::query_scalar(
+        "SELECT physical_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY physical_name",
+    )
+    .bind(table_id)
+    .fetch_all(&pool)
+    .await
+    .expect("real column names should be readable");
+    assert_eq!(default_validation_keys, physical_column_names);
+    let mismatched_config_keys: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM table_validation_rules
+           WHERE table_def_id = $1 AND config->>'data_key' <> data_key"#,
+    )
+    .bind(table_id)
+    .fetch_one(&pool)
+    .await
+    .expect("stored validation config keys should be readable");
+    assert_eq!(mismatched_config_keys, 0);
+    let service = TableValidationSvc { db: pool.clone() };
+
+    let physical_input = service
+        .update_field_validation(Request::new(UpdateFieldValidationRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            data_key: physical_name.clone(),
+            validation: Some(FieldValidation {
+                data_key: String::new(),
+                limits: None,
+                pattern: None,
+                allowed_values: None,
+                external_validation_enabled: false,
+                mask: None,
+                required: true,
+                locked: false,
+            }),
+        }))
+        .await
+        .expect_err("the public API must reject a real column name");
+    assert_eq!(physical_input.code(), Code::InvalidArgument);
+
+    service
+        .update_field_validation(Request::new(UpdateFieldValidationRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            data_key: "amount".to_string(),
+            validation: Some(FieldValidation {
+                data_key: "ignored".to_string(),
+                limits: None,
+                pattern: None,
+                allowed_values: None,
+                external_validation_enabled: false,
+                mask: None,
+                required: true,
+                locked: false,
+            }),
+        }))
+        .await
+        .expect("the API should accept the alias");
+
+    let stored_before: (String, String) = sqlx::query_as(
+        r#"SELECT data_key, config->>'data_key'
+           FROM table_validation_rules
+           WHERE table_def_id = $1 AND data_key = $2"#,
+    )
+    .bind(table_id)
+    .bind(&physical_name)
+    .fetch_one(&pool)
+    .await
+    .expect("validation should be stored by real column name");
+    assert_eq!(stored_before.0, physical_name);
+    assert_eq!(stored_before.1, physical_name);
+
+    service
+        .lock_field_validation(Request::new(LockFieldValidationRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            data_key: "amount".to_string(),
+        }))
+        .await
+        .expect("locking validation should use the alias at the API boundary");
+
+    rename_column_alias(
+        &pool,
+        RenameColumnAliasRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            old_column_name: "amount".to_string(),
+            new_column_name: "total_amount".to_string(),
+        },
+    )
+    .await
+    .expect("alias rename should not touch validation storage");
+
+    let stored_after: (String, String) = sqlx::query_as(
+        r#"SELECT data_key, config->>'data_key'
+           FROM table_validation_rules
+           WHERE table_def_id = $1 AND data_key = $2"#,
+    )
+    .bind(table_id)
+    .bind(&physical_name)
+    .fetch_one(&pool)
+    .await
+    .expect("validation should still use the same real column name");
+    assert_eq!(stored_after, stored_before);
+
+    let response = service
+        .get_table_validation(Request::new(GetTableValidationRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+        }))
+        .await
+        .expect("the public API should map the real name back to the current alias")
+        .into_inner();
+    assert_eq!(response.fields.len(), 1);
+    assert_eq!(response.fields[0].data_key, "total_amount");
+
+    let old_alias = service
+        .update_field_validation(Request::new(UpdateFieldValidationRequest {
+            profile_name,
+            table_name: "orders".to_string(),
+            data_key: "amount".to_string(),
+            validation: Some(FieldValidation {
+                data_key: String::new(),
+                limits: None,
+                pattern: None,
+                allowed_values: None,
+                external_validation_enabled: false,
+                mask: None,
+                required: true,
+                locked: false,
+            }),
+        }))
+        .await
+        .expect_err("the old alias must stop working immediately");
+    assert_eq!(old_alias.code(), Code::InvalidArgument);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() {
+    use common::proto::komp_ac::tables_data::{
+        GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+    };
+    use prost_types::Value;
+    use prost_types::value::Kind;
+    use server::indexer::IndexCommand;
+    use server::tables_data::handlers::get_table_data::get_table_data;
+    use server::tables_data::handlers::post_table_data::post_table_data;
+    use server::tables_data::handlers::put_table_data::put_table_data;
+    use std::collections::HashMap;
+    use tokio::sync::mpsc;
+
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("populated_alias");
+    let table_id = create_table(&pool, &profile_name, "orders").await;
+    let physical_name: String = sqlx::query_scalar(
+        r#"SELECT physical_name FROM table_definition_columns
+           WHERE table_definition_id = $1 AND display_name = 'amount'"#,
+    )
+    .bind(table_id)
+    .fetch_one(&pool)
+    .await
+    .expect("amount should have a real column name");
+    let (indexer_tx, mut indexer_rx) = mpsc::channel::<IndexCommand>(8);
+    tokio::spawn(async move { while indexer_rx.recv().await.is_some() {} });
+    let value = |text: &str| Value {
+        kind: Some(Kind::StringValue(text.to_string())),
+    };
+
+    let inserted = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            data: HashMap::from([("amount".to_string(), value("before"))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("the original alias should write the real column");
+
+    rename_column_alias(
+        &pool,
+        RenameColumnAliasRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            old_column_name: "amount".to_string(),
+            new_column_name: "total_amount".to_string(),
+        },
+    )
+    .await
+    .expect("an alias should be renameable after rows exist");
+
+    let response = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            id: inserted.inserted_id,
+        },
+    )
+    .await
+    .expect("the existing row should be readable through the new alias");
+    assert_eq!(response.data.get("total_amount"), Some(&"before".to_string()));
+    assert!(!response.data.contains_key("amount"));
+    assert!(!response.data.contains_key(&physical_name));
+
+    for rejected_name in ["amount".to_string(), physical_name.clone()] {
+        let error = post_table_data(
+            &pool,
+            PostTableDataRequest {
+                profile_name: profile_name.clone(),
+                table_name: "orders".to_string(),
+                data: HashMap::from([(rejected_name, value("rejected"))]),
+            },
+            &indexer_tx,
+        )
+        .await
+        .expect_err("old aliases and real names must both be rejected");
+        assert_eq!(error.code(), Code::InvalidArgument);
+    }
+
+    let physical_update = put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            id: inserted.inserted_id,
+            data: HashMap::from([(physical_name, value("rejected"))]),
+            expected_revision: inserted.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect_err("PUT must reject a real column name too");
+    assert_eq!(physical_update.code(), Code::InvalidArgument);
+
+    put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            id: inserted.inserted_id,
+            data: HashMap::from([("total_amount".to_string(), value("updated"))]),
+            expected_revision: inserted.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("PUT should accept the current alias");
+
+    post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name,
+            table_name: "orders".to_string(),
+            data: HashMap::from([("total_amount".to_string(), value("after"))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("the new alias should write the unchanged real column");
+}
+
 /// An invoice names both a supplier and a buyer in one address book. Each is a
 /// column, so each carries an alias, and renaming one renames only that one.
 #[tokio::test]

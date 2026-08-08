@@ -1,6 +1,7 @@
 // src/server/services/search2_service.rs
 use crate::shared::column_mapping::{
-    TableColumnMapping, display_to_physical_map, load_table_column_mappings,
+    TableColumnMapping, display_to_physical_map, is_public_system_column,
+    load_table_column_mappings,
     remap_row_json_to_display_names,
 };
 use crate::shared::schema_qualifier::qualify_table_name_for_data;
@@ -152,10 +153,7 @@ async fn build_search_query(
         } else {
             "ASC"
         };
-        let sql_order_by = display_to_physical
-            .get(order_by)
-            .map(|name| name.as_str())
-            .unwrap_or(order_by.as_str());
+        let sql_order_by = resolve_public_column(order_by, &display_to_physical)?;
         format!("ORDER BY \"{}\" {}", sql_order_by, direction)
     } else {
         "ORDER BY id DESC".to_string()
@@ -205,10 +203,7 @@ fn build_filter_condition(
     bind_values: &mut Vec<String>,
 ) -> Result<String, String> {
     validate_identifier_format(&filter.column_name, "Column name").map_err(|e| e.to_string())?;
-    let sql_column_name = display_to_physical
-        .get(&filter.column_name)
-        .map(|name| name.as_str())
-        .unwrap_or(filter.column_name.as_str());
+    let sql_column_name = resolve_public_column(&filter.column_name, display_to_physical)?;
 
     // TODO this needs further check
     let filter_type =
@@ -266,6 +261,19 @@ fn build_filter_condition(
     Ok(condition)
 }
 
+fn resolve_public_column<'a>(
+    public_name: &'a str,
+    display_to_physical: &'a std::collections::HashMap<String, String>,
+) -> Result<&'a str, String> {
+    if let Some(physical_name) = display_to_physical.get(public_name) {
+        return Ok(physical_name);
+    }
+    if is_public_system_column(public_name) {
+        return Ok(public_name);
+    }
+    Err(format!("Column alias '{}' was not found", public_name))
+}
+
 async fn execute_query(
     pool: &PgPool,
     sql: &str,
@@ -321,7 +329,8 @@ async fn execute_query(
                     }
                 }
             }
-            let remapped_json = remap_row_json_to_display_names(raw_json, column_mappings);
+            let remapped_json = remap_row_json_to_display_names(raw_json, column_mappings)
+                .map_err(Status::failed_precondition)?;
             // One value per display column, positionally aligned with them, so a
             // column that is NULL for this row stays visible as an empty slot.
             let row_display_values = row_display_columns
@@ -350,6 +359,34 @@ async fn execute_query(
         .collect::<Result<Vec<_>, _>>()?;
 
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_public_column;
+    use std::collections::HashMap;
+
+    #[test]
+    fn resolves_an_alias_to_its_real_column_name() {
+        let mappings = HashMap::from([("customer".to_string(), "1".to_string())]);
+
+        assert_eq!(resolve_public_column("customer", &mappings).unwrap(), "1");
+    }
+
+    #[test]
+    fn rejects_a_real_column_name_at_the_public_boundary() {
+        let mappings = HashMap::from([("customer".to_string(), "column_1".to_string())]);
+
+        assert!(resolve_public_column("column_1", &mappings).is_err());
+    }
+
+    #[test]
+    fn accepts_a_public_system_column_explicitly() {
+        assert_eq!(
+            resolve_public_column("created_at", &HashMap::new()).unwrap(),
+            "created_at"
+        );
+    }
 }
 
 async fn execute_count_query(
