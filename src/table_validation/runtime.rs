@@ -2,14 +2,14 @@
 //!
 //! This module applies the canonical field-validation config from
 //! `table_validation_rules` to incoming table-data writes. Validation is
-//! performed on the backend's raw canonical value, not on any masked display
-//! representation used by clients.
+//! performed on the raw user input. Formatted mask values are strictly parsed
+//! back to raw input before validation.
 
 use crate::table_validation::config::deserialize_field_validation;
 use crate::table_validation::config::has_meaningful_validation;
 use crate::table_validation::post::repo;
 use common::proto::komp_ac::table_validation::{
-    CharacterConstraintKind, CountMode, FieldValidation, PatternPositionKind,
+    CharacterConstraintKind, CountMode, FieldValidation, MaskStorageMode, PatternPositionKind,
 };
 use prost_types::Value;
 use prost_types::value::Kind;
@@ -17,12 +17,17 @@ use regex::Regex;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
-use validation_core::{CountMode as CoreCountMode, count_text as count_core_text};
+use validation_core::{
+    CountMode as CoreCountMode, DisplayMask as CoreDisplayMask,
+    MaskStorageMode as CoreMaskStorageMode, count_text as count_core_text,
+};
 
 #[derive(Debug)]
 struct CompiledMask {
     raw_slot_count: usize,
     literal_chars: HashSet<char>,
+    display_mask: CoreDisplayMask,
+    storage_mode: CoreMaskStorageMode,
 }
 
 pub async fn load_runtime_validations(
@@ -123,21 +128,23 @@ fn validate_field_value(
         return Ok(());
     }
 
-    let Some(Kind::StringValue(raw_value)) = value.kind.as_ref() else {
+    let Some(Kind::StringValue(stored_value)) = value.kind.as_ref() else {
         return Ok(());
     };
 
-    if raw_value.is_empty() {
+    if stored_value.is_empty() {
         return validate_empty_value(field_name, validation);
     }
 
-    if let Some(mask) = &validation.mask {
+    let raw_value = if let Some(mask) = &validation.mask {
         let compiled_mask = compile_mask(mask)?;
-        validate_masked_raw_value(field_name, raw_value, &compiled_mask)?;
-    }
+        validate_masked_value(field_name, stored_value, &compiled_mask)?
+    } else {
+        stored_value.clone()
+    };
 
     if let Some(limits) = &validation.limits {
-        let count = count_text(raw_value, limits.count_mode)?;
+        let count = count_text(&raw_value, limits.count_mode)?;
 
         if limits.min > 0 && count < limits.min as usize {
             return Err(Status::invalid_argument(format!(
@@ -155,7 +162,7 @@ fn validate_field_value(
     }
 
     if let Some(pattern_rules) = &validation.pattern {
-        validate_pattern_rules(field_name, raw_value, pattern_rules)?;
+        validate_pattern_rules(field_name, &raw_value, pattern_rules)?;
     }
 
     if let Some(allowed_values) = &validation.allowed_values {
@@ -163,12 +170,12 @@ fn validate_field_value(
             allowed_values
                 .values
                 .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(raw_value))
+                .any(|allowed| allowed.eq_ignore_ascii_case(&raw_value))
         } else {
             allowed_values
                 .values
                 .iter()
-                .any(|allowed| allowed == raw_value)
+                .any(|allowed| allowed == &raw_value)
         };
 
         if !matches {
@@ -233,17 +240,45 @@ fn compile_mask(
         }
     }
 
+    let storage_mode = mask
+        .storage_mode
+        .map(MaskStorageMode::try_from)
+        .transpose()
+        .map_err(|_| Status::internal("Stored validation mask has invalid storage_mode"))?
+        .unwrap_or(MaskStorageMode::Raw);
+    let storage_mode = match storage_mode {
+        MaskStorageMode::Raw => CoreMaskStorageMode::Raw,
+        MaskStorageMode::Formatted => CoreMaskStorageMode::Formatted,
+    };
+    let display_mask = CoreDisplayMask::new(mask.pattern.clone(), input_char)
+        .with_storage_mode(storage_mode);
+
     Ok(CompiledMask {
         raw_slot_count,
         literal_chars,
+        display_mask,
+        storage_mode,
     })
 }
 
-fn validate_masked_raw_value(
+fn validate_masked_value(
     field_name: &str,
-    raw_value: &str,
+    stored_value: &str,
     compiled_mask: &CompiledMask,
-) -> Result<(), Status> {
+) -> Result<String, Status> {
+    let raw_value = match compiled_mask.storage_mode {
+        CoreMaskStorageMode::Raw => stored_value.to_string(),
+        CoreMaskStorageMode::Formatted => compiled_mask
+            .display_mask
+            .parse_stored(stored_value)
+            .map_err(|error| {
+                Status::invalid_argument(format!(
+                    "Validation failed for column '{}': invalid formatted mask value: {}",
+                    field_name, error
+                ))
+            })?,
+    };
+
     if raw_value.chars().count() > compiled_mask.raw_slot_count {
         return Err(Status::invalid_argument(format!(
             "Validation failed for column '{}': value exceeds mask capacity of {} raw characters",
@@ -251,9 +286,10 @@ fn validate_masked_raw_value(
         )));
     }
 
-    if let Some(literal) = raw_value
-        .chars()
-        .find(|ch| compiled_mask.literal_chars.contains(ch))
+    if compiled_mask.storage_mode == CoreMaskStorageMode::Raw
+        && let Some(literal) = raw_value
+            .chars()
+            .find(|ch| compiled_mask.literal_chars.contains(ch))
     {
         return Err(Status::invalid_argument(format!(
             "Validation failed for column '{}': value contains mask literal '{}'; submit the raw value without display separators",
@@ -261,7 +297,7 @@ fn validate_masked_raw_value(
         )));
     }
 
-    Ok(())
+    Ok(raw_value)
 }
 
 fn validate_pattern_rules(
@@ -402,12 +438,39 @@ mod tests {
             pattern: "n-n-n".to_string(),
             input_char: "n".to_string(),
             template_char: None,
+            storage_mode: None,
         };
         let compiled_mask = compile_mask(&mask).expect("compiled mask");
 
-        assert!(validate_masked_raw_value("code", "12", &compiled_mask).is_ok());
-        assert!(validate_masked_raw_value("code", "123", &compiled_mask).is_ok());
-        assert!(validate_masked_raw_value("code", "1234", &compiled_mask).is_err());
-        assert!(validate_masked_raw_value("code", "1-2", &compiled_mask).is_err());
+        assert!(validate_masked_value("code", "12", &compiled_mask).is_ok());
+        assert!(validate_masked_value("code", "123", &compiled_mask).is_ok());
+        assert!(validate_masked_value("code", "1234", &compiled_mask).is_err());
+        assert!(validate_masked_value("code", "1-2", &compiled_mask).is_err());
+    }
+
+    #[test]
+    fn formatted_mask_values_are_strictly_parsed_before_validation() {
+        let mask = DisplayMask {
+            pattern: "nnn/nn/nn".to_string(),
+            input_char: "n".to_string(),
+            template_char: Some("_".to_string()),
+            storage_mode: Some(MaskStorageMode::Formatted as i32),
+        };
+        let compiled_mask = compile_mask(&mask).expect("compiled mask");
+
+        assert_eq!(
+            validate_masked_value("code", "ab", &compiled_mask).unwrap(),
+            "ab"
+        );
+        assert_eq!(
+            validate_masked_value("code", "abc/", &compiled_mask).unwrap(),
+            "abc"
+        );
+        assert_eq!(
+            validate_masked_value("code", "abc/de/fg", &compiled_mask).unwrap(),
+            "abcdefg"
+        );
+        assert!(validate_masked_value("code", "abc", &compiled_mask).is_err());
+        assert!(validate_masked_value("code", "abc-de-fg", &compiled_mask).is_err());
     }
 }

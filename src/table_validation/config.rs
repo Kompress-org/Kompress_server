@@ -18,7 +18,7 @@
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_validation as pb;
 use common::proto::komp_ac::table_validation::{
-    CharacterConstraintKind, CountMode, FieldValidation, PatternPositionKind,
+    CharacterConstraintKind, CountMode, FieldValidation, MaskStorageMode, PatternPositionKind,
 };
 use regex::Regex;
 use sqlx::PgPool;
@@ -27,8 +27,8 @@ use tonic::Status;
 use validation_core::{
     AllowedValues as CoreAllowedValues, CharacterFilterSettings,
     CharacterLimits as CoreCharacterLimits, CountMode as CoreCountMode,
-    DisplayMask as CoreDisplayMask, PatternSettings, PositionFilterSettings, PositionRange,
-    ValidationSettings,
+    DisplayMask as CoreDisplayMask, MaskStorageMode as CoreMaskStorageMode, PatternSettings,
+    PositionFilterSettings, PositionRange, ValidationSettings,
 };
 
 pub fn empty_field_validation(data_key: String) -> FieldValidation {
@@ -452,7 +452,18 @@ fn proto_mask_to_core(mask: &pb::DisplayMask) -> Result<CoreDisplayMask, Status>
         Status::invalid_argument("Display mask input_char must contain exactly one character")
     })?;
 
-    let mut core = CoreDisplayMask::new(mask.pattern.clone(), input_char);
+    let storage_mode = mask
+        .storage_mode
+        .map(MaskStorageMode::try_from)
+        .transpose()
+        .map_err(|_| Status::invalid_argument("Display mask storage_mode is invalid"))?
+        .unwrap_or(MaskStorageMode::Raw);
+    let core_storage_mode = match storage_mode {
+        MaskStorageMode::Raw => CoreMaskStorageMode::Raw,
+        MaskStorageMode::Formatted => CoreMaskStorageMode::Formatted,
+    };
+    let mut core = CoreDisplayMask::new(mask.pattern.clone(), input_char)
+        .with_storage_mode(core_storage_mode);
 
     if let Some(template_char) = mask.template_char.as_deref() {
         core = core.with_template(single_character(template_char).ok_or_else(|| {
@@ -475,6 +486,10 @@ fn core_mask_to_proto(mask: CoreDisplayMask) -> pb::DisplayMask {
         pattern: mask.pattern().to_string(),
         input_char: mask.input_char().to_string(),
         template_char,
+        storage_mode: Some(match mask.storage_mode() {
+            CoreMaskStorageMode::Raw => MaskStorageMode::Raw as i32,
+            CoreMaskStorageMode::Formatted => MaskStorageMode::Formatted as i32,
+        }),
     }
 }
 
@@ -713,6 +728,11 @@ fn validate_mask(
             Some(template_char),
             "Display mask template_char must contain exactly one character",
         )?;
+    }
+
+    if let Some(storage_mode) = mask.storage_mode {
+        MaskStorageMode::try_from(storage_mode)
+            .map_err(|_| Status::invalid_argument("Display mask storage_mode is invalid"))?;
     }
 
     Ok(())
