@@ -349,7 +349,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
             profile_name: profile_name.clone(),
             table_name: "account_boundary_rows".to_string(),
             data: std::collections::HashMap::from([
-                ("name".to_string(), text_value("ACCOUNT-BOUNDARY")),
+                ("name".to_string(), text_value("ACC-BOUND")),
                 ("tax_point_date".to_string(), text_value("2026-01-01")),
                 ("account".to_string(), text_value("311/10")),
                 ("debit".to_string(), text_value("10")),
