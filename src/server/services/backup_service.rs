@@ -246,6 +246,8 @@ impl BackupServiceImpl {
             output: String::new(),
             started_at_unix_seconds: unix_seconds(),
             finished_at_unix_seconds: 0,
+            artifact_path: String::new(),
+            artifact_sha256: String::new(),
         };
 
         self.state
@@ -257,21 +259,23 @@ impl BackupServiceImpl {
         let state = self.state.clone();
         let noun = operation_noun(kind);
         tokio::spawn(async move {
-            let output = match job {
-                OperationJob::PgBackRest { binary, args } => {
-                    run_pgbackrest(&binary, args).await
-                }
+            let outcome = match job {
+                OperationJob::PgBackRest { binary, args } => run_pgbackrest(&binary, args)
+                    .await
+                    .map(OperationOutcome::from_process),
                 // A dump reports its own failures as text, which the operation
                 // record carries the same way it carries a failed tool's output.
                 OperationJob::PgDump { database } => {
                     Ok(match dump::run(&state.dump_config, &database).await {
-                        Ok(report) => ProcessOutput {
+                        Ok(report) => OperationOutcome {
                             success: true,
-                            combined_output: report.to_string(),
+                            output: report.to_string(),
+                            artifact: Some(report),
                         },
-                        Err(error) => ProcessOutput {
+                        Err(error) => OperationOutcome {
                             success: false,
-                            combined_output: error,
+                            output: error,
+                            artifact: None,
                         },
                     })
                 }
@@ -279,16 +283,21 @@ impl BackupServiceImpl {
             let mut operations = state.operations.lock().await;
             if let Some(operation) = operations.get_mut(&operation_id) {
                 operation.finished_at_unix_seconds = unix_seconds();
-                match output {
-                    Ok(output) if output.success => {
+                match outcome {
+                    Ok(outcome) if outcome.success => {
                         operation.status = OperationStatus::Succeeded as i32;
                         operation.message = format!("{noun} succeeded");
-                        operation.output = output.combined_output;
+                        operation.output = outcome.output;
+                        // Where the operator can find what the operation wrote.
+                        if let Some(artifact) = outcome.artifact {
+                            operation.artifact_path = artifact.path.display().to_string();
+                            operation.artifact_sha256 = artifact.sha256;
+                        }
                     }
-                    Ok(output) => {
+                    Ok(outcome) => {
                         operation.status = OperationStatus::Failed as i32;
                         operation.message = format!("{noun} failed");
-                        operation.output = output.combined_output;
+                        operation.output = outcome.output;
                     }
                     Err(error) => {
                         operation.status = OperationStatus::Failed as i32;
@@ -311,6 +320,24 @@ fn operation_noun(kind: OperationKind) -> &'static str {
     match kind {
         OperationKind::Dump => "pg_dump",
         _ => "pgBackRest operation",
+    }
+}
+
+/// What a finished operation leaves in its record. `artifact` is set only when
+/// the operation produced a file the caller needs to be able to find.
+struct OperationOutcome {
+    success: bool,
+    output: String,
+    artifact: Option<dump::DumpReport>,
+}
+
+impl OperationOutcome {
+    fn from_process(output: ProcessOutput) -> Self {
+        Self {
+            success: output.success,
+            output: output.combined_output,
+            artifact: None,
+        }
     }
 }
 

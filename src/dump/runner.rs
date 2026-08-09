@@ -28,8 +28,8 @@ impl fmt::Display for DumpReport {
 /// Writes one dump and returns only once it is known to be complete.
 ///
 /// The dump is written under a `.partial` name, read back, and renamed only
-/// after it verifies. A run that fails at any point leaves nothing behind, so a
-/// file under its final name is always a dump that can be restored from.
+/// after it verifies. An error returned by the procedure removes its temporary
+/// artifacts, so a file under its final name is always a verified dump.
 pub async fn run(
     config: &DumpConfig,
     database: &DatabaseConfig,
@@ -42,8 +42,22 @@ pub async fn run(
     })?;
     set_mode(&config.dump_dir, 0o700).await?;
 
+    // Report an absolute path. `PG_DUMP_DIR` may be relative, and a relative
+    // path in a report tells whoever reads it nothing about where the dump is:
+    // it is resolved against the server's working directory, not theirs.
+    let dump_dir = fs::canonicalize(&config.dump_dir).await.map_err(|error| {
+        format!(
+            "failed to resolve dump directory {}: {error}",
+            config.dump_dir.display()
+        )
+    })?;
+    let config = DumpConfig {
+        dump_dir,
+        ..config.clone()
+    };
+
     let file_name = format!("dump-{}-{}.dump", utc_stamp(), Uuid::new_v4());
-    dump_into(config, database, &file_name).await
+    dump_into(&config, database, &file_name).await
 }
 
 async fn dump_into(
@@ -53,15 +67,28 @@ async fn dump_into(
 ) -> Result<DumpReport, String> {
     let final_path = config.dump_dir.join(file_name);
     let partial_path = config.dump_dir.join(format!("{file_name}.partial"));
+    let checksum_path = final_path.with_extension("dump.sha256");
+    let partial_checksum_path = final_path.with_extension("dump.sha256.partial");
 
     // Create the file before pg_dump opens it, so its contents are never
     // readable by other users even for the duration of the dump. A dump holds
     // every row in the database, password hashes included.
     create_private_file(&partial_path).await?;
 
-    let result = dump_and_verify(config, database, &partial_path, &final_path, file_name).await;
+    let result = dump_and_verify(
+        config,
+        database,
+        &partial_path,
+        &final_path,
+        &partial_checksum_path,
+        &checksum_path,
+        file_name,
+    )
+    .await;
     if result.is_err() {
         let _ = fs::remove_file(&partial_path).await;
+        let _ = fs::remove_file(&partial_checksum_path).await;
+        let _ = fs::remove_file(&checksum_path).await;
     }
     result
 }
@@ -71,6 +98,8 @@ async fn dump_and_verify(
     database: &DatabaseConfig,
     partial_path: &Path,
     final_path: &Path,
+    partial_checksum_path: &Path,
+    checksum_path: &Path,
     file_name: &str,
 ) -> Result<DumpReport, String> {
     // The password travels in the environment, never in the argument list:
@@ -93,11 +122,15 @@ async fn dump_and_verify(
         return Err(describe_failure(&config.dump_binary, &dump.combined_output));
     }
 
-    // Read the archive back. pg_dump exiting zero says it finished; listing the
-    // archive says the file on disk can actually be restored from.
+    // Read every archived object back into a discarded SQL script. Unlike
+    // `--list`, this traverses the data payload as well as the catalogue without
+    // connecting to a database or executing anything from the archive.
     let verify = process::run(
         &config.restore_binary,
-        vec!["--list".to_string(), partial_path.display().to_string()],
+        vec![
+            "--file=/dev/null".to_string(),
+            partial_path.display().to_string(),
+        ],
         &[],
     )
     .await?;
@@ -110,23 +143,32 @@ async fn dump_and_verify(
 
     let sha256 = sha256_file(partial_path).await?;
 
-    // The rename is the commit point: the dump takes its final name only once
-    // it has been written in full and verified.
-    fs::rename(partial_path, final_path)
-        .await
-        .map_err(|error| format!("failed to publish dump {}: {error}", final_path.display()))?;
-
-    // Recorded so a stored dump can be checked for bit rot later.
-    let checksum_path = final_path.with_extension("dump.sha256");
-    create_private_file(&checksum_path).await?;
-    fs::write(&checksum_path, format!("{sha256}  {file_name}\n"))
+    // Publish the checksum first. The dump rename below is the commit point, so
+    // a file under its final dump name always has its final checksum beside it.
+    create_private_file(partial_checksum_path).await?;
+    fs::write(
+        partial_checksum_path,
+        format!("{sha256}  {file_name}\n"),
+    )
+    .await
+    .map_err(|error| {
+        format!(
+            "failed to write checksum {}: {error}",
+            partial_checksum_path.display()
+        )
+    })?;
+    fs::rename(partial_checksum_path, checksum_path)
         .await
         .map_err(|error| {
             format!(
-                "failed to write checksum {}: {error}",
+                "failed to publish checksum {}: {error}",
                 checksum_path.display()
             )
         })?;
+
+    fs::rename(partial_path, final_path)
+        .await
+        .map_err(|error| format!("failed to publish dump {}: {error}", final_path.display()))?;
 
     Ok(DumpReport {
         path: final_path.to_path_buf(),

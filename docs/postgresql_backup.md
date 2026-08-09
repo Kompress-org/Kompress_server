@@ -121,10 +121,12 @@ The dump connects with the server's own `RUST_DB_*` credentials and writes to `P
 
 What the procedure guarantees:
 
-- A file under its final name is always a complete, restorable dump. The dump is written under a `.partial` name, read back with `pg_restore --list`, and renamed only after it verifies. A run that fails at any step removes the partial file. A `.partial` file is never a dump.
+- A file under its final name is always a complete, readable dump. The dump is written under a `.partial` name, fully read back through `pg_restore` without connecting to a database, and renamed only after it verifies. An ordinary failure removes partial files. A `.partial` file is never a dump.
 - Every dump is written alongside a `.sha256` file, so a stored dump can be checked for bit rot with `sha256sum -c`.
 - The dump file is created with mode `0600` before pg_dump opens it, and the dump directory with `0700`. A dump contains every row in the database, including password hashes.
 - The database password is passed to pg_dump in its environment, never in its arguments, which any user on the host can read.
+
+A succeeded dump reports where it went. `GetOperationStatus` returns `artifact_path` and `artifact_sha256` on the operation, so the caller does not have to read them out of `output`. The path is absolute and on the server host, not on the caller's machine; a relative `PG_DUMP_DIR` is resolved before it is reported. Both fields are empty for operations that produce no file.
 
 The dump is one database, not the cluster. PostgreSQL login roles live at cluster level and are not included; application users are rows in `users` and are included.
 
