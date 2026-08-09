@@ -24,6 +24,8 @@
 //   data:*                     every table everywhere
 //   journal:<profile>          the accounting journal of one profile
 //   journal:*                  every profile's journal
+//   ecb:<profile>              ECB conversion previews and evidence, one profile
+//   ecb:*                      ECB conversion data everywhere
 //
 // `keyMatch` gives the wildcards their meaning, so a grant on `data:acme/*`
 // automatically covers a table defined in `acme` tomorrow.
@@ -164,6 +166,11 @@ pub const WRITE_ACTIONS: [&str; 3] = [action::INSERT, action::UPDATE, action::DE
 
 pub const ALL_DATA: &str = "data:*";
 pub const ALL_JOURNALS: &str = "journal:*";
+pub const ALL_ECB: &str = "ecb:*";
+
+/// ECB conversion data is imported and written by the server alone, so its
+/// objects only ever carry `read`.
+pub const ECB_ACTIONS: [&str; 1] = [action::READ];
 
 /// The permission object for one table. `root_table` must already be the family
 /// root -- use [`resolve_table_object`] when starting from an arbitrary table.
@@ -177,6 +184,17 @@ pub fn profile_object(profile: &str) -> String {
 
 pub fn journal_object(profile: &str) -> String {
     format!("journal:{profile}")
+}
+
+/// ECB previews and conversion evidence for one profile. Separate from the
+/// profile's tables so a role can hold one without the other.
+pub fn ecb_object(profile: &str) -> String {
+    format!("ecb:{profile}")
+}
+
+/// Whether an object names ECB conversion data.
+pub fn is_ecb_object(object: &str) -> bool {
+    object == ALL_ECB || object.starts_with("ecb:")
 }
 
 // ---------------------------------------------------------------------------
@@ -220,6 +238,11 @@ fn base_policies() -> Vec<Vec<String>> {
     policies.push(vec![
         SUPERADMIN.to_string(),
         ALL_JOURNALS.to_string(),
+        action::READ.to_string(),
+    ]);
+    policies.push(vec![
+        SUPERADMIN.to_string(),
+        ALL_ECB.to_string(),
         action::READ.to_string(),
     ]);
 
@@ -467,10 +490,13 @@ fn is_identifier(value: &str) -> bool {
 /// Whether an object string is one an admin is allowed to grant. Structural
 /// areas are excluded on purpose: they exist only in the Rust base policy.
 pub fn is_grantable_object(object: &str) -> bool {
-    if object == ALL_DATA || object == ALL_JOURNALS {
+    if object == ALL_DATA || object == ALL_JOURNALS || object == ALL_ECB {
         return true;
     }
     if let Some(profile) = object.strip_prefix("journal:") {
+        return is_identifier(profile);
+    }
+    if let Some(profile) = object.strip_prefix("ecb:") {
         return is_identifier(profile);
     }
     let Some(rest) = object.strip_prefix("data:") else {
@@ -484,10 +510,13 @@ pub fn is_grantable_object(object: &str) -> bool {
 
 /// The profile an object refers to, or `None` for the all-profiles wildcards.
 pub fn object_profile(object: &str) -> Option<&str> {
-    if object == ALL_DATA || object == ALL_JOURNALS {
+    if object == ALL_DATA || object == ALL_JOURNALS || object == ALL_ECB {
         return None;
     }
     if let Some(profile) = object.strip_prefix("journal:") {
+        return Some(profile);
+    }
+    if let Some(profile) = object.strip_prefix("ecb:") {
         return Some(profile);
     }
     let rest = object.strip_prefix("data:")?;
@@ -525,8 +554,14 @@ pub fn validate_grant_rules(
     if !is_grantable_object(object) {
         return Err(Status::invalid_argument(format!(
             "'{object}' is not a grantable object; expected data:<profile>/<table>, \
-             data:<profile>/*, data:*, journal:<profile> or journal:*"
+             data:<profile>/*, data:*, journal:<profile>, journal:*, ecb:<profile> \
+             or ecb:*"
         )));
+    }
+    if is_ecb_object(object) && action != action::READ {
+        return Err(Status::invalid_argument(
+            "ECB conversion data is written by the server and can only be granted for reading",
+        ));
     }
     if !outranks(actor, target) {
         return Err(Status::permission_denied(format!(
@@ -589,14 +624,25 @@ fn reject_structural_write(role: &str, action: &str) -> Result<(), Status> {
     Ok(())
 }
 
-/// Resolves an arbitrary table to the permission object of its family root.
-/// A child of a template family answers with its root, so one grant covers the
-/// header and every line-item table beneath it.
+/// The single answer given both for a table that does not exist and for one the
+/// caller may not know about. Keeping them identical is what stops an
+/// unauthorized caller from mapping out the table names in a profile by
+/// watching which error comes back.
+fn unknown_table(profile: &str, table: &str) -> Status {
+    Status::not_found(format!(
+        "Table '{table}' not found in profile '{profile}'"
+    ))
+}
+
+/// Resolves an arbitrary table to the permission object of its family root, or
+/// `None` when no such table exists. A child of a template family answers with
+/// its root, so one grant covers the header and every line-item table beneath
+/// it.
 pub async fn resolve_table_object(
     pool: &PgPool,
     profile: &str,
     table: &str,
-) -> Result<String, Status> {
+) -> Result<Option<String>, Status> {
     let root = sqlx::query_scalar::<_, String>(
         r#"
         SELECT COALESCE(root.table_name, definition.table_name)
@@ -610,14 +656,19 @@ pub async fn resolve_table_object(
     .bind(table)
     .fetch_optional(pool)
     .await
-    .map_err(|e| Status::internal(format!("Failed to resolve table permission object: {e}")))?
-    .ok_or_else(|| Status::not_found(format!("Table '{table}' not found in profile '{profile}'")))?;
+    .map_err(|e| Status::internal(format!("Failed to resolve table permission object: {e}")))?;
 
-    Ok(table_object(profile, &root))
+    Ok(root.map(|root| table_object(profile, &root)))
 }
 
 /// The check every data-plane handler makes: resolve the table to its family
 /// root, refuse structural writers outright, then enforce.
+///
+/// A caller who cannot read the table is told it does not exist, so a missing
+/// table and a forbidden one are indistinguishable. Only once a caller can read
+/// the table does a refusal name the action it refused -- at that point they
+/// already know the table is there, and a precise error is worth more than the
+/// secret it keeps.
 pub async fn authorize_table<T>(
     pool: &PgPool,
     request: &Request<T>,
@@ -627,12 +678,21 @@ pub async fn authorize_table<T>(
 ) -> Result<(), Status> {
     let role = role_of(request)?.to_string();
     reject_structural_write(&role, action)?;
-    let object = resolve_table_object(pool, profile, table).await?;
+
+    let Some(object) = resolve_table_object(pool, profile, table).await? else {
+        return Err(unknown_table(profile, table));
+    };
 
     if enforce(&role, &object, action).map_err(|e| Status::internal(e.to_string()))? {
-        Ok(())
-    } else {
+        return Ok(());
+    }
+
+    let visible =
+        enforce(&role, &object, action::READ).map_err(|e| Status::internal(e.to_string()))?;
+    if visible {
         Err(denied(&role, &object, action))
+    } else {
+        Err(unknown_table(profile, table))
     }
 }
 
@@ -655,14 +715,30 @@ pub fn authorize_journal<T>(
 }
 
 /// Non-failing read check, for filtering listings down to what a caller may see.
+/// A table that no longer exists reads as invisible rather than as an error, so
+/// one stale reference cannot fail a whole listing.
 pub async fn may_read_table(
     pool: &PgPool,
     role: &str,
     profile: &str,
     table: &str,
 ) -> Result<bool, Status> {
-    let object = resolve_table_object(pool, profile, table).await?;
+    let Some(object) = resolve_table_object(pool, profile, table).await? else {
+        return Ok(false);
+    };
     enforce(role, &object, action::READ).map_err(|e| Status::internal(e.to_string()))
+}
+
+/// ECB conversion previews and evidence for one profile.
+pub fn authorize_ecb<T>(request: &Request<T>, profile: &str) -> Result<(), Status> {
+    let role = role_of(request)?;
+    let object = ecb_object(profile);
+
+    if enforce(role, &object, action::READ).map_err(|e| Status::internal(e.to_string()))? {
+        Ok(())
+    } else {
+        Err(denied(role, &object, action::READ))
+    }
 }
 
 /// Whether a role may see anything at all in a profile. Used to reject a
@@ -901,6 +977,39 @@ mod tests {
         )
         .expect_err("manage is not a data-plane action");
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    }
+
+    #[tokio::test]
+    async fn ecb_data_is_withheld_until_granted_and_never_bundled_with_tables() {
+        let e = enforcer_with(&[("clerk", ALL_DATA, action::READ)], &[]).await;
+
+        // A role with the run of every table still cannot see ECB conversions,
+        // so an admin excludes them simply by not granting them.
+        assert!(!e.enforce(("clerk", "ecb:acme", action::READ)).unwrap());
+
+        let granted = enforcer_with(&[("analyst", "ecb:acme", action::READ)], &[]).await;
+        assert!(granted.enforce(("analyst", "ecb:acme", action::READ)).unwrap());
+        assert!(!granted.enforce(("analyst", "ecb:other", action::READ)).unwrap());
+
+        // superadmin reads it everywhere, like the rest of the data plane.
+        assert!(e.enforce((SUPERADMIN, "ecb:acme", action::READ)).unwrap());
+    }
+
+    #[test]
+    fn ecb_objects_are_grantable_for_reading_only() {
+        assert!(is_grantable_object(ALL_ECB));
+        assert!(is_grantable_object("ecb:acme"));
+        assert!(!is_grantable_object("ecb:Acme"));
+
+        assert!(
+            validate_grant_rules(ADMIN, "clerk", RoleKind::Data, "ecb:acme", action::READ).is_ok()
+        );
+        for act in WRITE_ACTIONS {
+            let error =
+                validate_grant_rules(ADMIN, "clerk", RoleKind::Data, "ecb:acme", act)
+                    .expect_err("ECB data is written by the server alone");
+            assert_eq!(error.code(), tonic::Code::InvalidArgument, "{act}");
+        }
     }
 
     #[test]

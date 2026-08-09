@@ -294,6 +294,13 @@ pub async fn list_grantable_objects(
             .collect(),
     };
 
+    // ECB conversion data is imported by the server, so read is the only thing
+    // that can be granted on it regardless of the target role's kind.
+    let ecb_actions: Vec<String> = rbac::ECB_ACTIONS
+        .iter()
+        .map(|action| (*action).to_string())
+        .collect();
+
     let rows = sqlx::query_as::<_, GrantableObjectRow>(
         r#"
         SELECT schema.name AS profile_name, definition.table_name AS table_name
@@ -333,6 +340,13 @@ pub async fn list_grantable_objects(
             kind: "global_journal".to_string(),
             allowed_actions: allowed_actions.clone(),
         },
+        GrantableObject {
+            object: rbac::ALL_ECB.to_string(),
+            profile: String::new(),
+            table: String::new(),
+            kind: "global_ecb".to_string(),
+            allowed_actions: ecb_actions.clone(),
+        },
     ];
 
     for (profile, tables) in profiles {
@@ -349,6 +363,13 @@ pub async fn list_grantable_objects(
             table: String::new(),
             kind: "journal".to_string(),
             allowed_actions: allowed_actions.clone(),
+        });
+        objects.push(GrantableObject {
+            object: rbac::ecb_object(&profile),
+            profile: profile.clone(),
+            table: String::new(),
+            kind: "ecb".to_string(),
+            allowed_actions: ecb_actions.clone(),
         });
         for table in tables {
             objects.push(GrantableObject {

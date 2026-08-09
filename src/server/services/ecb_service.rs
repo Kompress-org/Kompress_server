@@ -1,3 +1,4 @@
+use crate::auth::logic::rbac;
 use crate::ecb::preview_ecb_conversion;
 use crate::tables_data::handlers::list_ecb_conversion_evidence;
 use common::proto::komp_ac::ecb::ecb_service_server::EcbService;
@@ -19,6 +20,7 @@ impl EcbService for EcbServiceImpl {
         &self,
         request: Request<PreviewEcbConversionRequest>,
     ) -> Result<Response<PreviewEcbConversionResponse>, Status> {
+        rbac::authorize_ecb(&request, &request.get_ref().profile_name)?;
         let response = preview_ecb_conversion(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -27,6 +29,7 @@ impl EcbService for EcbServiceImpl {
         &self,
         request: Request<ListEcbConversionEvidenceRequest>,
     ) -> Result<Response<ListEcbConversionEvidenceResponse>, Status> {
+        rbac::authorize_ecb(&request, &request.get_ref().profile_name)?;
         let response = list_ecb_conversion_evidence(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
