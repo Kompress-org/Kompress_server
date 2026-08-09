@@ -86,7 +86,7 @@ pub async fn run_server(
     let auth_service = AuthServiceImpl {
         db_pool: db_pool.clone(),
     };
-    let backup_service = BackupServiceImpl::new(db_pool.clone());
+    let backup_service = BackupServiceImpl::new(db_pool.clone(), db_config);
     let document_data_service = DocumentDataServiceImpl {
         db_pool: db_pool.clone(),
     };

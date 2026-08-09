@@ -9,6 +9,7 @@ pub mod analytics;
 pub mod auth;
 pub mod db;
 pub mod document_data;
+pub mod dump;
 pub mod ecb;
 pub mod indexer;
 pub mod quantity_ledger;

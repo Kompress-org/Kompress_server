@@ -101,14 +101,34 @@ Available RPCs:
 
 - `StartBackup(StartBackupRequest)`: starts a full, differential, or incremental backup.
 - `StartCheck(Empty)`: runs `pgbackrest check`.
+- `StartDump(Empty)`: writes one verified logical dump of the application database. See Logical Dumps.
 - `GetBackupInfo(Empty)`: runs `pgbackrest info` and returns the output.
-- `GetOperationStatus(GetOperationStatusRequest)`: polls an async backup/check operation.
+- `GetOperationStatus(GetOperationStatusRequest)`: polls an async backup/check/dump operation.
 
 `StartBackup` returns immediately with an `operation_id`. The frontend should poll `GetOperationStatus` until the status becomes `SUCCEEDED` or `FAILED`.
 
-Only one backup/check operation can run at a time. If another operation is running, the API returns `failed_precondition`.
+Only one backup/check/dump operation can run at a time. If another operation is running, the API returns `failed_precondition`.
 
 There are no restore RPCs or Makefile restore targets. Recovery, if ever needed, is outside this application's command surface.
+
+## Logical Dumps
+
+pgBackRest copies the whole cluster at disk level. A logical dump copies one database as data, which covers what a physical backup cannot: moving a database to another machine, loading it into a newer PostgreSQL major version, and reading the contents to confirm what a backup actually holds.
+
+The procedure lives in `src/dump`, separate from the service that exposes it. `StartDump` authorizes the caller and tracks the operation; `dump::run` decides what a valid dump is. There is no dump script and no Makefile dump target, so the guarantees below hold however a dump is triggered.
+
+The dump connects with the server's own `RUST_DB_*` credentials and writes to `PG_DUMP_DIR` (default `dumps/`) in pg_dump's custom format, so it is loaded with `pg_restore`, not `psql`. `PG_DUMP_BIN` and `PG_RESTORE_BIN` override the binaries.
+
+What the procedure guarantees:
+
+- A file under its final name is always a complete, restorable dump. The dump is written under a `.partial` name, read back with `pg_restore --list`, and renamed only after it verifies. A run that fails at any step removes the partial file. A `.partial` file is never a dump.
+- Every dump is written alongside a `.sha256` file, so a stored dump can be checked for bit rot with `sha256sum -c`.
+- The dump file is created with mode `0600` before pg_dump opens it, and the dump directory with `0700`. A dump contains every row in the database, including password hashes.
+- The database password is passed to pg_dump in its environment, never in its arguments, which any user on the host can read.
+
+The dump is one database, not the cluster. PostgreSQL login roles live at cluster level and are not included; application users are rows in `users` and are included.
+
+Retention, copying dumps off the machine, and scheduling are deliberately not handled here. A dump produces one verified file and nothing else.
 
 ## Recovery Model
 

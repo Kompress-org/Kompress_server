@@ -1,4 +1,7 @@
 use crate::auth::rbac;
+use crate::db::DatabaseConfig;
+use crate::dump::{self, DumpConfig};
+use crate::shared::process::{self, ProcessOutput};
 use common::proto::komp_ac::{
     backup::{
         BackupInfoResponse, BackupOperationResponse, BackupType, GetOperationStatusRequest,
@@ -8,11 +11,10 @@ use common::proto::komp_ac::{
 };
 use std::{
     collections::HashMap,
-    process::Stdio,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::{process::Command, sync::Mutex};
+use tokio::sync::Mutex;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 use sqlx::PgPool;
@@ -28,6 +30,11 @@ struct BackupState {
     operations: Mutex<HashMap<String, BackupOperationResponse>>,
     running_operation: Mutex<Option<String>>,
     config: PgBackRestConfig,
+    dump_config: DumpConfig,
+    /// The credentials this server's pool was built from. A dump has to target
+    /// the database the server is actually running on, so it reuses this rather
+    /// than reading the environment a second time.
+    database: DatabaseConfig,
 }
 
 #[derive(Clone, Debug)]
@@ -37,14 +44,24 @@ struct PgBackRestConfig {
     stanza: String,
 }
 
+/// What a running operation executes. Backups and checks shell out to a single
+/// pgBackRest process; a dump is a sequence of steps this server performs.
+#[derive(Debug)]
+enum OperationJob {
+    PgBackRest { binary: String, args: Vec<String> },
+    PgDump { database: DatabaseConfig },
+}
+
 impl BackupServiceImpl {
-    pub fn new(db_pool: PgPool) -> Self {
+    pub fn new(db_pool: PgPool, database: &DatabaseConfig) -> Self {
         Self {
             db_pool,
             state: Arc::new(BackupState {
                 operations: Mutex::new(HashMap::new()),
                 running_operation: Mutex::new(None),
                 config: PgBackRestConfig::from_env(),
+                dump_config: DumpConfig::from_env(),
+                database: database.clone(),
             }),
         }
     }
@@ -99,7 +116,11 @@ impl BackupService for BackupServiceImpl {
         args.push("backup".to_string());
 
         let operation = self
-            .start_operation(OperationKind::Backup, args, "pgBackRest backup started")
+            .start_operation(
+                OperationKind::Backup,
+                self.pgbackrest_job(args),
+                "pgBackRest backup started",
+            )
             .await?;
         Ok(Response::new(operation))
     }
@@ -113,7 +134,46 @@ impl BackupService for BackupServiceImpl {
         args.push("check".to_string());
 
         let operation = self
-            .start_operation(OperationKind::Check, args, "pgBackRest check started")
+            .start_operation(
+                OperationKind::Check,
+                self.pgbackrest_job(args),
+                "pgBackRest check started",
+            )
+            .await?;
+        Ok(Response::new(operation))
+    }
+
+    /// Writes one verified logical dump of the application database. pgBackRest
+    /// copies the cluster at disk level; a dump is the same data in a form that
+    /// can be moved to another machine or loaded into a newer PostgreSQL.
+    async fn start_dump(
+        &self,
+        request: Request<Empty>,
+    ) -> Result<Response<BackupOperationResponse>, Status> {
+        authorize_backup(&self.db_pool, &request).await?;
+
+        // A dump names the database it connects to. Refuse to run unless that
+        // name is the database this server is serving, so a stale or mistaken
+        // configuration cannot quietly dump something else.
+        let connected: String = sqlx::query_scalar("SELECT current_database()")
+            .fetch_one(&self.db_pool)
+            .await
+            .map_err(|error| Status::internal(format!("failed to identify database: {error}")))?;
+        if connected != self.state.database.database_name {
+            return Err(Status::failed_precondition(format!(
+                "refusing to dump {}: this server is connected to {connected}",
+                self.state.database.database_name
+            )));
+        }
+
+        let operation = self
+            .start_operation(
+                OperationKind::Dump,
+                OperationJob::PgDump {
+                    database: self.state.database.clone(),
+                },
+                "pg_dump started",
+            )
             .await?;
         Ok(Response::new(operation))
     }
@@ -128,7 +188,7 @@ impl BackupService for BackupServiceImpl {
 
         let output = run_pgbackrest(&self.state.config.binary, args).await?;
         Ok(Response::new(BackupInfoResponse {
-            success: output.status_success,
+            success: output.success,
             output: output.combined_output,
         }))
     }
@@ -154,16 +214,23 @@ impl BackupService for BackupServiceImpl {
 }
 
 impl BackupServiceImpl {
+    fn pgbackrest_job(&self, args: Vec<String>) -> OperationJob {
+        OperationJob::PgBackRest {
+            binary: self.state.config.binary.clone(),
+            args,
+        }
+    }
+
     async fn start_operation(
         &self,
         kind: OperationKind,
-        args: Vec<String>,
+        job: OperationJob,
         message: &str,
     ) -> Result<BackupOperationResponse, Status> {
         let mut running = self.state.running_operation.lock().await;
         if running.is_some() {
             return Err(Status::failed_precondition(
-                "another pgBackRest operation is already running",
+                "another backup operation is already running",
             ));
         }
 
@@ -188,25 +255,44 @@ impl BackupServiceImpl {
             .insert(operation_id.clone(), operation.clone());
 
         let state = self.state.clone();
+        let noun = operation_noun(kind);
         tokio::spawn(async move {
-            let output = run_pgbackrest(&state.config.binary, args).await;
+            let output = match job {
+                OperationJob::PgBackRest { binary, args } => {
+                    run_pgbackrest(&binary, args).await
+                }
+                // A dump reports its own failures as text, which the operation
+                // record carries the same way it carries a failed tool's output.
+                OperationJob::PgDump { database } => {
+                    Ok(match dump::run(&state.dump_config, &database).await {
+                        Ok(report) => ProcessOutput {
+                            success: true,
+                            combined_output: report.to_string(),
+                        },
+                        Err(error) => ProcessOutput {
+                            success: false,
+                            combined_output: error,
+                        },
+                    })
+                }
+            };
             let mut operations = state.operations.lock().await;
             if let Some(operation) = operations.get_mut(&operation_id) {
                 operation.finished_at_unix_seconds = unix_seconds();
                 match output {
-                    Ok(output) if output.status_success => {
+                    Ok(output) if output.success => {
                         operation.status = OperationStatus::Succeeded as i32;
-                        operation.message = "pgBackRest operation succeeded".to_string();
+                        operation.message = format!("{noun} succeeded");
                         operation.output = output.combined_output;
                     }
                     Ok(output) => {
                         operation.status = OperationStatus::Failed as i32;
-                        operation.message = "pgBackRest operation failed".to_string();
+                        operation.message = format!("{noun} failed");
                         operation.output = output.combined_output;
                     }
                     Err(error) => {
                         operation.status = OperationStatus::Failed as i32;
-                        operation.message = "failed to run pgBackRest".to_string();
+                        operation.message = format!("failed to run {noun}");
                         operation.output = error.to_string();
                     }
                 }
@@ -221,33 +307,17 @@ impl BackupServiceImpl {
     }
 }
 
-struct PgBackRestOutput {
-    status_success: bool,
-    combined_output: String,
+fn operation_noun(kind: OperationKind) -> &'static str {
+    match kind {
+        OperationKind::Dump => "pg_dump",
+        _ => "pgBackRest operation",
+    }
 }
 
-async fn run_pgbackrest(binary: &str, args: Vec<String>) -> Result<PgBackRestOutput, Status> {
-    let output = Command::new(binary)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
+async fn run_pgbackrest(binary: &str, args: Vec<String>) -> Result<ProcessOutput, Status> {
+    process::run(binary, args, &[])
         .await
-        .map_err(|e| Status::internal(format!("failed to execute pgBackRest: {}", e)))?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let combined_output = if stderr.is_empty() {
-        stdout.to_string()
-    } else if stdout.is_empty() {
-        stderr.to_string()
-    } else {
-        format!("{}\n{}", stdout, stderr)
-    };
-
-    Ok(PgBackRestOutput {
-        status_success: output.status.success(),
-        combined_output,
-    })
+        .map_err(Status::internal)
 }
 
 fn unix_seconds() -> i64 {

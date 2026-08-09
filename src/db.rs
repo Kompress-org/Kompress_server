@@ -5,7 +5,7 @@ use sqlx::postgres::PgPoolOptions;
 use std::time::Duration;
 use tracing::info;
 
-#[derive(Debug)]
+#[derive(Clone)]
 pub struct DatabaseConfig {
     pub username: String,
     pub password: String,
@@ -13,6 +13,22 @@ pub struct DatabaseConfig {
     pub port: u16,
     pub database_name: String,
     pub max_connections: u32,
+}
+
+/// Written by hand so the password cannot reach a log through a derived
+/// `Debug`, which is otherwise one stray `{:?}` away.
+impl std::fmt::Debug for DatabaseConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DatabaseConfig")
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("database_name", &self.database_name)
+            .field("max_connections", &self.max_connections)
+            .finish()
+    }
 }
 
 impl DatabaseConfig {
@@ -50,7 +66,10 @@ impl DatabaseConfig {
 
 pub async fn create_pool(config: &DatabaseConfig) -> Result<PgPool, sqlx::Error> {
     let conn_str = config.connection_string();
-    info!("Connecting to database: {}", conn_str);
+    info!(
+        "Connecting to database {} at {}:{} as {}",
+        config.database_name, config.host, config.port, config.username
+    );
     PgPoolOptions::new()
         .max_connections(config.max_connections)
         .acquire_timeout(Duration::from_secs(3))
