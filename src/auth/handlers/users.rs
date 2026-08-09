@@ -4,6 +4,7 @@
 // checked against the same rank rule as editing a role, because otherwise an
 // admin could simply promote a second account instead of promoting themselves.
 
+use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::rbac;
 use common::proto::komp_ac::auth::{
     AssignUserRoleRequest, ListUsersRequest, ListUsersResponse, UserSummary,
@@ -57,6 +58,7 @@ pub async fn assign_user_role(
 ) -> Result<Response<UserSummary>, Status> {
     rbac::authorize_area(pool, &request, rbac::area::USER).await?;
     let actor = rbac::role_of(pool, &request).await?;
+    let actor_id = rbac::claims(&request)?.sub;
     let payload = request.into_inner();
     let new_role = validate_role_name(&payload.role)?.to_string();
 
@@ -103,6 +105,16 @@ pub async fn assign_user_role(
             database_error(error)
         }
     })?;
+
+    audit::succeeded(
+        pool,
+        AuthEvent::UserRoleAssigned,
+        AuthEventRecord::new()
+            .actor(actor_id, actor.as_str())
+            .subject_user(updated.id, updated.username.as_str())
+            .detail(format!("Role changed from '{}' to '{new_role}'", user.role)),
+    )
+    .await;
 
     Ok(Response::new(updated.into()))
 }

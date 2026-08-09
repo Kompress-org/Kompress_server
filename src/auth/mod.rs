@@ -5,12 +5,14 @@
 //
 //   error       the module's error type
 //   models      request DTOs
+//   audit       the append-only record of what was attempted and by whom
 //   identity    how a caller proves who they are
 //   jwt         minting and verifying access tokens
 //   middleware  the tonic interceptor that turns a token into request state
 //   rbac        what an authenticated caller is allowed to do
 //   handlers    the gRPC entry points
 
+pub mod audit;
 pub mod error;
 pub mod handlers;
 pub mod identity;

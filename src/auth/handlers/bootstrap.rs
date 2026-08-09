@@ -10,6 +10,7 @@
 // of a zero-configuration bootstrap; close it by not exposing a fresh server
 // publicly before claiming the accounts.
 
+use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::error::AuthError;
 use crate::auth::identity::hash_password;
 use common::proto::komp_ac::auth::{AuthResponse, SetInitialPasswordRequest};
@@ -60,7 +61,35 @@ pub async fn set_initial_password(
             "Account '{}' either does not exist or already has a password",
             payload.username
         ))
-    })?;
+    });
+
+    // Claiming a bootstrap account is how superadmin comes into existence, so
+    // both halves of the outcome are recorded: the successful claim, and every
+    // attempt against an account that was already claimed.
+    let user = match user {
+        Ok(user) => user,
+        Err(status) => {
+            audit::failed(
+                pool,
+                AuthEvent::PasswordClaimed,
+                AuthEventRecord::new()
+                    .actor_name(payload.username.as_str())
+                    .detail("Account does not exist or has already been claimed"),
+            )
+            .await;
+            return Err(status);
+        }
+    };
+
+    audit::succeeded(
+        pool,
+        AuthEvent::PasswordClaimed,
+        AuthEventRecord::new()
+            .actor(user.id, user.role.as_str())
+            .actor_name(user.username.as_str())
+            .detail(format!("Bootstrap account claimed on the '{}' role", user.role)),
+    )
+    .await;
 
     Ok(Response::new(AuthResponse {
         id: user.id.to_string(),

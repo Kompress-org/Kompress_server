@@ -2,6 +2,7 @@
 //
 // Listing, creating and removing roles.
 
+use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::rbac::{self, RoleKind};
 use common::proto::komp_ac::auth::{
     AddRoleRequest, ListRolesRequest, ListRolesResponse, RemoveRoleRequest, Role,
@@ -36,6 +37,7 @@ pub async fn add_role(
 ) -> Result<Response<Role>, Status> {
     rbac::authorize_area(pool, &request, rbac::area::ROLE).await?;
     let actor = rbac::role_of(pool, &request).await?;
+    let actor_id = rbac::claims(&request)?.sub;
     let payload = request.into_inner();
     let name = validate_role_name(&payload.name)?;
 
@@ -96,6 +98,19 @@ pub async fn add_role(
         }
     })?;
 
+    audit::succeeded(
+        pool,
+        AuthEvent::RoleCreated,
+        AuthEventRecord::new()
+            .actor(actor_id, actor.as_str())
+            .subject_name(role.name.as_str())
+            .detail(match parent.as_deref() {
+                Some(parent) => format!("Data role created, inheriting from '{parent}'"),
+                None => "Data role created with no parent".to_string(),
+            }),
+    )
+    .await;
+
     rbac::reload(pool)
         .await
         .map_err(|e| Status::internal(e.to_string()))?;
@@ -109,6 +124,7 @@ pub async fn remove_role(
 ) -> Result<Response<Role>, Status> {
     rbac::authorize_area(pool, &request, rbac::area::ROLE).await?;
     let actor = rbac::role_of(pool, &request).await?;
+    let actor_id = rbac::claims(&request)?.sub;
     let payload = request.into_inner();
     let name = validate_role_name(&payload.name)?;
 
@@ -141,6 +157,16 @@ pub async fn remove_role(
             )),
             _ => database_error(error),
         })?;
+
+    audit::succeeded(
+        pool,
+        AuthEvent::RoleRemoved,
+        AuthEventRecord::new()
+            .actor(actor_id, actor.as_str())
+            .subject_name(role.name.as_str())
+            .detail("Role and all of its grants removed"),
+    )
+    .await;
 
     rbac::reload(pool)
         .await

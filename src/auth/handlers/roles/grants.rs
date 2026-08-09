@@ -2,6 +2,7 @@
 //
 // Granting, revoking and listing permissions on a role.
 
+use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::rbac::{self, RoleKind};
 use common::proto::komp_ac::auth::{
     GrantPermissionRequest, GrantableObject, ListGrantableObjectsRequest,
@@ -26,12 +27,13 @@ pub async fn grant_permission(
 ) -> Result<Response<RolePermissions>, Status> {
     rbac::authorize_area(pool, &request, rbac::area::ROLE).await?;
     let actor = rbac::role_of(pool, &request).await?;
+    let actor_id = rbac::claims(&request)?.sub;
     let payload = request.into_inner();
     let target = validate_role_name(&payload.role)?.to_string();
 
     validate_grant(pool, &actor, &target, &payload.object, &payload.action).await?;
 
-    sqlx::query(
+    let inserted = sqlx::query(
         r#"
         INSERT INTO role_permissions (role, object, action)
         VALUES ($1, $2, $3)
@@ -43,7 +45,20 @@ pub async fn grant_permission(
     .bind(&payload.action)
     .execute(pool)
     .await
-    .map_err(database_error)?;
+    .map_err(database_error)?
+    .rows_affected();
+
+    if inserted > 0 {
+        audit::succeeded(
+            pool,
+            AuthEvent::PermissionGranted,
+            AuthEventRecord::new()
+                .actor(actor_id, actor.as_str())
+                .subject_name(target.as_str())
+                .detail(format!("Granted '{}' on '{}'", payload.action, payload.object)),
+        )
+        .await;
+    }
 
     rbac::reload(pool)
         .await
@@ -58,6 +73,7 @@ pub async fn revoke_permission(
 ) -> Result<Response<RolePermissions>, Status> {
     rbac::authorize_area(pool, &request, rbac::area::ROLE).await?;
     let actor = rbac::role_of(pool, &request).await?;
+    let actor_id = rbac::claims(&request)?.sub;
     let payload = request.into_inner();
     let target = validate_role_name(&payload.role)?.to_string();
 
@@ -84,6 +100,16 @@ pub async fn revoke_permission(
             target, payload.action, payload.object
         )));
     }
+
+    audit::succeeded(
+        pool,
+        AuthEvent::PermissionRevoked,
+        AuthEventRecord::new()
+            .actor(actor_id, actor.as_str())
+            .subject_name(target.as_str())
+            .detail(format!("Revoked '{}' on '{}'", payload.action, payload.object)),
+    )
+    .await;
 
     rbac::reload(pool)
         .await

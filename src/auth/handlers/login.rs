@@ -1,7 +1,8 @@
 // src/auth/handlers/login.rs
+use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
+use crate::auth::identity::verify_password;
 use crate::auth::{jwt, rbac};
 use crate::db::PgPool;
-use crate::auth::identity::verify_password;
 use common::proto::komp_ac::auth::{
     AuthorizationSnapshot, LoginRequest, LoginResponse, Permission,
 };
@@ -21,6 +22,13 @@ pub async fn login(
     pool: &PgPool,
     request: LoginRequest,
 ) -> Result<Response<LoginResponse>, Status> {
+    let identifier = request.identifier;
+
+    // Every refusal below is audited before it is returned. The identifier is
+    // recorded as it was presented: on a failed login it is the only thing
+    // known about whoever sent it.
+    let refused = |detail: &'static str| AuthEventRecord::new().actor_name(identifier.as_str()).detail(detail);
+
     let user = sqlx::query_as::<_, LoginUser>(
         r#"
         SELECT id, username, password_hash, role, timezone, phone_country
@@ -28,27 +36,55 @@ pub async fn login(
         WHERE username = $1 OR email = $1
         "#,
     )
-    .bind(request.identifier)
+    .bind(&identifier)
     .fetch_optional(pool)
     .await
-    .map_err(|e| Status::internal(e.to_string()))?
-    .ok_or_else(|| Status::unauthenticated("Invalid credentials"))?;
+    .map_err(|e| Status::internal(e.to_string()))?;
+
+    let Some(user) = user else {
+        audit::failed(pool, AuthEvent::LoginFailed, refused("No such username or email")).await;
+        return Err(Status::unauthenticated("Invalid credentials"));
+    };
 
     // A bootstrap account that has not been claimed yet cannot log in; it has
     // to go through SetInitialPassword first.
-    let password_hash = user.password_hash.ok_or_else(|| {
-        Status::failed_precondition(
-            "This account has no password yet; claim it with SetInitialPassword",
+    let Some(password_hash) = user.password_hash else {
+        audit::failed(
+            pool,
+            AuthEvent::LoginFailed,
+            refused("Account has not been claimed yet").subject_user(user.id, user.username.as_str()),
         )
-    })?;
+        .await;
+        return Err(Status::failed_precondition(
+            "This account has no password yet; claim it with SetInitialPassword",
+        ));
+    };
 
     // Verify the password
-    if !verify_password(&request.password, &password_hash).map_err(|e| Status::internal(e.to_string()))? {
+    if !verify_password(&request.password, &password_hash)
+        .map_err(|e| Status::internal(e.to_string()))?
+    {
+        audit::failed(
+            pool,
+            AuthEvent::LoginFailed,
+            refused("Wrong password").subject_user(user.id, user.username.as_str()),
+        )
+        .await;
         return Err(Status::unauthenticated("Invalid credentials"));
     }
 
     let token = jwt::generate_token(user.id)
         .map_err(|e| Status::internal(e.to_string()))?;
+
+    audit::succeeded(
+        pool,
+        AuthEvent::LoginSucceeded,
+        AuthEventRecord::new()
+            .actor(user.id, user.role.as_str())
+            .actor_name(user.username.as_str()),
+    )
+    .await;
+
     let authorization = authorization_snapshot(&user.role)?;
 
     Ok(Response::new(LoginResponse {

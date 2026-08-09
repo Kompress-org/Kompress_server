@@ -1,4 +1,5 @@
 // src/auth/handlers/register.rs
+use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::error::AuthError;
 use crate::db::PgPool;
 use crate::shared::phone_number::validate_phone_country;
@@ -85,6 +86,16 @@ pub async fn register(
             Status::internal(AuthError::DatabaseError(e.to_string()).to_string())
         }
     })?;
+
+    audit::succeeded(
+        pool,
+        AuthEvent::UserRegistered,
+        AuthEventRecord::new()
+            .actor(user.id, user.role.as_str())
+            .actor_name(user.username.as_str())
+            .detail(format!("Self-registered on the '{}' role", user.role)),
+    )
+    .await;
 
     let email = user
         .email
