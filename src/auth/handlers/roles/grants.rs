@@ -62,7 +62,7 @@ pub async fn grant_permission(
 
     rbac::reload(pool)
         .await
-        .map_err(|e| crate::shared::error::internal(e.to_string()))?;
+        .map_err(|e| crate::error::internal(e.to_string()))?;
 
     role_permissions(pool, &target).await.map(Response::new)
 }
@@ -113,7 +113,7 @@ pub async fn revoke_permission(
 
     rbac::reload(pool)
         .await
-        .map_err(|e| crate::shared::error::internal(e.to_string()))?;
+        .map_err(|e| crate::error::internal(e.to_string()))?;
 
     role_permissions(pool, &target).await.map(Response::new)
 }
@@ -146,7 +146,7 @@ pub async fn list_grantable_objects(
     }
 
     let target_kind =
-        RoleKind::parse(&target_role.kind).map_err(|e| crate::shared::error::internal(e.to_string()))?;
+        RoleKind::parse(&target_role.kind).map_err(|e| crate::error::internal(e.to_string()))?;
     let allowed_actions = match target_kind {
         RoleKind::Structural => vec![rbac::action::READ.to_string()],
         RoleKind::Data => rbac::DATA_ACTIONS
@@ -256,7 +256,7 @@ async fn validate_grant(
     action: &str,
 ) -> Result<(), Status> {
     let stored = load_role(pool, target).await?;
-    let kind = RoleKind::parse(&stored.kind).map_err(|e| crate::shared::error::internal(e.to_string()))?;
+    let kind = RoleKind::parse(&stored.kind).map_err(|e| crate::error::internal(e.to_string()))?;
 
     rbac::validate_grant_rules(actor, target, kind, object, action)?;
     verify_object_exists(pool, object).await
@@ -329,7 +329,7 @@ async fn role_permissions(pool: &PgPool, role: &str) -> Result<RolePermissions, 
     .collect();
 
     let effective = rbac::effective_permissions(role)
-        .map_err(|e| crate::shared::error::internal(e.to_string()))?
+        .map_err(|e| crate::error::internal(e.to_string()))?
         .into_iter()
         .map(|(object, action)| Permission { object, action })
         .collect();

@@ -22,10 +22,10 @@ use server::accounting::{
     list_unbalanced_journals, post_journal, provision_accounts_system_table,
     provision_journal_system_table, reopen_journal, search_journals, soft_delete_journal_line,
 };
-use server::indexer::IndexCommand;
+use server::search::IndexCommand;
 use server::quantity_ledger::provision_quantity_ledger_system_table;
-use server::table_definition::handlers::post_table_definition;
-use server::tables_data::handlers::{get_table_data, post_table_data, put_table_data};
+use server::table_definition::post_table_definition;
+use server::tables_data::{get_table_data, post_table_data, put_table_data};
 use sqlx::{PgPool, Row};
 use tonic::Code;
 use uuid::Uuid;

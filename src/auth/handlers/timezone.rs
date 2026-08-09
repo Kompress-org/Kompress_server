@@ -1,5 +1,5 @@
 use crate::auth::jwt::Claims;
-use crate::shared::temporal::validate_timezone;
+use crate::column_types::temporal::validate_timezone;
 use common::proto::komp_ac::auth::{SetTimezoneRequest, UserPreferences};
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
@@ -23,7 +23,7 @@ pub async fn set_timezone(
     .bind(user_id)
     .fetch_optional(pool)
     .await
-    .map_err(|error| crate::shared::error::internal(format!("Failed to save timezone: {}", error)))?
+    .map_err(|error| crate::error::internal(format!("Failed to save timezone: {}", error)))?
     .ok_or_else(|| Status::not_found("User not found"))?;
 
     Ok(Response::new(UserPreferences { timezone }))

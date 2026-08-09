@@ -4,7 +4,7 @@ use crate::common::{setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use rstest::*;
-use server::table_script::handlers::post_table_script::post_table_script; // Fixed import
+use server::table_script::post_table_script; // Fixed import
 use sqlx::PgPool;
 
 /// Helper function to create a test table with specified columns.

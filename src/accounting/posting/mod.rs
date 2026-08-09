@@ -1,0 +1,12 @@
+mod double_entry;
+mod journal;
+mod operations;
+
+pub use double_entry::{AccountSide, PostingLine, PostingPlan, ValidatedPosting};
+pub use journal::{
+    close_journal, get_accounting_status, get_journal, list_unbalanced_journals, post_journal,
+    reopen_journal, search_journals, soft_delete_journal_line, soft_delete_source_lines,
+};
+pub use operations::{post_after_insert, repost_after_update};
+
+pub(crate) use crate::accounting::accounts::AccountPath;

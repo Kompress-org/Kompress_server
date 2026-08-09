@@ -2,10 +2,10 @@ use crate::common::{setup_isolated_db, superadmin_request};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, DeleteTableRequest, PostTableDefinitionRequest, RenameColumnAliasRequest,
 };
-use server::table_definition::handlers::delete_table::delete_table;
-use server::table_definition::handlers::post_table_definition::post_table_definition;
-use server::table_definition::handlers::rename_column_alias::rename_column_alias;
-use server::shared::object_naming::MAX_TABLE_NAME_LENGTH;
+use server::table_definition::delete_table;
+use server::table_definition::post_table_definition;
+use server::table_definition::rename_column_alias;
+use server::catalog::object_naming::MAX_TABLE_NAME_LENGTH;
 use sqlx::{PgPool, Row};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::Code;
@@ -209,8 +209,8 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
         UpdateFieldValidationRequest,
         table_validation_service_server::TableValidationService,
     };
-    use server::table_validation::get::service::TableValidationSvc;
-    use server::table_definition::handlers::add_table_columns::add_table_columns;
+    use server::table_validation::grpc::TableValidationSvc;
+    use server::table_definition::add_table_columns;
 
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("validation_real_name");
@@ -391,10 +391,10 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
     };
     use prost_types::Value;
     use prost_types::value::Kind;
-    use server::indexer::IndexCommand;
-    use server::tables_data::handlers::get_table_data::get_table_data;
-    use server::tables_data::handlers::post_table_data::post_table_data;
-    use server::tables_data::handlers::put_table_data::put_table_data;
+    use server::search::IndexCommand;
+    use server::tables_data::get_table_data;
+    use server::tables_data::post_table_data;
+    use server::tables_data::put_table_data;
     use std::collections::HashMap;
     use tokio::sync::mpsc;
 
@@ -622,7 +622,7 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
 #[parallel(db)]
 async fn a_link_added_to_an_existing_table_creates_its_foreign_key() {
     use common::proto::komp_ac::table_definition::AddTableColumnsRequest;
-    use server::table_definition::handlers::add_table_columns::add_table_columns;
+    use server::table_definition::add_table_columns;
 
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("late_link");
@@ -724,9 +724,9 @@ async fn a_column_alias_may_end_in_id() {
 #[parallel(db)]
 async fn a_link_is_returned_once_and_never_by_its_ordinal() {
     use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
-    use server::indexer::IndexCommand;
-    use server::tables_data::handlers::get_table_data::get_table_data;
-    use server::tables_data::handlers::post_table_data::post_table_data;
+    use server::search::IndexCommand;
+    use server::tables_data::get_table_data;
+    use server::tables_data::post_table_data;
     use prost_types::value::Kind;
     use prost_types::Value;
     use std::collections::HashMap;
@@ -848,7 +848,7 @@ async fn a_table_name_may_end_in_id() {
 #[parallel(db)]
 async fn a_late_link_is_validated_before_the_table_is_altered() {
     use common::proto::komp_ac::table_definition::AddTableColumnsRequest;
-    use server::table_definition::handlers::add_table_columns::add_table_columns;
+    use server::table_definition::add_table_columns;
     use tonic::Code;
 
     let pool = setup_isolated_db().await;
@@ -914,8 +914,8 @@ async fn a_late_link_is_validated_before_the_table_is_altered() {
 async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
     use common::proto::komp_ac::table_script::{GetTableScriptsRequest, PostTableScriptRequest};
 use common::proto::komp_ac::table_script::table_script_server::TableScript;
-use server::server::services::table_script_service::TableScriptService;
-    use server::table_script::handlers::post_table_script::post_table_script;
+use server::table_script::grpc::TableScriptService;
+    use server::table_script::post_table_script;
 
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("link_alias_rewrite");

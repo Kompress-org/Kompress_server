@@ -5,7 +5,7 @@ use super::{
     ConversionRate, EcbConversionContext, EcbCurrency, EcbError, EurConversion, ecb_observation_on,
     required_publication_date,
 };
-use crate::shared::money::IsoMoney;
+use crate::column_types::money::IsoMoney;
 
 pub const ECB_DETERMINATION_METHOD: &str = "ecb_reference_rate";
 pub const EUR_DETERMINATION_METHOD: &str = "already_eur";

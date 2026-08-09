@@ -11,11 +11,11 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
-use server::indexer::IndexCommand;
-use server::table_definition::handlers::post_table_definition::post_table_definition;
-use server::table_script::handlers::post_table_script::post_table_script;
-use server::tables_data::handlers::post_table_data::post_table_data;
-use server::tables_data::handlers::put_table_data::put_table_data;
+use server::search::IndexCommand;
+use server::table_definition::post_table_definition;
+use server::table_script::post_table_script;
+use server::tables_data::post_table_data;
+use server::tables_data::put_table_data;
 
 async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) -> i64 {
     // Create table definition

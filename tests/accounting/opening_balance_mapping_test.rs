@@ -16,7 +16,7 @@ use server::accounting::{
     provision_accounts_system_table, provision_journal_system_table,
 };
 use server::quantity_ledger::provision_quantity_ledger_system_table;
-use server::table_definition::handlers::post_table_definition;
+use server::table_definition::post_table_definition;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;

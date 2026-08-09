@@ -1,0 +1,1189 @@
+// src/table_definition/operations/post_table_definition.rs
+
+use crate::accounting::{
+    ACCOUNTS_TABLE_NAME, CUSTOM_EXCHANGE_RATES_TABLE_NAME, JOURNAL_LINES_TABLE_NAME,
+    provision_accounts_system_table, provision_journal_system_table,
+    register_accounting_definition, register_accounting_transfer_definition,
+};
+use crate::quantity_ledger::{QUANTITY_LEDGER_TABLE_NAME, provision_quantity_ledger_system_table};
+use crate::column_types::money::normalize_currency_code;
+use crate::catalog::object_naming::{MAX_IDENTIFIER_LENGTH, MAX_TABLE_NAME_LENGTH};
+use crate::table_definition::managed_table::{
+    ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
+};
+use crate::table_definition::models::{
+    ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN, ACCOUNTING_NAME_COLUMN,
+    ACCOUNTING_TAX_POINT_DATE_COLUMN, ACCOUNTING_TRANSFER_COLUMNS,
+    ACCOUNTING_TRANSFER_FIELD_TYPE, expand_generated_columns, has_accounting_column,
+    has_accounting_transfer_column, is_accounting_transfer_generated_type, link_target,
+    map_field_type, validate_quantity_ledger_column,
+};
+use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
+use common::proto::komp_ac::table_definition::{
+    PostTableDefinitionRequest, TableDefinitionResponse,
+};
+use common::search::JOURNAL_TABLE_NAME;
+use common::system_column::{
+    ACCOUNT_API_COLUMN, is_system_column, system_column_name_list, system_column_names,
+};
+use sqlx::{PgPool, Postgres, Transaction};
+use std::collections::HashSet;
+use tonic::Status;
+
+#[derive(Debug)]
+pub(crate) struct PreparedTableDefinition {
+    profile_name: String,
+    table_name: String,
+    stored_columns: Vec<ColumnDefinition>,
+    sql_columns: Vec<SqlColumnDefinition>,
+    indexes: Vec<String>,
+    /// Linked table name and the column naming the link, in column order.
+    links: Vec<(String, String)>,
+    /// Currency the profile keeps its books in. Individual MONEY columns may use
+    /// any currency, and amounts convert to this one when they reach the ledger.
+    accounting_currency: Option<String>,
+    row_display_columns: Vec<String>,
+    accounting: bool,
+    accounting_transfer: bool,
+}
+
+type SqlColumnDefinition = ManagedColumnDefinition;
+
+pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Result<(), Status> {
+    if s.is_empty() {
+        return Err(Status::invalid_argument(format!(
+            "{} cannot be empty",
+            identifier_type
+        )));
+    }
+
+    if s.starts_with('_') {
+        return Err(Status::invalid_argument(format!(
+            "{} cannot start with underscore",
+            identifier_type
+        )));
+    }
+
+    if s.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        return Err(Status::invalid_argument(format!(
+            "{} cannot start with a number",
+            identifier_type
+        )));
+    }
+
+    let invalid_chars: Vec<char> = s
+        .chars()
+        .filter(|c| !c.is_ascii_lowercase() && !c.is_ascii_digit() && *c != '_')
+        .collect();
+
+    if !invalid_chars.is_empty() {
+        return Err(Status::invalid_argument(format!(
+            "{} contains invalid characters: {:?}. Only lowercase letters, numbers, and underscores are allowed",
+            identifier_type, invalid_chars
+        )));
+    }
+
+    if s.chars().any(|c| c.is_ascii_uppercase()) {
+        return Err(Status::invalid_argument(format!(
+            "{} contains uppercase letters. Only lowercase letters are allowed",
+            identifier_type
+        )));
+    }
+
+    Ok(())
+}
+
+/// A table may not be named after a system column, which would be ambiguous
+/// wherever a table and a column are named side by side.
+///
+/// The `_id` suffix is free: it was reserved when a link's column was built as
+/// `<linked_table>_id`, and nothing derives a column name from a table name any
+/// more.
+fn is_invalid_table_name(table_name: &str) -> bool {
+    is_system_column(table_name)
+}
+
+pub(crate) fn is_reserved_schema(schema_name: &str) -> bool {
+    let lower = schema_name.to_lowercase();
+    lower == "public" || lower == "information_schema" || lower.starts_with("pg_")
+}
+
+pub(crate) fn validate_exact_identifier(s: &str, identifier_type: &str) -> Result<String, Status> {
+    if s != s.trim() {
+        return Err(Status::invalid_argument(format!(
+            "{} cannot have leading or trailing whitespace",
+            identifier_type
+        )));
+    }
+
+    validate_identifier_format(s, identifier_type)?;
+
+    if s.len() > MAX_IDENTIFIER_LENGTH {
+        return Err(Status::invalid_argument(format!(
+            "{} '{}' exceeds the {} character limit.",
+            identifier_type, s, MAX_IDENTIFIER_LENGTH
+        )));
+    }
+
+    Ok(s.to_string())
+}
+
+/// Validates a column alias.
+///
+/// Unlike a table name, an alias may end in `_id`. Nothing generates a column
+/// name from a table name any more -- a link is named by its ordinal
+/// physically and by whatever the user called it to everyone else -- so the
+/// suffix collides with nothing. The generated aliases that do end in `_id`
+/// (`source_period_id`, `target_period_id`) are protected by the duplicate
+/// column-name check and by `UNIQUE (table_definition_id, display_name)`.
+pub(crate) fn validate_column_identifier(
+    column_name: &str,
+    identifier_type: &str,
+) -> Result<String, Status> {
+    let column_name = validate_exact_identifier(column_name, identifier_type)?;
+
+    if column_name != ACCOUNT_API_COLUMN && is_system_column(&column_name) {
+        return Err(Status::invalid_argument(format!(
+            "{} cannot be a system column name: {}",
+            identifier_type,
+            system_column_names()
+                .map(|name| format!("'{name}'"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    }
+
+    Ok(column_name)
+}
+
+pub(crate) fn reject_account_alias_on_accounting_table(
+    accounting: bool,
+    column_name: &str,
+) -> Result<(), Status> {
+    if accounting && column_name == ACCOUNT_API_COLUMN {
+        return Err(Status::invalid_argument(
+            "Column name 'account' conflicts with the ACCOUNTING system field",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_table_identifier(
+    table_name: &str,
+    identifier_type: &str,
+) -> Result<String, Status> {
+    let table_name = validate_exact_identifier(table_name, identifier_type)?;
+
+    // A table name is also the prefix of every index name built on the table,
+    // so it has to leave room for the longest of them rather than spending the
+    // whole identifier limit on itself.
+    if table_name.len() > MAX_TABLE_NAME_LENGTH {
+        return Err(Status::invalid_argument(format!(
+            "{} '{}' exceeds the {} character limit. A table name is shorter than other identifiers because the indexes on its columns are named after it.",
+            identifier_type, table_name, MAX_TABLE_NAME_LENGTH
+        )));
+    }
+
+    if identifier_type == "Table name"
+        && matches!(
+            table_name.as_str(),
+            JOURNAL_TABLE_NAME
+                | JOURNAL_LINES_TABLE_NAME
+                | QUANTITY_LEDGER_TABLE_NAME
+                | ACCOUNTS_TABLE_NAME
+                | CUSTOM_EXCHANGE_RATES_TABLE_NAME
+        )
+    {
+        return Err(Status::invalid_argument(format!(
+            "Table name '{}' is reserved",
+            table_name
+        )));
+    }
+
+    if is_invalid_table_name(&table_name) {
+        return Err(Status::invalid_argument(format!(
+            "{} cannot be a system column name: {}",
+            identifier_type,
+            system_column_name_list()
+        )));
+    }
+
+    Ok(table_name)
+}
+
+pub(crate) fn prepare_table_definition(
+    request: PostTableDefinitionRequest,
+) -> Result<PreparedTableDefinition, Status> {
+    let accounting_currency = request.accounting_currency.clone();
+    let mut row_display_columns = request.row_display_columns.clone();
+    let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
+
+    if is_reserved_schema(&profile_name) {
+        return Err(Status::invalid_argument(
+            "Profile name is reserved and cannot be used",
+        ));
+    }
+
+    let table_name = validate_table_identifier(&request.table_name, "Table name")?;
+
+    let accounting = has_accounting_column(&request.columns);
+    let accounting_transfer = has_accounting_transfer_column(&request.columns);
+    if accounting {
+        for column in &mut row_display_columns {
+            if column == "accounting" {
+                *column = ACCOUNTING_NAME_COLUMN.to_string();
+            }
+        }
+    }
+    if request
+        .columns
+        .iter()
+        .filter(|column| column.field_type.eq_ignore_ascii_case("accounting"))
+        .count()
+        > 1
+    {
+        return Err(Status::invalid_argument(
+            "A table can contain only one ACCOUNTING definition",
+        ));
+    }
+    if request
+        .columns
+        .iter()
+        .filter(|column| {
+            column
+                .field_type
+                .eq_ignore_ascii_case(ACCOUNTING_TRANSFER_FIELD_TYPE)
+        })
+        .count()
+        > 1
+    {
+        return Err(Status::invalid_argument(
+            "A table can contain only one ACCOUNTING_TRANSFER definition",
+        ));
+    }
+    for definition_name in ["accounting", ACCOUNTING_TRANSFER_FIELD_TYPE] {
+        if request.indexes.iter().any(|index| index == definition_name)
+            && request.columns.iter().any(|column| {
+                column.name == definition_name
+                    && column.field_type.eq_ignore_ascii_case(definition_name)
+            })
+        {
+            return Err(Status::invalid_argument(format!(
+                "Definition row '{}' cannot be indexed",
+                definition_name
+            )));
+        }
+    }
+    for column in &request.columns {
+        validate_quantity_ledger_column(column)?;
+    }
+    let mut requested_column_names = request
+        .columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect::<HashSet<_>>();
+    if accounting {
+        requested_column_names.remove("accounting");
+        requested_column_names.extend(
+            [
+                ACCOUNTING_NAME_COLUMN,
+                ACCOUNTING_TAX_POINT_DATE_COLUMN,
+                ACCOUNTING_DEBIT_COLUMN,
+                ACCOUNTING_CREDIT_COLUMN,
+            ]
+            .into_iter()
+            .map(str::to_string),
+        );
+    }
+    if accounting_transfer {
+        requested_column_names.remove(ACCOUNTING_TRANSFER_FIELD_TYPE);
+        requested_column_names.extend(
+            ACCOUNTING_TRANSFER_COLUMNS
+                .into_iter()
+                .map(str::to_string),
+        );
+    }
+    let columns = expand_generated_columns(request.columns)?;
+    // A link is a column like any other, so it is picked out of the column list
+    // rather than declared beside it. Two links to one table are simply two
+    // columns, which is what lets an invoice name a supplier and a buyer.
+    let mut links = Vec::new();
+    let mut seen_columns = HashSet::new();
+    let mut stored_columns = Vec::new();
+    let mut sql_columns = Vec::new();
+    for (idx, col_def) in columns.into_iter().enumerate() {
+        let col_name = if is_accounting_transfer_generated_type(&col_def.field_type) {
+            validate_exact_identifier(&col_def.name, "Column name")?
+        } else {
+            validate_column_identifier(&col_def.name, "Column name")?
+        };
+        reject_account_alias_on_accounting_table(accounting, &col_name)?;
+
+        if !seen_columns.insert(col_name.clone()) {
+            return Err(Status::invalid_argument(format!(
+                "Duplicate column name '{}'",
+                col_name
+            )));
+        }
+
+        map_field_type(&col_def.field_type)?;
+
+        if let Some(linked_table_name) = link_target(&col_def.field_type) {
+            if linked_table_name == table_name {
+                return Err(Status::invalid_argument(format!(
+                    "Link '{}' cannot point at the table being created",
+                    col_name
+                )));
+            }
+            if linked_table_name == ACCOUNTS_TABLE_NAME {
+                return Err(Status::invalid_argument(
+                    "The account relationship is built into ACCOUNTING and cannot be declared as a link",
+                ));
+            }
+            links.push((linked_table_name, col_name.clone()));
+        }
+
+        let is_money = col_def.field_type.eq_ignore_ascii_case("money");
+        let rounding = MoneyRounding::try_from(col_def.rounding)
+            .map_err(|_| Status::invalid_argument("Invalid money rounding value"))?;
+        if !is_money && rounding != MoneyRounding::None {
+            return Err(Status::invalid_argument(format!(
+                "Money settings can only be applied to MONEY column '{}'",
+                col_name
+            )));
+        }
+        let currency = if is_money {
+            if col_def.currency.is_empty() {
+                return Err(Status::invalid_argument(format!(
+                    "Currency is required for MONEY column '{}'",
+                    col_name
+                )));
+            }
+            Some(normalize_currency_code(&col_def.currency)?)
+        } else {
+            if !col_def.currency.is_empty() {
+                return Err(Status::invalid_argument(format!(
+                    "Currency can only be applied to MONEY column '{}'",
+                    col_name
+                )));
+            }
+            None
+        };
+        let required = col_def.required
+            || (accounting && col_name == ACCOUNTING_TAX_POINT_DATE_COLUMN);
+        sql_columns.push(SqlColumnDefinition {
+            ordinal: (idx + 1) as i32,
+            display_name: col_name.clone(),
+            physical_name: (idx + 1).to_string(),
+            field_type: col_def.field_type.clone(),
+            rounding,
+            currency,
+            required,
+            quantity_ledger: col_def.quantity_ledger,
+        });
+        stored_columns.push(ColumnDefinition {
+            name: col_name,
+            field_type: col_def.field_type,
+            rounding: rounding.into(),
+            quantity_ledger: col_def.quantity_ledger,
+            currency: col_def.currency,
+            required,
+        });
+    }
+
+    // "id" is no longer spelled out: an empty list already says a row is
+    // identified by its id alone, so naming it is a contradiction.
+    let mut seen_display_columns = HashSet::new();
+    for column in &row_display_columns {
+        if column == "id" {
+            return Err(Status::invalid_argument(
+                "Row display columns cannot include 'id'; leave them empty to \
+                 identify rows by id alone",
+            ));
+        }
+        if !requested_column_names.contains(column) {
+            return Err(Status::invalid_argument(format!(
+                "Row display column '{}' does not exist in the table definition",
+                column
+            )));
+        }
+        if !seen_display_columns.insert(column.clone()) {
+            return Err(Status::invalid_argument(format!(
+                "Row display column '{}' is listed more than once",
+                column
+            )));
+        }
+    }
+
+    let accounting_currency = if accounting_currency.is_empty() {
+        None
+    } else {
+        Some(normalize_currency_code(&accounting_currency)?)
+    };
+
+    let mut seen_indexes = HashSet::new();
+    let mut indexes = Vec::new();
+    for idx in request.indexes {
+        let idx_name = validate_exact_identifier(&idx, "Index name")?;
+
+        if !seen_indexes.insert(idx_name.clone()) {
+            return Err(Status::invalid_argument(format!(
+                "Duplicate index '{}'",
+                idx_name
+            )));
+        }
+
+        if links.iter().any(|(_, name)| name == &idx_name) {
+            return Err(Status::invalid_argument(format!(
+                "Link '{}' is indexed automatically",
+                idx_name
+            )));
+        }
+
+        if !requested_column_names.contains(&idx_name) {
+            return Err(Status::invalid_argument(format!(
+                "Index column '{}' not found",
+                idx_name
+            )));
+        }
+
+        indexes.push(idx_name);
+    }
+
+    Ok(PreparedTableDefinition {
+        profile_name,
+        table_name,
+        stored_columns,
+        sql_columns,
+        indexes,
+        links,
+        accounting_currency,
+        row_display_columns,
+        accounting,
+        accounting_transfer,
+    })
+}
+
+pub async fn post_table_definition(
+    db_pool: &PgPool,
+    request: PostTableDefinitionRequest,
+) -> Result<TableDefinitionResponse, Status> {
+    let prepared = prepare_table_definition(request)?;
+
+    save_table_definition(db_pool, prepared).await
+}
+
+async fn save_table_definition(
+    db_pool: &PgPool,
+    prepared: PreparedTableDefinition,
+) -> Result<TableDefinitionResponse, Status> {
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|e| crate::error::internal(format!("Failed to start transaction: {}", e)))?;
+
+    match execute_table_definition(&mut tx, prepared).await {
+        Ok(response) => {
+            tx.commit()
+                .await
+                .map_err(|e| crate::error::internal(format!("Failed to commit transaction: {}", e)))?;
+            Ok(response)
+        }
+        Err(e) => {
+            let _ = tx.rollback().await;
+            Err(e)
+        }
+    }
+}
+
+pub(crate) async fn execute_table_definition(
+    tx: &mut Transaction<'_, Postgres>,
+    prepared: PreparedTableDefinition,
+) -> Result<TableDefinitionResponse, Status> {
+    let PreparedTableDefinition {
+        profile_name,
+        table_name,
+        stored_columns,
+        sql_columns,
+        indexes,
+        links,
+        accounting_currency,
+        row_display_columns,
+        accounting,
+        accounting_transfer,
+    } = prepared;
+
+    let existing_schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", &profile_name)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| crate::error::internal(format!("Schema lookup failed: {}", e)))?;
+
+    let schema_id = existing_schema.map(|schema| schema.id);
+    let mut resolved_links = Vec::new();
+    for (linked_table_name, link_name) in links {
+        let Some(schema_id) = schema_id else {
+            return Err(Status::not_found(format!(
+                "Linked table {} not found",
+                linked_table_name
+            )));
+        };
+
+        let linked_table = sqlx::query!(
+            "SELECT id FROM table_definitions
+             WHERE schema_id = $1 AND table_name = $2",
+            schema_id,
+            &linked_table_name
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| crate::error::internal(format!("Linked table lookup failed: {}", e)))?;
+
+        let linked_id = linked_table
+            .ok_or_else(|| {
+                Status::not_found(format!("Linked table {} not found", linked_table_name))
+            })?
+            .id;
+
+        resolved_links.push((linked_id, link_name));
+    }
+
+    let profile_is_new = schema_id.is_none();
+    let schema_id = match schema_id {
+        Some(schema_id) => schema_id,
+        None => {
+            let schema_id = sqlx::query_scalar::<_, i64>(
+                "INSERT INTO schemas (name, accounting_currency) VALUES ($1, $2)
+                 ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+                 RETURNING id",
+            )
+            .bind(&profile_name)
+            .bind(accounting_currency.as_deref())
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|e| crate::error::internal(format!("Schema error: {}", e)))?;
+            schema_id
+        }
+    };
+    // Opening a profile opens its books, so the call that creates the profile is the
+    // one that must state the currency they are kept in. Later calls find the bundle
+    // already provisioned and the currency is ignored.
+    if profile_is_new && accounting_currency.is_none() {
+        return Err(Status::invalid_argument(format!(
+            "Creating profile '{profile_name}' requires accounting_currency, the currency \
+             its books are kept in"
+        )));
+    }
+    provision_journal_system_table(tx, schema_id, &profile_name, accounting_currency.as_deref())
+        .await?;
+    provision_quantity_ledger_system_table(tx, schema_id, &profile_name).await?;
+    provision_accounts_system_table(tx, schema_id, &profile_name).await?;
+    let managed_table = ManagedTableDefinition {
+        schema_id,
+        profile_name,
+        table_name,
+        stored_columns,
+        columns: sql_columns,
+        indexes,
+        links: resolved_links,
+        account_reference: accounting,
+        accounting_transfer,
+        row_display_columns,
+        table_kind: ManagedTableKind::Dynamic,
+    };
+    let created_table = create_managed_table(tx, &managed_table).await?;
+
+    if accounting {
+        let physical_column = |display_name: &str| {
+            managed_table
+                .columns
+                .iter()
+                .find(|column| column.display_name == display_name)
+                .map(|column| column.physical_name.as_str())
+                .ok_or_else(|| {
+                    crate::error::internal(format!(
+                        "Generated accounting column '{}' is missing",
+                        display_name
+                    ))
+                })
+        };
+        register_accounting_definition(
+            tx,
+            created_table.table_definition_id,
+            physical_column(ACCOUNTING_NAME_COLUMN)?,
+            "account_id",
+            physical_column(ACCOUNTING_TAX_POINT_DATE_COLUMN)?,
+            physical_column(ACCOUNTING_DEBIT_COLUMN)?,
+            physical_column(ACCOUNTING_CREDIT_COLUMN)?,
+        )
+        .await?;
+    }
+
+    if accounting_transfer {
+        let physical_columns = ACCOUNTING_TRANSFER_COLUMNS
+            .iter()
+            .map(|display_name| {
+                managed_table
+                    .columns
+                    .iter()
+                    .find(|column| column.display_name == *display_name)
+                    .map(|column| column.physical_name.clone())
+                    .ok_or_else(|| {
+                        crate::error::internal(format!(
+                            "Generated accounting transfer column '{}' is missing",
+                            display_name
+                        ))
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        register_accounting_transfer_definition(
+            tx,
+            created_table.table_definition_id,
+            &physical_columns,
+        )
+        .await?;
+    }
+
+    Ok(TableDefinitionResponse {
+        success: true,
+        sql: format!(
+            "{}\n{}",
+            created_table.create_sql,
+            created_table.index_sql.join("\n")
+        ),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn money_request() -> PostTableDefinitionRequest {
+        PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "invoice".into(),
+            row_display_columns: Vec::new(),
+            columns: vec![ColumnDefinition {
+                name: "total".into(),
+                field_type: "money".into(),
+                rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
+                currency: "EUR".to_string(),
+            required: false,
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn money_definition_uses_unconstrained_numeric_and_currency() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            columns: vec![ColumnDefinition {
+                name: "total".into(),
+                field_type: "money".into(),
+                rounding: MoneyRounding::HalfUp.into(),
+                quantity_ledger: false,
+                currency: "EUR".to_string(),
+            required: false,
+            }],
+            ..money_request()
+        })
+        .unwrap();
+
+        assert_eq!(prepared.sql_columns[0].currency.as_deref(), Some("EUR"));
+        assert_eq!(
+            map_field_type(&prepared.sql_columns[0].field_type).unwrap(),
+            "NUMERIC"
+        );
+        assert_eq!(prepared.sql_columns[0].rounding, MoneyRounding::HalfUp);
+    }
+
+    #[test]
+    fn required_link_is_preserved_in_table_definition() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "invoice".into(),
+            columns: vec![ColumnDefinition {
+                name: "customer".into(),
+                field_type: "link(customer)".into(),
+                rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
+                currency: String::new(),
+                required: true,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert!(prepared.sql_columns[0].required);
+        assert!(prepared.stored_columns[0].required);
+    }
+
+    #[test]
+    fn accounting_currency_is_independent_of_the_tables_own_money_currency() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
+            columns: vec![ColumnDefinition {
+                currency: "USD".into(),
+                ..money_request().columns[0].clone()
+            }],
+            ..money_request()
+        })
+        .unwrap();
+
+        assert_eq!(prepared.sql_columns[0].currency.as_deref(), Some("USD"));
+        assert_eq!(prepared.accounting_currency.as_deref(), Some("EUR"));
+    }
+
+    #[test]
+    fn money_columns_in_one_table_can_use_different_currencies() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            columns: vec![
+                ColumnDefinition {
+                    name: "receivable".into(),
+                    currency: "EUR".into(),
+                    ..money_request().columns[0].clone()
+                },
+                ColumnDefinition {
+                    name: "settlement".into(),
+                    currency: "USD".into(),
+                    ..money_request().columns[0].clone()
+                },
+            ],
+            ..money_request()
+        })
+        .unwrap();
+
+        assert_eq!(prepared.sql_columns[0].currency.as_deref(), Some("EUR"));
+        assert_eq!(prepared.sql_columns[1].currency.as_deref(), Some("USD"));
+    }
+
+    #[test]
+    fn a_table_without_money_columns_still_states_the_accounting_currency() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            accounting_currency: "EUR".into(),
+            columns: vec![ColumnDefinition {
+                name: "label".into(),
+                field_type: "TEXT".into(),
+                rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
+                currency: String::new(),
+            required: false,
+            }],
+            ..money_request()
+        })
+        .unwrap();
+
+        assert_eq!(prepared.accounting_currency.as_deref(), Some("EUR"));
+    }
+
+    #[test]
+    fn accounting_currency_must_be_a_known_iso_code() {
+        for currency in ["eur", " EUR", "AAA", "EURO"] {
+            assert!(
+                prepare_table_definition(PostTableDefinitionRequest {
+                    accounting_currency: currency.into(),
+                    ..money_request()
+                })
+                .is_err(),
+                "unexpectedly accepted {currency:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn money_definition_requires_currency() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            columns: vec![ColumnDefinition {
+                currency: String::new(),
+                ..money_request().columns[0].clone()
+            }],
+            ..money_request()
+        })
+        .err()
+        .unwrap();
+        assert_eq!(
+            error.message(),
+            "Currency is required for MONEY column 'total'"
+        );
+    }
+
+    #[test]
+    fn accounting_needs_no_manual_account_link() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "journal_rows".into(),
+            row_display_columns: vec!["name".into()],
+            columns: vec![ColumnDefinition {
+                name: "accounting".into(),
+                field_type: "accounting".into(),
+                rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
+                currency: "EUR".to_string(),
+            required: false,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert!(prepared.accounting);
+        assert!(prepared.links.is_empty());
+        let tax_point_date = prepared
+            .sql_columns
+            .iter()
+            .find(|column| column.display_name == ACCOUNTING_TAX_POINT_DATE_COLUMN)
+            .expect("ACCOUNTING must generate a tax point date");
+        assert_eq!(tax_point_date.field_type, "date");
+        assert!(tax_point_date.required);
+    }
+
+    #[test]
+    fn accounting_transfer_prepares_twelve_managed_columns() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "period_transfers".into(),
+            columns: vec![ColumnDefinition {
+                name: "accounting_transfer".into(),
+                field_type: "accounting_transfer".into(),
+                rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
+                currency: String::new(),
+            required: false,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert!(prepared.accounting_transfer);
+        assert_eq!(prepared.stored_columns.len(), 12);
+        assert_eq!(
+            prepared
+                .stored_columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect::<Vec<_>>(),
+            ACCOUNTING_TRANSFER_COLUMNS
+        );
+    }
+
+    #[test]
+    fn creation_only_definition_rows_cannot_be_indexed() {
+        for (definition_name, currency) in [
+            ("accounting", "EUR"),
+            (ACCOUNTING_TRANSFER_FIELD_TYPE, ""),
+        ] {
+            let error = prepare_table_definition(PostTableDefinitionRequest {
+                profile_name: "default".into(),
+                table_name: "journal_rows".into(),
+                columns: vec![ColumnDefinition {
+                    name: definition_name.into(),
+                    field_type: definition_name.into(),
+                    rounding: MoneyRounding::None.into(),
+                    quantity_ledger: false,
+                    currency: currency.into(),
+                required: false,
+                }],
+                indexes: vec![definition_name.into()],
+                ..Default::default()
+            })
+            .unwrap_err();
+
+            assert_eq!(
+                error.message(),
+                format!("Definition row '{}' cannot be indexed", definition_name)
+            );
+        }
+    }
+
+    #[test]
+    fn accounting_rejects_a_manually_configured_accounts_link() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "journal_rows".into(),
+            row_display_columns: vec!["name".into()],
+            columns: vec![
+                ColumnDefinition {
+                    name: "accounting".into(),
+                    field_type: "accounting".into(),
+                    rounding: MoneyRounding::None.into(),
+                    quantity_ledger: false,
+                    currency: "EUR".to_string(),
+                required: false,
+                },
+                ColumnDefinition {
+                    name: "ucet".into(),
+                    field_type: "link(accounts)".into(),
+                    rounding: MoneyRounding::None.into(),
+                    quantity_ledger: false,
+                    currency: String::new(),
+                required: false,
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(
+            error.message(),
+            "The account relationship is built into ACCOUNTING and cannot be declared as a link"
+        );
+    }
+
+    #[test]
+    fn accepts_an_existing_user_column_as_the_row_display_column() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "customer".into(),
+            row_display_columns: vec!["name".into()],
+            columns: vec![ColumnDefinition {
+                name: "name".into(),
+                field_type: "text".into(),
+                rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
+                currency: String::new(),
+            required: false,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(prepared.row_display_columns, ["name"]);
+    }
+
+    #[test]
+    fn accepts_several_display_columns_in_the_order_given() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "customer".into(),
+            row_display_columns: vec!["name".into(), "ico".into()],
+            columns: vec![
+                ColumnDefinition {
+                    name: "ico".into(),
+                    field_type: "text".into(),
+                    rounding: MoneyRounding::None.into(),
+                    quantity_ledger: false,
+                    currency: String::new(),
+                required: false,
+                },
+                ColumnDefinition {
+                    name: "name".into(),
+                    field_type: "text".into(),
+                    rounding: MoneyRounding::None.into(),
+                    quantity_ledger: false,
+                    currency: String::new(),
+                required: false,
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+
+        // Selection order, not column order: it is what the label reads as.
+        assert_eq!(prepared.row_display_columns, ["name", "ico"]);
+    }
+
+    #[test]
+    fn rejects_id_among_the_display_columns() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "customer".into(),
+            row_display_columns: vec!["id".into()],
+            columns: vec![ColumnDefinition {
+                name: "name".into(),
+                field_type: "text".into(),
+                rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
+                currency: String::new(),
+            required: false,
+            }],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert!(error.message().contains("cannot include 'id'"));
+    }
+
+    #[test]
+    fn rejects_a_display_column_listed_twice() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "customer".into(),
+            row_display_columns: vec!["name".into(), "name".into()],
+            columns: vec![ColumnDefinition {
+                name: "name".into(),
+                field_type: "text".into(),
+                rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
+                currency: String::new(),
+            required: false,
+            }],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert!(error.message().contains("listed more than once"));
+    }
+
+    /// `journal_id` is an ordinary name. It reads back as a result-set alias
+    /// inside journal queries, which never see a user column's alias, and a
+    /// user column is stored under its ordinal either way.
+    #[test]
+    fn accepts_journal_id_as_a_stored_user_column() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "invoice".into(),
+            row_display_columns: Vec::new(),
+            columns: vec![ColumnDefinition {
+                name: "journal_id".into(),
+                field_type: "bigint".into(),
+                rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
+                currency: String::new(),
+            required: false,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(prepared.sql_columns[0].display_name, "journal_id");
+        assert_eq!(prepared.sql_columns[0].physical_name, "1");
+    }
+
+    #[test]
+    fn reserves_the_journal_search_table_name() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: JOURNAL_TABLE_NAME.into(),
+            row_display_columns: Vec::new(),
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(error.message(), "Table name 'general_ledger' is reserved");
+    }
+
+    #[test]
+    fn rejects_a_missing_row_display_column() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "customer".into(),
+            row_display_columns: vec!["missing".into()],
+            columns: vec![ColumnDefinition {
+                name: "name".into(),
+                field_type: "text".into(),
+                rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
+                currency: String::new(),
+            required: false,
+            }],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(
+            error.message(),
+            "Row display column 'missing' does not exist in the table definition"
+        );
+    }
+
+    fn link_column(name: &str, linked_table: &str) -> ColumnDefinition {
+        ColumnDefinition {
+            name: name.into(),
+            field_type: format!("link({linked_table})"),
+            rounding: MoneyRounding::None.into(),
+            quantity_ledger: false,
+            currency: String::new(),
+        required: false,
+        }
+    }
+
+    /// An invoice needs a supplier and a buyer, both naming a company in
+    /// `adresar`. Each is a column, so naming them apart is all it takes.
+    #[test]
+    fn a_table_can_link_to_the_same_table_twice() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "faktura".into(),
+            columns: vec![
+                link_column("dodavatel", "adresar"),
+                link_column("odberatel", "adresar"),
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(
+            prepared.links,
+            vec![
+                ("adresar".to_string(), "dodavatel".to_string()),
+                ("adresar".to_string(), "odberatel".to_string()),
+            ]
+        );
+    }
+
+    /// A link is physically named by its ordinal like every other column, which
+    /// is what leaves the name free to be an alias the user can rename.
+    #[test]
+    fn a_link_is_named_by_its_ordinal_and_aliased_by_its_name() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "faktura".into(),
+            columns: vec![link_column("dodavatel", "adresar")],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(prepared.sql_columns[0].physical_name, "1");
+        assert_eq!(prepared.sql_columns[0].display_name, "dodavatel");
+        assert_eq!(prepared.sql_columns[0].field_type, "link(adresar)");
+    }
+
+    /// Two columns cannot share a name, and a link is a column, so this is the
+    /// same rule that already governs the rest of them.
+    #[test]
+    fn two_links_cannot_share_one_name() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "faktura".into(),
+            columns: vec![
+                link_column("dodavatel", "adresar"),
+                link_column("dodavatel", "sklad"),
+            ],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(error.message(), "Duplicate column name 'dodavatel'");
+    }
+
+    #[test]
+    fn a_table_cannot_link_to_itself() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "faktura".into(),
+            columns: vec![link_column("predchodca", "faktura")],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(
+            error.message(),
+            "Link 'predchodca' cannot point at the table being created"
+        );
+    }
+
+    /// Links are indexed when they are created, so asking for one again is a
+    /// mistake worth reporting rather than a duplicate index to build.
+    #[test]
+    fn a_link_cannot_be_indexed_by_hand() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "faktura".into(),
+            columns: vec![link_column("dodavatel", "adresar")],
+            indexes: vec!["dodavatel".into()],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(error.message(), "Link 'dodavatel' is indexed automatically");
+    }
+}

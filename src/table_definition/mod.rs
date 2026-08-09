@@ -1,9 +1,14 @@
 // src/table_definition/mod.rs
 
-pub(crate) mod column_types;
-pub mod handlers;
+pub mod grpc;
+pub(crate) mod operations;
 pub(crate) mod managed_table;
 pub mod models;
-pub mod repo;
+mod repo;
 
-pub use repo::*;
+pub use operations::{
+    add_table_columns, copy_profile, create_invoice_template_table, delete_table,
+    get_column_alias_rename_history, get_profile_details, get_profile_tree, list_column_types,
+    post_table_definition, rename_column_alias,
+};
+pub use repo::{TableDefRow, get_table_definition};

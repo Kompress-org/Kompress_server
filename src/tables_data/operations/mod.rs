@@ -1,0 +1,30 @@
+// server/src/tables_data/operations/mod.rs
+pub mod delete_table_data;
+pub mod get_ecb_conversion_evidence;
+pub mod get_table_data;
+pub mod get_table_data_by_position;
+pub mod get_table_data_count;
+pub mod post_table_data;
+pub mod put_table_data;
+
+use super::account_binding::{expose_account_output, resolve_account_input};
+use super::retry::{
+    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
+};
+use super::status::{
+    computed_value_mismatch as computed_value_mismatch_status,
+    row_id_conflict as row_id_conflict_status, row_stale as row_stale_status,
+};
+
+pub use delete_table_data::delete_table_data;
+pub use get_ecb_conversion_evidence::list_ecb_conversion_evidence;
+pub use get_table_data::{get_table_data, get_table_data_for_timezone};
+pub use get_table_data_by_position::{
+    get_table_data_by_position, get_table_data_by_position_for_timezone,
+};
+pub use get_table_data_count::get_table_data_count;
+pub use post_table_data::{
+    post_table_data, post_table_data_bulk, post_table_data_bulk_for_timezone,
+    post_table_data_for_timezone, post_table_data_idempotent_for_timezone,
+};
+pub use put_table_data::{put_table_data, put_table_data_for_timezone};

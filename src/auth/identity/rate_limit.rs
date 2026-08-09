@@ -37,7 +37,7 @@ impl FixedWindowLimiter {
     fn check(&self, key: String) -> Result<(), Status> {
         let now = Instant::now();
         let mut attempts = self.attempts.lock().map_err(|error| {
-            crate::shared::error::internal(format!("Authentication rate limiter failed: {error}"))
+            crate::error::internal(format!("Authentication rate limiter failed: {error}"))
         })?;
 
         if attempts.len() > 10_000 {

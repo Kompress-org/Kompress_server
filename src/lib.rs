@@ -6,16 +6,18 @@
 
 pub mod accounting;
 pub mod analytics;
+pub mod app;
 pub mod auth;
+pub mod catalog;
+pub mod column_types;
 pub mod db;
 pub mod document_data;
 pub mod dump;
 pub mod ecb;
-pub mod indexer;
+pub mod error;
 pub mod quantity_ledger;
-pub mod search_schema;
-pub mod server;
-pub mod shared;
+pub mod script_support;
+pub mod search;
 pub mod steel;
 pub mod table_definition;
 pub mod table_script;
@@ -23,5 +25,4 @@ pub mod table_structure;
 pub mod table_validation;
 pub mod tables_data;
 
-// Re-export run_server from the inner server module:
-pub use server::run_server;
+pub use app::run_server;

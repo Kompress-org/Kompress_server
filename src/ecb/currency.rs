@@ -3,7 +3,7 @@ use std::fmt;
 use rusty_money::{Money, iso};
 
 use super::EcbError;
-use crate::shared::money::{IsoMoney, divide_money};
+use crate::column_types::money::{IsoMoney, divide_money};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EcbCurrency(&'static iso::Currency);

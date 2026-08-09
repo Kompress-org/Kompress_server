@@ -60,7 +60,7 @@ pub async fn add_role(
         parent => {
             let parent = validate_role_name(parent)?.to_string();
             let stored = load_role(pool, &parent).await?;
-            if RoleKind::parse(&stored.kind).map_err(|e| crate::shared::error::internal(e.to_string()))?
+            if RoleKind::parse(&stored.kind).map_err(|e| crate::error::internal(e.to_string()))?
                 != RoleKind::Data
             {
                 return Err(Status::invalid_argument(
@@ -113,7 +113,7 @@ pub async fn add_role(
 
     rbac::reload(pool)
         .await
-        .map_err(|e| crate::shared::error::internal(e.to_string()))?;
+        .map_err(|e| crate::error::internal(e.to_string()))?;
 
     Ok(Response::new(role.into()))
 }
@@ -170,7 +170,7 @@ pub async fn remove_role(
 
     rbac::reload(pool)
         .await
-        .map_err(|e| crate::shared::error::internal(e.to_string()))?;
+        .map_err(|e| crate::error::internal(e.to_string()))?;
 
     Ok(Response::new(role.into()))
 }

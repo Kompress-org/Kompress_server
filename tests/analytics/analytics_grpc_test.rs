@@ -15,7 +15,7 @@ use server::analytics::{AnalyticsEngine, AnalyticsRuntime, AnalyticsServiceImpl}
 use server::auth::{jwt::Claims, middleware::AuthenticatedUser};
 use server::auth::rbac;
 use server::db::DatabaseConfig;
-use server::table_definition::handlers::post_table_definition::post_table_definition;
+use server::table_definition::post_table_definition;
 use sqlx::PgPool;
 use std::str::FromStr;
 use tokio::sync::oneshot;

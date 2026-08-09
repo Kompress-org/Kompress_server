@@ -8,8 +8,8 @@ use common::proto::komp_ac::search2::{
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, PostTableDefinitionRequest,
 };
-use server::server::services::search2_service::Search2Service;
-use server::table_definition::handlers::post_table_definition::post_table_definition;
+use server::search::structured::grpc::Search2Service;
+use server::table_definition::post_table_definition;
 use search::SearcherService;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::{Code, Request};

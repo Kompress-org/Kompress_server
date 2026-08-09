@@ -1,4 +1,16 @@
 // src/tables_data/mod.rs
 
-pub mod handlers;
+mod account_binding;
+pub mod grpc;
+pub(crate) mod operations;
 pub mod idempotency_cleanup;
+mod retry;
+mod status;
+
+pub use operations::{
+    delete_table_data, get_table_data, get_table_data_by_position,
+    get_table_data_by_position_for_timezone, get_table_data_count, get_table_data_for_timezone,
+    list_ecb_conversion_evidence, post_table_data, post_table_data_bulk,
+    post_table_data_bulk_for_timezone, post_table_data_for_timezone,
+    post_table_data_idempotent_for_timezone, put_table_data, put_table_data_for_timezone,
+};

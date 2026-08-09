@@ -8,6 +8,8 @@
 // complete and restorable, or absent.
 
 mod config;
+pub mod grpc;
+pub(crate) mod process;
 mod runner;
 
 pub use config::DumpConfig;

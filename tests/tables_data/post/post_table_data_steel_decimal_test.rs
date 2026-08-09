@@ -11,12 +11,12 @@ use sqlx::PgPool;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
-use server::indexer::IndexCommand;
-use server::steel::server::execution::{self, Value};
-use server::steel::server::functions::{ScriptValue, SteelContext};
-use server::table_definition::handlers::post_table_definition::post_table_definition;
-use server::table_script::handlers::post_table_script::post_table_script;
-use server::tables_data::handlers::post_table_data::post_table_data;
+use server::search::IndexCommand;
+use server::steel::execution::{self, Value};
+use server::steel::builtins::functions::{ScriptValue, SteelContext};
+use server::table_definition::post_table_definition;
+use server::table_script::post_table_script;
+use server::tables_data::post_table_data;
 
 // Helper function to discover what steel_decimal actually produces
 async fn discover_steel_decimal_output(

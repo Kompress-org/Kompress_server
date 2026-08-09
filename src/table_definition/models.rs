@@ -2,8 +2,8 @@
 use std::collections::HashSet;
 use tonic::Status;
 
-use crate::shared::temporal::{TemporalKind, TemporalType};
-use crate::table_definition::handlers::post_table_definition::validate_identifier_format;
+use crate::column_types::temporal::{TemporalKind, TemporalType};
+use crate::table_definition::operations::post_table_definition::validate_identifier_format;
 use common::proto::komp_ac::table_definition::{ColumnBehavior, ColumnDefinition, MoneyRounding};
 
 /// Predefined static field mappings

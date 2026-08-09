@@ -34,7 +34,7 @@ pub async fn role_of<T>(pool: &PgPool, request: &Request<T>) -> Result<String, S
         .bind(user_id)
         .fetch_optional(pool)
         .await
-        .map_err(|error| crate::shared::error::internal(format!("Failed to load authenticated user: {error}")))?
+        .map_err(|error| crate::error::internal(format!("Failed to load authenticated user: {error}")))?
         .ok_or_else(|| Status::unauthenticated("Authenticated user no longer exists"))
 }
 
@@ -52,7 +52,7 @@ pub async fn authorize<T>(
     action: &str,
 ) -> Result<(), Status> {
     let role = role_of(pool, request).await?;
-    if enforce(&role, object, action).map_err(|e| crate::shared::error::internal(e.to_string()))? {
+    if enforce(&role, object, action).map_err(|e| crate::error::internal(e.to_string()))? {
         Ok(())
     } else {
         Err(denied(&role, object, action))
@@ -113,7 +113,7 @@ pub async fn resolve_table_object(
     .bind(table)
     .fetch_optional(pool)
     .await
-    .map_err(|e| crate::shared::error::internal(format!("Failed to resolve table permission object: {e}")))?;
+    .map_err(|e| crate::error::internal(format!("Failed to resolve table permission object: {e}")))?;
 
     Ok(root.map(|root| table_object(profile, &root)))
 }
@@ -137,7 +137,7 @@ pub async fn authorize_table<T>(
         return Err(unknown_table(profile, table));
     };
 
-    if enforce(&role, &object, action).map_err(|e| crate::shared::error::internal(e.to_string()))? {
+    if enforce(&role, &object, action).map_err(|e| crate::error::internal(e.to_string()))? {
         Ok(())
     } else {
         Err(denied(&role, &object, action))
@@ -156,7 +156,7 @@ pub async fn authorize_journal<T>(
     reject_structural_write(&role, action)?;
     let object = journal_object(profile);
 
-    if enforce(&role, &object, action).map_err(|e| crate::shared::error::internal(e.to_string()))? {
+    if enforce(&role, &object, action).map_err(|e| crate::error::internal(e.to_string()))? {
         Ok(())
     } else {
         Err(denied(&role, &object, action))
@@ -175,7 +175,7 @@ pub async fn may_read_table(
     let Some(object) = resolve_table_object(pool, profile, table).await? else {
         return Ok(false);
     };
-    enforce(role, &object, action::READ).map_err(|e| crate::shared::error::internal(e.to_string()))
+    enforce(role, &object, action::READ).map_err(|e| crate::error::internal(e.to_string()))
 }
 
 /// ECB conversion previews and evidence for one profile.
@@ -187,7 +187,7 @@ pub async fn authorize_ecb<T>(
     let role = role_of(pool, request).await?;
     let object = ecb_object(profile);
 
-    if enforce(&role, &object, action::READ).map_err(|e| crate::shared::error::internal(e.to_string()))? {
+    if enforce(&role, &object, action::READ).map_err(|e| crate::error::internal(e.to_string()))? {
         Ok(())
     } else {
         Err(denied(&role, &object, action::READ))
@@ -200,5 +200,5 @@ pub fn may_read_any_in_profile(role: &str, profile: &str) -> Result<bool, Status
     // A per-table grant does not satisfy this, so callers that can filter
     // should filter instead of relying on it.
     enforce(role, &profile_object(profile), action::READ)
-        .map_err(|e| crate::shared::error::internal(e.to_string()))
+        .map_err(|e| crate::error::internal(e.to_string()))
 }

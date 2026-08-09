@@ -2,7 +2,7 @@
 use anyhow::Result;
 use sqlx::PgPool;
 
-use crate::table_script::handlers::dependency_analyzer::ScriptDependencyContext;
+use crate::table_script::operations::dependency_analyzer::ScriptDependencyContext;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct TableScriptRecord {

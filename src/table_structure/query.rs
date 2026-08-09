@@ -1,0 +1,305 @@
+// src/table_structure/handlers/table_structure.rs
+use crate::accounting::ACCOUNTS_TABLE_NAME;
+use crate::catalog::column_mapping::{load_table_column_mappings, physical_to_display_map};
+use common::system_column::{ACCOUNT_API_COLUMN, ACCOUNT_REFERENCE_COLUMN, is_system_column};
+use crate::catalog::system_table::is_user_maintained_system_table;
+use crate::table_definition::models::column_behavior;
+use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::komp_ac::table_structure::{
+    GetTableStructureRequest, GetTableStructureResponse, TableColumn, TableStructureResponse,
+};
+use sqlx::PgPool;
+use sqlx::Row;
+use std::collections::{HashMap, HashSet};
+use tonic::Status;
+
+#[derive(sqlx::FromRow, Debug)]
+struct DbColumnInfo {
+    table_name: String,
+    column_name: String,
+    formatted_data_type: String,
+    is_nullable: bool,
+    is_primary_key: bool,
+}
+
+fn is_valid_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+}
+
+fn validate_table_names(table_names: &[String]) -> Result<(), Status> {
+    if table_names.is_empty() {
+        return Err(Status::invalid_argument(
+            "At least one table name must be provided",
+        ));
+    }
+
+    let mut seen = HashSet::new();
+
+    for table_name in table_names {
+        if !is_valid_identifier(table_name) {
+            return Err(Status::invalid_argument(format!(
+                "Invalid table name '{}'. Table names must match ^[a-z0-9_]+$",
+                table_name
+            )));
+        }
+
+        if !seen.insert(table_name) {
+            return Err(Status::invalid_argument(format!(
+                "Duplicate table name '{}' in request",
+                table_name
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+pub async fn get_table_structure(
+    db_pool: &PgPool,
+    request: GetTableStructureRequest,
+) -> Result<GetTableStructureResponse, Status> {
+    let profile_name = request.profile_name;
+    let table_names = request.table_names;
+    validate_table_names(&table_names)?;
+    let table_schema = &profile_name;
+
+    let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
+        .fetch_optional(db_pool)
+        .await
+        .map_err(|e| {
+            crate::error::internal(format!("Failed to query profile '{}': {}", profile_name, e))
+        })?;
+
+    let schema_id = match schema {
+        Some(s) => s.id,
+        None => {
+            return Err(Status::not_found(format!(
+                "Profile '{}' not found",
+                profile_name
+            )));
+        }
+    };
+
+    let found_table_names = sqlx::query_scalar::<_, String>(
+        "SELECT table_name FROM table_definitions WHERE schema_id = $1 AND table_name = ANY($2)",
+    )
+    .bind(schema_id)
+    .bind(&table_names)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|e| crate::error::internal(format!("Failed to query table_definitions: {}", e)))?
+    .into_iter()
+    .collect::<HashSet<_>>();
+
+    let missing_tables = table_names
+        .iter()
+        .filter(|table_name| !found_table_names.contains(*table_name))
+        .cloned()
+        .collect::<Vec<_>>();
+
+    if !missing_tables.is_empty() {
+        return Err(Status::not_found(format!(
+            "Tables [{}] not found in profile '{}'",
+            missing_tables.join(", "),
+            profile_name
+        )));
+    }
+
+    let mapping_rows = sqlx::query(
+        r#"
+        SELECT id, table_name, columns, table_kind
+        FROM table_definitions
+        WHERE schema_id = $1 AND table_name = ANY($2)
+        "#,
+    )
+    .bind(schema_id)
+    .bind(&table_names)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|e| crate::error::internal(format!("Failed to load table mappings: {}", e)))?;
+
+    let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
+    let mut quantity_ledger_by_table = HashMap::<String, HashMap<String, bool>>::new();
+    let mut behavior_by_table = HashMap::new();
+    let mut system_tables = HashSet::new();
+    for row in mapping_rows {
+        let table_definition_id: i64 = row
+            .try_get("id")
+            .map_err(|e| crate::error::internal(format!("Failed to read table id: {}", e)))?;
+        let table_name: String = row
+            .try_get("table_name")
+            .map_err(|e| crate::error::internal(format!("Failed to read table name: {}", e)))?;
+        let table_kind: String = row
+            .try_get("table_kind")
+            .map_err(|e| crate::error::internal(format!("Failed to read table kind: {}", e)))?;
+        // Only backend-owned system tables read as read-only. A user-maintained one is
+        // written through this very API.
+        if table_kind == "system" && !is_user_maintained_system_table(&table_name) {
+            system_tables.insert(table_name.clone());
+        }
+        let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(
+            row.try_get("columns")
+                .map_err(|e| crate::error::internal(format!("Failed to read column metadata: {}", e)))?,
+        )
+        .map_err(|e| crate::error::internal(format!("Failed to parse column metadata: {}", e)))?;
+        quantity_ledger_by_table.insert(
+            table_name.clone(),
+            stored_columns
+                .iter()
+                .map(|column| (column.name.clone(), column.quantity_ledger))
+                .collect(),
+        );
+        behavior_by_table.insert(
+            table_name.clone(),
+            stored_columns
+                .iter()
+                .map(|column| {
+                    (
+                        column.name.clone(),
+                        column_behavior(&column.name, &column.field_type),
+                    )
+                })
+                .collect::<HashMap<_, _>>(),
+        );
+        let mappings = load_table_column_mappings(db_pool, table_definition_id, &stored_columns)
+            .await
+            .map_err(|e| crate::error::internal(format!("Failed to load column mappings: {}", e)))?;
+        display_names_by_table.insert(table_name, physical_to_display_map(&mappings));
+    }
+
+    let query_str = r#"
+        SELECT
+            c.table_name,
+            c.column_name,
+            CASE
+                WHEN c.udt_name = 'varchar' AND c.character_maximum_length IS NOT NULL THEN
+                    'VARCHAR(' || c.character_maximum_length || ')'
+                WHEN c.udt_name = 'bpchar' AND c.character_maximum_length IS NOT NULL THEN
+                    'CHAR(' || c.character_maximum_length || ')'
+                WHEN c.udt_name = 'numeric' AND c.numeric_precision IS NOT NULL AND c.numeric_scale IS NOT NULL THEN
+                    'NUMERIC(' || c.numeric_precision || ',' || c.numeric_scale || ')'
+                WHEN c.udt_name = 'numeric' AND c.numeric_precision IS NOT NULL THEN
+                    'NUMERIC(' || c.numeric_precision || ')'
+                WHEN STARTS_WITH(c.udt_name, '_') THEN
+                    UPPER(SUBSTRING(c.udt_name FROM 2)) || '[]'
+                ELSE
+                    UPPER(c.udt_name)
+            END AS formatted_data_type,
+            c.is_nullable = 'YES' AS is_nullable,
+            EXISTS (
+                SELECT 1
+                FROM information_schema.key_column_usage kcu
+                JOIN information_schema.table_constraints tc
+                ON kcu.constraint_name = tc.constraint_name
+                AND kcu.table_schema = tc.table_schema
+                AND kcu.table_name = tc.table_name
+                WHERE tc.table_schema = c.table_schema
+                  AND tc.table_name = c.table_name
+                  AND tc.constraint_type = 'PRIMARY KEY'
+                  AND kcu.column_name = c.column_name
+            ) AS is_primary_key
+        FROM
+            information_schema.columns c
+        WHERE
+            c.table_schema = $1
+            AND c.table_name = ANY($2)
+        ORDER BY
+            c.table_name,
+            c.ordinal_position;
+    "#;
+
+    let db_columns = sqlx::query_as::<_, DbColumnInfo>(query_str)
+        .bind(table_schema)
+        .bind(&table_names)
+        .fetch_all(db_pool)
+        .await
+        .map_err(|e| {
+            crate::error::internal(format!(
+                "Failed to query column information for profile '{}' tables [{}]: {}",
+                profile_name,
+                table_names.join(", "),
+                e
+            ))
+        })?;
+
+    let mut columns_by_table = HashMap::<String, Vec<TableColumn>>::new();
+    for db_col in db_columns {
+        let table_name = db_col.table_name.clone();
+        let mapped_display_name = display_names_by_table
+            .get(&table_name)
+            .and_then(|mappings| mappings.get(&db_col.column_name))
+            .cloned();
+        let display_name = if db_col.column_name == ACCOUNT_REFERENCE_COLUMN {
+            ACCOUNT_API_COLUMN.to_string()
+        } else {
+            match mapped_display_name {
+                Some(display_name) => display_name,
+                None if is_system_column(&db_col.column_name) => db_col.column_name.clone(),
+                None => {
+                    return Err(Status::failed_precondition(format!(
+                        "Table '{}' contains a column with no public alias mapping",
+                        table_name
+                    )));
+                }
+            }
+        };
+        let behavior = behavior_by_table
+            .get(&table_name)
+            .and_then(|columns| columns.get(&display_name));
+        let quantity_ledger = quantity_ledger_by_table
+            .get(&table_name)
+            .and_then(|columns| columns.get(&display_name))
+            .copied()
+            .unwrap_or(false);
+        let read_only = system_tables.contains(&table_name)
+            || (table_name == ACCOUNTS_TABLE_NAME && display_name != "account")
+            || quantity_ledger
+            || behavior.is_some_and(|behavior| behavior.read_only);
+        columns_by_table
+            .entry(table_name.clone())
+            .or_default()
+            .push(TableColumn {
+                name: display_name,
+                data_type: if db_col.column_name == ACCOUNT_REFERENCE_COLUMN {
+                    "TEXT".to_string()
+                } else {
+                    db_col.formatted_data_type
+                },
+                is_nullable: db_col.is_nullable,
+                is_primary_key: db_col.is_primary_key,
+                quantity_ledger,
+                generated: behavior.is_some_and(|behavior| behavior.generated),
+                read_only,
+                generated_from: behavior
+                    .map(|behavior| behavior.generated_from.clone())
+                    .unwrap_or_default(),
+            });
+    }
+
+    let missing_columns = table_names
+        .iter()
+        .filter(|table_name| !columns_by_table.contains_key(*table_name))
+        .cloned()
+        .collect::<Vec<_>>();
+
+    if !missing_columns.is_empty() {
+        return Err(crate::error::internal(format!(
+            "Tables [{}] exist in table_definitions but have no columns in information_schema for profile '{}'",
+            missing_columns.join(", "),
+            profile_name
+        )));
+    }
+
+    let table_structures = table_names
+        .into_iter()
+        .map(|table_name| {
+            let columns = columns_by_table.remove(&table_name).unwrap_or_default();
+            (table_name, TableStructureResponse { columns })
+        })
+        .collect();
+
+    Ok(GetTableStructureResponse { table_structures })
+}

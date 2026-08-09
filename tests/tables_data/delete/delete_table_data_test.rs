@@ -19,9 +19,9 @@ use common::proto::komp_ac::table_definition::{
 use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, DeleteTableDataResponse, PostTableDataRequest, PutTableDataRequest,
 };
-use server::indexer::IndexCommand;
-use server::table_definition::handlers::post_table_definition;
-use server::tables_data::handlers::{
+use server::search::IndexCommand;
+use server::table_definition::post_table_definition;
+use server::tables_data::{
     delete_table_data as delete_table_data_handler, post_table_data, put_table_data,
 };
 

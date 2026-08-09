@@ -3,7 +3,7 @@
 use crate::common::{setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_script::{PostTableScriptRequest, TableScriptResponse};
-use server::table_script::handlers::post_table_script::post_table_script;
+use server::table_script::post_table_script;
 use sqlx::PgPool;
 
 /// Test utilities for table script integration testing - moved to top level for shared access
@@ -1171,8 +1171,8 @@ mod integration_tests {
 #[cfg(test)]
 mod steel_decimal_integration_tests {
     use super::*;
-    use server::steel::server::execution::execute_script;
-    use server::steel::server::functions::{ScriptValue, SteelContext};
+    use server::steel::execution::execute_script;
+    use server::steel::builtins::functions::{ScriptValue, SteelContext};
     use std::collections::HashMap;
 
     /// Keys a row snapshot the way a stored script reads it: by the columns'
@@ -1410,7 +1410,7 @@ mod steel_decimal_integration_tests {
             Ok(value) => {
                 println!("✓ Steel decimal precision test succeeded!");
                 match value {
-                    server::steel::server::execution::Value::Strings(values) => {
+                    server::steel::execution::Value::Strings(values) => {
                         println!("String results: {:?}", values);
                         if !values.is_empty() {
                             if let Ok(result_value) = values[0].parse::<f64>() {
@@ -1435,7 +1435,7 @@ mod steel_decimal_integration_tests {
             result.err()
         );
 
-        if let Ok(server::steel::server::execution::Value::Strings(values)) = result {
+        if let Ok(server::steel::execution::Value::Strings(values)) = result {
             assert!(!values.is_empty(), "Should return calculated values");
             // The result should maintain precision
             let result_value: f64 = values[0].parse().unwrap_or(0.0);

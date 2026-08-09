@@ -169,7 +169,7 @@ pub fn serialize_field_validation(
     validation: &FieldValidation,
 ) -> Result<serde_json::Value, Status> {
     serde_json::to_value(validation)
-        .map_err(|e| crate::shared::error::internal(format!("Failed to serialize validation config: {}", e)))
+        .map_err(|e| crate::error::internal(format!("Failed to serialize validation config: {}", e)))
 }
 
 fn field_validation_to_settings(
@@ -794,11 +794,11 @@ async fn load_table_column_names(
     )
     .fetch_optional(db_pool)
     .await
-    .map_err(|e| crate::shared::error::internal(format!("Failed to load table definition: {}", e)))?
+    .map_err(|e| crate::error::internal(format!("Failed to load table definition: {}", e)))?
     .ok_or_else(|| Status::not_found("Table definition not found"))?;
 
     let columns: Vec<ColumnDefinition> = serde_json::from_value(table_def.columns)
-        .map_err(|e| crate::shared::error::internal(format!("Failed to parse table columns: {}", e)))?;
+        .map_err(|e| crate::error::internal(format!("Failed to parse table columns: {}", e)))?;
 
     Ok(columns.into_iter().map(|column| column.name).collect())
 }

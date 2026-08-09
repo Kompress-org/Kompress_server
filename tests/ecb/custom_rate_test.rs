@@ -21,8 +21,8 @@ use server::ecb::{
     convert_to_eur_with_custom_rate, preview_ecb_conversion,
     save_conversion_evidence_in_transaction,
 };
-use server::indexer::IndexCommand;
-use server::tables_data::handlers::{
+use server::search::IndexCommand;
+use server::tables_data::{
     delete_table_data, list_ecb_conversion_evidence, post_table_data, put_table_data,
 };
 use sqlx::{PgPool, Row};

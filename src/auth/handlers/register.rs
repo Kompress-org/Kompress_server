@@ -2,8 +2,8 @@
 use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::error::AuthError;
 use crate::db::PgPool;
-use crate::shared::phone_number::validate_phone_country;
-use crate::shared::temporal::validate_timezone;
+use crate::column_types::phone_number::validate_phone_country;
+use crate::column_types::temporal::validate_timezone;
 use crate::auth::identity::hash_password;
 use common::proto::komp_ac::auth::{AuthResponse, RegisterRequest};
 use tonic::{Response, Status};
@@ -57,7 +57,7 @@ pub async fn register(
     .bind(&payload.email)
     .fetch_one(pool)
     .await
-    .map_err(crate::shared::error::internal)?;
+    .map_err(crate::error::internal)?;
     if identity_exists {
         return Err(Status::already_exists("Username or email already exists"));
     }
@@ -70,7 +70,7 @@ pub async fn register(
     let mut transaction = pool
         .begin()
         .await
-        .map_err(crate::shared::error::internal)?;
+        .map_err(crate::error::internal)?;
 
     // The two advisory locks serialize registrations that mention either
     // identifier. Sorting prevents deadlocks when two requests swap username
@@ -83,7 +83,7 @@ pub async fn register(
             .bind(identifier)
             .execute(&mut *transaction)
             .await
-            .map_err(crate::shared::error::internal)?;
+            .map_err(crate::error::internal)?;
     }
 
     let identity_exists = sqlx::query_scalar::<_, bool>(
@@ -98,7 +98,7 @@ pub async fn register(
     .bind(&payload.email)
     .fetch_one(&mut *transaction)
     .await
-    .map_err(crate::shared::error::internal)?;
+    .map_err(crate::error::internal)?;
     if identity_exists {
         return Err(Status::already_exists("Username or email already exists"));
     }
@@ -140,14 +140,14 @@ pub async fn register(
         if e.to_string().contains("duplicate key") {
             Status::already_exists(AuthError::UserExists.to_string())
         } else {
-            crate::shared::error::internal(AuthError::DatabaseError(e.to_string()))
+            crate::error::internal(AuthError::DatabaseError(e.to_string()))
         }
     })?;
 
     transaction
         .commit()
         .await
-        .map_err(crate::shared::error::internal)?;
+        .map_err(crate::error::internal)?;
 
     audit::succeeded(
         pool,
@@ -161,7 +161,7 @@ pub async fn register(
 
     let email = user
         .email
-        .ok_or_else(|| crate::shared::error::internal("Registered user has no email"))?;
+        .ok_or_else(|| crate::error::internal("Registered user has no email"))?;
 
     Ok(Response::new(AuthResponse {
         id: user.id.to_string(),

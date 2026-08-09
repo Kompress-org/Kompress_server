@@ -1,8 +1,8 @@
 use crate::common::setup_isolated_db;
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::table_structure::GetTableStructureRequest;
-use server::table_definition::handlers::post_table_definition;
-use server::table_structure::handlers::get_table_structure;
+use server::table_definition::post_table_definition;
+use server::table_structure::get_table_structure;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::Code;
 

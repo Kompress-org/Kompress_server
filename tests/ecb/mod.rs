@@ -13,7 +13,7 @@ use server::ecb::{
     preview_ecb_conversion, required_publication_date, save_conversion_evidence_in_transaction,
     sha256_hex,
 };
-use server::tables_data::handlers::list_ecb_conversion_evidence;
+use server::tables_data::list_ecb_conversion_evidence;
 use sqlx::{PgPool, Row};
 
 use crate::common::{provision_accounting, setup_isolated_db, test_profile_name};

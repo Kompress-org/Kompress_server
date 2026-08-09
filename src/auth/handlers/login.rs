@@ -39,7 +39,7 @@ pub async fn login(
     .bind(&identifier)
     .fetch_all(pool)
     .await
-    .map_err(crate::shared::error::internal)?;
+    .map_err(crate::error::internal)?;
 
     if users.len() > 1 {
         audit::failed(
@@ -86,7 +86,7 @@ pub async fn login(
     }
 
     let token = jwt::generate_token(user.id)
-        .map_err(|e| crate::shared::error::internal(e.to_string()))?;
+        .map_err(|e| crate::error::internal(e.to_string()))?;
 
     audit::succeeded(
         pool,
@@ -114,7 +114,7 @@ pub async fn login(
 
 pub fn authorization_snapshot(role: &str) -> Result<AuthorizationSnapshot, Status> {
     let permissions = rbac::effective_permissions(role)
-        .map_err(|e| crate::shared::error::internal(e.to_string()))?
+        .map_err(|e| crate::error::internal(e.to_string()))?
         .into_iter()
         .map(|(object, action)| Permission { object, action })
         .collect();

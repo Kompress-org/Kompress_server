@@ -9,8 +9,8 @@ use common::proto::komp_ac::table_validation::{
     UpsertValidationSetRequest, ValidationRuleDefinition, ValidationSetDefinition,
     ValidationSetRuleItem, table_validation_service_server::TableValidationService,
 };
-use server::table_definition::handlers::post_table_definition;
-use server::table_validation::get::service::TableValidationSvc;
+use server::table_definition::post_table_definition;
+use server::table_validation::grpc::TableValidationSvc;
 use sqlx::PgPool;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::Code;

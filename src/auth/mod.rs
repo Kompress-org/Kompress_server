@@ -10,10 +10,12 @@
 //   jwt         minting and verifying access tokens
 //   middleware  the tonic interceptor that turns a token into request state
 //   rbac        what an authenticated caller is allowed to do
-//   handlers    the gRPC entry points
+//   handlers    feature operations used by the transport adapter
+//   grpc        the gRPC transport adapter
 
 pub mod audit;
 pub mod error;
+pub mod grpc;
 pub mod handlers;
 pub mod identity;
 pub mod jwt;

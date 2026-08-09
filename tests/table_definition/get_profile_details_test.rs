@@ -3,9 +3,9 @@ use common::proto::komp_ac::table_definition::{
     ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
-use server::table_definition::handlers::get_profile_details::get_profile_details;
-use server::table_definition::handlers::post_table_definition;
-use server::table_script::handlers::post_table_script::post_table_script;
+use server::table_definition::get_profile_details;
+use server::table_definition::post_table_definition;
+use server::table_script::post_table_script;
 use sqlx::PgPool;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::Code;

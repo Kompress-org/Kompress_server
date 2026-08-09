@@ -3,10 +3,10 @@ use common::proto::komp_ac::table_definition::{
     ColumnDefinition, DeleteTableRequest, GetColumnAliasRenameHistoryRequest,
     PostTableDefinitionRequest, RenameColumnAliasRequest,
 };
-use server::table_definition::handlers::delete_table::delete_table;
-use server::table_definition::handlers::get_column_alias_rename_history::get_column_alias_rename_history;
-use server::table_definition::handlers::post_table_definition::post_table_definition;
-use server::table_definition::handlers::rename_column_alias::rename_column_alias;
+use server::table_definition::delete_table;
+use server::table_definition::get_column_alias_rename_history;
+use server::table_definition::post_table_definition;
+use server::table_definition::rename_column_alias;
 use sqlx::PgPool;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::Code;

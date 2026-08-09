@@ -7,7 +7,7 @@
 
 use crate::table_validation::config::deserialize_field_validation;
 use crate::table_validation::config::has_meaningful_validation;
-use crate::table_validation::post::repo;
+use crate::table_validation::repo;
 use common::proto::komp_ac::table_validation::{
     CharacterConstraintKind, CountMode, FieldValidation, MaskStorageMode, PatternPositionKind,
 };
@@ -36,7 +36,7 @@ pub async fn load_runtime_validations(
 ) -> Result<HashMap<String, FieldValidation>, Status> {
     let rules = repo::get_validations(db_pool, table_def_id)
         .await
-        .map_err(|e| crate::shared::error::internal(format!("Failed to fetch validation rules: {}", e)))?;
+        .map_err(|e| crate::error::internal(format!("Failed to fetch validation rules: {}", e)))?;
 
     let mut validations = HashMap::with_capacity(rules.len());
     for rule in rules {
@@ -45,7 +45,7 @@ pub async fn load_runtime_validations(
         })?;
         let validation =
             deserialize_field_validation(display_name.clone(), rule.config).map_err(|e| {
-                crate::shared::error::internal(format!(
+                crate::error::internal(format!(
                     "Stored validation config for column '{}' is invalid: {}",
                     rule.data_key, e
                 ))
@@ -66,7 +66,7 @@ pub fn validate_post_input(
 ) -> Result<(), Status> {
     for (field_name, validation) in validations {
         let sql_type = column_types.get(field_name).ok_or_else(|| {
-            crate::shared::error::internal(format!(
+            crate::error::internal(format!(
                 "Validation config references unknown column '{}'",
                 field_name
             ))
@@ -98,7 +98,7 @@ pub fn validate_put_input(
         };
 
         let sql_type = column_types.get(field_name).ok_or_else(|| {
-            crate::shared::error::internal(format!(
+            crate::error::internal(format!(
                 "Validation config references unknown column '{}'",
                 field_name
             ))
@@ -226,7 +226,7 @@ fn compile_mask(
     mask: &common::proto::komp_ac::table_validation::DisplayMask,
 ) -> Result<CompiledMask, Status> {
     let input_char = single_character(&mask.input_char).ok_or_else(|| {
-        crate::shared::error::internal("Stored validation mask has invalid input_char".to_string())
+        crate::error::internal("Stored validation mask has invalid input_char".to_string())
     })?;
 
     let mut raw_slot_count = 0_usize;
@@ -244,7 +244,7 @@ fn compile_mask(
         .storage_mode
         .map(MaskStorageMode::try_from)
         .transpose()
-        .map_err(|_| crate::shared::error::internal("Stored validation mask has invalid storage_mode"))?
+        .map_err(|_| crate::error::internal("Stored validation mask has invalid storage_mode"))?
         .unwrap_or(MaskStorageMode::Raw);
     let storage_mode = match storage_mode {
         MaskStorageMode::Raw => CoreMaskStorageMode::Raw,
@@ -309,13 +309,13 @@ fn validate_pattern_rules(
 
     for rule in &pattern_rules.rules {
         let Some(position) = &rule.position else {
-            return Err(crate::shared::error::internal(format!(
+            return Err(crate::error::internal(format!(
                 "Stored validation pattern for column '{}' is missing a position",
                 field_name
             )));
         };
         let Some(constraint) = &rule.constraint else {
-            return Err(crate::shared::error::internal(format!(
+            return Err(crate::error::internal(format!(
                 "Stored validation pattern for column '{}' is missing a constraint",
                 field_name
             )));
@@ -344,10 +344,10 @@ fn position_matches(
 ) -> Result<bool, Status> {
     Ok(
         match PatternPositionKind::try_from(position.kind)
-            .map_err(|_| crate::shared::error::internal("Stored validation pattern has invalid position kind"))?
+            .map_err(|_| crate::error::internal("Stored validation pattern has invalid position kind"))?
         {
             PatternPositionKind::Unspecified => {
-                return Err(crate::shared::error::internal(
+                return Err(crate::error::internal(
                     "Stored validation pattern has unspecified position kind".to_string(),
                 ));
             }
@@ -369,10 +369,10 @@ fn constraint_accepts(
 ) -> Result<bool, Status> {
     Ok(
         match CharacterConstraintKind::try_from(constraint.kind).map_err(|_| {
-            crate::shared::error::internal("Stored validation pattern has invalid character constraint")
+            crate::error::internal("Stored validation pattern has invalid character constraint")
         })? {
             CharacterConstraintKind::Unspecified => {
-                return Err(crate::shared::error::internal(
+                return Err(crate::error::internal(
                     "Stored validation pattern has unspecified character constraint".to_string(),
                 ));
             }
@@ -384,7 +384,7 @@ fn constraint_accepts(
             CharacterConstraintKind::CharacterConstraintExact => {
                 let expected = single_character(constraint.exact.as_deref().unwrap_or_default())
                     .ok_or_else(|| {
-                        crate::shared::error::internal(
+                        crate::error::internal(
                             "Stored validation pattern exact constraint is invalid".to_string(),
                         )
                     })?;
@@ -396,7 +396,7 @@ fn constraint_accepts(
                     .iter()
                     .map(|value| {
                         single_character(value).ok_or_else(|| {
-                            crate::shared::error::internal(
+                            crate::error::internal(
                                 "Stored validation pattern oneOf constraint is invalid".to_string(),
                             )
                         })
@@ -407,7 +407,7 @@ fn constraint_accepts(
             CharacterConstraintKind::CharacterConstraintRegex => {
                 let regex =
                     Regex::new(constraint.regex.as_deref().unwrap_or_default()).map_err(|e| {
-                        crate::shared::error::internal(format!(
+                        crate::error::internal(format!(
                             "Stored validation pattern regex constraint is invalid: {}",
                             e
                         ))

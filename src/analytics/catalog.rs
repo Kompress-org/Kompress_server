@@ -1,5 +1,5 @@
 use crate::analytics::error::AnalyticsError;
-use crate::table_definition::handlers::post_table_definition::validate_exact_identifier;
+use crate::table_definition::operations::post_table_definition::validate_exact_identifier;
 use sqlx::PgPool;
 use std::collections::HashMap;
 

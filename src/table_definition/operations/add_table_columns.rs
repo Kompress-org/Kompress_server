@@ -1,0 +1,544 @@
+use crate::accounting::ACCOUNTS_TABLE_NAME;
+use crate::column_types::money::normalize_currency_code;
+use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
+use crate::table_definition::operations::post_table_definition::{
+    is_reserved_schema, reject_account_alias_on_accounting_table, validate_column_identifier,
+    validate_exact_identifier, validate_table_identifier,
+};
+use crate::table_definition::models::{
+    expand_generated_columns, link_target, map_field_type, validate_quantity_ledger_column,
+};
+use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
+use common::proto::komp_ac::table_definition::{
+    AddTableColumnsRequest, ColumnDefinition, MoneyRounding, TableDefinitionResponse,
+};
+use sqlx::{PgPool, Postgres, Transaction};
+use std::collections::HashSet;
+use tonic::Status;
+
+#[derive(sqlx::FromRow)]
+struct ExistingTableDefinition {
+    id: i64,
+    columns: serde_json::Value,
+    indexes: serde_json::Value,
+    table_kind: String,
+    accounting: bool,
+}
+
+struct PreparedColumn {
+    display_name: String,
+    field_type: String,
+    sql_type: String,
+    rounding: MoneyRounding,
+    currency: Option<String>,
+    quantity_ledger: bool,
+    required: bool,
+}
+
+struct SqlColumnAddition {
+    ordinal: i32,
+    physical_name: String,
+    display_name: String,
+    field_type: String,
+    sql_type: String,
+    rounding: MoneyRounding,
+    currency: Option<String>,
+    quantity_ledger: bool,
+    required: bool,
+}
+
+struct PreparedAddColumns {
+    profile_name: String,
+    table_name: String,
+    columns: Vec<PreparedColumn>,
+    indexes: Vec<String>,
+}
+
+pub async fn add_table_columns(
+    db_pool: &PgPool,
+    request: AddTableColumnsRequest,
+) -> Result<TableDefinitionResponse, Status> {
+    let prepared = prepare_add_columns(request)?;
+
+    save_added_columns(db_pool, prepared).await
+}
+
+async fn save_added_columns(
+    db_pool: &PgPool,
+    prepared: PreparedAddColumns,
+) -> Result<TableDefinitionResponse, Status> {
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|e| crate::error::internal(format!("Failed to start transaction: {}", e)))?;
+
+    match execute_add_columns(&mut tx, prepared).await {
+        Ok(response) => {
+            tx.commit()
+                .await
+                .map_err(|e| crate::error::internal(format!("Failed to commit transaction: {}", e)))?;
+            Ok(response)
+        }
+        Err(e) => {
+            let _ = tx.rollback().await;
+            Err(e)
+        }
+    }
+}
+
+fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddColumns, Status> {
+    let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
+    if is_reserved_schema(&profile_name) {
+        return Err(Status::invalid_argument(
+            "Profile name is reserved and cannot be used",
+        ));
+    }
+
+    let table_name = validate_table_identifier(&request.table_name, "Table name")?;
+    if request.columns.is_empty() {
+        return Err(Status::invalid_argument(
+            "At least one column must be provided",
+        ));
+    }
+    if request
+        .columns
+        .iter()
+        .any(|column| {
+            column.field_type.eq_ignore_ascii_case("accounting")
+                || column
+                    .field_type
+                    .eq_ignore_ascii_case("accounting_transfer")
+        })
+    {
+        return Err(Status::invalid_argument(
+            "ACCOUNTING and ACCOUNTING_TRANSFER must be selected when the table is created",
+        ));
+    }
+    for column in &request.columns {
+        validate_quantity_ledger_column(column)?;
+    }
+
+    let requested_column_names = request
+        .columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect::<HashSet<_>>();
+    let requested_columns = expand_generated_columns(request.columns)?;
+    let mut seen_columns = HashSet::new();
+    let mut columns = Vec::with_capacity(requested_columns.len());
+    for column in requested_columns {
+        let display_name = validate_column_identifier(&column.name, "Column name")?;
+        if !seen_columns.insert(display_name.clone()) {
+            return Err(Status::invalid_argument(format!(
+                "Duplicate column name '{}'",
+                display_name
+            )));
+        }
+
+        let is_money = column.field_type.eq_ignore_ascii_case("money");
+        let rounding = MoneyRounding::try_from(column.rounding)
+            .map_err(|_| Status::invalid_argument("Invalid money rounding value"))?;
+        if !is_money && rounding != MoneyRounding::None {
+            return Err(Status::invalid_argument(format!(
+                "Money settings can only be applied to MONEY column '{}'",
+                display_name
+            )));
+        }
+        let currency = if is_money {
+            if column.currency.is_empty() {
+                return Err(Status::invalid_argument(format!(
+                    "Currency is required for MONEY column '{}'",
+                    display_name
+                )));
+            }
+            Some(normalize_currency_code(&column.currency)?)
+        } else {
+            if !column.currency.is_empty() {
+                return Err(Status::invalid_argument(format!(
+                    "Currency can only be applied to MONEY column '{}'",
+                    display_name
+                )));
+            }
+            None
+        };
+        columns.push(PreparedColumn {
+            display_name,
+            field_type: column.field_type.clone(),
+            sql_type: map_field_type(&column.field_type)?,
+            rounding,
+            currency,
+            quantity_ledger: column.quantity_ledger,
+            required: column.required,
+        });
+    }
+
+    let mut seen_indexes = HashSet::new();
+    let mut indexes = Vec::with_capacity(request.indexes.len());
+    for index in request.indexes {
+        let index = validate_exact_identifier(&index, "Index name")?;
+        if !seen_indexes.insert(index.clone()) {
+            return Err(Status::invalid_argument(format!(
+                "Duplicate index '{}'",
+                index
+            )));
+        }
+        if !requested_column_names.contains(index.as_str()) {
+            return Err(Status::invalid_argument(format!(
+                "Index column '{}' must be one of the new columns",
+                index
+            )));
+        }
+
+        indexes.push(index);
+    }
+
+    Ok(PreparedAddColumns {
+        profile_name,
+        table_name,
+        columns,
+        indexes,
+    })
+}
+
+async fn execute_add_columns(
+    tx: &mut Transaction<'_, Postgres>,
+    prepared: PreparedAddColumns,
+) -> Result<TableDefinitionResponse, Status> {
+    let schema = sqlx::query!(
+        "SELECT id FROM schemas WHERE name = $1",
+        &prepared.profile_name
+    )
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| crate::error::internal(format!("Profile lookup failed: {}", e)))?
+    .ok_or_else(|| Status::not_found("Profile not found"))?;
+
+    let table_def = sqlx::query_as::<_, ExistingTableDefinition>(
+        r#"
+        SELECT definition.id, definition.columns, definition.indexes, definition.table_kind,
+               EXISTS (
+                   SELECT 1
+                   FROM table_accounting_definitions accounting
+                   WHERE accounting.table_definition_id = definition.id
+               ) AS accounting
+        FROM table_definitions definition
+        WHERE definition.schema_id = $1 AND definition.table_name = $2
+        "#,
+    )
+    .bind(schema.id)
+    .bind(&prepared.table_name)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|e| crate::error::internal(format!("Table lookup failed: {}", e)))?
+    .ok_or_else(|| Status::not_found("Table not found"))?;
+
+    if table_def.table_kind == "system" {
+        return Err(Status::failed_precondition(
+            "System tables can only be modified through their dedicated backend APIs",
+        ));
+    }
+    for column in &prepared.columns {
+        reject_account_alias_on_accounting_table(
+            table_def.accounting,
+            &column.display_name,
+        )?;
+    }
+
+    let mut stored_columns: Vec<ColumnDefinition> =
+        serde_json::from_value(table_def.columns.clone())
+            .map_err(|e| crate::error::internal(format!("Failed to parse table columns: {}", e)))?;
+    let mut stored_indexes: Vec<String> = serde_json::from_value(table_def.indexes.clone())
+        .map_err(|e| crate::error::internal(format!("Failed to parse table indexes: {}", e)))?;
+
+    let existing_columns = stored_columns
+        .iter()
+        .map(|column| column.name.clone())
+        .collect::<HashSet<_>>();
+    for column in &prepared.columns {
+        if existing_columns.contains(&column.display_name) {
+            return Err(Status::already_exists(format!(
+                "Column '{}' already exists in table '{}'",
+                column.display_name, prepared.table_name
+            )));
+        }
+    }
+
+    let max_ordinal = sqlx::query_scalar::<_, Option<i32>>(
+        "SELECT MAX(ordinal) FROM table_definition_columns WHERE table_definition_id = $1",
+    )
+    .bind(table_def.id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| crate::error::internal(format!("Failed to fetch column ordinal: {}", e)))?
+    .unwrap_or(0)
+    .max(stored_columns.len() as i32);
+
+    let additions = prepared
+        .columns
+        .into_iter()
+        .enumerate()
+        .map(|(idx, column)| {
+            let ordinal = max_ordinal + idx as i32 + 1;
+            SqlColumnAddition {
+                ordinal,
+                physical_name: ordinal.to_string(),
+                display_name: column.display_name,
+                field_type: column.field_type,
+                sql_type: column.sql_type,
+                rounding: column.rounding,
+                currency: column.currency,
+                quantity_ledger: column.quantity_ledger,
+                required: column.required,
+            }
+        })
+        .collect::<Vec<_>>();
+
+    // Every link is settled before any DDL runs: a target that does not exist,
+    // or one that may not be linked to, must fail as a bad request rather than
+    // as a database error halfway through altering the table.
+    let mut resolved_links = Vec::new();
+    for column in &additions {
+        let Some(linked_table) = link_target(&column.field_type) else {
+            continue;
+        };
+
+        if prepared.indexes.contains(&column.display_name) {
+            return Err(Status::invalid_argument(format!(
+                "Link '{}' is indexed automatically",
+                column.display_name
+            )));
+        }
+
+        if linked_table == prepared.table_name {
+            return Err(Status::invalid_argument(format!(
+                "Link '{}' cannot point at the table being created",
+                column.display_name
+            )));
+        }
+
+        if linked_table == ACCOUNTS_TABLE_NAME {
+            return Err(Status::invalid_argument(
+                "The account relationship is built into ACCOUNTING and cannot be declared as a link",
+            ));
+        }
+
+        let linked_id = sqlx::query_scalar::<_, i64>(
+            "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
+        )
+        .bind(schema.id)
+        .bind(&linked_table)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| crate::error::internal(format!("Linked table lookup failed: {}", e)))?
+        .ok_or_else(|| Status::not_found(format!("Linked table {} not found", linked_table)))?;
+
+        resolved_links.push((column.physical_name.clone(), linked_id));
+    }
+
+    for column in &additions {
+        stored_columns.push(ColumnDefinition {
+            name: column.display_name.clone(),
+            field_type: column.field_type.clone(),
+            rounding: column.rounding.into(),
+            quantity_ledger: column.quantity_ledger,
+            currency: column.currency.clone().unwrap_or_default(),
+            required: column.required,
+        });
+    }
+    stored_indexes.extend(prepared.indexes.iter().cloned());
+
+    let columns_json = serde_json::to_value(&stored_columns)
+        .map_err(|e| crate::error::internal(format!("Failed to serialize table columns: {}", e)))?;
+    let indexes_json = serde_json::to_value(&stored_indexes)
+        .map_err(|e| crate::error::internal(format!("Failed to serialize table indexes: {}", e)))?;
+
+    let alter_sql =
+        generate_alter_table_sql(&prepared.profile_name, &prepared.table_name, &additions);
+    sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| crate::error::internal(format!("Column addition failed: {}", e)))?;
+
+    sqlx::query(
+        r#"
+        UPDATE table_definitions
+        SET columns = $1, indexes = $2
+        WHERE id = $3
+        "#,
+    )
+    .bind(columns_json)
+    .bind(indexes_json)
+    .bind(table_def.id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| crate::error::internal(format!("Failed to update table definition: {}", e)))?;
+
+    for column in &additions {
+        sqlx::query(
+            r#"
+            INSERT INTO table_definition_columns (
+                table_definition_id, ordinal, physical_name, display_name, field_type,
+                rounding, currency
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            "#,
+        )
+        .bind(table_def.id)
+        .bind(column.ordinal)
+        .bind(&column.physical_name)
+        .bind(&column.display_name)
+        .bind(&column.field_type)
+        .bind(match column.rounding {
+            MoneyRounding::None => "none",
+            MoneyRounding::HalfUp => "half_up",
+        })
+        .bind(&column.currency)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| crate::error::internal(format!("Failed to save column mapping: {}", e)))?;
+
+        let mut validation = empty_field_validation(column.physical_name.clone());
+        validation.required = column.required;
+        let default_cfg = serialize_field_validation(&validation)?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO table_validation_rules (table_def_id, data_key, config)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (table_def_id, data_key) DO NOTHING
+            "#,
+        )
+        .bind(table_def.id)
+        .bind(&column.physical_name)
+        .bind(default_cfg)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| {
+            crate::error::internal(format!(
+                "Failed to insert default validation rule for column {}: {}",
+                column.display_name, e
+            ))
+        })?;
+    }
+
+    // A link needs its metadata row and its index, the same two things
+    // PostTableDefinition gives it.
+    let mut link_index_sql = Vec::new();
+    for (physical_name, linked_id) in &resolved_links {
+        let column_id = sqlx::query_scalar::<_, i64>(
+            r#"SELECT id FROM table_definition_columns
+               WHERE table_definition_id = $1 AND physical_name = $2"#,
+        )
+        .bind(table_def.id)
+        .bind(physical_name)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| crate::error::internal(format!("Added link column lookup failed: {}", e)))?;
+
+        sqlx::query(
+            r#"INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id)
+               VALUES ($1, $2, $3)"#,
+        )
+        .bind(column_id)
+        .bind(table_def.id)
+        .bind(linked_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| crate::error::internal(format!("Failed to save link: {}", e)))?;
+
+        link_index_sql.push(format!(
+            r#"CREATE INDEX "{}" ON "{}"."{}" ("{}")"#,
+            foreign_key_index_name(&prepared.table_name, physical_name),
+            prepared.profile_name,
+            prepared.table_name,
+            physical_name
+        ));
+    }
+
+    let mut index_sql = generate_index_sql(
+        &prepared.profile_name,
+        &prepared.table_name,
+        &prepared.indexes,
+        &additions,
+    )?;
+    index_sql.extend(link_index_sql);
+
+    for sql in &index_sql {
+        sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| crate::error::internal(format!("Index creation failed: {}", e)))?;
+    }
+
+    Ok(TableDefinitionResponse {
+        success: true,
+        sql: format!("{}\n{}", alter_sql, index_sql.join("\n")),
+    })
+}
+
+fn generate_alter_table_sql(
+    profile_name: &str,
+    table_name: &str,
+    additions: &[SqlColumnAddition],
+) -> String {
+    let clauses = additions
+        .iter()
+        .map(|column| {
+            // A link brings its foreign key with it, exactly as it would had
+            // the column been declared when the table was created.
+            if let Some(linked_table) = link_target(&column.field_type) {
+                return format!(
+                    r#"ADD COLUMN "{}" {} CONSTRAINT "{}" REFERENCES "{}"."{}"(id)"#,
+                    column.physical_name,
+                    column.sql_type,
+                    foreign_key_name(&column.physical_name),
+                    profile_name,
+                    linked_table
+                );
+            }
+            let ledger_clause = if column.quantity_ledger {
+                " NOT NULL DEFAULT 0"
+            } else {
+                ""
+            };
+            format!(
+                r#"ADD COLUMN "{}" {}{}"#,
+                column.physical_name, column.sql_type, ledger_clause
+            )
+        })
+        .collect::<Vec<_>>();
+
+    format!(
+        r#"ALTER TABLE "{}"."{}" {}"#,
+        profile_name,
+        table_name,
+        clauses.join(", ")
+    )
+}
+
+fn generate_index_sql(
+    profile_name: &str,
+    table_name: &str,
+    indexes: &[String],
+    additions: &[SqlColumnAddition],
+) -> Result<Vec<String>, Status> {
+    indexes
+        .iter()
+        .map(|display_name| {
+            let column = additions
+                .iter()
+                .find(|column| &column.display_name == display_name)
+                .ok_or_else(|| {
+                    Status::invalid_argument(format!("Index column '{}' not found", display_name))
+                })?;
+
+            Ok(format!(
+                r#"CREATE INDEX "{}" ON "{}"."{}" ("{}")"#,
+                column_index_name(table_name, &column.physical_name),
+                profile_name,
+                table_name,
+                column.physical_name
+            ))
+        })
+        .collect()
+}

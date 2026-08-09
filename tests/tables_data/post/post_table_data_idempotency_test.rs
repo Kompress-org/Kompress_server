@@ -6,10 +6,10 @@ use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequ
 use prost_types::Value;
 use prost_types::value::Kind;
 use serial_test::serial;
-use server::indexer::IndexCommand;
-use server::table_definition::handlers::post_table_definition::post_table_definition;
-use server::table_script::handlers::post_table_script::post_table_script;
-use server::tables_data::handlers::{
+use server::search::IndexCommand;
+use server::table_definition::post_table_definition;
+use server::table_script::post_table_script;
+use server::tables_data::{
     get_table_data, post_table_data, post_table_data_idempotent_for_timezone,
 };
 use sqlx::PgPool;

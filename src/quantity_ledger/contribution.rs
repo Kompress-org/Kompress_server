@@ -5,9 +5,9 @@ use rust_decimal::Decimal;
 use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 
-use crate::indexer::{SearchIndexOperation, enqueue_search_index_job};
-use crate::shared::link_resolution::LinkResolver;
-use crate::steel::server::functions::{QuantityEffect, QuantityEffectOperation};
+use crate::search::{SearchIndexOperation, enqueue_search_index_job};
+use crate::script_support::link_resolution::LinkResolver;
+use crate::steel::builtins::functions::{QuantityEffect, QuantityEffectOperation};
 
 use super::ledger::post_quantity_entry_in_transaction;
 use super::{PostQuantityEntry, QuantityChange, QuantityType};
@@ -56,7 +56,7 @@ pub async fn reconcile_script_quantity_effects(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::shared::error::internal(format!(
+        crate::error::internal(format!(
             "Failed to load quantity ledger contributions: {error}"
         ))
     })?;
@@ -141,7 +141,7 @@ pub async fn reconcile_script_quantity_effects(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::shared::error::internal(format!(
+            crate::error::internal(format!(
                 "Failed to store quantity ledger contribution: {error}"
             ))
         })?;
@@ -178,7 +178,7 @@ pub async fn reconcile_script_quantity_effects(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::shared::error::internal(format!(
+            crate::error::internal(format!(
                 "Failed to remove quantity ledger contribution: {error}"
             ))
         })?;
@@ -205,7 +205,7 @@ pub async fn reverse_row_quantity_effects(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        crate::shared::error::internal(format!(
+        crate::error::internal(format!(
             "Failed to load quantity ledger contributions: {error}"
         ))
     })?;
@@ -238,7 +238,7 @@ pub async fn reverse_row_quantity_effects(
     .execute(&mut **tx)
     .await
     .map_err(|error| {
-        crate::shared::error::internal(format!(
+        crate::error::internal(format!(
             "Failed to remove quantity ledger contributions: {error}"
         ))
     })?;
@@ -304,7 +304,7 @@ async fn resolve_target(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
-        crate::shared::error::internal(format!("Failed to resolve quantity ledger target: {error}"))
+        crate::error::internal(format!("Failed to resolve quantity ledger target: {error}"))
     })?
     .ok_or_else(|| {
         Status::failed_precondition(format!(
@@ -322,7 +322,7 @@ async fn resolve_target(
     // is found among them by the alias it currently carries.
     let column_alias: String = row.try_get("display_name").map_err(internal_row_error)?;
     let columns: Vec<ColumnDefinition> = serde_json::from_value(columns).map_err(|error| {
-        crate::shared::error::internal(format!(
+        crate::error::internal(format!(
             "Failed to parse quantity ledger target metadata: {error}"
         ))
     })?;
@@ -373,7 +373,7 @@ async fn resolve_stored_target(
             .fetch_one(&mut **tx)
             .await
             .map_err(|error| {
-                crate::shared::error::internal(format!(
+                crate::error::internal(format!(
                     "Failed to resolve stored quantity ledger target: {error}"
                 ))
             })?;
@@ -436,7 +436,7 @@ fn validate_effect_amount(column: &ColumnDefinition, amount: Decimal) -> Result<
         .and_then(|arguments| arguments.split_once(','))
         .and_then(|(_, scale)| scale.trim().parse::<u32>().ok())
         .ok_or_else(|| {
-            crate::shared::error::internal(format!(
+            crate::error::internal(format!(
                 "Stored decimal type '{}' is invalid",
                 column.field_type
             ))
@@ -465,7 +465,7 @@ async fn lock_target_row(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
-            crate::shared::error::internal(format!(
+            crate::error::internal(format!(
                 "Failed to lock quantity ledger target row: {error}"
             ))
         })?
@@ -525,7 +525,7 @@ async fn apply_delta(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            crate::shared::error::internal(format!(
+            crate::error::internal(format!(
                 "Failed to project quantity ledger balance: {error}"
             ))
         })?;
@@ -538,7 +538,7 @@ async fn apply_delta(
     )
     .await
     .map_err(|error| {
-        crate::shared::error::internal(format!(
+        crate::error::internal(format!(
             "Failed to persist quantity target indexing job: {error}"
         ))
     })?;
@@ -578,7 +578,7 @@ fn stored_contribution_from_row(row: sqlx::postgres::PgRow) -> Result<StoredCont
 }
 
 fn internal_row_error(error: sqlx::Error) -> Status {
-    crate::shared::error::internal(format!(
+    crate::error::internal(format!(
         "Failed to read quantity ledger contribution: {error}"
     ))
 }

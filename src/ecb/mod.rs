@@ -3,6 +3,7 @@ mod conversion;
 mod currency;
 mod custom_rate;
 mod evidence;
+pub mod grpc;
 mod importer;
 mod models;
 mod parser;
@@ -10,14 +11,29 @@ mod preview;
 mod repo;
 mod scheduler;
 
-pub use calendar::*;
-pub use conversion::*;
-pub use currency::*;
-pub use custom_rate::*;
-pub use evidence::*;
-pub use importer::*;
-pub use models::*;
-pub use parser::*;
-pub use preview::*;
-pub use repo::*;
-pub use scheduler::*;
+pub use calendar::{
+    ecb_history_start, expected_publication_dates, is_target_business_day,
+    latest_target_business_day_on_or_before,
+};
+pub use conversion::{
+    ECB_DETERMINATION_METHOD, EUR_DETERMINATION_METHOD, NO_ROUNDING_METHOD, convert_to_eur,
+};
+pub(crate) use conversion::convert_foreign_money_to_eur;
+pub use currency::EcbCurrency;
+pub use custom_rate::{
+    ACTIVE_RATE_INDEX, CUSTOM_DETERMINATION_METHOD, CustomRateObservation, convert_to_eur_with_custom_rate,
+    custom_rate_on,
+};
+pub(crate) use custom_rate::{
+    duplicate_custom_rate_status, validate_custom_rate_post_input, validate_custom_rate_put_input,
+};
+pub use evidence::{save_conversion_evidence, save_conversion_evidence_in_transaction};
+pub use importer::{ECB_DATA_ENDPOINT, EcbImporter};
+pub use models::{
+    ConversionRate, EcbConversionContext, EcbError, EcbImportOutcome, EcbRateObservation,
+    EurConversion, ParsedEcbObservation, ParsedEcbPayload, PostedValueReference,
+};
+pub use parser::{parse_ecb_csv, sha256_hex};
+pub use preview::preview_ecb_conversion;
+pub use repo::{ecb_observation_on, latest_verified_coverage, required_publication_date};
+pub use scheduler::{latest_verifiable_date, spawn_ecb_importer};

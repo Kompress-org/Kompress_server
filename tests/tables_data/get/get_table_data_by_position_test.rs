@@ -3,8 +3,8 @@ use crate::common::{resolve_db_column_name, setup_test_db};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::GetTableDataByPositionRequest;
 use rstest::{fixture, rstest};
-use server::table_definition::handlers::post_table_definition;
-use server::tables_data::handlers::get_table_data_by_position;
+use server::table_definition::post_table_definition;
+use server::tables_data::get_table_data_by_position;
 use sqlx::PgPool;
 use tonic;
 

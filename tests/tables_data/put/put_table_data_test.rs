@@ -6,11 +6,11 @@ use common::proto::komp_ac::table_definition::{
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PutTableDataRequest};
 use prost_types::{Value, value::Kind};
 use rstest::{fixture, rstest};
-use server::table_definition::handlers::post_table_definition;
+use server::table_definition::post_table_definition;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 // The post_table_data handler is used in the "Arrange" step of each test to create initial data.
-use server::tables_data::handlers::post_table_data;
+use server::tables_data::post_table_data;
 // The put_table_data handler is the function we are testing.
 use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
 use futures;
@@ -18,8 +18,8 @@ use rand::Rng;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use rust_decimal_macros::dec;
-use server::indexer::IndexCommand;
-use server::tables_data::handlers::put_table_data;
+use server::search::IndexCommand;
+use server::tables_data::put_table_data;
 use tokio::sync::mpsc;
 
 // ========= Test Helpers =========

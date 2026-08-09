@@ -3,7 +3,7 @@ use rust_decimal::Decimal;
 use thiserror::Error;
 
 use super::{CustomRateObservation, EcbCurrency};
-use crate::shared::money::IsoMoney;
+use crate::column_types::money::IsoMoney;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParsedEcbObservation {

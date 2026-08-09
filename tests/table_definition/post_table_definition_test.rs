@@ -8,7 +8,7 @@ use common::proto::komp_ac::table_definition::{
     ColumnDefinition, PostTableDefinitionRequest,
 };
 use rstest::{fixture, rstest};
-use server::table_definition::handlers::post_table_definition;
+use server::table_definition::post_table_definition;
 use sqlx::{Connection, Executor, PgConnection, PgPool, Row, postgres::PgPoolOptions}; // Add PgConnection etc.
 use tonic::Code;
 // Add these two new use statements for the isolation logic

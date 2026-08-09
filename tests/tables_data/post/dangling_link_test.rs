@@ -9,8 +9,8 @@ use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefini
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PutTableDataRequest};
 use prost_types::Value;
 use prost_types::value::Kind;
-use server::table_definition::handlers::post_table_definition;
-use server::tables_data::handlers::{post_table_data, put_table_data};
+use server::table_definition::post_table_definition;
+use server::tables_data::{post_table_data, put_table_data};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 

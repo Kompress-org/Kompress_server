@@ -47,7 +47,7 @@ pub(crate) async fn resolve_quantity_ledger_relation(
     .bind(QUANTITY_LEDGER_TABLE_NAME)
     .fetch_optional(pool)
     .await
-    .map_err(|error| crate::shared::error::internal(format!("Quantity ledger lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal(format!("Quantity ledger lookup failed: {error}")))?
     .ok_or_else(|| {
         Status::failed_precondition(format!(
             "Quantity ledger is not enabled for profile '{profile_name}'"
@@ -72,7 +72,7 @@ pub(crate) async fn resolve_quantity_ledger_relation_in_transaction(
     .bind(QUANTITY_LEDGER_TABLE_NAME)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::shared::error::internal(format!("Quantity ledger lookup failed: {error}")))?
+    .map_err(|error| crate::error::internal(format!("Quantity ledger lookup failed: {error}")))?
     .ok_or_else(|| {
         Status::failed_precondition(format!(
             "Quantity ledger is not enabled for profile '{profile_name}'"

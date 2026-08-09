@@ -6,11 +6,11 @@
 pub mod catalog;
 pub mod engine;
 pub mod error;
+pub mod grpc;
 pub mod runtime;
-pub mod service;
 
 pub use catalog::{AnalyticsColumnMetadata, AnalyticsLinkMetadata, AnalyticsTableMetadata};
 pub use engine::{AnalyticsEngine, PreparedAnalyticsQuery};
 pub use error::AnalyticsError;
 pub use runtime::AnalyticsRuntime;
-pub use service::AnalyticsServiceImpl;
+pub use grpc::AnalyticsServiceImpl;

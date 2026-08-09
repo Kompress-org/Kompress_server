@@ -16,12 +16,12 @@ use common::proto::komp_ac::tables_data::{
 };
 use prost_types::Value;
 use prost_types::value::Kind;
-use server::indexer::IndexCommand;
-use server::table_definition::handlers::post_table_definition::post_table_definition;
-use server::table_script::handlers::post_table_script::post_table_script;
-use server::tables_data::handlers::get_table_data::get_table_data;
-use server::tables_data::handlers::post_table_data::post_table_data;
-use server::tables_data::handlers::put_table_data::put_table_data;
+use server::search::IndexCommand;
+use server::table_definition::post_table_definition;
+use server::table_script::post_table_script;
+use server::tables_data::get_table_data;
+use server::tables_data::post_table_data;
+use server::tables_data::put_table_data;
 use sqlx::PgPool;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -226,7 +226,7 @@ async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: PgPool
 #[sqlx::test]
 async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: PgPool) {
     use common::proto::komp_ac::table_definition::RenameColumnAliasRequest;
-    use server::table_definition::handlers::rename_column_alias::rename_column_alias;
+    use server::table_definition::rename_column_alias;
 
     let indexer_tx = indexer_channel();
     invoice_and_lines(&pool).await;
@@ -284,7 +284,7 @@ async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: PgPool) 
 #[sqlx::test]
 async fn a_column_is_renamed_while_the_table_holds_data(pool: PgPool) {
     use common::proto::komp_ac::table_definition::RenameColumnAliasRequest;
-    use server::table_definition::handlers::rename_column_alias::rename_column_alias;
+    use server::table_definition::rename_column_alias;
 
     let indexer_tx = indexer_channel();
     invoice_and_lines(&pool).await;

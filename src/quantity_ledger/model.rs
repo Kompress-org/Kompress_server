@@ -2,7 +2,7 @@ use rust_decimal::Decimal;
 use rusty_money::Round;
 use tonic::Status;
 
-use crate::shared::money::{money_from_decimal, require_iso_currency_code};
+use crate::column_types::money::{money_from_decimal, require_iso_currency_code};
 
 const MAX_QUANTITY_NAME_LENGTH: usize = 128;
 const MAX_QUANTITY_UNIT_LENGTH: usize = 32;
@@ -25,7 +25,7 @@ impl QuantityType {
             1 => Ok(Self::Integer),
             2 => Ok(Self::Decimal),
             3 => Ok(Self::Money),
-            _ => Err(crate::shared::error::internal(format!(
+            _ => Err(crate::error::internal(format!(
                 "Stored quantity type code '{}' is invalid",
                 value
             ))),

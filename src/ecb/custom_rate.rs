@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use tonic::Status;
 
 use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
-use crate::shared::money::parse_decimal_exact;
+use crate::column_types::money::parse_decimal_exact;
 
 use super::{
     ConversionRate, EcbConversionContext, EcbCurrency, EcbError, EurConversion,
@@ -129,7 +129,7 @@ pub struct CustomRateObservation {
 pub async fn convert_to_eur_with_custom_rate(
     pool: &PgPool,
     profile_name: &str,
-    original_money: crate::shared::money::IsoMoney,
+    original_money: crate::column_types::money::IsoMoney,
     context: EcbConversionContext,
 ) -> Result<EurConversion, EcbError> {
     let currency = EcbCurrency::from_iso(original_money.currency());
