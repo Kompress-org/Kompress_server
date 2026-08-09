@@ -12,7 +12,7 @@ use common::proto::komp_ac::search2::{
     search2_server::Search2,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use crate::auth::logic::rbac;
+use crate::auth::rbac;
 use sqlx::PgPool;
 use sqlx::Row;
 use tonic::{Request, Response, Status};

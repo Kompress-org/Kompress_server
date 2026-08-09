@@ -1,0 +1,90 @@
+// src/auth/handlers/roles/store.rs
+//
+// The stored shape of a role and the helpers both halves of role
+// administration need: loading one, naming one, and reporting a database
+// failure the same way everywhere.
+
+use common::proto::komp_ac::auth::Role;
+use sqlx::PgPool;
+use tonic::Status;
+
+const MAX_ROLE_NAME_LENGTH: usize = 50;
+
+#[derive(sqlx::FromRow)]
+pub(super) struct StoredRole {
+    pub(super) name: String,
+    pub(super) kind: String,
+    pub(super) built_in: bool,
+    pub(super) parent: Option<String>,
+}
+
+impl From<StoredRole> for Role {
+    fn from(role: StoredRole) -> Self {
+        Role {
+            name: role.name,
+            kind: role.kind,
+            built_in: role.built_in,
+            parent: role.parent.unwrap_or_default(),
+        }
+    }
+}
+
+pub(super) async fn load_role(pool: &PgPool, name: &str) -> Result<StoredRole, Status> {
+    sqlx::query_as::<_, StoredRole>(
+        "SELECT name, kind, built_in, parent FROM roles WHERE name = $1",
+    )
+    .bind(name)
+    .fetch_optional(pool)
+    .await
+    .map_err(database_error)?
+    .ok_or_else(|| Status::not_found(format!("Role '{name}' does not exist")))
+}
+
+pub(crate) fn validate_role_name(name: &str) -> Result<&str, Status> {
+    if name.is_empty() || name.len() > MAX_ROLE_NAME_LENGTH {
+        return Err(Status::invalid_argument(format!(
+            "Role name must contain between 1 and {MAX_ROLE_NAME_LENGTH} characters"
+        )));
+    }
+
+    let mut characters = name.chars();
+    if !characters
+        .next()
+        .is_some_and(|character| character.is_ascii_lowercase())
+        || !characters.all(|character| {
+            character.is_ascii_lowercase()
+                || character.is_ascii_digit()
+                || character == '_'
+                || character == '-'
+        })
+    {
+        return Err(Status::invalid_argument(
+            "Role name must start with a lowercase letter and contain only lowercase letters, digits, underscores, or hyphens",
+        ));
+    }
+
+    Ok(name)
+}
+
+pub(super) fn database_error(error: sqlx::Error) -> Status {
+    Status::internal(format!("Role database operation failed: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_role_name;
+
+    #[test]
+    fn accepts_valid_custom_role_names() {
+        for name in ["auditor", "warehouse_manager", "level-2"] {
+            assert_eq!(validate_role_name(name).unwrap(), name);
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_custom_role_names() {
+        for name in ["", "Admin", "2nd_level", "space separated", "role!"] {
+            assert!(validate_role_name(name).is_err(), "{name}");
+        }
+    }
+}

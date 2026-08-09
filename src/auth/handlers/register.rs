@@ -1,16 +1,16 @@
 // src/auth/handlers/register.rs
-use crate::auth::models::AuthError;
+use crate::auth::error::AuthError;
 use crate::db::PgPool;
 use crate::shared::phone_number::validate_phone_country;
 use crate::shared::temporal::validate_timezone;
-use bcrypt::{DEFAULT_COST, hash};
+use crate::auth::identity::hash_password;
 use common::proto::komp_ac::auth::{AuthResponse, RegisterRequest};
 use tonic::{Response, Status};
 
 /// Self-registration always lands on `guest`, which holds nothing. Deciding
 /// what a user may do is an administrative act, so the role is never taken
 /// from the request -- otherwise anyone could register as an admin.
-const DEFAULT_ROLE: &str = crate::auth::logic::rbac::GUEST;
+const DEFAULT_ROLE: &str = crate::auth::rbac::GUEST;
 
 #[derive(sqlx::FromRow)]
 struct RegisteredUser {
@@ -40,7 +40,7 @@ pub async fn register(
     let phone_country = validate_phone_country(&payload.phone_country)?;
 
     // Hash password
-    let password_hash = hash(payload.password, DEFAULT_COST)
+    let password_hash = hash_password(&payload.password)
         .map_err(|e| Status::internal(AuthError::HashingError(e.to_string()).to_string()))?;
 
     let role_to_insert = DEFAULT_ROLE;

@@ -1,7 +1,7 @@
 // src/auth/handlers/login.rs
-use crate::auth::logic::{jwt, rbac};
+use crate::auth::{jwt, rbac};
 use crate::db::PgPool;
-use bcrypt::verify;
+use crate::auth::identity::verify_password;
 use common::proto::komp_ac::auth::{
     AuthorizationSnapshot, LoginRequest, LoginResponse, Permission,
 };
@@ -43,7 +43,7 @@ pub async fn login(
     })?;
 
     // Verify the password
-    if !verify(&request.password, &password_hash).map_err(|e| Status::internal(e.to_string()))? {
+    if !verify_password(&request.password, &password_hash).map_err(|e| Status::internal(e.to_string()))? {
         return Err(Status::unauthenticated("Invalid credentials"));
     }
 

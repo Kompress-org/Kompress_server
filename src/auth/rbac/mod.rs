@@ -1,0 +1,61 @@
+// src/auth/rbac/mod.rs
+//
+// Casbin-backed authorization, split into two planes that no single user can
+// span, because a user holds exactly one role and a role belongs to exactly
+// one plane:
+//
+//   structural plane   superadmin and admin. They design the system: profiles,
+//                      table definitions, scripts, validations, roles and user
+//                      assignments. They can never write row data -- that is a
+//                      Rust-level invariant, not a policy row, so no amount of
+//                      grant editing can produce a structural role that posts
+//                      data. superadmin additionally reads all data and owns
+//                      backups (a dump is every row, so admin cannot take one).
+//
+//   data plane         guest, accountant and every role an admin creates. All
+//                      of their grants live in `role_permissions` and are
+//                      edited at runtime.
+//
+// Objects are strings in one of these shapes:
+//
+//   struct:<area>              a structural area, granted only from Rust below
+//   data:<profile>/<table>     one root table and its whole template family
+//   data:<profile>/*           every table in a profile, including future ones
+//   data:*                     every table everywhere
+//   journal:<profile>          the accounting journal of one profile
+//   journal:*                  every profile's journal
+//   ecb:<profile>              ECB conversion previews and evidence, one profile
+//   ecb:*                      ECB conversion data everywhere
+//
+// `keyMatch` gives the wildcards their meaning, so a grant on `data:acme/*`
+// automatically covers a table defined in `acme` tomorrow.
+//
+// The module is laid out so the layering is visible from the imports alone:
+//
+//   roles     the role vocabulary and the authority ranking
+//   objects   the object namespace: how object strings are built and parsed
+//   policy    the enforcer itself -- built from the database, asked questions
+//   grants    the rules a proposed grant must satisfy
+//   guard     the request-facing API the rest of the server calls
+
+pub mod grants;
+pub mod guard;
+pub mod objects;
+pub mod policy;
+pub mod roles;
+
+pub use grants::validate_grant_rules;
+pub use guard::{
+    authorize, authorize_area, authorize_ecb, authorize_journal, authorize_table, claims,
+    may_read_any_in_profile, may_read_table, resolve_table_object, role_of,
+};
+pub use objects::{
+    ALL_DATA, ALL_ECB, ALL_JOURNALS, DATA_ACTIONS, ECB_ACTIONS, MANAGE, WRITE_ACTIONS, action,
+    area, ecb_object, is_ecb_object, is_grantable_object, journal_object, object_profile,
+    object_table, profile_object, table_object,
+};
+pub use policy::{effective_permissions, enforce, init_rbac, reload};
+pub use roles::{
+    ADMIN, BUILT_IN_ROLES, GUEST, RoleKind, STRUCTURAL_ROLES, SUPERADMIN, is_structural, kind_of,
+    outranks, rank,
+};

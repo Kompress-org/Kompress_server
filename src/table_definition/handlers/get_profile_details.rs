@@ -28,11 +28,11 @@ pub async fn get_profile_details(
     db_pool: &PgPool,
     request: Request<GetProfileDetailsRequest>,
 ) -> Result<Response<GetProfileDetailsResponse>, Status> {
-    let role = crate::auth::logic::rbac::role_of(db_pool, &request).await?;
-    let sees_every_table = crate::auth::logic::rbac::enforce(
+    let role = crate::auth::rbac::role_of(db_pool, &request).await?;
+    let sees_every_table = crate::auth::rbac::enforce(
         &role,
-        crate::auth::logic::rbac::area::TABLE,
-        crate::auth::logic::rbac::MANAGE,
+        crate::auth::rbac::area::TABLE,
+        crate::auth::rbac::MANAGE,
     )
     .map_err(|e| Status::internal(e.to_string()))?;
     let request = request.into_inner();
@@ -66,12 +66,12 @@ pub async fn get_profile_details(
     // Same rule as the profile tree: a data role sees only what it may read.
     let mut visible_records = Vec::with_capacity(table_records.len());
     for record in table_records {
-        let object = crate::auth::logic::rbac::table_object(&profile_name, &record.permission_table);
+        let object = crate::auth::rbac::table_object(&profile_name, &record.permission_table);
         if sees_every_table
-            || crate::auth::logic::rbac::enforce(
+            || crate::auth::rbac::enforce(
                 &role,
                 &object,
-                crate::auth::logic::rbac::action::READ,
+                crate::auth::rbac::action::READ,
             )
             .map_err(|e| Status::internal(e.to_string()))?
         {

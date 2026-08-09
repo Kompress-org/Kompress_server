@@ -3,7 +3,7 @@ use tonic::transport::Server;
 use tonic_reflection::server::Builder as ReflectionBuilder;
 
 use crate::analytics::{AnalyticsEngine, AnalyticsRuntime, AnalyticsServiceImpl};
-use crate::auth::logic::middleware::AuthInterceptor;
+use crate::auth::middleware::AuthInterceptor;
 use crate::db::DatabaseConfig;
 use crate::ecb::spawn_ecb_importer;
 use crate::indexer::{IndexCommand, indexer_task};
@@ -48,11 +48,11 @@ pub async fn run_server(
     db_config: &DatabaseConfig,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Initialize JWT for authentication
-    crate::auth::logic::jwt::init_jwt()?;
+    crate::auth::jwt::init_jwt()?;
 
     // Build the authorization policy from the Rust base plus the stored data
-    // grants (see auth::logic::rbac for the two-plane model).
-    crate::auth::logic::rbac::init_rbac(&db_pool).await?;
+    // grants (see auth::rbac for the two-plane model).
+    crate::auth::rbac::init_rbac(&db_pool).await?;
 
     let listen_address =
         std::env::var("GRPC_LISTEN_ADDRESS").unwrap_or_else(|_| "[::1]:50051".to_string());

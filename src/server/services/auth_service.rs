@@ -15,7 +15,7 @@ use crate::auth::handlers::{
     timezone::set_timezone as save_timezone,
     users::{assign_user_role, list_users},
 };
-use crate::auth::logic::middleware::authenticate;
+use crate::auth::middleware::authenticate;
 use common::proto::komp_ac::auth::{
     AddRoleRequest, AssignUserRoleRequest, AuthResponse, AuthorizationSnapshot,
     GetAuthorizationRequest, GrantPermissionRequest, ListGrantableObjectsRequest,
@@ -61,7 +61,7 @@ impl AuthService for AuthServiceImpl {
         mut request: Request<GetAuthorizationRequest>,
     ) -> Result<Response<AuthorizationSnapshot>, Status> {
         authenticate(&mut request)?;
-        let role = crate::auth::logic::rbac::role_of(&self.db_pool, &request).await?;
+        let role = crate::auth::rbac::role_of(&self.db_pool, &request).await?;
         Ok(Response::new(authorization_snapshot(&role)?))
     }
 

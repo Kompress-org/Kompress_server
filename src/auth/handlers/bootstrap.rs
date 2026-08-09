@@ -10,8 +10,8 @@
 // of a zero-configuration bootstrap; close it by not exposing a fresh server
 // publicly before claiming the accounts.
 
-use crate::auth::models::AuthError;
-use bcrypt::{DEFAULT_COST, hash};
+use crate::auth::error::AuthError;
+use crate::auth::identity::hash_password;
 use common::proto::komp_ac::auth::{AuthResponse, SetInitialPasswordRequest};
 use sqlx::PgPool;
 use tonic::{Response, Status};
@@ -37,7 +37,7 @@ pub async fn set_initial_password(
         return Err(Status::invalid_argument("Password is required"));
     }
 
-    let password_hash = hash(&payload.password, DEFAULT_COST)
+    let password_hash = hash_password(&payload.password)
         .map_err(|e| Status::internal(AuthError::HashingError(e.to_string()).to_string()))?;
 
     // The `password_hash IS NULL` predicate is the whole guard: it makes this

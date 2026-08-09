@@ -1,0 +1,204 @@
+// src/auth/rbac/guard.rs
+//
+// The request-facing API. Everything outside `auth` authorizes through the
+// functions here rather than reaching for the enforcer directly, so the policy
+// engine underneath stays an implementation detail.
+
+use sqlx::PgPool;
+use tonic::{Request, Status};
+
+use crate::auth::jwt::Claims;
+use crate::auth::middleware::AuthenticatedUser;
+use crate::auth::rbac::objects::{
+    MANAGE, WRITE_ACTIONS, action, ecb_object, journal_object, profile_object, table_object,
+};
+use crate::auth::rbac::policy::enforce;
+use crate::auth::rbac::roles::is_structural;
+
+pub fn claims<T>(request: &Request<T>) -> Result<&Claims, Status> {
+    request
+        .extensions()
+        .get::<Claims>()
+        .ok_or_else(|| Status::unauthenticated("Missing authentication claims"))
+}
+
+pub async fn role_of<T>(pool: &PgPool, request: &Request<T>) -> Result<String, Status> {
+    let claims = claims(request)?;
+    if let Some(user) = request.extensions().get::<AuthenticatedUser>() {
+        return (user.id == claims.sub)
+            .then(|| user.role.clone())
+            .ok_or_else(|| Status::unauthenticated("Authentication context does not match token"));
+    }
+    let user_id = claims.sub;
+    sqlx::query_scalar::<_, String>("SELECT role FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to load authenticated user: {error}")))?
+        .ok_or_else(|| Status::unauthenticated("Authenticated user no longer exists"))
+}
+
+fn denied(role: &str, object: &str, action: &str) -> Status {
+    Status::permission_denied(format!(
+        "Role '{role}' may not perform '{action}' on '{object}'"
+    ))
+}
+
+/// Checks an already-canonical object against the caller's role.
+pub async fn authorize<T>(
+    pool: &PgPool,
+    request: &Request<T>,
+    object: &str,
+    action: &str,
+) -> Result<(), Status> {
+    let role = role_of(pool, request).await?;
+    if enforce(&role, object, action).map_err(|e| Status::internal(e.to_string()))? {
+        Ok(())
+    } else {
+        Err(denied(&role, object, action))
+    }
+}
+
+/// Checks a structural area. Structural areas take only `MANAGE`.
+pub async fn authorize_area<T>(
+    pool: &PgPool,
+    request: &Request<T>,
+    area: &str,
+) -> Result<(), Status> {
+    authorize(pool, request, area, MANAGE).await
+}
+
+/// Rejects any attempt to write row data from a structural role. This is the
+/// invariant that makes the two planes real, so it is checked in code rather
+/// than expressed as policy.
+pub(super) fn reject_structural_write(role: &str, action: &str) -> Result<(), Status> {
+    if is_structural(role) && WRITE_ACTIONS.contains(&action) {
+        return Err(Status::permission_denied(format!(
+            "Role '{role}' designs the system and may never write row data"
+        )));
+    }
+    Ok(())
+}
+
+/// A table that genuinely is not there. A caller who lacks permission gets a
+/// permission error instead: table names are not secret in a single-company
+/// deployment, and a truthful refusal is worth more than the disclosure it
+/// avoids -- a masked denial reads as a missing table and sends whoever
+/// investigates after the wrong problem.
+fn unknown_table(profile: &str, table: &str) -> Status {
+    Status::not_found(format!(
+        "Table '{table}' not found in profile '{profile}'"
+    ))
+}
+
+/// Resolves an arbitrary table to the permission object of its family root, or
+/// `None` when no such table exists. A child of a template family answers with
+/// its root, so one grant covers the header and every line-item table beneath
+/// it.
+pub async fn resolve_table_object(
+    pool: &PgPool,
+    profile: &str,
+    table: &str,
+) -> Result<Option<String>, Status> {
+    let root = sqlx::query_scalar::<_, String>(
+        r#"
+        SELECT COALESCE(root.table_name, definition.table_name)
+        FROM table_definitions definition
+        JOIN schemas schema ON schema.id = definition.schema_id
+        LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
+        WHERE schema.name = $1 AND definition.table_name = $2 AND definition.deleted = FALSE
+        "#,
+    )
+    .bind(profile)
+    .bind(table)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| Status::internal(format!("Failed to resolve table permission object: {e}")))?;
+
+    Ok(root.map(|root| table_object(profile, &root)))
+}
+
+/// The check every data-plane handler makes: resolve the table to its family
+/// root, refuse structural writers outright, then enforce.
+///
+/// A refusal always says it is a refusal, and names the object and action, so
+/// the person reading the error learns what grant they are missing.
+pub async fn authorize_table<T>(
+    pool: &PgPool,
+    request: &Request<T>,
+    profile: &str,
+    table: &str,
+    action: &str,
+) -> Result<(), Status> {
+    let role = role_of(pool, request).await?;
+    reject_structural_write(&role, action)?;
+
+    let Some(object) = resolve_table_object(pool, profile, table).await? else {
+        return Err(unknown_table(profile, table));
+    };
+
+    if enforce(&role, &object, action).map_err(|e| Status::internal(e.to_string()))? {
+        Ok(())
+    } else {
+        Err(denied(&role, &object, action))
+    }
+}
+
+/// Journal access for one profile. Journals are their own object namespace so
+/// that a grant on a profile's tables does not silently include its ledger.
+pub async fn authorize_journal<T>(
+    pool: &PgPool,
+    request: &Request<T>,
+    profile: &str,
+    action: &str,
+) -> Result<(), Status> {
+    let role = role_of(pool, request).await?;
+    reject_structural_write(&role, action)?;
+    let object = journal_object(profile);
+
+    if enforce(&role, &object, action).map_err(|e| Status::internal(e.to_string()))? {
+        Ok(())
+    } else {
+        Err(denied(&role, &object, action))
+    }
+}
+
+/// Non-failing read check, for filtering listings down to what a caller may see.
+/// A table that no longer exists reads as invisible rather than as an error, so
+/// one stale reference cannot fail a whole listing.
+pub async fn may_read_table(
+    pool: &PgPool,
+    role: &str,
+    profile: &str,
+    table: &str,
+) -> Result<bool, Status> {
+    let Some(object) = resolve_table_object(pool, profile, table).await? else {
+        return Ok(false);
+    };
+    enforce(role, &object, action::READ).map_err(|e| Status::internal(e.to_string()))
+}
+
+/// ECB conversion previews and evidence for one profile.
+pub async fn authorize_ecb<T>(
+    pool: &PgPool,
+    request: &Request<T>,
+    profile: &str,
+) -> Result<(), Status> {
+    let role = role_of(pool, request).await?;
+    let object = ecb_object(profile);
+
+    if enforce(&role, &object, action::READ).map_err(|e| Status::internal(e.to_string()))? {
+        Ok(())
+    } else {
+        Err(denied(&role, &object, action::READ))
+    }
+}
+
+/// Whether a role may see anything at all in a profile. Used to reject a
+/// listing outright before doing per-table work.
+pub fn may_read_any_in_profile(role: &str, profile: &str) -> Result<bool, Status> {
+    // A per-table grant does not satisfy this, so callers that can filter
+    // should filter instead of relying on it.
+    enforce(role, &profile_object(profile), action::READ)
+        .map_err(|e| Status::internal(e.to_string()))
+}

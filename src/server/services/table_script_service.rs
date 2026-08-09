@@ -8,7 +8,7 @@ use common::proto::komp_ac::table_script::{
     HydrateScriptDependenciesResponse, PostTableScriptRequest, ScriptDependency, StoredTableScript,
     TableScriptResponse, table_script_server::TableScript,
 };
-use crate::auth::logic::rbac;
+use crate::auth::rbac;
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 

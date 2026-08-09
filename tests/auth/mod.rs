@@ -1,4 +1,4 @@
-use server::auth::logic::{jwt::Claims, rbac};
+use server::auth::{jwt::Claims, rbac};
 use tonic::{Code, Request};
 use uuid::Uuid;
 

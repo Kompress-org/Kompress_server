@@ -4,8 +4,8 @@ use crate::indexer::IndexCommand;
 use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
-use crate::auth::logic::jwt::Claims;
-use crate::auth::logic::rbac::{self, action};
+use crate::auth::jwt::Claims;
+use crate::auth::rbac::{self, action};
 use crate::shared::phone_number::validate_phone_country;
 use crate::shared::temporal::validate_timezone;
 use crate::tables_data::handlers::{

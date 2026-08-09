@@ -26,8 +26,8 @@ use crate::accounting::{
     reopen_accounting_period, reopen_journal, search_journals, soft_delete_journal_line,
     unmap_opening_balance_account,
 };
-use crate::auth::logic::jwt::Claims;
-use crate::auth::logic::rbac;
+use crate::auth::jwt::Claims;
+use crate::auth::rbac;
 use crate::indexer::{IndexCommand, IndexCommandData, notify_indexer};
 use uuid::Uuid;
 

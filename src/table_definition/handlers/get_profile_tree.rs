@@ -6,7 +6,7 @@ use common::proto::komp_ac::{
         profile_tree_response::{Dependency, Profile, Table},
     },
 };
-use crate::auth::logic::rbac;
+use crate::auth::rbac;
 use sqlx::{PgPool, Row};
 use tonic::{Request, Response, Status};
 

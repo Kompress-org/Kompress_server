@@ -1,5 +1,20 @@
 // src/auth/mod.rs
+//
+// Laid out by concept rather than by layer, so each directory owns one thing
+// end to end and `handlers` stays the thin gRPC edge that composes them:
+//
+//   error       the module's error type
+//   models      request DTOs
+//   identity    how a caller proves who they are
+//   jwt         minting and verifying access tokens
+//   middleware  the tonic interceptor that turns a token into request state
+//   rbac        what an authenticated caller is allowed to do
+//   handlers    the gRPC entry points
 
+pub mod error;
 pub mod handlers;
-pub mod logic;
+pub mod identity;
+pub mod jwt;
+pub mod middleware;
 pub mod models;
+pub mod rbac;

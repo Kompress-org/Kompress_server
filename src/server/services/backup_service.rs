@@ -1,4 +1,4 @@
-use crate::auth::logic::rbac;
+use crate::auth::rbac;
 use common::proto::komp_ac::{
     backup::{
         BackupInfoResponse, BackupOperationResponse, BackupType, GetOperationStatusRequest,

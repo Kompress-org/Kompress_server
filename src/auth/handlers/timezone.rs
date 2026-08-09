@@ -1,4 +1,4 @@
-use crate::auth::logic::jwt::Claims;
+use crate::auth::jwt::Claims;
 use crate::shared::temporal::validate_timezone;
 use common::proto::komp_ac::auth::{SetTimezoneRequest, UserPreferences};
 use sqlx::PgPool;

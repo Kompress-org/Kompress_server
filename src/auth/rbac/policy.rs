@@ -1,0 +1,442 @@
+// src/auth/rbac/policy.rs
+//
+// The enforcer: the Casbin model, the base policy that is fixed in Rust, and
+// the machinery that rebuilds both from the database and answers questions
+// against them.
+
+use casbin::{CoreApi, DefaultModel, Enforcer, MemoryAdapter, MgmtApi};
+use sqlx::PgPool;
+use std::sync::{Arc, OnceLock, RwLock};
+
+use crate::auth::error::AuthError;
+use crate::auth::rbac::objects::{
+    ALL_DATA, ALL_ECB, ALL_JOURNALS, DATA_ACTIONS, MANAGE, action, area, is_grantable_object,
+};
+use crate::auth::rbac::roles::{ADMIN, RoleKind, SUPERADMIN, is_structural, kind_of};
+
+/// The model: subjects are roles, objects are the strings described in the
+/// module header, actions are verbs. Objects match by prefix so `*` works;
+/// actions match exactly so a grant can never widen by accident.
+const MODEL: &str = r#"
+[request_definition]
+r = sub, obj, act
+
+[policy_definition]
+p = sub, obj, act
+
+[role_definition]
+g = _, _
+
+[policy_effect]
+e = some(where (p.eft == allow))
+
+[matchers]
+m = g(r.sub, p.sub) && keyMatch(r.obj, p.obj) && r.act == p.act
+"#;
+
+// ---------------------------------------------------------------------------
+// The built-in policy
+// ---------------------------------------------------------------------------
+
+/// Structural areas an admin manages. Backup is deliberately absent: it would
+/// hand admin every row in the database, and admin does not read data.
+const ADMIN_AREAS: [&str; 7] = [
+    area::PROFILE,
+    area::TABLE,
+    area::SCRIPT,
+    area::VALIDATION,
+    area::ROLE,
+    area::USER,
+    area::ACCOUNTING,
+];
+
+/// superadmin inherits everything admin holds, then adds backups and read
+/// access to all data.
+fn base_grouping() -> Vec<Vec<String>> {
+    vec![vec![SUPERADMIN.to_string(), ADMIN.to_string()]]
+}
+
+fn base_policies() -> Vec<Vec<String>> {
+    let mut policies: Vec<Vec<String>> = ADMIN_AREAS
+        .iter()
+        .map(|a| vec![ADMIN.to_string(), (*a).to_string(), MANAGE.to_string()])
+        .collect();
+
+    policies.push(vec![
+        SUPERADMIN.to_string(),
+        area::BACKUP.to_string(),
+        MANAGE.to_string(),
+    ]);
+    policies.push(vec![
+        SUPERADMIN.to_string(),
+        ALL_DATA.to_string(),
+        action::READ.to_string(),
+    ]);
+    policies.push(vec![
+        SUPERADMIN.to_string(),
+        ALL_JOURNALS.to_string(),
+        action::READ.to_string(),
+    ]);
+    policies.push(vec![
+        SUPERADMIN.to_string(),
+        ALL_ECB.to_string(),
+        action::READ.to_string(),
+    ]);
+
+    policies
+}
+
+// ---------------------------------------------------------------------------
+// Enforcer state
+// ---------------------------------------------------------------------------
+
+/// The enforcer plus the rules it was built from. Keeping our own copy of the
+/// rules lets us answer "everything this role can do" without a mutable
+/// borrow of the enforcer, so the hot path stays a shared read.
+struct Policy {
+    enforcer: Enforcer,
+    /// (role, object, action)
+    policies: Vec<Vec<String>>,
+    /// (role, inherits_from)
+    grouping: Vec<Vec<String>>,
+}
+
+static ENFORCER: OnceLock<RwLock<Arc<Policy>>> = OnceLock::new();
+
+#[derive(sqlx::FromRow)]
+struct StoredRoleRow {
+    name: String,
+    kind: String,
+    parent: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct StoredGrantRow {
+    role: String,
+    object: String,
+    action: String,
+}
+
+/// Builds an enforcer from the Rust base policy plus every stored data grant.
+/// Rebuilding wholesale rather than patching incrementally means the in-memory
+/// policy can never drift from the database.
+async fn build(pool: &PgPool) -> Result<Policy, AuthError> {
+    let model = DefaultModel::from_str(MODEL)
+        .await
+        .map_err(|e| AuthError::ConfigError(format!("RBAC model error: {e}")))?;
+    let mut enforcer = Enforcer::new(model, MemoryAdapter::default())
+        .await
+        .map_err(|e| AuthError::ConfigError(format!("RBAC enforcer error: {e}")))?;
+
+    let mut grouping = base_grouping();
+    let mut policies = base_policies();
+
+    let roles = sqlx::query_as::<_, StoredRoleRow>("SELECT name, kind, parent FROM roles")
+        .fetch_all(pool)
+        .await
+        .map_err(|e| AuthError::DatabaseError(e.to_string()))?;
+
+    for role in &roles {
+        let Some(parent) = role.parent.as_deref() else {
+            continue;
+        };
+        // Inheritance may never cross planes; a data role inheriting a
+        // structural one would smuggle system permissions onto the data plane.
+        if RoleKind::parse(&role.kind)? != kind_of(parent) {
+            tracing::warn!(
+                role = role.name,
+                parent,
+                "ignoring role inheritance across planes"
+            );
+            continue;
+        }
+        if is_structural(&role.name) {
+            // Structural inheritance is fixed in base_grouping.
+            continue;
+        }
+        grouping.push(vec![role.name.clone(), parent.to_string()]);
+    }
+
+    let grants =
+        sqlx::query_as::<_, StoredGrantRow>("SELECT role, object, action FROM role_permissions")
+            .fetch_all(pool)
+            .await
+            .map_err(|e| AuthError::DatabaseError(e.to_string()))?;
+
+    for grant in grants {
+        // Defence in depth: the grant API rejects these, and so does loading,
+        // so a row written directly to the database still cannot break the
+        // "structural roles never write data" invariant.
+        if !is_grantable_object(&grant.object) || !DATA_ACTIONS.contains(&grant.action.as_str()) {
+            tracing::warn!(
+                role = grant.role,
+                object = grant.object,
+                action = grant.action,
+                "ignoring stored grant with an object or action outside the data plane"
+            );
+            continue;
+        }
+        if is_structural(&grant.role) && grant.action != action::READ {
+            tracing::warn!(
+                role = grant.role,
+                action = grant.action,
+                "ignoring write grant on a structural role"
+            );
+            continue;
+        }
+        policies.push(vec![grant.role, grant.object, grant.action]);
+    }
+
+    if !grouping.is_empty() {
+        enforcer
+            .add_grouping_policies(grouping.clone())
+            .await
+            .map_err(|e| AuthError::ConfigError(format!("RBAC grouping policy error: {e}")))?;
+    }
+    if !policies.is_empty() {
+        enforcer
+            .add_policies(policies.clone())
+            .await
+            .map_err(|e| AuthError::ConfigError(format!("RBAC policy error: {e}")))?;
+    }
+
+    Ok(Policy {
+        enforcer,
+        policies,
+        grouping,
+    })
+}
+
+/// Builds the enforcer and installs it. Called once at server startup.
+pub async fn init_rbac(pool: &PgPool) -> Result<(), AuthError> {
+    let policy = build(pool).await?;
+
+    ENFORCER
+        .set(RwLock::new(Arc::new(policy)))
+        .map_err(|_| AuthError::ConfigError("RBAC already initialized".to_string()))?;
+    Ok(())
+}
+
+/// Rebuilds the enforcer from the database. Call after any role or grant write.
+pub async fn reload(pool: &PgPool) -> Result<(), AuthError> {
+    let policy = build(pool).await?;
+
+    let slot = ENFORCER
+        .get()
+        .ok_or_else(|| AuthError::ConfigError("RBAC not initialized".to_string()))?;
+    {
+        let mut guard = slot
+            .write()
+            .map_err(|_| AuthError::ConfigError("RBAC lock poisoned".to_string()))?;
+        *guard = Arc::new(policy);
+    }
+    Ok(())
+}
+
+fn policy() -> Result<Arc<Policy>, AuthError> {
+    let slot = ENFORCER
+        .get()
+        .ok_or_else(|| AuthError::ConfigError("RBAC not initialized".to_string()))?;
+    let guard = slot
+        .read()
+        .map_err(|_| AuthError::ConfigError("RBAC lock poisoned".to_string()))?;
+    Ok(Arc::clone(&guard))
+}
+
+/// Raw check: may `role` perform `action` on `object`?
+pub fn enforce(role: &str, object: &str, action: &str) -> Result<bool, AuthError> {
+    policy()?
+        .enforcer
+        .enforce((role, object, action))
+        .map_err(|e| AuthError::ConfigError(format!("RBAC enforce error: {e}")))
+}
+
+/// Every grant a role holds, including inherited ones, as (object, action).
+pub fn effective_permissions(role: &str) -> Result<Vec<(String, String)>, AuthError> {
+    let policy = policy()?;
+
+    // Transitive closure over the inheritance edges, then every rule whose
+    // subject falls inside it.
+    let mut roles = vec![role.to_string()];
+    let mut index = 0;
+    while index < roles.len() {
+        let current = roles[index].clone();
+        for edge in &policy.grouping {
+            if edge.len() == 2 && edge[0] == current && !roles.contains(&edge[1]) {
+                roles.push(edge[1].clone());
+            }
+        }
+        index += 1;
+    }
+
+    let mut permissions: Vec<(String, String)> = policy
+        .policies
+        .iter()
+        .filter_map(|rule| match rule.as_slice() {
+            [subject, object, action] if roles.contains(subject) => {
+                Some((object.clone(), action.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+
+    permissions.sort();
+    permissions.dedup();
+    Ok(permissions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::rbac::guard::reject_structural_write;
+    use crate::auth::rbac::roles::GUEST;
+
+    /// Builds an enforcer from the base policy alone, with the given stored
+    /// grants layered on, without touching a database.
+    async fn enforcer_with(grants: &[(&str, &str, &str)], grouping: &[(&str, &str)]) -> Enforcer {
+        let model = DefaultModel::from_str(MODEL).await.unwrap();
+        let mut enforcer = Enforcer::new(model, MemoryAdapter::default())
+            .await
+            .unwrap();
+
+        let mut g = base_grouping();
+        g.extend(
+            grouping
+                .iter()
+                .map(|(child, parent)| vec![child.to_string(), parent.to_string()]),
+        );
+        let mut p = base_policies();
+        p.extend(
+            grants
+                .iter()
+                .map(|(s, o, a)| vec![s.to_string(), o.to_string(), a.to_string()]),
+        );
+
+        enforcer.add_grouping_policies(g).await.unwrap();
+        enforcer.add_policies(p).await.unwrap();
+        enforcer
+    }
+
+    #[tokio::test]
+    async fn admin_designs_the_system_but_never_touches_data() {
+        let e = enforcer_with(&[], &[]).await;
+        assert!(e.enforce((ADMIN, area::TABLE, MANAGE)).unwrap());
+        assert!(e.enforce((ADMIN, area::ROLE, MANAGE)).unwrap());
+        assert!(!e.enforce((ADMIN, "data:acme/invoices", action::READ)).unwrap());
+        assert!(
+            !e.enforce((ADMIN, "data:acme/invoices", action::INSERT))
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn admin_cannot_back_up_because_a_dump_is_all_the_data() {
+        let e = enforcer_with(&[], &[]).await;
+        assert!(!e.enforce((ADMIN, area::BACKUP, MANAGE)).unwrap());
+        assert!(e.enforce((SUPERADMIN, area::BACKUP, MANAGE)).unwrap());
+    }
+
+    #[tokio::test]
+    async fn superadmin_reads_all_data_but_still_cannot_write_it() {
+        let e = enforcer_with(&[], &[]).await;
+        assert!(
+            e.enforce((SUPERADMIN, "data:acme/invoices", action::READ))
+                .unwrap()
+        );
+        assert!(
+            !e.enforce((SUPERADMIN, "data:acme/invoices", action::INSERT))
+                .unwrap()
+        );
+        // And the code path refuses it even if a policy row ever appeared.
+        assert!(reject_structural_write(SUPERADMIN, action::INSERT).is_err());
+    }
+
+    #[tokio::test]
+    async fn guest_holds_nothing_until_granted() {
+        let e = enforcer_with(&[], &[]).await;
+        for act in DATA_ACTIONS {
+            assert!(!e.enforce((GUEST, "data:acme/invoices", act)).unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn profile_wildcard_covers_tables_defined_later() {
+        let e = enforcer_with(&[("clerk", "data:acme/*", action::INSERT)], &[]).await;
+        assert!(
+            e.enforce(("clerk", "data:acme/anything_new", action::INSERT))
+                .unwrap()
+        );
+        assert!(
+            !e.enforce(("clerk", "data:other/anything_new", action::INSERT))
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn actions_do_not_widen_into_each_other() {
+        let e = enforcer_with(&[("clerk", "data:acme/invoices", action::INSERT)], &[]).await;
+        assert!(
+            e.enforce(("clerk", "data:acme/invoices", action::INSERT))
+                .unwrap()
+        );
+        assert!(
+            !e.enforce(("clerk", "data:acme/invoices", action::DELETE))
+                .unwrap()
+        );
+        assert!(
+            !e.enforce(("clerk", "data:acme/invoices", action::READ))
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_data_role_inherits_its_parent() {
+        let e = enforcer_with(
+            &[
+                ("clerk", "data:acme/invoices", action::INSERT),
+                ("senior_clerk", "data:acme/invoices", action::DELETE),
+            ],
+            &[("senior_clerk", "clerk")],
+        )
+        .await;
+        assert!(
+            e.enforce(("senior_clerk", "data:acme/invoices", action::INSERT))
+                .unwrap()
+        );
+        assert!(
+            !e.enforce(("clerk", "data:acme/invoices", action::DELETE))
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn journals_are_not_covered_by_table_grants() {
+        let e = enforcer_with(&[("clerk", ALL_DATA, action::READ)], &[]).await;
+        assert!(e.enforce(("clerk", "data:acme/invoices", action::READ)).unwrap());
+        assert!(!e.enforce(("clerk", "journal:acme", action::READ)).unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_data_grant_can_never_reach_a_structural_area() {
+        let e = enforcer_with(&[("clerk", ALL_DATA, action::READ)], &[]).await;
+        for area in [area::TABLE, area::ROLE, area::BACKUP] {
+            assert!(!e.enforce(("clerk", area, MANAGE)).unwrap(), "{area}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ecb_data_is_withheld_until_granted_and_never_bundled_with_tables() {
+        let e = enforcer_with(&[("clerk", ALL_DATA, action::READ)], &[]).await;
+
+        // A role with the run of every table still cannot see ECB conversions,
+        // so an admin excludes them simply by not granting them.
+        assert!(!e.enforce(("clerk", "ecb:acme", action::READ)).unwrap());
+
+        let granted = enforcer_with(&[("analyst", "ecb:acme", action::READ)], &[]).await;
+        assert!(granted.enforce(("analyst", "ecb:acme", action::READ)).unwrap());
+        assert!(!granted.enforce(("analyst", "ecb:other", action::READ)).unwrap());
+
+        // superadmin reads it everywhere, like the rest of the data plane.
+        assert!(e.enforce((SUPERADMIN, "ecb:acme", action::READ)).unwrap());
+    }
+}

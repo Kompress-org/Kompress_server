@@ -8,8 +8,8 @@ use serde_json::json;
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
-use crate::auth::logic::jwt::Claims;
-use crate::auth::logic::rbac;
+use crate::auth::jwt::Claims;
+use crate::auth::rbac;
 use crate::document_data::{
     DocumentDataChangeKind, DocumentDataRunInput, DocumentDataSnapshotInput,
     DocumentDataSnapshotRow, create_run, get_latest_snapshot_for_run, get_snapshot_version_for_run,

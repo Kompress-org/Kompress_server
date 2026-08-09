@@ -1,0 +1,153 @@
+// src/auth/rbac/objects.rs
+//
+// The object namespace: every place an object string is built, parsed, or
+// checked for shape. Nothing else in the server should know the format.
+
+/// Structural areas. Every one of these takes only the `MANAGE` action, and
+/// grants on them exist exclusively in the base policy.
+pub mod area {
+    pub const PROFILE: &str = "struct:profile";
+    pub const TABLE: &str = "struct:table";
+    pub const SCRIPT: &str = "struct:script";
+    pub const VALIDATION: &str = "struct:validation";
+    pub const ROLE: &str = "struct:role";
+    pub const USER: &str = "struct:user";
+    pub const ACCOUNTING: &str = "struct:accounting";
+    pub const BACKUP: &str = "struct:backup";
+}
+
+/// The only action structural areas accept.
+pub const MANAGE: &str = "manage";
+
+/// Actions on the data plane.
+pub mod action {
+    pub const READ: &str = "read";
+    pub const INSERT: &str = "insert";
+    pub const UPDATE: &str = "update";
+    pub const DELETE: &str = "delete";
+}
+
+pub const DATA_ACTIONS: [&str; 4] = [
+    action::READ,
+    action::INSERT,
+    action::UPDATE,
+    action::DELETE,
+];
+
+/// Actions that write. A structural role may never hold one of these.
+pub const WRITE_ACTIONS: [&str; 3] = [action::INSERT, action::UPDATE, action::DELETE];
+
+pub const ALL_DATA: &str = "data:*";
+pub const ALL_JOURNALS: &str = "journal:*";
+pub const ALL_ECB: &str = "ecb:*";
+
+/// ECB conversion data is imported and written by the server alone, so its
+/// objects only ever carry `read`.
+pub const ECB_ACTIONS: [&str; 1] = [action::READ];
+
+/// The permission object for one table. `root_table` must already be the family
+/// root -- use [`resolve_table_object`](super::guard::resolve_table_object) when
+/// starting from an arbitrary table.
+pub fn table_object(profile: &str, root_table: &str) -> String {
+    format!("data:{profile}/{root_table}")
+}
+
+pub fn profile_object(profile: &str) -> String {
+    format!("data:{profile}/*")
+}
+
+pub fn journal_object(profile: &str) -> String {
+    format!("journal:{profile}")
+}
+
+/// ECB previews and conversion evidence for one profile. Separate from the
+/// profile's tables so a role can hold one without the other.
+pub fn ecb_object(profile: &str) -> String {
+    format!("ecb:{profile}")
+}
+
+/// Whether an object names ECB conversion data.
+pub fn is_ecb_object(object: &str) -> bool {
+    object == ALL_ECB || object.starts_with("ecb:")
+}
+
+fn is_identifier(value: &str) -> bool {
+    let mut chars = value.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Whether an object string is one an admin is allowed to grant. Structural
+/// areas are excluded on purpose: they exist only in the Rust base policy.
+pub fn is_grantable_object(object: &str) -> bool {
+    if object == ALL_DATA || object == ALL_JOURNALS || object == ALL_ECB {
+        return true;
+    }
+    if let Some(profile) = object.strip_prefix("journal:") {
+        return is_identifier(profile);
+    }
+    if let Some(profile) = object.strip_prefix("ecb:") {
+        return is_identifier(profile);
+    }
+    let Some(rest) = object.strip_prefix("data:") else {
+        return false;
+    };
+    let Some((profile, table)) = rest.split_once('/') else {
+        return false;
+    };
+    is_identifier(profile) && (table == "*" || is_identifier(table))
+}
+
+/// The profile an object refers to, or `None` for the all-profiles wildcards.
+pub fn object_profile(object: &str) -> Option<&str> {
+    if object == ALL_DATA || object == ALL_JOURNALS || object == ALL_ECB {
+        return None;
+    }
+    if let Some(profile) = object.strip_prefix("journal:") {
+        return Some(profile);
+    }
+    if let Some(profile) = object.strip_prefix("ecb:") {
+        return Some(profile);
+    }
+    let rest = object.strip_prefix("data:")?;
+    rest.split_once('/').map(|(profile, _)| profile)
+}
+
+/// The table an object refers to, or `None` for wildcards and journals.
+pub fn object_table(object: &str) -> Option<&str> {
+    let rest = object.strip_prefix("data:")?;
+    match rest.split_once('/') {
+        Some((_, "*")) => None,
+        Some((_, table)) => Some(table),
+        None => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_data_plane_objects_are_grantable() {
+        assert!(is_grantable_object(ALL_DATA));
+        assert!(is_grantable_object("data:acme/*"));
+        assert!(is_grantable_object("data:acme/invoices"));
+        assert!(is_grantable_object("journal:acme"));
+        assert!(!is_grantable_object(area::BACKUP));
+        assert!(!is_grantable_object("struct:table"));
+        assert!(!is_grantable_object("*"));
+        assert!(!is_grantable_object("data:Acme/invoices"));
+        assert!(!is_grantable_object("data:acme"));
+    }
+
+    #[test]
+    fn object_parts_are_extracted() {
+        assert_eq!(object_profile("data:acme/invoices"), Some("acme"));
+        assert_eq!(object_table("data:acme/invoices"), Some("invoices"));
+        assert_eq!(object_table("data:acme/*"), None);
+        assert_eq!(object_profile("journal:acme"), Some("acme"));
+        assert_eq!(object_profile(ALL_DATA), None);
+    }
+}

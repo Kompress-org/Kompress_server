@@ -4,7 +4,7 @@
 // checked against the same rank rule as editing a role, because otherwise an
 // admin could simply promote a second account instead of promoting themselves.
 
-use crate::auth::logic::rbac;
+use crate::auth::rbac;
 use common::proto::komp_ac::auth::{
     AssignUserRoleRequest, ListUsersRequest, ListUsersResponse, UserSummary,
 };

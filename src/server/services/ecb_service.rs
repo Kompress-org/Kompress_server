@@ -1,4 +1,4 @@
-use crate::auth::logic::rbac;
+use crate::auth::rbac;
 use crate::ecb::preview_ecb_conversion;
 use crate::tables_data::handlers::list_ecb_conversion_evidence;
 use common::proto::komp_ac::ecb::ecb_service_server::EcbService;

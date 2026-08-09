@@ -2,7 +2,7 @@ use crate::analytics::catalog::AnalyticsTableMetadata;
 use crate::analytics::engine::PreparedAnalyticsQuery;
 use crate::analytics::error::AnalyticsError;
 use crate::analytics::runtime::AnalyticsRuntime;
-use crate::auth::logic::rbac;
+use crate::auth::rbac;
 use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsService;
 use common::proto::komp_ac::analytics::analytics_value::Kind;
 use common::proto::komp_ac::analytics::{

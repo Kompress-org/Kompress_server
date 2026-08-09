@@ -1,5 +1,5 @@
 // src/auth/middleware.rs
-use crate::auth::logic::jwt;
+use crate::auth::jwt;
 use tonic::{Status, service::Interceptor};
 use uuid::Uuid;
 

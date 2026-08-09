@@ -18,7 +18,7 @@ use common::proto::komp_ac::table_validation::{
     ValidationSetDefinition, ValidationSetRuleItem,
     table_validation_service_server::TableValidationService,
 };
-use crate::auth::logic::rbac;
+use crate::auth::rbac;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tonic::{Request, Response, Status}; // repo still lives in post

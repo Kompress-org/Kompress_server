@@ -2,7 +2,7 @@
 
 use rand::RngExt;
 use rand::distr::Alphanumeric;
-use server::auth::logic::{jwt::Claims, middleware::AuthenticatedUser, rbac};
+use server::auth::{jwt::Claims, middleware::AuthenticatedUser, rbac};
 use sqlx::{Connection, Executor, PgConnection, PgPool, Row, postgres::PgPoolOptions};
 use std::collections::HashMap;
 use std::env;

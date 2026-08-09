@@ -16,7 +16,7 @@ use common::proto::komp_ac::{
         table_definition_server::TableDefinition,
     },
 };
-use crate::auth::logic::rbac;
+use crate::auth::rbac;
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 

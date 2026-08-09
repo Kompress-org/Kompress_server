@@ -17,7 +17,7 @@ use search::SearcherService;
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
-use crate::auth::logic::rbac;
+use crate::auth::rbac;
 
 pub struct AuthorizedSearchService {
     inner: SearcherService,
