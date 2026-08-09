@@ -277,8 +277,8 @@ async fn put_table_data_attempt(
         let script_ids: Vec<i64> = scripts.iter().map(|s| s.id).collect();
 
         let dependencies = sqlx::query!(
-            r#"SELECT sd.target_table_id, sd.dependency_type, sd.context_info,
-                      td.table_name as target_table,
+            r#"SELECT sd.target_table_id, sd.dependency_type AS "dependency_type!", sd.context_info,
+                      td.table_name AS "target_table!",
                       link_column.display_name AS "link_column?",
                       column_meta.display_name AS "column_alias?"
                FROM script_dependencies sd
