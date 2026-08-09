@@ -14,10 +14,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Shared column-type vocabulary** — a new `ListColumnTypes` gRPC endpoint returns every column type a table may declare, along with the SQL type it maps to and client-facing options (declarable, compound, spelling, currency requirement, creation-only, quantity-ledger support, and grouping).
 - **ERP simulation suite** — `simulation/` provides a reproducible demo environment with an ERP-style accounting profile, seeded demo data, scripted user activity, and an analytics graph walkthrough (`bootstrap_erp.sh`, `seed_demo_data.sh`, `simulate_activity.sh`, `run_simulation.sh`).
+- **Dynamic roles and grants** — roles live in the database in two kinds: *structural* roles (superadmin, admin) that shape the system and *data* roles that carry row-data grants. Admins and superadmins can create data roles, grant or revoke read/insert/update/delete access per profile or table, and build role hierarchies through inheritance. A policy-version counter invalidates every token minted before a permission change, and a template family (an invoice header and its children) is a single permission object: a grant on the root covers all of its children.
+- **Link column type** — a declarable `link(table)` column type whose column stores the target table's id and gets a real foreign key from the server. A table may declare several links to one target, each identified by its own alias.
+- **One-time password bootstrap** — a fresh database ships with passwordless `superadmin` and `admin` accounts; each is claimed exactly once through the new `SetInitialPassword` endpoint.
 
 ### Changed
 
 - **Automatic indexing of ACCOUNTING_TRANSFER tables** — the generated source- and target-period columns are now indexed automatically (filtered on `deleted = FALSE`), and definition rows (`accounting`, `accounting_transfer`) can no longer be indexed manually.
+- **Column alias is surface, physical name is internal** — a column now has an immutable physical name plus a freely renameable alias. The server, stored scripts, and derived database objects all use the physical name, so renaming an alias is a one-row change that works even on tables with data, and the `_id` suffix is free again.
+- **AST-based alias rewriting** — when an alias changes, stored scripts are rewritten by parsing the Steel source and replacing exactly the parsed column positions; comments or strings that merely spell out a call are untouched.
+- **Account passed as a path string** — clients send a slash-delimited account path in a public `account` field and the server resolves it to the internal account reference. The `account` name is reserved on accounting-enabled tables and can no longer be declared as a column or link.
+- **Columns carry a required flag** — table-definition columns declare their own requiredness, and the accounting tax-point date is forced required on accounting tables.
+- **Structural authorization via Casbin** — hardcoded role checks were replaced by Casbin enforcement over the structural areas (profile, table, script, validation, role, user, backup), while data grants stay in the database.
+- **Display masks choose their storage mode** — a mask can store its value raw or formatted, set through a new `storage_mode` option.
+- **Centralized object naming** — every database object name derived from a column is built from the physical name in one module that budgets the Postgres identifier length, so derived names can no longer silently collide after truncation.
+
+### Fixed
+
+- **Copy-profile correctness** — copying a profile now preserves links, system columns, and template families instead of drifting from the source definition.
+- **Identifier truncation collisions** — derived database object names are now length-budgeted, so two names that previously differed only past Postgres's identifier limit no longer collapse into the same object.
 
 ## [v0.8.38] — 2026-08-05
 
