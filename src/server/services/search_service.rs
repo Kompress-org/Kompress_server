@@ -62,13 +62,15 @@ impl Searcher for AuthorizedSearchService {
         let mut decisions: HashMap<String, bool> = HashMap::new();
         let mut visible = Vec::with_capacity(response.get_ref().hits.len());
         for hit in std::mem::take(&mut response.get_mut().hits) {
+            // A failure here must surface, not read as "not permitted": a
+            // database outage would otherwise look to the caller like an
+            // ordinary empty result.
             let readable = match decisions.get(&hit.table_name) {
                 Some(readable) => *readable,
                 None => {
                     let readable =
                         rbac::may_read_table(&self.db_pool, &role, &profile_name, &hit.table_name)
-                            .await
-                            .unwrap_or(false);
+                            .await?;
                     decisions.insert(hit.table_name.clone(), readable);
                     readable
                 }

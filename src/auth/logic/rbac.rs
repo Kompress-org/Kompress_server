@@ -624,10 +624,11 @@ fn reject_structural_write(role: &str, action: &str) -> Result<(), Status> {
     Ok(())
 }
 
-/// The single answer given both for a table that does not exist and for one the
-/// caller may not know about. Keeping them identical is what stops an
-/// unauthorized caller from mapping out the table names in a profile by
-/// watching which error comes back.
+/// A table that genuinely is not there. A caller who lacks permission gets a
+/// permission error instead: table names are not secret in a single-company
+/// deployment, and a truthful refusal is worth more than the disclosure it
+/// avoids -- a masked denial reads as a missing table and sends whoever
+/// investigates after the wrong problem.
 fn unknown_table(profile: &str, table: &str) -> Status {
     Status::not_found(format!(
         "Table '{table}' not found in profile '{profile}'"
@@ -664,11 +665,8 @@ pub async fn resolve_table_object(
 /// The check every data-plane handler makes: resolve the table to its family
 /// root, refuse structural writers outright, then enforce.
 ///
-/// A caller who cannot read the table is told it does not exist, so a missing
-/// table and a forbidden one are indistinguishable. Only once a caller can read
-/// the table does a refusal name the action it refused -- at that point they
-/// already know the table is there, and a precise error is worth more than the
-/// secret it keeps.
+/// A refusal always says it is a refusal, and names the object and action, so
+/// the person reading the error learns what grant they are missing.
 pub async fn authorize_table<T>(
     pool: &PgPool,
     request: &Request<T>,
@@ -684,15 +682,9 @@ pub async fn authorize_table<T>(
     };
 
     if enforce(&role, &object, action).map_err(|e| Status::internal(e.to_string()))? {
-        return Ok(());
-    }
-
-    let visible =
-        enforce(&role, &object, action::READ).map_err(|e| Status::internal(e.to_string()))?;
-    if visible {
-        Err(denied(&role, &object, action))
+        Ok(())
     } else {
-        Err(unknown_table(profile, table))
+        Err(denied(&role, &object, action))
     }
 }
 

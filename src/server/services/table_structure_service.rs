@@ -28,7 +28,13 @@ impl TableStructureService for TableStructureHandler {
         // A table's shape is what a data role needs in order to enter rows, so
         // read access to the table is enough; structural roles get it through
         // their own area.
-        if rbac::authorize_area(&request, rbac::area::TABLE).is_err() {
+        // Only a plain denial falls through to the per-table check; anything
+        // else (an uninitialized policy, a poisoned lock) is a real fault and
+        // must not be reported as a permission problem.
+        if let Err(error) = rbac::authorize_area(&request, rbac::area::TABLE) {
+            if error.code() != tonic::Code::PermissionDenied {
+                return Err(error);
+            }
             let profile_name = request.get_ref().profile_name.clone();
             for table_name in request.get_ref().table_names.clone() {
                 rbac::authorize_table(

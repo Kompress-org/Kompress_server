@@ -180,8 +180,8 @@ async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
         .expect_err("Analytics catalog must require authentication");
     assert_eq!(missing_auth.code(), Code::Unauthenticated);
 
-    // A role that may read nothing gets an empty catalog rather than an error:
-    // the catalog is filtered to what the caller could have read directly.
+    // A role that may read nothing is told so plainly, on both calls: analytics
+    // never hides a refusal behind an empty result.
     let denied_catalog = harness
         .client
         .get_analytics_catalog(request_with_token(
@@ -191,14 +191,9 @@ async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
             DENIED_TOKEN,
         ))
         .await
-        .expect("An ungranted role still gets a catalog, just an empty one")
-        .into_inner();
-    assert!(
-        denied_catalog.tables.is_empty(),
-        "A role without read grants must not see any analytics table"
-    );
+        .expect_err("A role without read grants must be refused the catalog");
+    assert_eq!(denied_catalog.code(), Code::PermissionDenied);
 
-    // Querying, unlike listing, fails outright when nothing is readable.
     let denied_query = harness
         .client
         .execute_analytics_query(request_with_token(

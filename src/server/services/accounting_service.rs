@@ -63,9 +63,19 @@ fn authorize_accounting_setup<T>(request: &Request<T>) -> Result<Uuid, Status> {
     Ok(claims.sub)
 }
 
+/// A period that genuinely is not there. A caller who lacks the journal grant
+/// is refused explicitly instead, so the error names the missing permission.
+fn unknown_period(period_id: i64) -> Status {
+    Status::not_found(format!("Accounting period {period_id} not found"))
+}
+
 /// The profile a period belongs to, so period-keyed calls can be authorized
-/// against the same journal object as the rest of accounting.
-async fn profile_of_period(db_pool: &PgPool, period_id: i64) -> Result<String, Status> {
+/// against the same journal object as the rest of accounting. Returns `None`
+/// when no such period exists.
+async fn profile_of_period(
+    db_pool: &PgPool,
+    period_id: i64,
+) -> Result<Option<String>, Status> {
     sqlx::query_scalar::<_, String>(
         r#"
         SELECT schema.name
@@ -77,8 +87,23 @@ async fn profile_of_period(db_pool: &PgPool, period_id: i64) -> Result<String, S
     .bind(period_id)
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Accounting period lookup failed: {error}")))?
-    .ok_or_else(|| Status::not_found(format!("Accounting period {period_id} not found")))
+    .map_err(|error| Status::internal(format!("Accounting period lookup failed: {error}")))
+}
+
+/// Authorizes a period-keyed call against the journal of the profile the period
+/// belongs to.
+async fn authorize_period<T>(
+    db_pool: &PgPool,
+    request: &Request<T>,
+    period_id: i64,
+    action: &str,
+) -> Result<String, Status> {
+    let Some(profile_name) = profile_of_period(db_pool, period_id).await? else {
+        return Err(unknown_period(period_id));
+    };
+
+    authorize_journal(request, &profile_name, action)?;
+    Ok(profile_name)
 }
 
 /// Soft-deleted journal lines are a superadmin-only view: they are the audit
@@ -287,9 +312,13 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<GetAccountingPeriodRequest>,
     ) -> Result<Response<AccountingPeriod>, Status> {
-        let profile_name =
-            profile_of_period(&self.db_pool, request.get_ref().period_id).await?;
-        authorize_journal(&request, &profile_name, rbac::action::READ)?;
+        authorize_period(
+            &self.db_pool,
+            &request,
+            request.get_ref().period_id,
+            rbac::action::READ,
+        )
+        .await?;
         let period = get_accounting_period(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(period))
     }
@@ -311,9 +340,13 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<ListPeriodBalancesRequest>,
     ) -> Result<Response<ListPeriodBalancesResponse>, Status> {
-        let profile_name =
-            profile_of_period(&self.db_pool, request.get_ref().period_id).await?;
-        authorize_journal(&request, &profile_name, rbac::action::READ)?;
+        authorize_period(
+            &self.db_pool,
+            &request,
+            request.get_ref().period_id,
+            rbac::action::READ,
+        )
+        .await?;
         let response = list_period_balances(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -355,9 +388,13 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<ListOpeningBalanceAccountsRequest>,
     ) -> Result<Response<ListOpeningBalanceAccountsResponse>, Status> {
-        let profile_name =
-            profile_of_period(&self.db_pool, request.get_ref().target_period_id).await?;
-        authorize_journal(&request, &profile_name, rbac::action::READ)?;
+        authorize_period(
+            &self.db_pool,
+            &request,
+            request.get_ref().target_period_id,
+            rbac::action::READ,
+        )
+        .await?;
         let response = list_opening_balance_accounts(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }

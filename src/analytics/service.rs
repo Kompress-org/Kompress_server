@@ -44,6 +44,29 @@ impl AnalyticsServiceImpl {
         Self { runtime }
     }
 
+    /// The catalog a role may actually see. A missing profile is reported as
+    /// missing; a profile whose tables are all out of reach is reported as a
+    /// refusal, naming the role, so neither case is left to guesswork.
+    async fn readable_catalog(
+        &self,
+        role: &str,
+        profile_name: &str,
+    ) -> Result<Vec<AnalyticsTableMetadata>, Status> {
+        let tables = self
+            .runtime
+            .catalog(profile_name)
+            .await
+            .map_err(analytics_status)?;
+        let readable = self.readable_tables(role, profile_name, tables).await?;
+
+        if readable.is_empty() {
+            return Err(Status::permission_denied(format!(
+                "Role '{role}' may not read any table in profile '{profile_name}'"
+            )));
+        }
+        Ok(readable)
+    }
+
     /// Narrows a profile catalog to the tables a role may read. Analytics has
     /// no permissions of its own: it can show exactly what its caller could
     /// have read row by row, and nothing more.
@@ -77,12 +100,7 @@ impl AnalyticsService for AnalyticsServiceImpl {
         let role = rbac::role_of(&request)?.to_string();
         let request = request.into_inner();
         let tables = self
-            .runtime
-            .catalog(&request.profile_name)
-            .await
-            .map_err(analytics_status)?;
-        let tables = self
-            .readable_tables(&role, &request.profile_name, tables)
+            .readable_catalog(&role, &request.profile_name)
             .await?;
         let response_tables = tables.iter().map(catalog_table).collect();
 
@@ -99,19 +117,8 @@ impl AnalyticsService for AnalyticsServiceImpl {
         let role = rbac::role_of(&request)?.to_string();
         let request = request.into_inner();
         let tables = self
-            .runtime
-            .catalog(&request.profile_name)
-            .await
-            .map_err(analytics_status)?;
-        let tables = self
-            .readable_tables(&role, &request.profile_name, tables)
+            .readable_catalog(&role, &request.profile_name)
             .await?;
-        if tables.is_empty() {
-            return Err(Status::permission_denied(format!(
-                "Role '{role}' may not read any table in profile '{}'",
-                request.profile_name
-            )));
-        }
         let prepared = self
             .runtime
             .execute_with_catalog(

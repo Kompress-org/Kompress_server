@@ -78,6 +78,17 @@ pub async fn get_profile_details(
             visible_records.push(record);
         }
     }
+    // Asking for one named profile and being able to read nothing in it is a
+    // permission problem, and is reported as one. Silently returning an empty
+    // profile would leave the caller guessing whether the tables are missing or
+    // merely out of reach.
+    if !sees_every_table && visible_records.is_empty() {
+        return Err(Status::permission_denied(format!(
+            "Role '{}' may not read any table in profile '{}'",
+            role, profile_name
+        )));
+    }
+
     let table_records = visible_records;
 
     let script_records = sqlx::query!(

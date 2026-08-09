@@ -51,7 +51,11 @@ impl TableValidationService for TableValidationSvc {
     ) -> Result<Response<TableValidationResponse>, Status> {
         // Entering rows means obeying these rules, so read access to the table
         // is enough to see them.
-        if rbac::authorize_area(&req, rbac::area::VALIDATION).is_err() {
+        // As in table_structure: only a denial falls through, never a fault.
+        if let Err(error) = rbac::authorize_area(&req, rbac::area::VALIDATION) {
+            if error.code() != tonic::Code::PermissionDenied {
+                return Err(error);
+            }
             rbac::authorize_table(
                 &self.db,
                 &req,
