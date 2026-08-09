@@ -1,42 +1,59 @@
-use crate::auth::logic::{jwt, rbac};
+// src/auth/handlers/roles.rs
+//
+// Role and grant administration. Two rules run through every call here:
+//
+//   * the caller must hold the struct:role area (admin and superadmin do), and
+//   * the target role must rank strictly below the caller's own role.
+//
+// The second rule is what stops an admin from minting another admin, editing
+// superadmin, or promoting anyone past themselves. Combined with roles created
+// at runtime always being data roles, it also means an admin can never acquire
+// data access: taking a data role would mean giving up being an admin.
+
+use crate::auth::logic::rbac::{self, RoleKind};
 use common::proto::komp_ac::auth::{
-    AddRoleRequest, ListRolesRequest, ListRolesResponse, RemoveRoleRequest, Role,
+    AddRoleRequest, GrantPermissionRequest, ListRolePermissionsRequest, ListRolesRequest,
+    ListRolesResponse, Permission, RemoveRoleRequest, RevokePermissionRequest, Role,
+    RolePermissions,
 };
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 const MAX_ROLE_NAME_LENGTH: usize = 50;
-const BUILT_IN_ROLES: [&str; 5] = [
-    "superadmin",
-    "admin",
-    "moderator",
-    "accountant",
-    "viewer",
-];
 
 #[derive(sqlx::FromRow)]
 struct StoredRole {
     name: String,
+    kind: String,
     built_in: bool,
+    parent: Option<String>,
+}
+
+impl From<StoredRole> for Role {
+    fn from(role: StoredRole) -> Self {
+        Role {
+            name: role.name,
+            kind: role.kind,
+            built_in: role.built_in,
+            parent: role.parent.unwrap_or_default(),
+        }
+    }
 }
 
 pub async fn list_roles(
     pool: &PgPool,
     request: Request<ListRolesRequest>,
 ) -> Result<Response<ListRolesResponse>, Status> {
-    authorize_role_management(&request)?;
+    rbac::authorize_area(&request, rbac::area::ROLE)?;
 
     let roles = sqlx::query_as::<_, StoredRole>(
-        "SELECT name, built_in FROM roles ORDER BY built_in DESC, name",
+        "SELECT name, kind, built_in, parent FROM roles ORDER BY kind, built_in DESC, name",
     )
     .fetch_all(pool)
     .await
     .map_err(database_error)?
     .into_iter()
-    .map(|role| Role {
-        name: role.name,
-        built_in: role.built_in,
-    })
+    .map(Role::from)
     .collect();
 
     Ok(Response::new(ListRolesResponse { roles }))
@@ -46,17 +63,55 @@ pub async fn add_role(
     pool: &PgPool,
     request: Request<AddRoleRequest>,
 ) -> Result<Response<Role>, Status> {
-    authorize_role_management(&request)?;
-    let name = validate_role_name(&request.get_ref().name)?;
+    rbac::authorize_area(&request, rbac::area::ROLE)?;
+    let actor = rbac::role_of(&request)?.to_string();
+    let payload = request.into_inner();
+    let name = validate_role_name(&payload.name)?;
+
+    // Every role created at runtime is a data role. Structural roles are fixed
+    // in Rust precisely so the system-shaping plane cannot be extended through
+    // the API.
+    if rbac::is_structural(name) {
+        return Err(Status::already_exists(format!(
+            "Role '{name}' is a built-in structural role"
+        )));
+    }
+    if !rbac::outranks(&actor, name) {
+        return Err(Status::permission_denied(format!(
+            "Role '{actor}' may not create a role at or above its own authority"
+        )));
+    }
+
+    let parent = match payload.parent.trim() {
+        "" => None,
+        parent => {
+            let parent = validate_role_name(parent)?.to_string();
+            let stored = load_role(pool, &parent).await?;
+            if RoleKind::parse(&stored.kind).map_err(|e| Status::internal(e.to_string()))?
+                != RoleKind::Data
+            {
+                return Err(Status::invalid_argument(
+                    "A data role may only inherit from another data role",
+                ));
+            }
+            if !rbac::outranks(&actor, &parent) {
+                return Err(Status::permission_denied(format!(
+                    "Role '{actor}' may not hand out the permissions of '{parent}'"
+                )));
+            }
+            Some(parent)
+        }
+    };
 
     let role = sqlx::query_as::<_, StoredRole>(
         r#"
-        INSERT INTO roles (name, built_in)
-        VALUES ($1, FALSE)
-        RETURNING name, built_in
+        INSERT INTO roles (name, kind, built_in, parent)
+        VALUES ($1, 'data', FALSE, $2)
+        RETURNING name, kind, built_in, parent
         "#,
     )
     .bind(name)
+    .bind(parent.as_deref())
     .fetch_one(pool)
     .await
     .map_err(|error| {
@@ -70,83 +125,250 @@ pub async fn add_role(
         }
     })?;
 
-    Ok(Response::new(Role {
-        name: role.name,
-        built_in: role.built_in,
-    }))
+    rbac::bump_and_reload(pool)
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?;
+
+    Ok(Response::new(role.into()))
 }
 
 pub async fn remove_role(
     pool: &PgPool,
     request: Request<RemoveRoleRequest>,
 ) -> Result<Response<Role>, Status> {
-    authorize_role_management(&request)?;
-    let name = validate_role_name(&request.get_ref().name)?;
+    rbac::authorize_area(&request, rbac::area::ROLE)?;
+    let actor = rbac::role_of(&request)?.to_string();
+    let payload = request.into_inner();
+    let name = validate_role_name(&payload.name)?;
 
-    let role = sqlx::query_as::<_, StoredRole>(
-        "SELECT name, built_in FROM roles WHERE name = $1",
+    let role = load_role(pool, name).await?;
+
+    if role.built_in {
+        return Err(Status::failed_precondition(format!(
+            "Built-in role '{name}' cannot be removed"
+        )));
+    }
+    if !rbac::outranks(&actor, name) {
+        return Err(Status::permission_denied(format!(
+            "Role '{actor}' may not remove role '{name}'"
+        )));
+    }
+
+    // Grants cascade with the role; users and child roles deliberately do not,
+    // so removing a role in use fails loudly instead of silently stripping
+    // someone's access.
+    sqlx::query("DELETE FROM roles WHERE name = $1")
+        .bind(name)
+        .execute(pool)
+        .await
+        .map_err(|error| match error.as_database_error().and_then(|e| e.constraint()) {
+            Some("users_role_fkey") => Status::failed_precondition(format!(
+                "Role '{name}' cannot be removed while it is assigned to users"
+            )),
+            Some("roles_parent_fkey") => Status::failed_precondition(format!(
+                "Role '{name}' cannot be removed while other roles inherit from it"
+            )),
+            _ => database_error(error),
+        })?;
+
+    rbac::bump_and_reload(pool)
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?;
+
+    Ok(Response::new(role.into()))
+}
+
+pub async fn grant_permission(
+    pool: &PgPool,
+    request: Request<GrantPermissionRequest>,
+) -> Result<Response<RolePermissions>, Status> {
+    rbac::authorize_area(&request, rbac::area::ROLE)?;
+    let actor = rbac::role_of(&request)?.to_string();
+    let payload = request.into_inner();
+    let target = validate_role_name(&payload.role)?.to_string();
+
+    validate_grant(pool, &actor, &target, &payload.object, &payload.action).await?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO role_permissions (role, object, action)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (role, object, action) DO NOTHING
+        "#,
+    )
+    .bind(&target)
+    .bind(&payload.object)
+    .bind(&payload.action)
+    .execute(pool)
+    .await
+    .map_err(database_error)?;
+
+    rbac::bump_and_reload(pool)
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?;
+
+    role_permissions(pool, &target).await.map(Response::new)
+}
+
+pub async fn revoke_permission(
+    pool: &PgPool,
+    request: Request<RevokePermissionRequest>,
+) -> Result<Response<RolePermissions>, Status> {
+    rbac::authorize_area(&request, rbac::area::ROLE)?;
+    let actor = rbac::role_of(&request)?.to_string();
+    let payload = request.into_inner();
+    let target = validate_role_name(&payload.role)?.to_string();
+
+    if !rbac::outranks(&actor, &target) {
+        return Err(Status::permission_denied(format!(
+            "Role '{actor}' may not edit the permissions of '{target}'"
+        )));
+    }
+
+    let removed = sqlx::query(
+        "DELETE FROM role_permissions WHERE role = $1 AND object = $2 AND action = $3",
+    )
+    .bind(&target)
+    .bind(&payload.object)
+    .bind(&payload.action)
+    .execute(pool)
+    .await
+    .map_err(database_error)?
+    .rows_affected();
+
+    if removed == 0 {
+        return Err(Status::not_found(format!(
+            "Role '{}' holds no '{}' grant on '{}'",
+            target, payload.action, payload.object
+        )));
+    }
+
+    rbac::bump_and_reload(pool)
+        .await
+        .map_err(|e| Status::internal(e.to_string()))?;
+
+    role_permissions(pool, &target).await.map(Response::new)
+}
+
+pub async fn list_role_permissions(
+    pool: &PgPool,
+    request: Request<ListRolePermissionsRequest>,
+) -> Result<Response<RolePermissions>, Status> {
+    rbac::authorize_area(&request, rbac::area::ROLE)?;
+    let payload = request.into_inner();
+    let role = validate_role_name(&payload.role)?.to_string();
+    load_role(pool, &role).await?;
+
+    role_permissions(pool, &role).await.map(Response::new)
+}
+
+/// Validates a proposed grant against every rule that keeps the two planes
+/// apart, then checks that the object names something that actually exists.
+async fn validate_grant(
+    pool: &PgPool,
+    actor: &str,
+    target: &str,
+    object: &str,
+    action: &str,
+) -> Result<(), Status> {
+    let stored = load_role(pool, target).await?;
+    let kind = RoleKind::parse(&stored.kind).map_err(|e| Status::internal(e.to_string()))?;
+
+    rbac::validate_grant_rules(actor, target, kind, object, action)?;
+    verify_object_exists(pool, object).await
+}
+
+/// Rejects grants that point at a profile or table that is not there, so a
+/// typo fails at grant time rather than silently granting nothing.
+async fn verify_object_exists(pool: &PgPool, object: &str) -> Result<(), Status> {
+    let Some(profile) = rbac::object_profile(object) else {
+        return Ok(());
+    };
+
+    let profile_exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM schemas WHERE name = $1)",
+    )
+    .bind(profile)
+    .fetch_one(pool)
+    .await
+    .map_err(database_error)?;
+
+    if !profile_exists {
+        return Err(Status::not_found(format!("Profile '{profile}' not found")));
+    }
+
+    let Some(table) = rbac::object_table(object) else {
+        return Ok(());
+    };
+
+    // Only family roots are grantable. A child table is covered by its root's
+    // grant, so naming one directly is a mistake worth reporting.
+    let root_exists = sqlx::query_scalar::<_, bool>(
+        r#"
+        SELECT EXISTS(
+            SELECT 1
+            FROM table_definitions definition
+            JOIN schemas schema ON schema.id = definition.schema_id
+            WHERE schema.name = $1
+              AND definition.table_name = $2
+              AND definition.deleted = FALSE
+              AND definition.root_table_definition_id IS NULL
+        )
+        "#,
+    )
+    .bind(profile)
+    .bind(table)
+    .fetch_one(pool)
+    .await
+    .map_err(database_error)?;
+
+    if !root_exists {
+        return Err(Status::not_found(format!(
+            "'{table}' is not a grantable table in profile '{profile}'; it either does not \
+             exist or belongs to another table's family, in which case grant the family root"
+        )));
+    }
+
+    Ok(())
+}
+
+async fn role_permissions(pool: &PgPool, role: &str) -> Result<RolePermissions, Status> {
+    let direct = sqlx::query_as::<_, (String, String)>(
+        "SELECT object, action FROM role_permissions WHERE role = $1 ORDER BY object, action",
+    )
+    .bind(role)
+    .fetch_all(pool)
+    .await
+    .map_err(database_error)?
+    .into_iter()
+    .map(|(object, action)| Permission { object, action })
+    .collect();
+
+    let effective = rbac::effective_permissions(role)
+        .map_err(|e| Status::internal(e.to_string()))?
+        .into_iter()
+        .map(|(object, action)| Permission { object, action })
+        .collect();
+
+    Ok(RolePermissions {
+        role: role.to_string(),
+        permissions: direct,
+        effective_permissions: effective,
+    })
+}
+
+async fn load_role(pool: &PgPool, name: &str) -> Result<StoredRole, Status> {
+    sqlx::query_as::<_, StoredRole>(
+        "SELECT name, kind, built_in, parent FROM roles WHERE name = $1",
     )
     .bind(name)
     .fetch_optional(pool)
     .await
     .map_err(database_error)?
-    .ok_or_else(|| Status::not_found(format!("Role '{name}' does not exist")))?;
-
-    if BUILT_IN_ROLES.contains(&name) {
-        return Err(Status::failed_precondition(format!(
-            "Built-in role '{name}' cannot be removed"
-        )));
-    }
-
-    sqlx::query("DELETE FROM roles WHERE name = $1")
-        .bind(name)
-        .execute(pool)
-        .await
-        .map_err(|error| {
-            if error
-                .as_database_error()
-                .is_some_and(|error| error.constraint() == Some("users_role_fkey"))
-            {
-                Status::failed_precondition(format!(
-                    "Role '{name}' cannot be removed while it is assigned to users"
-                ))
-            } else {
-                database_error(error)
-            }
-        })?;
-
-    Ok(Response::new(Role {
-        name: role.name,
-        built_in: role.built_in,
-    }))
+    .ok_or_else(|| Status::not_found(format!("Role '{name}' does not exist")))
 }
 
-fn authorize_role_management<T>(request: &Request<T>) -> Result<(), Status> {
-    let token = request
-        .metadata()
-        .get("authorization")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .ok_or_else(|| Status::unauthenticated("Missing authorization header"))?;
-    let claims = jwt::validate_token(token)
-        .map_err(|error| Status::unauthenticated(error.to_string()))?;
-
-    if rbac::enforce(
-        &claims.role,
-        rbac::resource::AUTHORIZATION,
-        rbac::action::MANAGE,
-    )
-    .map_err(|error| Status::internal(error.to_string()))?
-    {
-        Ok(())
-    } else {
-        Err(Status::permission_denied(
-            "The current role may not manage roles",
-        ))
-    }
-}
-
-fn validate_role_name(name: &str) -> Result<&str, Status> {
+pub(crate) fn validate_role_name(name: &str) -> Result<&str, Status> {
     if name.is_empty() || name.len() > MAX_ROLE_NAME_LENGTH {
         return Err(Status::invalid_argument(format!(
             "Role name must contain between 1 and {MAX_ROLE_NAME_LENGTH} characters"
@@ -154,7 +376,9 @@ fn validate_role_name(name: &str) -> Result<&str, Status> {
     }
 
     let mut characters = name.chars();
-    if !characters.next().is_some_and(|character| character.is_ascii_lowercase())
+    if !characters
+        .next()
+        .is_some_and(|character| character.is_ascii_lowercase())
         || !characters.all(|character| {
             character.is_ascii_lowercase()
                 || character.is_ascii_digit()

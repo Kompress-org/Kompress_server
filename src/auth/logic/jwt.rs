@@ -19,6 +19,9 @@ pub struct Claims {
     pub exp: i64,     // Expiration time
     pub role: String, // User role
     pub username: String,
+    /// Policy version the token was minted under. Any change to roles or
+    /// grants bumps the server's version, which retires every older token.
+    pub pv: i64,
 }
 
 pub fn init_jwt() -> Result<(), AuthError> {
@@ -45,6 +48,7 @@ pub fn generate_token(user_id: Uuid, role: &str, username: &str) -> Result<Strin
         exp: exp.unix_timestamp(),
         role: role.to_string(),
         username: username.to_string(),
+        pv: crate::auth::logic::rbac::policy_version(),
     };
 
     encode(&Header::default(), &claims, &keys.encoding)

@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
 use crate::auth::logic::jwt::Claims;
-use crate::auth::logic::rbac::{self, action, resource};
+use crate::auth::logic::rbac::{self, action};
 use crate::shared::phone_number::validate_phone_country;
 use crate::shared::temporal::validate_timezone;
 use crate::tables_data::handlers::{
@@ -36,23 +36,22 @@ pub struct TablesDataService {
     pub indexer_tx: mpsc::Sender<IndexCommand>,
 }
 
-fn authorize_accountant<T>(request: &Request<T>) -> Result<Uuid, Status> {
+/// Authorizes one data-plane action against the table named in the request,
+/// resolved to its family root, and returns the acting user.
+async fn authorize_table_action<T>(
+    db_pool: &PgPool,
+    request: &Request<T>,
+    profile_name: &str,
+    table_name: &str,
+    action: &str,
+) -> Result<Uuid, Status> {
+    rbac::authorize_table(db_pool, request, profile_name, table_name, action).await?;
+
     let claims = request
         .extensions()
         .get::<Claims>()
         .ok_or(Status::unauthenticated("Missing authentication claims"))?;
-
-    if claims.role != "accountant" {
-        return Err(Status::permission_denied(
-            "Only accountant role can modify table data",
-        ));
-    }
-
     Ok(claims.sub)
-}
-
-fn authorize_admin<T>(request: &Request<T>) -> Result<(), Status> {
-    rbac::authorize(request, resource::TABLES_DATA, action::BULK)
 }
 
 /// Validates the client operation timestamp to bound the accepted replay window.
@@ -157,7 +156,14 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<PostTableDataRequest>,
     ) -> Result<Response<PostTableDataResponse>, Status> {
-        let actor_id = authorize_accountant(&request)?;
+        let actor_id = authorize_table_action(
+            &self.db_pool,
+            &request,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+            action::INSERT,
+        )
+        .await?;
         let idempotency_key = require_post_operation(&request, Timestamp::now())?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
@@ -174,12 +180,20 @@ impl TablesData for TablesDataService {
         Ok(Response::new(response))
     }
 
-    // BULK api is for admin only from the import page of client
+    // Bulk import is the same act as posting rows, just many at once, so it
+    // takes the same grant rather than a privilege of its own.
     async fn post_table_data_bulk(
         &self,
         request: Request<PostTableDataBulkRequest>,
     ) -> Result<Response<PostTableDataBulkResponse>, Status> {
-        authorize_admin(&request)?;
+        authorize_table_action(
+            &self.db_pool,
+            &request,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+            action::INSERT,
+        )
+        .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
         let response = post_table_data_bulk_for_timezone(
@@ -197,7 +211,14 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<PutTableDataRequest>,
     ) -> Result<Response<PutTableDataResponse>, Status> {
-        authorize_accountant(&request)?;
+        authorize_table_action(
+            &self.db_pool,
+            &request,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+            action::UPDATE,
+        )
+        .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
         let response = put_table_data_for_timezone(
@@ -215,7 +236,14 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<DeleteTableDataRequest>,
     ) -> Result<Response<DeleteTableDataResponse>, Status> {
-        authorize_accountant(&request)?;
+        authorize_table_action(
+            &self.db_pool,
+            &request,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+            action::DELETE,
+        )
+        .await?;
         let request = request.into_inner();
         let response = delete_table_data(&self.db_pool, request, &self.indexer_tx).await?;
         Ok(Response::new(response))
@@ -225,6 +253,14 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<GetTableDataRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
+        authorize_table_action(
+            &self.db_pool,
+            &request,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+            action::READ,
+        )
+        .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
         let response =
@@ -236,6 +272,14 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<GetTableDataCountRequest>,
     ) -> Result<Response<CountResponse>, Status> {
+        authorize_table_action(
+            &self.db_pool,
+            &request,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+            action::READ,
+        )
+        .await?;
         let request = request.into_inner();
         let response = get_table_data_count(&self.db_pool, request).await?;
         Ok(Response::new(response))
@@ -245,6 +289,14 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<GetTableDataByPositionRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
+        authorize_table_action(
+            &self.db_pool,
+            &request,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+            action::READ,
+        )
+        .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
         let response =
@@ -256,101 +308,9 @@ impl TablesData for TablesDataService {
 
 #[cfg(test)]
 mod tests {
-    use super::{authorize_accountant, authorize_admin, require_post_operation};
-    use crate::auth::logic::jwt::Claims;
-    use time::OffsetDateTime;
+    use super::require_post_operation;
     use tonic::{Code, Request};
     use uuid::Uuid;
-
-    fn make_claims(role: &str) -> Claims {
-        Claims {
-            sub: Uuid::nil(),
-            exp: OffsetDateTime::now_utc().unix_timestamp() + 60,
-            role: role.to_string(),
-            username: "test-user".to_string(),
-        }
-    }
-
-    #[test]
-    fn authorize_accountant_allows_accountant_role() {
-        let mut request = Request::new(());
-        request.extensions_mut().insert(make_claims("accountant"));
-
-        let result = authorize_accountant(&request);
-
-        assert!(result.is_ok());
-    }
-
-    #[test]
-    fn authorize_accountant_rejects_non_accountant_role() {
-        let mut request = Request::new(());
-        request.extensions_mut().insert(make_claims("admin"));
-
-        let error = authorize_accountant(&request).expect_err("non-accountant should be rejected");
-
-        assert_eq!(error.code(), Code::PermissionDenied);
-        assert_eq!(
-            error.message(),
-            "Only accountant role can modify table data"
-        );
-    }
-
-    #[test]
-    fn authorize_accountant_requires_authorization_header() {
-        let request = Request::new(());
-
-        let error = authorize_accountant(&request).expect_err("missing claims should be rejected");
-
-        assert_eq!(error.code(), Code::Unauthenticated);
-        assert_eq!(error.message(), "Missing authentication claims");
-    }
-
-    #[tokio::test]
-    async fn authorize_admin_allows_admin_role() {
-        let _ = crate::auth::logic::rbac::init_rbac().await;
-        let mut request = Request::new(());
-        request.extensions_mut().insert(make_claims("admin"));
-
-        let result = authorize_admin(&request);
-
-        assert!(result.is_ok());
-    }
-
-    #[tokio::test]
-    async fn authorize_admin_allows_superadmin_role() {
-        let _ = crate::auth::logic::rbac::init_rbac().await;
-        let mut request = Request::new(());
-        request.extensions_mut().insert(make_claims("superadmin"));
-
-        let result = authorize_admin(&request);
-
-        assert!(result.is_ok());
-    }
-
-    #[tokio::test]
-    async fn authorize_admin_rejects_non_admin_role() {
-        let _ = crate::auth::logic::rbac::init_rbac().await;
-        let mut request = Request::new(());
-        request.extensions_mut().insert(make_claims("accountant"));
-
-        let error = authorize_admin(&request).expect_err("non-admin should be rejected");
-
-        assert_eq!(error.code(), Code::PermissionDenied);
-        assert_eq!(
-            error.message(),
-            "Role 'accountant' may not perform 'bulk' on 'tables_data'"
-        );
-    }
-
-    #[test]
-    fn authorize_admin_requires_authorization_header() {
-        let request = Request::new(());
-
-        let error = authorize_admin(&request).expect_err("missing claims should be rejected");
-
-        assert_eq!(error.code(), Code::Unauthenticated);
-        assert_eq!(error.message(), "Missing authentication claims");
-    }
 
     #[test]
     fn post_operation_requires_valid_metadata_and_acceptable_age() {

@@ -2,7 +2,7 @@ use crate::analytics::catalog::AnalyticsTableMetadata;
 use crate::analytics::engine::PreparedAnalyticsQuery;
 use crate::analytics::error::AnalyticsError;
 use crate::analytics::runtime::AnalyticsRuntime;
-use crate::auth::logic::rbac::{self, action, resource};
+use crate::auth::logic::rbac;
 use common::proto::komp_ac::analytics::analytics_service_server::AnalyticsService;
 use common::proto::komp_ac::analytics::analytics_value::Kind;
 use common::proto::komp_ac::analytics::{
@@ -43,6 +43,25 @@ impl AnalyticsServiceImpl {
     pub fn new(runtime: AnalyticsRuntime) -> Self {
         Self { runtime }
     }
+
+    /// Narrows a profile catalog to the tables a role may read. Analytics has
+    /// no permissions of its own: it can show exactly what its caller could
+    /// have read row by row, and nothing more.
+    async fn readable_tables(
+        &self,
+        role: &str,
+        profile_name: &str,
+        tables: Vec<AnalyticsTableMetadata>,
+    ) -> Result<Vec<AnalyticsTableMetadata>, Status> {
+        let pool = self.runtime.db_pool();
+        let mut readable = Vec::with_capacity(tables.len());
+        for table in tables {
+            if rbac::may_read_table(pool, role, profile_name, &table.table_name).await? {
+                readable.push(table);
+            }
+        }
+        Ok(readable)
+    }
 }
 
 #[tonic::async_trait]
@@ -55,13 +74,16 @@ impl AnalyticsService for AnalyticsServiceImpl {
         &self,
         request: Request<GetAnalyticsCatalogRequest>,
     ) -> Result<Response<GetAnalyticsCatalogResponse>, Status> {
-        rbac::authorize(&request, resource::ANALYTICS, action::READ)?;
+        let role = rbac::role_of(&request)?.to_string();
         let request = request.into_inner();
         let tables = self
             .runtime
             .catalog(&request.profile_name)
             .await
             .map_err(analytics_status)?;
+        let tables = self
+            .readable_tables(&role, &request.profile_name, tables)
+            .await?;
         let response_tables = tables.iter().map(catalog_table).collect();
 
         Ok(Response::new(GetAnalyticsCatalogResponse {
@@ -74,11 +96,30 @@ impl AnalyticsService for AnalyticsServiceImpl {
         &self,
         request: Request<ExecuteAnalyticsQueryRequest>,
     ) -> Result<Response<Self::ExecuteAnalyticsQueryStream>, Status> {
-        rbac::authorize(&request, resource::ANALYTICS, action::READ)?;
+        let role = rbac::role_of(&request)?.to_string();
         let request = request.into_inner();
+        let tables = self
+            .runtime
+            .catalog(&request.profile_name)
+            .await
+            .map_err(analytics_status)?;
+        let tables = self
+            .readable_tables(&role, &request.profile_name, tables)
+            .await?;
+        if tables.is_empty() {
+            return Err(Status::permission_denied(format!(
+                "Role '{role}' may not read any table in profile '{}'",
+                request.profile_name
+            )));
+        }
         let prepared = self
             .runtime
-            .execute(&request.profile_name, &request.sql, request.max_rows)
+            .execute_with_catalog(
+                &request.profile_name,
+                &tables,
+                &request.sql,
+                request.max_rows,
+            )
             .await
             .map_err(analytics_status)?;
         let (sender, receiver) = mpsc::channel(RESULT_CHANNEL_CAPACITY);

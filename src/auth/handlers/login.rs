@@ -34,10 +34,13 @@ pub async fn login(
     .map_err(|e| Status::internal(e.to_string()))?
     .ok_or_else(|| Status::unauthenticated("Invalid credentials"))?;
 
-    // Handle the optional password_hash
-    let password_hash = user
-        .password_hash
-        .ok_or_else(|| Status::internal("User account has no password set"))?;
+    // A bootstrap account that has not been claimed yet cannot log in; it has
+    // to go through SetInitialPassword first.
+    let password_hash = user.password_hash.ok_or_else(|| {
+        Status::failed_precondition(
+            "This account has no password yet; claim it with SetInitialPassword",
+        )
+    })?;
 
     // Verify the password
     if !verify(&request.password, &password_hash).map_err(|e| Status::internal(e.to_string()))? {
@@ -65,7 +68,7 @@ pub fn authorization_snapshot(role: &str) -> Result<AuthorizationSnapshot, Statu
     let permissions = rbac::effective_permissions(role)
         .map_err(|e| Status::internal(e.to_string()))?
         .into_iter()
-        .map(|(resource, action)| Permission { resource, action })
+        .map(|(object, action)| Permission { object, action })
         .collect();
 
     Ok(AuthorizationSnapshot {

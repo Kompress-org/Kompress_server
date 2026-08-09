@@ -12,6 +12,7 @@ use common::proto::komp_ac::search2::{
     search2_server::Search2,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
+use crate::auth::logic::rbac;
 use sqlx::PgPool;
 use sqlx::Row;
 use tonic::{Request, Response, Status};
@@ -26,6 +27,14 @@ impl Search2 for Search2Service {
         &self,
         request: Request<Search2Request>,
     ) -> Result<Response<Search2Response>, Status> {
+        rbac::authorize_table(
+            &self.db_pool,
+            &request,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+            rbac::action::READ,
+        )
+        .await?;
         let req = request.into_inner();
 
         let (sql, bind_values, count_sql, column_mappings, row_display_columns) =

@@ -8,6 +8,7 @@ use common::proto::komp_ac::table_script::{
     HydrateScriptDependenciesResponse, PostTableScriptRequest, ScriptDependency, StoredTableScript,
     TableScriptResponse, table_script_server::TableScript,
 };
+use crate::auth::logic::rbac;
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
@@ -21,6 +22,7 @@ impl TableScript for TableScriptService {
         &self,
         request: Request<HydrateScriptDependenciesRequest>,
     ) -> Result<Response<HydrateScriptDependenciesResponse>, Status> {
+        rbac::authorize_area(&request, rbac::area::SCRIPT)?;
         let response = hydrate_script_dependencies(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -29,6 +31,7 @@ impl TableScript for TableScriptService {
         &self,
         request: Request<PostTableScriptRequest>,
     ) -> Result<Response<TableScriptResponse>, Status> {
+        rbac::authorize_area(&request, rbac::area::SCRIPT)?;
         let request = request.into_inner();
         let response = post_table_script(&self.db_pool, request).await?;
         Ok(Response::new(response))
@@ -38,6 +41,9 @@ impl TableScript for TableScriptService {
         &self,
         request: Request<GetTableScriptsRequest>,
     ) -> Result<Response<GetTableScriptsResponse>, Status> {
+        // Scripts are computation the system runs, not rows: reading them is a
+        // structural act even though they hang off a table.
+        rbac::authorize_area(&request, rbac::area::SCRIPT)?;
         let request = request.into_inner();
 
         let schema = sqlx::query!(

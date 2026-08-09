@@ -19,6 +19,8 @@ use tonic::Status;
 struct SourceTable {
     id: i64,
     table_name: String,
+    /// Family root in the source profile, if this table is a generated child.
+    root_table_definition_id: Option<i64>,
     columns: Value,
     indexes: Value,
     deleted: bool,
@@ -155,6 +157,26 @@ async fn execute_copy_profile(
         .get::<i64, _>("id");
 
         table_id_map.insert(table.id, new_id);
+    }
+
+    // Copied tables keep their family structure, so a grant on the copied root
+    // covers the copied children exactly as it did in the source profile.
+    for table in &source_tables {
+        let Some(source_root_id) = table.root_table_definition_id else {
+            continue;
+        };
+        // A family whose root was not part of the selection cannot be
+        // reconstructed; the child then stands alone as its own root.
+        let Some(target_root_id) = table_id_map.get(&source_root_id).copied() else {
+            continue;
+        };
+        let target_table_id = mapped_table_id(&table_id_map, table.id)?;
+        sqlx::query("UPDATE table_definitions SET root_table_definition_id = $2 WHERE id = $1")
+            .bind(target_table_id)
+            .bind(target_root_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| Status::internal(format!("Failed to copy table family: {}", e)))?;
     }
 
     let mut warnings = Vec::new();
@@ -493,6 +515,7 @@ async fn load_source_tables(
         r#"
         SELECT definition.id, definition.table_name, definition.columns,
                definition.indexes, definition.deleted, definition.row_display_columns,
+               definition.root_table_definition_id,
                EXISTS (
                    SELECT 1
                    FROM table_accounting_definitions accounting
@@ -518,6 +541,7 @@ async fn load_source_tables(
         .map(|row| SourceTable {
             id: row.get("id"),
             table_name: row.get("table_name"),
+            root_table_definition_id: row.get("root_table_definition_id"),
             columns: row.get("columns"),
             indexes: row.get("indexes"),
             deleted: row.get("deleted"),

@@ -28,7 +28,7 @@ use tonic::{Code, Request, Status};
 use url::Url;
 use uuid::Uuid;
 
-const VALID_TOKEN: &str = "analytics-integration-viewer";
+const VALID_TOKEN: &str = "analytics-integration-reader";
 const DENIED_TOKEN: &str = "analytics-integration-denied";
 
 #[derive(Clone, Copy)]
@@ -42,9 +42,12 @@ impl Interceptor for TestAuthInterceptor {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "))
             .ok_or_else(|| Status::unauthenticated("Missing authorization header"))?;
+        // Analytics has no permission of its own: it shows exactly what its
+        // caller could read row by row. superadmin reads every table; guest
+        // holds nothing until an admin grants it something.
         let role = match token {
-            VALID_TOKEN => "viewer",
-            DENIED_TOKEN => "no_analytics_access",
+            VALID_TOKEN => "superadmin",
+            DENIED_TOKEN => "guest",
             _ => return Err(Status::unauthenticated("Invalid integration-test token")),
         };
         request.extensions_mut().insert(Claims {
@@ -52,6 +55,7 @@ impl Interceptor for TestAuthInterceptor {
             exp: i64::MAX,
             role: role.to_string(),
             username: "analytics-integration".to_string(),
+            pv: 0,
         });
         Ok(request)
     }
@@ -164,10 +168,8 @@ impl AnalyticsHarness {
 #[tokio::test]
 #[parallel(db)]
 async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
-    rbac::init_rbac()
-        .await
-        .expect("RBAC must initialize for analytics integration tests");
     let mut harness = AnalyticsHarness::start().await;
+    let _ = rbac::init_rbac(&harness.pool).await;
 
     let missing_auth = harness
         .client
@@ -178,7 +180,9 @@ async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
         .expect_err("Analytics catalog must require authentication");
     assert_eq!(missing_auth.code(), Code::Unauthenticated);
 
-    let denied = harness
+    // A role that may read nothing gets an empty catalog rather than an error:
+    // the catalog is filtered to what the caller could have read directly.
+    let denied_catalog = harness
         .client
         .get_analytics_catalog(request_with_token(
             GetAnalyticsCatalogRequest {
@@ -187,8 +191,27 @@ async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
             DENIED_TOKEN,
         ))
         .await
-        .expect_err("A role without analytics permission must be rejected");
-    assert_eq!(denied.code(), Code::PermissionDenied);
+        .expect("An ungranted role still gets a catalog, just an empty one")
+        .into_inner();
+    assert!(
+        denied_catalog.tables.is_empty(),
+        "A role without read grants must not see any analytics table"
+    );
+
+    // Querying, unlike listing, fails outright when nothing is readable.
+    let denied_query = harness
+        .client
+        .execute_analytics_query(request_with_token(
+            ExecuteAnalyticsQueryRequest {
+                profile_name: harness.profile_name.clone(),
+                sql: format!("SELECT * FROM {}", harness.table_name),
+                max_rows: 10,
+            },
+            DENIED_TOKEN,
+        ))
+        .await
+        .expect_err("A role without read grants must not run analytics queries");
+    assert_eq!(denied_query.code(), Code::PermissionDenied);
 
     let catalog_request = harness.authorized(GetAnalyticsCatalogRequest {
         profile_name: harness.profile_name.clone(),
@@ -352,10 +375,8 @@ async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
 #[parallel(db)]
 #[ignore = "known gap: SELECT INTO currently passes the top-level Query AST check"]
 async fn select_into_is_rejected_as_non_read_only_sql() {
-    rbac::init_rbac()
-        .await
-        .expect("RBAC must initialize for analytics integration tests");
     let mut harness = AnalyticsHarness::start().await;
+    let _ = rbac::init_rbac(&harness.pool).await;
     let error = harness
         .query("SELECT 1 AS value INTO analytics_select_into_probe", 10)
         .await

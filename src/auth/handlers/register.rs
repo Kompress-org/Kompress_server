@@ -7,7 +7,10 @@ use bcrypt::{DEFAULT_COST, hash};
 use common::proto::komp_ac::auth::{AuthResponse, RegisterRequest};
 use tonic::{Response, Status};
 
-const DEFAULT_ROLE: &str = "accountant";
+/// Self-registration always lands on `guest`, which holds nothing. Deciding
+/// what a user may do is an administrative act, so the role is never taken
+/// from the request -- otherwise anyone could register as an admin.
+const DEFAULT_ROLE: &str = crate::auth::logic::rbac::GUEST;
 
 #[derive(sqlx::FromRow)]
 struct RegisteredUser {
@@ -40,26 +43,7 @@ pub async fn register(
     let password_hash = hash(payload.password, DEFAULT_COST)
         .map_err(|e| Status::internal(AuthError::HashingError(e.to_string()).to_string()))?;
 
-    let role_to_insert = if payload.role.is_empty() {
-        DEFAULT_ROLE
-    } else {
-        &payload.role
-    };
-
-    let role_exists = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM roles WHERE name = $1)",
-    )
-    .bind(role_to_insert)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| Status::internal(AuthError::DatabaseError(e.to_string()).to_string()))?;
-
-    if !role_exists {
-        return Err(Status::invalid_argument(format!(
-            "Invalid role specified: '{}'",
-            role_to_insert
-        )));
-    }
+    let role_to_insert = DEFAULT_ROLE;
 
     // Insert user
     let user = sqlx::query_as::<_, RegisteredUser>(

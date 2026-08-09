@@ -20,12 +20,21 @@ struct TableRecord {
     columns: serde_json::Value,
     row_display_columns: Vec<String>,
     table_kind: String,
+    /// Family root name; equals `table_name` when the table is its own root.
+    permission_table: String,
 }
 
 pub async fn get_profile_details(
     db_pool: &PgPool,
     request: Request<GetProfileDetailsRequest>,
 ) -> Result<Response<GetProfileDetailsResponse>, Status> {
+    let role = crate::auth::logic::rbac::role_of(&request)?.to_string();
+    let sees_every_table = crate::auth::logic::rbac::enforce(
+        &role,
+        crate::auth::logic::rbac::area::TABLE,
+        crate::auth::logic::rbac::MANAGE,
+    )
+    .map_err(|e| Status::internal(e.to_string()))?;
     let request = request.into_inner();
     let profile_name = validate_exact_identifier(&request.profile_name, "profile_name")?;
 
@@ -40,16 +49,36 @@ pub async fn get_profile_details(
 
     let table_records = sqlx::query_as::<_, TableRecord>(
         r#"
-        SELECT id, table_name, columns, row_display_columns, table_kind
-        FROM table_definitions
-        WHERE schema_id = $1
-        ORDER BY table_name
+        SELECT definition.id, definition.table_name, definition.columns,
+               definition.row_display_columns, definition.table_kind,
+               COALESCE(root.table_name, definition.table_name) AS permission_table
+        FROM table_definitions definition
+        LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
+        WHERE definition.schema_id = $1
+        ORDER BY definition.table_name
         "#,
     )
     .bind(schema_id)
     .fetch_all(db_pool)
     .await
     .map_err(|e| Status::internal(format!("Failed to fetch tables: {}", e)))?;
+
+    // Same rule as the profile tree: a data role sees only what it may read.
+    let mut visible_records = Vec::with_capacity(table_records.len());
+    for record in table_records {
+        let object = crate::auth::logic::rbac::table_object(&profile_name, &record.permission_table);
+        if sees_every_table
+            || crate::auth::logic::rbac::enforce(
+                &role,
+                &object,
+                crate::auth::logic::rbac::action::READ,
+            )
+            .map_err(|e| Status::internal(e.to_string()))?
+        {
+            visible_records.push(record);
+        }
+    }
+    let table_records = visible_records;
 
     let script_records = sqlx::query!(
         r#"

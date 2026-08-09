@@ -1,4 +1,4 @@
-use crate::auth::logic::rbac::{self, action, resource};
+use crate::auth::logic::rbac;
 use common::proto::komp_ac::{
     backup::{
         BackupInfoResponse, BackupOperationResponse, BackupType, GetOperationStatusRequest,
@@ -70,8 +70,10 @@ impl PgBackRestConfig {
     }
 }
 
-fn authorize_admin<T>(request: &Request<T>) -> Result<(), Status> {
-    rbac::authorize(request, resource::BACKUP, action::MANAGE)
+/// Backups belong to superadmin alone: a dump is every row in the database,
+/// which is strictly more than any read grant, and admin does not read data.
+fn authorize_backup<T>(request: &Request<T>) -> Result<(), Status> {
+    rbac::authorize_area(request, rbac::area::BACKUP)
 }
 
 #[tonic::async_trait]
@@ -80,7 +82,7 @@ impl BackupService for BackupServiceImpl {
         &self,
         request: Request<StartBackupRequest>,
     ) -> Result<Response<BackupOperationResponse>, Status> {
-        authorize_admin(&request)?;
+        authorize_backup(&request)?;
         let backup_type = BackupType::try_from(request.into_inner().backup_type)
             .unwrap_or(BackupType::Unspecified);
         let pgbackrest_type = match backup_type {
@@ -108,7 +110,7 @@ impl BackupService for BackupServiceImpl {
         &self,
         request: Request<Empty>,
     ) -> Result<Response<BackupOperationResponse>, Status> {
-        authorize_admin(&request)?;
+        authorize_backup(&request)?;
         let mut args = self.state.config.base_args();
         args.push("check".to_string());
 
@@ -122,7 +124,7 @@ impl BackupService for BackupServiceImpl {
         &self,
         request: Request<Empty>,
     ) -> Result<Response<BackupInfoResponse>, Status> {
-        authorize_admin(&request)?;
+        authorize_backup(&request)?;
         let mut args = self.state.config.base_args();
         args.push("info".to_string());
 
@@ -137,7 +139,7 @@ impl BackupService for BackupServiceImpl {
         &self,
         request: Request<GetOperationStatusRequest>,
     ) -> Result<Response<BackupOperationResponse>, Status> {
-        authorize_admin(&request)?;
+        authorize_backup(&request)?;
         let operation_id = request.into_inner().operation_id;
         if operation_id.is_empty() {
             return Err(Status::invalid_argument("operation_id is required"));
@@ -155,7 +157,7 @@ impl BackupService for BackupServiceImpl {
         &self,
         request: Request<RestoreLatestRequest>,
     ) -> Result<Response<BackupOperationResponse>, Status> {
-        authorize_admin(&request)?;
+        authorize_backup(&request)?;
         self.validate_restore_confirmation(&request.into_inner().confirmation)?;
 
         let mut args = self.state.config.base_args();
@@ -171,7 +173,7 @@ impl BackupService for BackupServiceImpl {
         &self,
         request: Request<RestoreTargetRequest>,
     ) -> Result<Response<BackupOperationResponse>, Status> {
-        authorize_admin(&request)?;
+        authorize_backup(&request)?;
         let request = request.into_inner();
         self.validate_restore_confirmation(&request.confirmation)?;
         if request.target_type.trim().is_empty() {

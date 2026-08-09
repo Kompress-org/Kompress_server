@@ -9,11 +9,57 @@ use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use crate::auth::logic::jwt::Claims;
+use crate::auth::logic::rbac;
 use crate::document_data::{
     DocumentDataChangeKind, DocumentDataRunInput, DocumentDataSnapshotInput,
     DocumentDataSnapshotRow, create_run, get_latest_snapshot_for_run, get_snapshot_version_for_run,
     list_latest_document_archive_snapshots, save_snapshot_version,
 };
+
+
+/// A document is a rendering of table rows, so it inherits their permissions:
+/// a caller may touch a document only if it may read every table the document
+/// was built from. Documents with no source records fall back to needing read
+/// on the whole profile, since there is nothing narrower to check.
+async fn authorize_document_sources(
+    db_pool: &PgPool,
+    role: &str,
+    schema_id: Option<i64>,
+    sources: &[(String, String)],
+) -> Result<bool, Status> {
+    if sources.is_empty() {
+        // No source records and no profile leaves nothing to check against, so
+        // the document stays out of reach rather than open to everyone.
+        let Some(schema_id) = schema_id else {
+            return Ok(false);
+        };
+        let profile = sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
+            .bind(schema_id)
+            .fetch_optional(db_pool)
+            .await
+            .map_err(|error| Status::internal(format!("Profile lookup failed: {error}")))?
+            .ok_or_else(|| Status::not_found("Profile not found"))?;
+        return rbac::may_read_any_in_profile(role, &profile);
+    }
+
+    for (profile, table) in sources {
+        if !rbac::may_read_table(db_pool, role, profile, table).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn source_pairs(records: &[SourceRecord]) -> Vec<(String, String)> {
+    records
+        .iter()
+        .map(|record| (record.profile_name.clone(), record.table_name.clone()))
+        .collect()
+}
+
+fn document_source_pairs(document: &Document) -> Vec<(String, String)> {
+    source_pairs(&document.source_records)
+}
 
 #[derive(Debug)]
 pub struct DocumentDataServiceImpl {
@@ -26,11 +72,24 @@ impl DocumentDataService for DocumentDataServiceImpl {
         &self,
         request: Request<SaveDocumentRequest>,
     ) -> Result<Response<SaveDocumentResponse>, Status> {
+        let role = rbac::role_of(&request)?.to_string();
         let changed_by = request
             .extensions()
             .get::<Claims>()
             .map(|claims| claims.sub);
         let request = request.into_inner();
+        if !authorize_document_sources(
+            &self.db_pool,
+            &role,
+            request.schema_id,
+            &source_pairs(&request.source_records),
+        )
+        .await?
+        {
+            return Err(Status::permission_denied(
+                "Role may not read every table this document is built from",
+            ));
+        }
         let data = serde_json::from_str(&request.data_json)
             .map_err(|error| Status::invalid_argument(format!("Invalid print JSON: {error}")))?;
 
@@ -89,11 +148,24 @@ impl DocumentDataService for DocumentDataServiceImpl {
         &self,
         request: Request<UpdateDocumentRequest>,
     ) -> Result<Response<UpdateDocumentResponse>, Status> {
+        let role = rbac::role_of(&request)?.to_string();
         let changed_by = request
             .extensions()
             .get::<Claims>()
             .map(|claims| claims.sub);
         let request = request.into_inner();
+        if !authorize_document_sources(
+            &self.db_pool,
+            &role,
+            request.schema_id,
+            &source_pairs(&request.source_records),
+        )
+        .await?
+        {
+            return Err(Status::permission_denied(
+                "Role may not read every table this document is built from",
+            ));
+        }
         let data = serde_json::from_str(&request.data_json)
             .map_err(|error| Status::invalid_argument(format!("Invalid print JSON: {error}")))?;
         let source_records = request
@@ -138,7 +210,9 @@ impl DocumentDataService for DocumentDataServiceImpl {
         &self,
         request: Request<GetDocumentsRequest>,
     ) -> Result<Response<GetDocumentsResponse>, Status> {
+        let role = rbac::role_of(&request)?.to_string();
         let request = request.into_inner();
+        let schema_id = request.schema_id;
         let limit = if request.limit == 0 {
             200
         } else {
@@ -154,20 +228,39 @@ impl DocumentDataService for DocumentDataServiceImpl {
         .map_err(|error| Status::internal(format!("Failed to get documents: {error}")))?
         .into_iter()
         .map(snapshot_to_document)
-        .collect();
+        .collect::<Vec<_>>();
 
-        Ok(Response::new(GetDocumentsResponse { documents }))
+        // Listings are filtered rather than refused, so a narrow role still
+        // gets a usable archive of its own documents.
+        let mut visible = Vec::with_capacity(documents.len());
+        for document in documents {
+            if authorize_document_sources(
+                &self.db_pool,
+                &role,
+                schema_id,
+                &document_source_pairs(&document),
+            )
+            .await?
+            {
+                visible.push(document);
+            }
+        }
+
+        Ok(Response::new(GetDocumentsResponse { documents: visible }))
     }
 
     async fn get_document(
         &self,
         request: Request<GetDocumentRequest>,
     ) -> Result<Response<GetDocumentResponse>, Status> {
+        let role = rbac::role_of(&request)?.to_string();
         let request = request.into_inner();
         let document = get_latest_snapshot_for_run(&self.db_pool, request.document_id)
             .await
             .map_err(|error| Status::internal(format!("Failed to get document: {error}")))?
             .map(snapshot_to_document);
+
+        let document = self.visible_document(&role, document).await?;
 
         Ok(Response::new(GetDocumentResponse { document }))
     }
@@ -176,6 +269,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         &self,
         request: Request<GetDocumentVersionRequest>,
     ) -> Result<Response<GetDocumentVersionResponse>, Status> {
+        let role = rbac::role_of(&request)?.to_string();
         let request = request.into_inner();
         let document = get_snapshot_version_for_run(
             &self.db_pool,
@@ -186,7 +280,36 @@ impl DocumentDataService for DocumentDataServiceImpl {
         .map_err(|error| Status::internal(format!("Failed to get document version: {error}")))?
         .map(snapshot_to_document);
 
+        let document = self.visible_document(&role, document).await?;
+
         Ok(Response::new(GetDocumentVersionResponse { document }))
+    }
+}
+
+impl DocumentDataServiceImpl {
+    /// Hides a document whose source tables the caller may not read. Hiding
+    /// rather than denying keeps the response shape identical to a document
+    /// that simply does not exist.
+    async fn visible_document(
+        &self,
+        role: &str,
+        document: Option<Document>,
+    ) -> Result<Option<Document>, Status> {
+        let Some(document) = document else {
+            return Ok(None);
+        };
+        if authorize_document_sources(
+            &self.db_pool,
+            role,
+            document.schema_id,
+            &document_source_pairs(&document),
+        )
+        .await?
+        {
+            Ok(Some(document))
+        } else {
+            Ok(None)
+        }
     }
 }
 

@@ -4,6 +4,7 @@ use common::proto::komp_ac::table_structure::table_structure_service_server::Tab
 use common::proto::komp_ac::table_structure::{
     GetTableStructureRequest, GetTableStructureResponse,
 };
+use crate::auth::logic::rbac;
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
@@ -24,6 +25,22 @@ impl TableStructureService for TableStructureHandler {
         &self,
         request: Request<GetTableStructureRequest>,
     ) -> Result<Response<GetTableStructureResponse>, Status> {
+        // A table's shape is what a data role needs in order to enter rows, so
+        // read access to the table is enough; structural roles get it through
+        // their own area.
+        if rbac::authorize_area(&request, rbac::area::TABLE).is_err() {
+            let profile_name = request.get_ref().profile_name.clone();
+            for table_name in request.get_ref().table_names.clone() {
+                rbac::authorize_table(
+                    &self.db_pool,
+                    &request,
+                    &profile_name,
+                    &table_name,
+                    rbac::action::READ,
+                )
+                .await?;
+            }
+        }
         let req_payload = request.into_inner();
         let response = get_table_structure(&self.db_pool, req_payload).await?;
         Ok(Response::new(response))

@@ -1,37 +1,72 @@
+Bootstrapping a fresh database and handing out permissions.
+
+A fresh database ships with two passwordless accounts, `superadmin` and
+`admin`. Neither can log in until it is claimed. Everyone who registers
+themselves lands on `guest`, which holds nothing.
+
+1. Claim the bootstrap accounts.
+
 ❯ grpcurl -plaintext -d '{
-  "username": "testuser_default_role",
-  "email": "default@example.com",
-  "password": "password",
-  "password_confirmation": "password"
-}' localhost:50051 komp_ac.auth.AuthService/Register
+  "username": "superadmin",
+  "password": "secret",
+  "password_confirmation": "secret"
+}' localhost:50051 komp_ac.auth.AuthService/SetInitialPassword
 {
-  "id": "73017288-af41-49d8-b4cb-2ac2109b38a1",
-  "username": "testuser_default_role",
-  "email": "default@example.com",
-  "role": "accountant"
+  "id": "...",
+  "username": "superadmin",
+  "role": "superadmin"
 }
+
+Calling it twice fails: the account already has a password.
+
+2. Self-registration always yields `guest`. There is no role field on the
+   request; an admin decides what a user may do afterwards.
+
 ❯ grpcurl -plaintext -d '{
-  "username": "testuser_admin_role",
-  "email": "admin@example.com",
+  "username": "jana",
+  "email": "jana@example.com",
   "password": "password",
   "password_confirmation": "password",
-  "role": "admin"
+  "timezone": "Europe/Bratislava",
+  "phone_country": "SK"
 }' localhost:50051 komp_ac.auth.AuthService/Register
 {
-  "id": "9437e318-818b-4c34-822d-c2d6601b835e",
-  "username": "testuser_admin_role",
-  "email": "admin@example.com",
-  "role": "admin"
+  "id": "...",
+  "username": "jana",
+  "email": "jana@example.com",
+  "role": "guest"
 }
-❯ grpcurl -plaintext -d '{
-  "username": "testuser_invalid_role",
-  "email": "invalid@example.com",
-  "password": "password",
-  "password_confirmation": "password",
-  "role": "invalid_role_name"
-}' localhost:50051 komp_ac.auth.AuthService/Register
-ERROR:
-  Code: InvalidArgument
-  Message: Invalid role specified: 'invalid_role_name'
-╭─     ~/Doc/pr/komp_ac/server     main +3 !1 
-╰─
+
+3. As admin, create a data role and give it grants. `AddRole` always creates a
+   data role -- structural roles are fixed in Rust and cannot be added.
+
+❯ grpcurl -plaintext -H "authorization: Bearer $ADMIN_TOKEN" -d '{
+  "name": "invoice_clerk"
+}' localhost:50051 komp_ac.auth.AuthService/AddRole
+
+❯ grpcurl -plaintext -H "authorization: Bearer $ADMIN_TOKEN" -d '{
+  "role": "invoice_clerk",
+  "object": "data:acme/invoices",
+  "action": "insert"
+}' localhost:50051 komp_ac.auth.AuthService/GrantPermission
+
+The object covers the whole template family: granting `data:acme/invoices`
+also covers `acme/invoices_items` and anything generated under it later.
+Widen it with `data:acme/*` for every table in a profile, present and future.
+
+4. Assign the role.
+
+❯ grpcurl -plaintext -H "authorization: Bearer $ADMIN_TOKEN" -d '{
+  "username": "jana",
+  "role": "invoice_clerk"
+}' localhost:50051 komp_ac.auth.AuthService/AssignUserRole
+
+Every one of these calls bumps the policy version, so tokens issued before the
+change stop working and their holders sign in again. That is what makes a
+permission change take effect immediately instead of at the next token expiry.
+
+Two things an admin cannot do, by design:
+
+  * read or write row data (superadmin reads it; only data roles write it), and
+  * create, edit or assign a role at or above their own authority -- so an
+    admin can never mint another admin, and never grant themselves data access.

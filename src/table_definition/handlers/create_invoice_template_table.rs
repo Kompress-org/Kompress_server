@@ -15,6 +15,8 @@ pub async fn create_invoice_template_table(
     db_pool: &PgPool,
     request: CreateInvoiceTemplateTableRequest,
 ) -> Result<CreateInvoiceTemplateTableResponse, Status> {
+    let profile_name = request.profile_name.clone();
+    let root_table_name = request.table_name.clone();
     let catalog = load_profile_catalog(db_pool, &request.profile_name).await?;
     let table_requests = table_requests_from_template(request, &catalog)?;
     let prepared = table_requests
@@ -50,6 +52,28 @@ pub async fn create_invoice_template_table(
             sql: result.sql,
         });
     }
+    // The generated tables are one thing to a user and one thing to the
+    // permission system: a grant on the root covers every child. Record that
+    // relationship, since it is otherwise only known while generating.
+    let child_table_names: Vec<String> = tables
+        .iter()
+        .filter(|table| !table.collection_path.is_empty())
+        .map(|table| table.table_name.clone())
+        .collect();
+
+    if !child_table_names.is_empty()
+        && let Err(error) = link_children_to_root(
+            &mut tx,
+            &profile_name,
+            &root_table_name,
+            &child_table_names,
+        )
+        .await
+    {
+        let _ = tx.rollback().await;
+        return Err(error);
+    }
+
     tx.commit()
         .await
         .map_err(|error| Status::internal(format!("Failed to commit transaction: {error}")))?;
@@ -57,6 +81,41 @@ pub async fn create_invoice_template_table(
         success: true,
         tables,
     })
+}
+
+async fn link_children_to_root(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    profile_name: &str,
+    root_table_name: &str,
+    child_table_names: &[String],
+) -> Result<(), Status> {
+    let linked = sqlx::query(
+        r#"
+        UPDATE table_definitions child
+        SET root_table_definition_id = root.id
+        FROM table_definitions root
+        JOIN schemas schema ON schema.id = root.schema_id
+        WHERE schema.name = $1
+          AND root.table_name = $2
+          AND child.schema_id = root.schema_id
+          AND child.table_name = ANY($3)
+        "#,
+    )
+    .bind(profile_name)
+    .bind(root_table_name)
+    .bind(child_table_names)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| Status::internal(format!("Failed to record table family: {error}")))?
+    .rows_affected();
+
+    if linked as usize != child_table_names.len() {
+        return Err(Status::internal(
+            "Failed to record the generated table family completely",
+        ));
+    }
+
+    Ok(())
 }
 
 #[derive(Debug)]

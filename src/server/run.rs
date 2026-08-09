@@ -21,6 +21,7 @@ use crate::server::services::{
     EcbServiceImpl,
     Search2Service,
     AccountingServiceImpl,
+    AuthorizedSearchService,
 };
 use crate::table_validation::get::service::TableValidationSvc;
 use crate::tables_data::idempotency_cleanup::spawn_post_idempotency_cleanup;
@@ -38,7 +39,7 @@ use common::proto::komp_ac::{
     table_validation::table_validation_service_server::TableValidationServiceServer,
     tables_data::tables_data_server::TablesDataServer,
 };
-use search::{SearcherServer, SearcherService};
+use search::SearcherServer;
 
 const TABLES_DATA_MAX_DECODING_MESSAGE_SIZE: usize = 128 * 1024 * 1024;
 
@@ -49,8 +50,9 @@ pub async fn run_server(
     // Initialize JWT for authentication
     crate::auth::logic::jwt::init_jwt()?;
 
-    // Initialize the casbin RBAC enforcer (see auth::logic::rbac for the policy matrix)
-    crate::auth::logic::rbac::init_rbac().await?;
+    // Build the authorization policy from the Rust base plus the stored data
+    // grants (see auth::logic::rbac for the two-plane model).
+    crate::auth::logic::rbac::init_rbac(&db_pool).await?;
 
     let listen_address =
         std::env::var("GRPC_LISTEN_ADDRESS").unwrap_or_else(|_| "[::1]:50051".to_string());
@@ -91,7 +93,7 @@ pub async fn run_server(
     let ecb_service = EcbServiceImpl {
         db_pool: db_pool.clone(),
     };
-    let search_service = SearcherService::new(db_pool.clone());
+    let search_service = AuthorizedSearchService::new(db_pool.clone());
     let search2_service = Search2Service {
         db_pool: db_pool.clone(),
     };
@@ -111,11 +113,20 @@ pub async fn run_server(
     };
 
     Server::builder()
-        .add_service(TableStructureServiceServer::new(TableStructureHandler {
-            db_pool: db_pool.clone(),
-        }))
-        .add_service(TableDefinitionServer::new(table_definition_service))
-        .add_service(TableValidationServiceServer::new(table_validation_service))
+        .add_service(InterceptedService::new(
+            TableStructureServiceServer::new(TableStructureHandler {
+                db_pool: db_pool.clone(),
+            }),
+            AuthInterceptor,
+        ))
+        .add_service(InterceptedService::new(
+            TableDefinitionServer::new(table_definition_service),
+            AuthInterceptor,
+        ))
+        .add_service(InterceptedService::new(
+            TableValidationServiceServer::new(table_validation_service),
+            AuthInterceptor,
+        ))
         .add_service(InterceptedService::new(
             TablesDataServer::new(tables_data_service)
                 .max_decoding_message_size(TABLES_DATA_MAX_DECODING_MESSAGE_SIZE),
@@ -125,7 +136,10 @@ pub async fn run_server(
             AccountingServer::new(accounting_service),
             AuthInterceptor,
         ))
-        .add_service(TableScriptServer::new(table_script_service))
+        .add_service(InterceptedService::new(
+            TableScriptServer::new(table_script_service),
+            AuthInterceptor,
+        ))
         .add_service(AuthServiceServer::new(auth_service))
         .add_service(InterceptedService::new(
             BackupServiceServer::new(backup_service),
@@ -139,8 +153,14 @@ pub async fn run_server(
             EcbServiceServer::new(ecb_service),
             AuthInterceptor,
         ))
-        .add_service(SearcherServer::new(search_service))
-        .add_service(Search2Server::new(search2_service))
+        .add_service(InterceptedService::new(
+            SearcherServer::new(search_service),
+            AuthInterceptor,
+        ))
+        .add_service(InterceptedService::new(
+            Search2Server::new(search2_service),
+            AuthInterceptor,
+        ))
         .add_service(InterceptedService::new(
             AnalyticsServiceServer::new(analytics_service),
             AuthInterceptor,

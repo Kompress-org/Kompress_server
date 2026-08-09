@@ -6,13 +6,20 @@ use common::proto::komp_ac::{
         profile_tree_response::{Dependency, Profile, Table},
     },
 };
+use crate::auth::logic::rbac;
 use sqlx::{PgPool, Row};
 use tonic::{Request, Response, Status};
 
+/// The profile tree is the map a client navigates by, so it is filtered rather
+/// than refused: a data role sees exactly the tables it may read, and a
+/// structural role sees every table because shaping them is its job.
 pub async fn get_profile_tree(
     db_pool: &PgPool,
-    _request: Request<Empty>,
+    request: Request<Empty>,
 ) -> Result<Response<ProfileTreeResponse>, Status> {
+    let role = rbac::role_of(&request)?.to_string();
+    let sees_every_table = rbac::enforce(&role, rbac::area::TABLE, rbac::MANAGE)
+        .map_err(|e| Status::internal(e.to_string()))?;
     let mut profiles = Vec::new();
 
     let schema_records = sqlx::query!("SELECT id, name FROM schemas ORDER BY name")
@@ -28,6 +35,7 @@ pub async fn get_profile_tree(
                 td.table_name,
                 td.row_display_columns,
                 td.table_kind,
+                COALESCE(root.table_name, td.table_name) AS permission_table,
                 COALESCE(
                     json_agg(
                         json_build_object(
@@ -41,8 +49,9 @@ pub async fn get_profile_tree(
             LEFT JOIN table_definition_links tdl ON td.id = tdl.source_table_id
             LEFT JOIN table_definitions ltd ON tdl.linked_table_id = ltd.id
             LEFT JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
+            LEFT JOIN table_definitions root ON root.id = td.root_table_definition_id
             WHERE td.schema_id = $1
-            GROUP BY td.id, td.table_name, td.row_display_columns, td.table_kind
+            GROUP BY td.id, td.table_name, td.row_display_columns, td.table_kind, root.table_name
             ORDER BY td.table_name
             "#,
         )
@@ -51,7 +60,29 @@ pub async fn get_profile_tree(
         .await
         .map_err(|e| Status::internal(format!("Failed to fetch tables: {}", e)))?;
 
-        let proto_tables = tables
+        let mut visible_tables = Vec::with_capacity(tables.len());
+        for record in tables {
+            if sees_every_table {
+                visible_tables.push(record);
+                continue;
+            }
+            let permission_table: String = record.try_get("permission_table").map_err(|e| {
+                Status::internal(format!("Failed to read permission table: {}", e))
+            })?;
+            let object = rbac::table_object(&schema.name, &permission_table);
+            if rbac::enforce(&role, &object, rbac::action::READ)
+                .map_err(|e| Status::internal(e.to_string()))?
+            {
+                visible_tables.push(record);
+            }
+        }
+
+        // A profile a caller can see nothing in is not part of their map.
+        if visible_tables.is_empty() && !sees_every_table {
+            continue;
+        }
+
+        let proto_tables = visible_tables
             .into_iter()
             .map(|record| -> Result<Table, Status> {
                 let table_name: String = record

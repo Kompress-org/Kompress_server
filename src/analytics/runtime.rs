@@ -20,6 +20,12 @@ impl AnalyticsRuntime {
         Self { db_pool, engine }
     }
 
+    /// The pool this runtime reads catalogs from, for callers that need to
+    /// resolve permissions against the same database.
+    pub fn db_pool(&self) -> &PgPool {
+        &self.db_pool
+    }
+
     /// Returns the alias-based catalog visible to analytics SQL for a profile.
     ///
     /// This method performs no authorization. A caller acting for a user must
@@ -49,6 +55,22 @@ impl AnalyticsRuntime {
         let tables = self.catalog(profile_name).await?;
         self.engine
             .prepare_query(profile_name, &tables, sql, requested_max_rows)
+            .await
+    }
+
+    /// Prepares a query against an explicit catalog subset. Restricting the
+    /// catalog is how analytics honours table permissions: a table the caller
+    /// may not read is absent from the query's namespace entirely, so no SQL
+    /// can reach it, not even inside an aggregate.
+    pub async fn execute_with_catalog(
+        &self,
+        profile_name: &str,
+        tables: &[AnalyticsTableMetadata],
+        sql: &str,
+        requested_max_rows: u32,
+    ) -> Result<PreparedAnalyticsQuery, AnalyticsError> {
+        self.engine
+            .prepare_query(profile_name, tables, sql, requested_max_rows)
             .await
     }
 }
