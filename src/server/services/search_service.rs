@@ -39,7 +39,7 @@ impl Searcher for AuthorizedSearchService {
         &self,
         request: Request<SearchRequest>,
     ) -> Result<Response<SearchResponse>, Status> {
-        let role = rbac::role_of(&request)?.to_string();
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         let profile_name = request.get_ref().profile_name.clone();
 
         // A search naming one table is refused outright when that table is out

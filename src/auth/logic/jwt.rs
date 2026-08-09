@@ -15,13 +15,9 @@ struct Keys {
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Claims {
-    pub sub: Uuid,    // User ID
-    pub exp: i64,     // Expiration time
-    pub role: String, // User role
-    pub username: String,
-    /// Policy version the token was minted under. Any change to roles or
-    /// grants bumps the server's version, which retires every older token.
-    pub pv: i64,
+    pub sub: Uuid,
+    pub exp: i64,
+    pub iat: i64,
 }
 
 pub fn init_jwt() -> Result<(), AuthError> {
@@ -37,18 +33,17 @@ pub fn init_jwt() -> Result<(), AuthError> {
     Ok(())
 }
 
-pub fn generate_token(user_id: Uuid, role: &str, username: &str) -> Result<String, AuthError> {
+pub fn generate_token(user_id: Uuid) -> Result<String, AuthError> {
     let keys = KEYS
         .get()
         .ok_or(AuthError::ConfigError("JWT not initialized".to_string()))?;
 
-    let exp = OffsetDateTime::now_utc() + Duration::days(365000);
+    let issued_at = OffsetDateTime::now_utc();
+    let exp = issued_at + Duration::days(1);
     let claims = Claims {
         sub: user_id,
         exp: exp.unix_timestamp(),
-        role: role.to_string(),
-        username: username.to_string(),
-        pv: crate::auth::logic::rbac::policy_version(),
+        iat: issued_at.unix_timestamp(),
     };
 
     encode(&Header::default(), &claims, &keys.encoding)

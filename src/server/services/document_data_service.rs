@@ -72,7 +72,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         &self,
         request: Request<SaveDocumentRequest>,
     ) -> Result<Response<SaveDocumentResponse>, Status> {
-        let role = rbac::role_of(&request)?.to_string();
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         let changed_by = request
             .extensions()
             .get::<Claims>()
@@ -148,7 +148,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         &self,
         request: Request<UpdateDocumentRequest>,
     ) -> Result<Response<UpdateDocumentResponse>, Status> {
-        let role = rbac::role_of(&request)?.to_string();
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         let changed_by = request
             .extensions()
             .get::<Claims>()
@@ -210,7 +210,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         &self,
         request: Request<GetDocumentsRequest>,
     ) -> Result<Response<GetDocumentsResponse>, Status> {
-        let role = rbac::role_of(&request)?.to_string();
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
         let schema_id = request.schema_id;
         let limit = if request.limit == 0 {
@@ -253,7 +253,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         &self,
         request: Request<GetDocumentRequest>,
     ) -> Result<Response<GetDocumentResponse>, Status> {
-        let role = rbac::role_of(&request)?.to_string();
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
         let document = get_latest_snapshot_for_run(&self.db_pool, request.document_id)
             .await
@@ -269,7 +269,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         &self,
         request: Request<GetDocumentVersionRequest>,
     ) -> Result<Response<GetDocumentVersionResponse>, Status> {
-        let role = rbac::role_of(&request)?.to_string();
+        let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
         let document = get_snapshot_version_for_run(
             &self.db_pool,

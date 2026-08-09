@@ -51,7 +51,7 @@ pub async fn list_roles(
     pool: &PgPool,
     request: Request<ListRolesRequest>,
 ) -> Result<Response<ListRolesResponse>, Status> {
-    rbac::authorize_area(&request, rbac::area::ROLE)?;
+    rbac::authorize_area(pool, &request, rbac::area::ROLE).await?;
 
     let roles = sqlx::query_as::<_, StoredRole>(
         "SELECT name, kind, built_in, parent FROM roles ORDER BY kind, built_in DESC, name",
@@ -70,8 +70,8 @@ pub async fn add_role(
     pool: &PgPool,
     request: Request<AddRoleRequest>,
 ) -> Result<Response<Role>, Status> {
-    rbac::authorize_area(&request, rbac::area::ROLE)?;
-    let actor = rbac::role_of(&request)?.to_string();
+    rbac::authorize_area(pool, &request, rbac::area::ROLE).await?;
+    let actor = rbac::role_of(pool, &request).await?;
     let payload = request.into_inner();
     let name = validate_role_name(&payload.name)?;
 
@@ -132,7 +132,7 @@ pub async fn add_role(
         }
     })?;
 
-    rbac::bump_and_reload(pool)
+    rbac::reload(pool)
         .await
         .map_err(|e| Status::internal(e.to_string()))?;
 
@@ -143,8 +143,8 @@ pub async fn remove_role(
     pool: &PgPool,
     request: Request<RemoveRoleRequest>,
 ) -> Result<Response<Role>, Status> {
-    rbac::authorize_area(&request, rbac::area::ROLE)?;
-    let actor = rbac::role_of(&request)?.to_string();
+    rbac::authorize_area(pool, &request, rbac::area::ROLE).await?;
+    let actor = rbac::role_of(pool, &request).await?;
     let payload = request.into_inner();
     let name = validate_role_name(&payload.name)?;
 
@@ -178,7 +178,7 @@ pub async fn remove_role(
             _ => database_error(error),
         })?;
 
-    rbac::bump_and_reload(pool)
+    rbac::reload(pool)
         .await
         .map_err(|e| Status::internal(e.to_string()))?;
 
@@ -189,8 +189,8 @@ pub async fn grant_permission(
     pool: &PgPool,
     request: Request<GrantPermissionRequest>,
 ) -> Result<Response<RolePermissions>, Status> {
-    rbac::authorize_area(&request, rbac::area::ROLE)?;
-    let actor = rbac::role_of(&request)?.to_string();
+    rbac::authorize_area(pool, &request, rbac::area::ROLE).await?;
+    let actor = rbac::role_of(pool, &request).await?;
     let payload = request.into_inner();
     let target = validate_role_name(&payload.role)?.to_string();
 
@@ -210,7 +210,7 @@ pub async fn grant_permission(
     .await
     .map_err(database_error)?;
 
-    rbac::bump_and_reload(pool)
+    rbac::reload(pool)
         .await
         .map_err(|e| Status::internal(e.to_string()))?;
 
@@ -221,8 +221,8 @@ pub async fn revoke_permission(
     pool: &PgPool,
     request: Request<RevokePermissionRequest>,
 ) -> Result<Response<RolePermissions>, Status> {
-    rbac::authorize_area(&request, rbac::area::ROLE)?;
-    let actor = rbac::role_of(&request)?.to_string();
+    rbac::authorize_area(pool, &request, rbac::area::ROLE).await?;
+    let actor = rbac::role_of(pool, &request).await?;
     let payload = request.into_inner();
     let target = validate_role_name(&payload.role)?.to_string();
 
@@ -250,7 +250,7 @@ pub async fn revoke_permission(
         )));
     }
 
-    rbac::bump_and_reload(pool)
+    rbac::reload(pool)
         .await
         .map_err(|e| Status::internal(e.to_string()))?;
 
@@ -261,7 +261,7 @@ pub async fn list_role_permissions(
     pool: &PgPool,
     request: Request<ListRolePermissionsRequest>,
 ) -> Result<Response<RolePermissions>, Status> {
-    rbac::authorize_area(&request, rbac::area::ROLE)?;
+    rbac::authorize_area(pool, &request, rbac::area::ROLE).await?;
     let payload = request.into_inner();
     let role = validate_role_name(&payload.role)?.to_string();
     load_role(pool, &role).await?;
@@ -273,8 +273,8 @@ pub async fn list_grantable_objects(
     pool: &PgPool,
     request: Request<ListGrantableObjectsRequest>,
 ) -> Result<Response<ListGrantableObjectsResponse>, Status> {
-    rbac::authorize_area(&request, rbac::area::ROLE)?;
-    let actor = rbac::role_of(&request)?.to_string();
+    rbac::authorize_area(pool, &request, rbac::area::ROLE).await?;
+    let actor = rbac::role_of(pool, &request).await?;
     let target = validate_role_name(&request.get_ref().target_role)?.to_string();
     let target_role = load_role(pool, &target).await?;
 

@@ -5,6 +5,7 @@
 extern crate serial_test;
 
 pub mod accounting;
+pub mod auth;
 pub mod analytics;
 pub mod common;
 pub mod ecb;

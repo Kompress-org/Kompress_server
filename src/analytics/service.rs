@@ -97,7 +97,7 @@ impl AnalyticsService for AnalyticsServiceImpl {
         &self,
         request: Request<GetAnalyticsCatalogRequest>,
     ) -> Result<Response<GetAnalyticsCatalogResponse>, Status> {
-        let role = rbac::role_of(&request)?.to_string();
+        let role = rbac::role_of(self.runtime.db_pool(), &request).await?;
         let request = request.into_inner();
         let tables = self
             .readable_catalog(&role, &request.profile_name)
@@ -114,7 +114,7 @@ impl AnalyticsService for AnalyticsServiceImpl {
         &self,
         request: Request<ExecuteAnalyticsQueryRequest>,
     ) -> Result<Response<Self::ExecuteAnalyticsQueryStream>, Status> {
-        let role = rbac::role_of(&request)?.to_string();
+        let role = rbac::role_of(self.runtime.db_pool(), &request).await?;
         let request = request.into_inner();
         let tables = self
             .readable_catalog(&role, &request.profile_name)

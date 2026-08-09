@@ -22,7 +22,7 @@ impl TableScript for TableScriptService {
         &self,
         request: Request<HydrateScriptDependenciesRequest>,
     ) -> Result<Response<HydrateScriptDependenciesResponse>, Status> {
-        rbac::authorize_area(&request, rbac::area::SCRIPT)?;
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::SCRIPT).await?;
         let response = hydrate_script_dependencies(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -31,7 +31,7 @@ impl TableScript for TableScriptService {
         &self,
         request: Request<PostTableScriptRequest>,
     ) -> Result<Response<TableScriptResponse>, Status> {
-        rbac::authorize_area(&request, rbac::area::SCRIPT)?;
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::SCRIPT).await?;
         let request = request.into_inner();
         let response = post_table_script(&self.db_pool, request).await?;
         Ok(Response::new(response))
@@ -43,7 +43,7 @@ impl TableScript for TableScriptService {
     ) -> Result<Response<GetTableScriptsResponse>, Status> {
         // Scripts are computation the system runs, not rows: reading them is a
         // structural act even though they hang off a table.
-        rbac::authorize_area(&request, rbac::area::SCRIPT)?;
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::SCRIPT).await?;
         let request = request.into_inner();
 
         let schema = sqlx::query!(

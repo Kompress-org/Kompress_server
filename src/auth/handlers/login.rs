@@ -47,7 +47,7 @@ pub async fn login(
         return Err(Status::unauthenticated("Invalid credentials"));
     }
 
-    let token = jwt::generate_token(user.id, &user.role, &user.username)
+    let token = jwt::generate_token(user.id)
         .map_err(|e| Status::internal(e.to_string()))?;
     let authorization = authorization_snapshot(&user.role)?;
 

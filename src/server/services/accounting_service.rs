@@ -39,12 +39,13 @@ pub struct AccountingServiceImpl {
 /// Journal access for one profile. Journals live in their own object namespace
 /// (`journal:<profile>`) rather than under the profile's tables, so granting a
 /// role the run of a profile's data does not hand it the ledger as well.
-fn authorize_journal<T>(
+async fn authorize_journal<T>(
+    db_pool: &PgPool,
     request: &Request<T>,
     profile_name: &str,
     action: &str,
 ) -> Result<Uuid, Status> {
-    rbac::authorize_journal(request, profile_name, action)?;
+    rbac::authorize_journal(db_pool, request, profile_name, action).await?;
     let claims = request
         .extensions()
         .get::<Claims>()
@@ -54,8 +55,11 @@ fn authorize_journal<T>(
 
 /// Accounting configuration -- periods, approvals, opening-balance mappings --
 /// is system design rather than bookkeeping, so it sits on the structural plane.
-fn authorize_accounting_setup<T>(request: &Request<T>) -> Result<Uuid, Status> {
-    rbac::authorize_area(request, rbac::area::ACCOUNTING)?;
+async fn authorize_accounting_setup<T>(
+    db_pool: &PgPool,
+    request: &Request<T>,
+) -> Result<Uuid, Status> {
+    rbac::authorize_area(db_pool, request, rbac::area::ACCOUNTING).await?;
     let claims = request
         .extensions()
         .get::<Claims>()
@@ -102,14 +106,21 @@ async fn authorize_period<T>(
         return Err(unknown_period(period_id));
     };
 
-    authorize_journal(request, &profile_name, action)?;
+    authorize_journal(db_pool, request, &profile_name, action).await?;
     Ok(profile_name)
 }
 
 /// Soft-deleted journal lines are a superadmin-only view: they are the audit
 /// trail behind a correction, not part of anyone's day-to-day ledger.
-fn authorize_deleted_journal_read<T>(request: &Request<T>) -> Result<(), Status> {
-    let role = rbac::role_of(request)?;
+async fn authorize_deleted_journal_read<T>(
+    db_pool: &PgPool,
+    request: &Request<T>,
+) -> Result<(), Status> {
+    let role = rbac::role_of(db_pool, request).await?;
+    authorize_deleted_journal_role(&role)
+}
+
+fn authorize_deleted_journal_role(role: &str) -> Result<(), Status> {
     if role == rbac::SUPERADMIN {
         Ok(())
     } else {
@@ -137,10 +148,11 @@ impl Accounting for AccountingServiceImpl {
         request: Request<EnsureAccountRequest>,
     ) -> Result<Response<Account>, Status> {
         authorize_journal(
+            &self.db_pool,
             &request,
             &request.get_ref().profile_name,
             rbac::action::INSERT,
-        )?;
+        ).await?;
         Ok(Response::new(
             ensure_account(&self.db_pool, request.into_inner()).await?,
         ))
@@ -151,10 +163,11 @@ impl Accounting for AccountingServiceImpl {
         request: Request<PostJournalRequest>,
     ) -> Result<Response<Journal>, Status> {
         authorize_journal(
+            &self.db_pool,
             &request,
             &request.get_ref().profile_name,
             rbac::action::INSERT,
-        )?;
+        ).await?;
         let journal = post_journal(&self.db_pool, request.into_inner()).await?;
         notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
@@ -165,10 +178,11 @@ impl Accounting for AccountingServiceImpl {
         request: Request<CloseJournalRequest>,
     ) -> Result<Response<Journal>, Status> {
         let closed_by_user_id = authorize_journal(
+            &self.db_pool,
             &request,
             &request.get_ref().profile_name,
             rbac::action::UPDATE,
-        )?;
+        ).await?;
         let journal = close_journal(&self.db_pool, request.into_inner(), closed_by_user_id).await?;
         notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
@@ -179,10 +193,11 @@ impl Accounting for AccountingServiceImpl {
         request: Request<ReopenJournalRequest>,
     ) -> Result<Response<Journal>, Status> {
         authorize_journal(
+            &self.db_pool,
             &request,
             &request.get_ref().profile_name,
             rbac::action::UPDATE,
-        )?;
+        ).await?;
         let journal = reopen_journal(&self.db_pool, request.into_inner()).await?;
         notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
@@ -193,13 +208,14 @@ impl Accounting for AccountingServiceImpl {
         request: Request<GetJournalRequest>,
     ) -> Result<Response<Journal>, Status> {
         if request.get_ref().include_deleted {
-            authorize_deleted_journal_read(&request)?;
+            authorize_deleted_journal_read(&self.db_pool, &request).await?;
         }
         authorize_journal(
+            &self.db_pool,
             &request,
             &request.get_ref().profile_name,
             rbac::action::READ,
-        )?;
+        ).await?;
         let journal = get_journal(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(journal))
     }
@@ -209,10 +225,11 @@ impl Accounting for AccountingServiceImpl {
         request: Request<GetAccountingStatusRequest>,
     ) -> Result<Response<AccountingStatus>, Status> {
         authorize_journal(
+            &self.db_pool,
             &request,
             &request.get_ref().profile_name,
             rbac::action::READ,
-        )?;
+        ).await?;
         let status = get_accounting_status(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(status))
     }
@@ -222,10 +239,11 @@ impl Accounting for AccountingServiceImpl {
         request: Request<SearchJournalsRequest>,
     ) -> Result<Response<SearchJournalsResponse>, Status> {
         authorize_journal(
+            &self.db_pool,
             &request,
             &request.get_ref().profile_name,
             rbac::action::READ,
-        )?;
+        ).await?;
         let response = search_journals(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -235,10 +253,11 @@ impl Accounting for AccountingServiceImpl {
         request: Request<ListUnbalancedJournalsRequest>,
     ) -> Result<Response<ListUnbalancedJournalsResponse>, Status> {
         authorize_journal(
+            &self.db_pool,
             &request,
             &request.get_ref().profile_name,
             rbac::action::READ,
-        )?;
+        ).await?;
         let response = list_unbalanced_journals(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -248,10 +267,11 @@ impl Accounting for AccountingServiceImpl {
         request: Request<SoftDeleteJournalLineRequest>,
     ) -> Result<Response<Journal>, Status> {
         authorize_journal(
+            &self.db_pool,
             &request,
             &request.get_ref().profile_name,
             rbac::action::DELETE,
-        )?;
+        ).await?;
         let journal = soft_delete_journal_line(&self.db_pool, request.into_inner()).await?;
         notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
@@ -261,7 +281,7 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<ConfigureAccountingPeriodRequest>,
     ) -> Result<Response<AccountingPeriod>, Status> {
-        authorize_accounting_setup(&request)?;
+        authorize_accounting_setup(&self.db_pool, &request).await?;
         let period = configure_accounting_period(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(period))
     }
@@ -270,7 +290,7 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<CloseAccountingPeriodRequest>,
     ) -> Result<Response<AccountingPeriod>, Status> {
-        let closed_by_user_id = authorize_accounting_setup(&request)?;
+        let closed_by_user_id = authorize_accounting_setup(&self.db_pool, &request).await?;
         let period =
             close_accounting_period(&self.db_pool, request.into_inner(), closed_by_user_id).await?;
         Ok(Response::new(period))
@@ -280,7 +300,7 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<ReopenAccountingPeriodRequest>,
     ) -> Result<Response<AccountingPeriod>, Status> {
-        authorize_accounting_setup(&request)?;
+        authorize_accounting_setup(&self.db_pool, &request).await?;
         let period = reopen_accounting_period(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(period))
     }
@@ -289,7 +309,7 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<ApproveProfileRequest>,
     ) -> Result<Response<ProfileApproval>, Status> {
-        let approved_by_user_id = authorize_accounting_setup(&request)?;
+        let approved_by_user_id = authorize_accounting_setup(&self.db_pool, &request).await?;
         let approval =
             approve_profile(&self.db_pool, request.into_inner(), approved_by_user_id).await?;
         Ok(Response::new(approval))
@@ -300,10 +320,11 @@ impl Accounting for AccountingServiceImpl {
         request: Request<GetProfileApprovalRequest>,
     ) -> Result<Response<ProfileApproval>, Status> {
         authorize_journal(
+            &self.db_pool,
             &request,
             &request.get_ref().profile_name,
             rbac::action::READ,
-        )?;
+        ).await?;
         let approval = get_profile_approval(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(approval))
     }
@@ -328,10 +349,11 @@ impl Accounting for AccountingServiceImpl {
         request: Request<ListAccountingPeriodsRequest>,
     ) -> Result<Response<ListAccountingPeriodsResponse>, Status> {
         authorize_journal(
+            &self.db_pool,
             &request,
             &request.get_ref().profile_name,
             rbac::action::READ,
-        )?;
+        ).await?;
         let response = list_accounting_periods(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -356,10 +378,11 @@ impl Accounting for AccountingServiceImpl {
         request: Request<GenerateAccountingTransferRequest>,
     ) -> Result<Response<GenerateAccountingTransferResponse>, Status> {
         authorize_journal(
+            &self.db_pool,
             &request,
             &request.get_ref().profile_name,
             rbac::action::INSERT,
-        )?;
+        ).await?;
         let response = generate_accounting_transfer(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -368,7 +391,7 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<MapOpeningBalanceAccountRequest>,
     ) -> Result<Response<OpeningBalanceAccountMapping>, Status> {
-        let created_by_user_id = authorize_accounting_setup(&request)?;
+        let created_by_user_id = authorize_accounting_setup(&self.db_pool, &request).await?;
         let mapping =
             map_opening_balance_account(&self.db_pool, request.into_inner(), created_by_user_id)
                 .await?;
@@ -379,7 +402,7 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<UnmapOpeningBalanceAccountRequest>,
     ) -> Result<Response<UnmapOpeningBalanceAccountResponse>, Status> {
-        authorize_accounting_setup(&request)?;
+        authorize_accounting_setup(&self.db_pool, &request).await?;
         let response = unmap_opening_balance_account(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -402,24 +425,9 @@ impl Accounting for AccountingServiceImpl {
 
 #[cfg(test)]
 mod tests {
-    use super::authorize_deleted_journal_read;
-    use crate::auth::logic::jwt::Claims;
+    use super::authorize_deleted_journal_role;
     use common::proto::komp_ac::accounting::GetJournalRequest;
-    use time::OffsetDateTime;
-    use tonic::{Code, Request};
-    use uuid::Uuid;
-
-    fn request_with_role(role: &str) -> Request<()> {
-        let mut request = Request::new(());
-        request.extensions_mut().insert(Claims {
-            sub: Uuid::nil(),
-            exp: OffsetDateTime::now_utc().unix_timestamp() + 60,
-            role: role.to_string(),
-            username: "accounting-test".to_string(),
-            pv: 0,
-        });
-        request
-    }
+    use tonic::Code;
 
     #[test]
     fn deleted_journal_lines_are_hidden_by_default() {
@@ -428,10 +436,10 @@ mod tests {
 
     #[test]
     fn only_superadmin_reads_deleted_journal_lines() {
-        assert!(authorize_deleted_journal_read(&request_with_role("superadmin")).is_ok());
+        assert!(authorize_deleted_journal_role("superadmin").is_ok());
 
         for role in ["admin", "accountant", "guest"] {
-            let error = authorize_deleted_journal_read(&request_with_role(role))
+            let error = authorize_deleted_journal_role(role)
                 .expect_err("deleted journal reads are superadmin-only");
             assert_eq!(error.code(), Code::PermissionDenied, "{role}");
         }

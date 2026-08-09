@@ -20,7 +20,7 @@ impl EcbService for EcbServiceImpl {
         &self,
         request: Request<PreviewEcbConversionRequest>,
     ) -> Result<Response<PreviewEcbConversionResponse>, Status> {
-        rbac::authorize_ecb(&request, &request.get_ref().profile_name)?;
+        rbac::authorize_ecb(&self.db_pool, &request, &request.get_ref().profile_name).await?;
         let response = preview_ecb_conversion(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -29,7 +29,7 @@ impl EcbService for EcbServiceImpl {
         &self,
         request: Request<ListEcbConversionEvidenceRequest>,
     ) -> Result<Response<ListEcbConversionEvidenceResponse>, Status> {
-        rbac::authorize_ecb(&request, &request.get_ref().profile_name)?;
+        rbac::authorize_ecb(&self.db_pool, &request, &request.get_ref().profile_name).await?;
         let response = list_ecb_conversion_evidence(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }

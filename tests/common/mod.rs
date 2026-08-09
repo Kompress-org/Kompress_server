@@ -2,7 +2,7 @@
 
 use rand::RngExt;
 use rand::distr::Alphanumeric;
-use server::auth::logic::{jwt::Claims, rbac};
+use server::auth::logic::{jwt::Claims, middleware::AuthenticatedUser, rbac};
 use sqlx::{Connection, Executor, PgConnection, PgPool, Row, postgres::PgPoolOptions};
 use std::collections::HashMap;
 use std::env;
@@ -16,9 +16,11 @@ pub fn superadmin_request<T>(message: T) -> Request<T> {
     request.extensions_mut().insert(Claims {
         sub: Uuid::nil(),
         exp: i64::MAX,
+        iat: 0,
+    });
+    request.extensions_mut().insert(AuthenticatedUser {
+        id: Uuid::nil(),
         role: rbac::SUPERADMIN.to_string(),
-        username: "integration-test".to_string(),
-        pv: rbac::policy_version(),
     });
     request
 }

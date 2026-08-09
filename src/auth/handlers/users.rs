@@ -36,7 +36,7 @@ pub async fn list_users(
     pool: &PgPool,
     request: Request<ListUsersRequest>,
 ) -> Result<Response<ListUsersResponse>, Status> {
-    rbac::authorize_area(&request, rbac::area::USER)?;
+    rbac::authorize_area(pool, &request, rbac::area::USER).await?;
 
     let users = sqlx::query_as::<_, StoredUser>(
         "SELECT id, username, email, role FROM users ORDER BY username",
@@ -55,8 +55,8 @@ pub async fn assign_user_role(
     pool: &PgPool,
     request: Request<AssignUserRoleRequest>,
 ) -> Result<Response<UserSummary>, Status> {
-    rbac::authorize_area(&request, rbac::area::USER)?;
-    let actor = rbac::role_of(&request)?.to_string();
+    rbac::authorize_area(pool, &request, rbac::area::USER).await?;
+    let actor = rbac::role_of(pool, &request).await?;
     let payload = request.into_inner();
     let new_role = validate_role_name(&payload.role)?.to_string();
 
@@ -103,12 +103,6 @@ pub async fn assign_user_role(
             database_error(error)
         }
     })?;
-
-    // The user's own token still claims the old role, so retire every token
-    // issued before this change rather than waiting for expiry.
-    rbac::bump_and_reload(pool)
-        .await
-        .map_err(|e| Status::internal(e.to_string()))?;
 
     Ok(Response::new(updated.into()))
 }

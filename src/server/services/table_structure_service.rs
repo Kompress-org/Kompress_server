@@ -31,7 +31,7 @@ impl TableStructureService for TableStructureHandler {
         // Only a plain denial falls through to the per-table check; anything
         // else (an uninitialized policy, a poisoned lock) is a real fault and
         // must not be reported as a permission problem.
-        if let Err(error) = rbac::authorize_area(&request, rbac::area::TABLE) {
+        if let Err(error) = rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await {
             if error.code() != tonic::Code::PermissionDenied {
                 return Err(error);
             }

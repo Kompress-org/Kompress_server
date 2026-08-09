@@ -61,7 +61,7 @@ impl AuthService for AuthServiceImpl {
         mut request: Request<GetAuthorizationRequest>,
     ) -> Result<Response<AuthorizationSnapshot>, Status> {
         authenticate(&mut request)?;
-        let role = crate::auth::logic::rbac::role_of(&request)?.to_string();
+        let role = crate::auth::logic::rbac::role_of(&self.db_pool, &request).await?;
         Ok(Response::new(authorization_snapshot(&role)?))
     }
 

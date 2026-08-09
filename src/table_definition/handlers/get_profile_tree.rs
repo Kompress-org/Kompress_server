@@ -17,7 +17,7 @@ pub async fn get_profile_tree(
     db_pool: &PgPool,
     request: Request<Empty>,
 ) -> Result<Response<ProfileTreeResponse>, Status> {
-    let role = rbac::role_of(&request)?.to_string();
+    let role = rbac::role_of(db_pool, &request).await?;
     let sees_every_table = rbac::enforce(&role, rbac::area::TABLE, rbac::MANAGE)
         .map_err(|e| Status::internal(e.to_string()))?;
     let mut profiles = Vec::new();

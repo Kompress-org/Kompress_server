@@ -37,7 +37,7 @@ impl TableDefinition for TableDefinitionService {
         &self,
         request: Request<PostTableDefinitionRequest>,
     ) -> Result<Response<TableDefinitionResponse>, Status> {
-        rbac::authorize_area(&request, rbac::area::TABLE)?;
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = post_table_definition(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -46,7 +46,7 @@ impl TableDefinition for TableDefinitionService {
         &self,
         request: Request<AddTableColumnsRequest>,
     ) -> Result<Response<TableDefinitionResponse>, Status> {
-        rbac::authorize_area(&request, rbac::area::TABLE)?;
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = add_table_columns(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -55,7 +55,7 @@ impl TableDefinition for TableDefinitionService {
         &self,
         request: Request<CreateInvoiceTemplateTableRequest>,
     ) -> Result<Response<CreateInvoiceTemplateTableResponse>, Status> {
-        rbac::authorize_area(&request, rbac::area::TABLE)?;
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = create_invoice_template_table(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -72,7 +72,8 @@ impl TableDefinition for TableDefinitionService {
         request: Request<Empty>,
     ) -> Result<Response<ListColumnTypesResponse>, Status> {
         // The type catalogue is static server metadata, not anyone's data, so
-        // any authenticated caller may read it.
+        // any current authenticated user may read it.
+        rbac::role_of(&self.db_pool, &request).await?;
         list_column_types::list_column_types(&self.db_pool, request).await
     }
 
@@ -87,7 +88,7 @@ impl TableDefinition for TableDefinitionService {
         &self,
         request: Request<CopyProfileRequest>,
     ) -> Result<Response<CopyProfileResponse>, Status> {
-        rbac::authorize_area(&request, rbac::area::PROFILE)?;
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
         let response = copy_profile(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -96,7 +97,7 @@ impl TableDefinition for TableDefinitionService {
         &self,
         request: Request<GetColumnAliasRenameHistoryRequest>,
     ) -> Result<Response<GetColumnAliasRenameHistoryResponse>, Status> {
-        rbac::authorize_area(&request, rbac::area::TABLE)?;
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = get_column_alias_rename_history::get_column_alias_rename_history(
             &self.db_pool,
             request.into_inner(),
@@ -109,7 +110,7 @@ impl TableDefinition for TableDefinitionService {
         &self,
         request: Request<RenameColumnAliasRequest>,
     ) -> Result<Response<RenameColumnAliasResponse>, Status> {
-        rbac::authorize_area(&request, rbac::area::TABLE)?;
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = rename_column_alias(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -118,7 +119,7 @@ impl TableDefinition for TableDefinitionService {
         &self,
         request: Request<DeleteTableRequest>,
     ) -> Result<Response<DeleteTableResponse>, Status> {
-        rbac::authorize_area(&request, rbac::area::TABLE)?;
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = delete_table(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }

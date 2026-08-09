@@ -12,7 +12,7 @@ use rand::distr::Alphanumeric;
 use rand::{RngExt, rng};
 use rust_decimal::Decimal;
 use server::analytics::{AnalyticsEngine, AnalyticsRuntime, AnalyticsServiceImpl};
-use server::auth::logic::jwt::Claims;
+use server::auth::logic::{jwt::Claims, middleware::AuthenticatedUser};
 use server::auth::logic::rbac;
 use server::db::DatabaseConfig;
 use server::table_definition::handlers::post_table_definition::post_table_definition;
@@ -53,9 +53,11 @@ impl Interceptor for TestAuthInterceptor {
         request.extensions_mut().insert(Claims {
             sub: Uuid::nil(),
             exp: i64::MAX,
+            iat: 0,
+        });
+        request.extensions_mut().insert(AuthenticatedUser {
+            id: Uuid::nil(),
             role: role.to_string(),
-            username: "analytics-integration".to_string(),
-            pv: 0,
         });
         Ok(request)
     }

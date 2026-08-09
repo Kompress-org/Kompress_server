@@ -32,11 +32,11 @@
 
 use casbin::{CoreApi, DefaultModel, Enforcer, MemoryAdapter, MgmtApi};
 use sqlx::PgPool;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use tonic::{Request, Status};
 
 use crate::auth::logic::jwt::Claims;
+use crate::auth::logic::middleware::AuthenticatedUser;
 use crate::auth::models::AuthError;
 
 /// The model: subjects are roles, objects are the strings described above,
@@ -265,13 +265,6 @@ struct Policy {
 }
 
 static ENFORCER: OnceLock<RwLock<Arc<Policy>>> = OnceLock::new();
-static POLICY_VERSION: AtomicI64 = AtomicI64::new(0);
-
-/// The version every freshly minted token is stamped with. Any change to roles
-/// or grants bumps it, which invalidates every token issued before the change.
-pub fn policy_version() -> i64 {
-    POLICY_VERSION.load(Ordering::SeqCst)
-}
 
 #[derive(sqlx::FromRow)]
 struct StoredRoleRow {
@@ -377,17 +370,9 @@ async fn build(pool: &PgPool) -> Result<Policy, AuthError> {
     })
 }
 
-async fn read_policy_version(pool: &PgPool) -> Result<i64, AuthError> {
-    sqlx::query_scalar::<_, i64>("SELECT version FROM rbac_policy_version")
-        .fetch_one(pool)
-        .await
-        .map_err(|e| AuthError::DatabaseError(e.to_string()))
-}
-
 /// Builds the enforcer and installs it. Called once at server startup.
 pub async fn init_rbac(pool: &PgPool) -> Result<(), AuthError> {
     let policy = build(pool).await?;
-    POLICY_VERSION.store(read_policy_version(pool).await?, Ordering::SeqCst);
 
     ENFORCER
         .set(RwLock::new(Arc::new(policy)))
@@ -398,7 +383,6 @@ pub async fn init_rbac(pool: &PgPool) -> Result<(), AuthError> {
 /// Rebuilds the enforcer from the database. Call after any role or grant write.
 pub async fn reload(pool: &PgPool) -> Result<(), AuthError> {
     let policy = build(pool).await?;
-    let version = read_policy_version(pool).await?;
 
     let slot = ENFORCER
         .get()
@@ -409,18 +393,7 @@ pub async fn reload(pool: &PgPool) -> Result<(), AuthError> {
             .map_err(|_| AuthError::ConfigError("RBAC lock poisoned".to_string()))?;
         *guard = Arc::new(policy);
     }
-    POLICY_VERSION.store(version, Ordering::SeqCst);
     Ok(())
-}
-
-/// Bumps the stored policy version and reloads. Every mutation of roles or
-/// grants goes through here, so no caller can forget one half of the pair.
-pub async fn bump_and_reload(pool: &PgPool) -> Result<(), AuthError> {
-    sqlx::query("UPDATE rbac_policy_version SET version = version + 1")
-        .execute(pool)
-        .await
-        .map_err(|e| AuthError::DatabaseError(e.to_string()))?;
-    reload(pool).await
 }
 
 fn policy() -> Result<Arc<Policy>, AuthError> {
@@ -587,8 +560,20 @@ pub fn claims<T>(request: &Request<T>) -> Result<&Claims, Status> {
         .ok_or_else(|| Status::unauthenticated("Missing authentication claims"))
 }
 
-pub fn role_of<T>(request: &Request<T>) -> Result<&str, Status> {
-    claims(request).map(|claims| claims.role.as_str())
+pub async fn role_of<T>(pool: &PgPool, request: &Request<T>) -> Result<String, Status> {
+    let claims = claims(request)?;
+    if let Some(user) = request.extensions().get::<AuthenticatedUser>() {
+        return (user.id == claims.sub)
+            .then(|| user.role.clone())
+            .ok_or_else(|| Status::unauthenticated("Authentication context does not match token"));
+    }
+    let user_id = claims.sub;
+    sqlx::query_scalar::<_, String>("SELECT role FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| Status::internal(format!("Failed to load authenticated user: {error}")))?
+        .ok_or_else(|| Status::unauthenticated("Authenticated user no longer exists"))
 }
 
 fn denied(role: &str, object: &str, action: &str) -> Status {
@@ -598,18 +583,27 @@ fn denied(role: &str, object: &str, action: &str) -> Status {
 }
 
 /// Checks an already-canonical object against the caller's role.
-pub fn authorize<T>(request: &Request<T>, object: &str, action: &str) -> Result<(), Status> {
-    let role = role_of(request)?;
-    if enforce(role, object, action).map_err(|e| Status::internal(e.to_string()))? {
+pub async fn authorize<T>(
+    pool: &PgPool,
+    request: &Request<T>,
+    object: &str,
+    action: &str,
+) -> Result<(), Status> {
+    let role = role_of(pool, request).await?;
+    if enforce(&role, object, action).map_err(|e| Status::internal(e.to_string()))? {
         Ok(())
     } else {
-        Err(denied(role, object, action))
+        Err(denied(&role, object, action))
     }
 }
 
 /// Checks a structural area. Structural areas take only `MANAGE`.
-pub fn authorize_area<T>(request: &Request<T>, area: &str) -> Result<(), Status> {
-    authorize(request, area, MANAGE)
+pub async fn authorize_area<T>(
+    pool: &PgPool,
+    request: &Request<T>,
+    area: &str,
+) -> Result<(), Status> {
+    authorize(pool, request, area, MANAGE).await
 }
 
 /// Rejects any attempt to write row data from a structural role. This is the
@@ -674,7 +668,7 @@ pub async fn authorize_table<T>(
     table: &str,
     action: &str,
 ) -> Result<(), Status> {
-    let role = role_of(request)?.to_string();
+    let role = role_of(pool, request).await?;
     reject_structural_write(&role, action)?;
 
     let Some(object) = resolve_table_object(pool, profile, table).await? else {
@@ -690,19 +684,20 @@ pub async fn authorize_table<T>(
 
 /// Journal access for one profile. Journals are their own object namespace so
 /// that a grant on a profile's tables does not silently include its ledger.
-pub fn authorize_journal<T>(
+pub async fn authorize_journal<T>(
+    pool: &PgPool,
     request: &Request<T>,
     profile: &str,
     action: &str,
 ) -> Result<(), Status> {
-    let role = role_of(request)?;
-    reject_structural_write(role, action)?;
+    let role = role_of(pool, request).await?;
+    reject_structural_write(&role, action)?;
     let object = journal_object(profile);
 
-    if enforce(role, &object, action).map_err(|e| Status::internal(e.to_string()))? {
+    if enforce(&role, &object, action).map_err(|e| Status::internal(e.to_string()))? {
         Ok(())
     } else {
-        Err(denied(role, &object, action))
+        Err(denied(&role, &object, action))
     }
 }
 
@@ -722,14 +717,18 @@ pub async fn may_read_table(
 }
 
 /// ECB conversion previews and evidence for one profile.
-pub fn authorize_ecb<T>(request: &Request<T>, profile: &str) -> Result<(), Status> {
-    let role = role_of(request)?;
+pub async fn authorize_ecb<T>(
+    pool: &PgPool,
+    request: &Request<T>,
+    profile: &str,
+) -> Result<(), Status> {
+    let role = role_of(pool, request).await?;
     let object = ecb_object(profile);
 
-    if enforce(role, &object, action::READ).map_err(|e| Status::internal(e.to_string()))? {
+    if enforce(&role, &object, action::READ).map_err(|e| Status::internal(e.to_string()))? {
         Ok(())
     } else {
-        Err(denied(role, &object, action::READ))
+        Err(denied(&role, &object, action::READ))
     }
 }
 

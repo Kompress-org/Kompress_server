@@ -52,7 +52,7 @@ impl TableValidationService for TableValidationSvc {
         // Entering rows means obeying these rules, so read access to the table
         // is enough to see them.
         // As in table_structure: only a denial falls through, never a fault.
-        if let Err(error) = rbac::authorize_area(&req, rbac::area::VALIDATION) {
+        if let Err(error) = rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await {
             if error.code() != tonic::Code::PermissionDenied {
                 return Err(error);
             }
@@ -108,7 +108,7 @@ impl TableValidationService for TableValidationSvc {
         &self,
         req: Request<UpdateFieldValidationRequest>,
     ) -> Result<Response<UpdateFieldValidationResponse>, Status> {
-        rbac::authorize_area(&req, rbac::area::VALIDATION)?;
+        rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
 
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
@@ -177,7 +177,7 @@ impl TableValidationService for TableValidationSvc {
         &self,
         req: Request<ReplaceTableValidationRequest>,
     ) -> Result<Response<ReplaceTableValidationResponse>, Status> {
-        rbac::authorize_area(&req, rbac::area::VALIDATION)?;
+        rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
 
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
@@ -281,7 +281,7 @@ impl TableValidationService for TableValidationSvc {
         &self,
         req: Request<UpsertValidationRuleRequest>,
     ) -> Result<Response<UpsertValidationRuleResponse>, Status> {
-        rbac::authorize_area(&req, rbac::area::VALIDATION)?;
+        rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
         let rule = req
             .rule
@@ -307,7 +307,7 @@ impl TableValidationService for TableValidationSvc {
         &self,
         req: Request<ListValidationRulesRequest>,
     ) -> Result<Response<ListValidationRulesResponse>, Status> {
-        rbac::authorize_area(&req, rbac::area::VALIDATION)?;
+        rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let _req = req.into_inner();
 
         let rows = repo::list_reusable_rules(&self.db)
@@ -331,7 +331,7 @@ impl TableValidationService for TableValidationSvc {
         &self,
         req: Request<DeleteValidationRuleRequest>,
     ) -> Result<Response<DeleteValidationRuleResponse>, Status> {
-        rbac::authorize_area(&req, rbac::area::VALIDATION)?;
+        rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
         let name = normalize_name(&req.name, "Validation rule name")?;
 
@@ -353,7 +353,7 @@ impl TableValidationService for TableValidationSvc {
         &self,
         req: Request<UpsertValidationSetRequest>,
     ) -> Result<Response<UpsertValidationSetResponse>, Status> {
-        rbac::authorize_area(&req, rbac::area::VALIDATION)?;
+        rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
         let set = req
             .set
@@ -380,7 +380,7 @@ impl TableValidationService for TableValidationSvc {
         &self,
         req: Request<ListValidationSetsRequest>,
     ) -> Result<Response<ListValidationSetsResponse>, Status> {
-        rbac::authorize_area(&req, rbac::area::VALIDATION)?;
+        rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let _req = req.into_inner();
 
         let rows = repo::list_validation_sets(&self.db)
@@ -399,7 +399,7 @@ impl TableValidationService for TableValidationSvc {
         &self,
         req: Request<DeleteValidationSetRequest>,
     ) -> Result<Response<DeleteValidationSetResponse>, Status> {
-        rbac::authorize_area(&req, rbac::area::VALIDATION)?;
+        rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
         let name = normalize_name(&req.name, "Validation set name")?;
 
@@ -421,7 +421,7 @@ impl TableValidationService for TableValidationSvc {
         &self,
         req: Request<ApplyValidationSetRequest>,
     ) -> Result<Response<ApplyValidationSetResponse>, Status> {
-        rbac::authorize_area(&req, rbac::area::VALIDATION)?;
+        rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
 
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)
@@ -494,7 +494,7 @@ impl TableValidationService for TableValidationSvc {
         &self,
         req: Request<LockFieldValidationRequest>,
     ) -> Result<Response<LockFieldValidationResponse>, Status> {
-        rbac::authorize_area(&req, rbac::area::VALIDATION)?;
+        rbac::authorize_area(&self.db, &req, rbac::area::VALIDATION).await?;
         let req = req.into_inner();
 
         let table_def_id = repo::get_table_def_id(&self.db, &req.profile_name, &req.table_name)

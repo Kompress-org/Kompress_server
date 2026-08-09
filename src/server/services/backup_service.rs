@@ -16,10 +16,12 @@ use std::{
 use tokio::{process::Command, sync::Mutex};
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
+use sqlx::PgPool;
 
 #[derive(Clone, Debug)]
 pub struct BackupServiceImpl {
     state: Arc<BackupState>,
+    db_pool: PgPool,
 }
 
 #[derive(Debug)]
@@ -37,8 +39,9 @@ struct PgBackRestConfig {
 }
 
 impl BackupServiceImpl {
-    pub fn new() -> Self {
+    pub fn new(db_pool: PgPool) -> Self {
         Self {
+            db_pool,
             state: Arc::new(BackupState {
                 operations: Mutex::new(HashMap::new()),
                 running_operation: Mutex::new(None),
@@ -72,8 +75,8 @@ impl PgBackRestConfig {
 
 /// Backups belong to superadmin alone: a dump is every row in the database,
 /// which is strictly more than any read grant, and admin does not read data.
-fn authorize_backup<T>(request: &Request<T>) -> Result<(), Status> {
-    rbac::authorize_area(request, rbac::area::BACKUP)
+async fn authorize_backup<T>(pool: &PgPool, request: &Request<T>) -> Result<(), Status> {
+    rbac::authorize_area(pool, request, rbac::area::BACKUP).await
 }
 
 #[tonic::async_trait]
@@ -82,7 +85,7 @@ impl BackupService for BackupServiceImpl {
         &self,
         request: Request<StartBackupRequest>,
     ) -> Result<Response<BackupOperationResponse>, Status> {
-        authorize_backup(&request)?;
+        authorize_backup(&self.db_pool, &request).await?;
         let backup_type = BackupType::try_from(request.into_inner().backup_type)
             .unwrap_or(BackupType::Unspecified);
         let pgbackrest_type = match backup_type {
@@ -110,7 +113,7 @@ impl BackupService for BackupServiceImpl {
         &self,
         request: Request<Empty>,
     ) -> Result<Response<BackupOperationResponse>, Status> {
-        authorize_backup(&request)?;
+        authorize_backup(&self.db_pool, &request).await?;
         let mut args = self.state.config.base_args();
         args.push("check".to_string());
 
@@ -124,7 +127,7 @@ impl BackupService for BackupServiceImpl {
         &self,
         request: Request<Empty>,
     ) -> Result<Response<BackupInfoResponse>, Status> {
-        authorize_backup(&request)?;
+        authorize_backup(&self.db_pool, &request).await?;
         let mut args = self.state.config.base_args();
         args.push("info".to_string());
 
@@ -139,7 +142,7 @@ impl BackupService for BackupServiceImpl {
         &self,
         request: Request<GetOperationStatusRequest>,
     ) -> Result<Response<BackupOperationResponse>, Status> {
-        authorize_backup(&request)?;
+        authorize_backup(&self.db_pool, &request).await?;
         let operation_id = request.into_inner().operation_id;
         if operation_id.is_empty() {
             return Err(Status::invalid_argument("operation_id is required"));
@@ -157,7 +160,7 @@ impl BackupService for BackupServiceImpl {
         &self,
         request: Request<RestoreLatestRequest>,
     ) -> Result<Response<BackupOperationResponse>, Status> {
-        authorize_backup(&request)?;
+        authorize_backup(&self.db_pool, &request).await?;
         self.validate_restore_confirmation(&request.into_inner().confirmation)?;
 
         let mut args = self.state.config.base_args();
@@ -173,7 +176,7 @@ impl BackupService for BackupServiceImpl {
         &self,
         request: Request<RestoreTargetRequest>,
     ) -> Result<Response<BackupOperationResponse>, Status> {
-        authorize_backup(&request)?;
+        authorize_backup(&self.db_pool, &request).await?;
         let request = request.into_inner();
         self.validate_restore_confirmation(&request.confirmation)?;
         if request.target_type.trim().is_empty() {

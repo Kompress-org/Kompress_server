@@ -28,7 +28,7 @@ pub async fn get_profile_details(
     db_pool: &PgPool,
     request: Request<GetProfileDetailsRequest>,
 ) -> Result<Response<GetProfileDetailsResponse>, Status> {
-    let role = crate::auth::logic::rbac::role_of(&request)?.to_string();
+    let role = crate::auth::logic::rbac::role_of(db_pool, &request).await?;
     let sees_every_table = crate::auth::logic::rbac::enforce(
         &role,
         crate::auth::logic::rbac::area::TABLE,
