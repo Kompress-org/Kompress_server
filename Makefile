@@ -27,24 +27,6 @@ backup-check:
 backup-info:
 	@$(PGBACKREST) $(PGBACKREST_ARGS) info
 
-restore-latest:
-ifneq ($(CONFIRM_RESTORE),YES)
-	$(error restore-latest requires CONFIRM_RESTORE=YES)
-endif
-	@$(PGBACKREST) $(PGBACKREST_ARGS) restore
-
-restore-target:
-ifneq ($(CONFIRM_RESTORE),YES)
-	$(error restore-target requires CONFIRM_RESTORE=YES)
-endif
-ifeq ($(TYPE),)
-	$(error restore-target requires TYPE, for example TYPE=time)
-endif
-ifeq ($(TARGET),)
-	$(error restore-target requires TARGET)
-endif
-	@$(PGBACKREST) $(PGBACKREST_ARGS) --type="$(TYPE)" --target="$(TARGET)" restore
-
 reset_db:
 	@echo "Resetting test database..."
 	@./scripts/reset_test_db.sh
@@ -66,4 +48,4 @@ mutants:
 		--property=MemorySwapMax=$(MUTANTS_SWAP_MAX) \
 		./scripts/mutants_resume.sh
 
-.PHONY: test backup backup-stanza-create backup-full backup-diff backup-incr backup-check backup-info restore-latest restore-target mutants
+.PHONY: test backup backup-stanza-create backup-full backup-diff backup-incr backup-check backup-info mutants

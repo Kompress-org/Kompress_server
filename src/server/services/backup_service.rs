@@ -2,8 +2,7 @@ use crate::auth::rbac;
 use common::proto::komp_ac::{
     backup::{
         BackupInfoResponse, BackupOperationResponse, BackupType, GetOperationStatusRequest,
-        OperationKind, OperationStatus, RestoreLatestRequest, RestoreTargetRequest,
-        StartBackupRequest, backup_service_server::BackupService,
+        OperationKind, OperationStatus, StartBackupRequest, backup_service_server::BackupService,
     },
     common::Empty,
 };
@@ -66,10 +65,6 @@ impl PgBackRestConfig {
             format!("--config={}", self.config_path),
             format!("--stanza={}", self.stanza),
         ]
-    }
-
-    fn restore_confirmation(&self) -> String {
-        format!("RESTORE {}", self.stanza)
     }
 }
 
@@ -156,51 +151,6 @@ impl BackupService for BackupServiceImpl {
         Ok(Response::new(operation))
     }
 
-    async fn restore_latest(
-        &self,
-        request: Request<RestoreLatestRequest>,
-    ) -> Result<Response<BackupOperationResponse>, Status> {
-        authorize_backup(&self.db_pool, &request).await?;
-        self.validate_restore_confirmation(&request.into_inner().confirmation)?;
-
-        let mut args = self.state.config.base_args();
-        args.push("restore".to_string());
-
-        let operation = self
-            .start_operation(OperationKind::Restore, args, "pgBackRest restore started")
-            .await?;
-        Ok(Response::new(operation))
-    }
-
-    async fn restore_target(
-        &self,
-        request: Request<RestoreTargetRequest>,
-    ) -> Result<Response<BackupOperationResponse>, Status> {
-        authorize_backup(&self.db_pool, &request).await?;
-        let request = request.into_inner();
-        self.validate_restore_confirmation(&request.confirmation)?;
-        if request.target_type.trim().is_empty() {
-            return Err(Status::invalid_argument("target_type is required"));
-        }
-        if request.target.trim().is_empty() {
-            return Err(Status::invalid_argument("target is required"));
-        }
-        validate_restore_target_type(&request.target_type)?;
-
-        let mut args = self.state.config.base_args();
-        args.push(format!("--type={}", request.target_type));
-        args.push(format!("--target={}", request.target));
-        args.push("restore".to_string());
-
-        let operation = self
-            .start_operation(
-                OperationKind::Restore,
-                args,
-                "pgBackRest targeted restore started",
-            )
-            .await?;
-        Ok(Response::new(operation))
-    }
 }
 
 impl BackupServiceImpl {
@@ -268,26 +218,6 @@ impl BackupServiceImpl {
         });
 
         Ok(operation)
-    }
-
-    fn validate_restore_confirmation(&self, confirmation: &str) -> Result<(), Status> {
-        let expected = self.state.config.restore_confirmation();
-        if confirmation != expected {
-            return Err(Status::failed_precondition(format!(
-                "restore requires confirmation '{}'",
-                expected
-            )));
-        }
-        Ok(())
-    }
-}
-
-fn validate_restore_target_type(target_type: &str) -> Result<(), Status> {
-    match target_type {
-        "time" | "lsn" | "name" | "xid" => Ok(()),
-        _ => Err(Status::invalid_argument(
-            "target_type must be one of: time, lsn, name, xid",
-        )),
     }
 }
 
