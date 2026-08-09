@@ -211,9 +211,10 @@ async fn test_delete_fails_if_physical_table_is_missing(
     let err = result.unwrap_err();
     assert_eq!(err.code(), tonic::Code::Internal);
     assert!(
-        err.message().contains("is defined but does not physically exist"),
-        "Error message should indicate a state mismatch."
+        err.message()
+            .starts_with("Internal server error (reference: ")
     );
+    assert!(!err.message().contains(&context.category_table));
 }
 
 // ========================================================================

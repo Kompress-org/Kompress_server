@@ -480,5 +480,9 @@ async fn get_profile_details_fails_on_corrupted_columns_metadata() {
     .expect_err("expected corrupted metadata to fail");
 
     assert_eq!(err.code(), Code::Internal);
-    assert!(err.message().contains("broken_table"));
+    assert!(
+        err.message()
+            .starts_with("Internal server error (reference: ")
+    );
+    assert!(!err.message().contains("broken_table"));
 }
