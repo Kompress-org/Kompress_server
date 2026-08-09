@@ -2,11 +2,26 @@
 
 use rand::RngExt;
 use rand::distr::Alphanumeric;
+use server::auth::logic::{jwt::Claims, rbac};
 use sqlx::{Connection, Executor, PgConnection, PgPool, Row, postgres::PgPoolOptions};
 use std::collections::HashMap;
 use std::env;
+use tonic::Request;
+use uuid::Uuid;
 
 const ISOLATED_TEST_PROFILE_DESCRIPTION: &str = "__isolated_test_profile__";
+
+pub fn superadmin_request<T>(message: T) -> Request<T> {
+    let mut request = Request::new(message);
+    request.extensions_mut().insert(Claims {
+        sub: Uuid::nil(),
+        exp: i64::MAX,
+        role: rbac::SUPERADMIN.to_string(),
+        username: "integration-test".to_string(),
+        pv: rbac::policy_version(),
+    });
+    request
+}
 
 pub fn unique_profile_name() -> String {
     format!(

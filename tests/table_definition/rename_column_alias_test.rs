@@ -1,4 +1,4 @@
-use crate::common::setup_isolated_db;
+use crate::common::{setup_isolated_db, superadmin_request};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, DeleteTableRequest, PostTableDefinitionRequest, RenameColumnAliasRequest,
 };
@@ -211,7 +211,6 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
     };
     use server::table_validation::get::service::TableValidationSvc;
     use server::table_definition::handlers::add_table_columns::add_table_columns;
-    use tonic::Request;
 
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("validation_real_name");
@@ -268,7 +267,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
     let service = TableValidationSvc { db: pool.clone() };
 
     let physical_input = service
-        .update_field_validation(Request::new(UpdateFieldValidationRequest {
+        .update_field_validation(superadmin_request(UpdateFieldValidationRequest {
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             data_key: physical_name.clone(),
@@ -288,7 +287,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
     assert_eq!(physical_input.code(), Code::InvalidArgument);
 
     service
-        .update_field_validation(Request::new(UpdateFieldValidationRequest {
+        .update_field_validation(superadmin_request(UpdateFieldValidationRequest {
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             data_key: "amount".to_string(),
@@ -320,7 +319,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
     assert_eq!(stored_before.1, physical_name);
 
     service
-        .lock_field_validation(Request::new(LockFieldValidationRequest {
+        .lock_field_validation(superadmin_request(LockFieldValidationRequest {
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             data_key: "amount".to_string(),
@@ -353,7 +352,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
     assert_eq!(stored_after, stored_before);
 
     let response = service
-        .get_table_validation(Request::new(GetTableValidationRequest {
+        .get_table_validation(superadmin_request(GetTableValidationRequest {
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
         }))
@@ -364,7 +363,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
     assert_eq!(response.fields[0].data_key, "total_amount");
 
     let old_alias = service
-        .update_field_validation(Request::new(UpdateFieldValidationRequest {
+        .update_field_validation(superadmin_request(UpdateFieldValidationRequest {
             profile_name,
             table_name: "orders".to_string(),
             data_key: "amount".to_string(),
@@ -1033,7 +1032,7 @@ use server::server::services::table_script_service::TableScriptService;
         db_pool: pool.clone(),
     };
     let scripts = service
-        .get_table_scripts(tonic::Request::new(GetTableScriptsRequest {
+        .get_table_scripts(superadmin_request(GetTableScriptsRequest {
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
         }))

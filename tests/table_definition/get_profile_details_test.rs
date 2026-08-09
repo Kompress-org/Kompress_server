@@ -1,4 +1,4 @@
-use crate::common::setup_isolated_db;
+use crate::common::{setup_isolated_db, superadmin_request};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
 };
@@ -8,7 +8,7 @@ use server::table_definition::handlers::post_table_definition;
 use server::table_script::handlers::post_table_script::post_table_script;
 use sqlx::PgPool;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tonic::{Code, Request};
+use tonic::Code;
 
 fn unique_profile_name(prefix: &str) -> String {
     format!(
@@ -84,7 +84,7 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
 
     let response = get_profile_details(
         &pool,
-        Request::new(GetProfileDetailsRequest {
+        superadmin_request(GetProfileDetailsRequest {
             profile_name: profile_name.clone(),
         }),
     )
@@ -235,7 +235,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
 
     let response = get_profile_details(
         &pool,
-        Request::new(GetProfileDetailsRequest {
+        superadmin_request(GetProfileDetailsRequest {
             profile_name: profile_name.clone(),
         }),
     )
@@ -306,7 +306,7 @@ async fn get_profile_details_describes_generated_phone_columns() {
 
     let response = get_profile_details(
         &pool,
-        Request::new(GetProfileDetailsRequest { profile_name }),
+        superadmin_request(GetProfileDetailsRequest { profile_name }),
     )
     .await
     .expect("expected successful profile details response")
@@ -367,7 +367,7 @@ async fn get_profile_details_describes_generated_iban_columns() {
 
     let response = get_profile_details(
         &pool,
-        Request::new(GetProfileDetailsRequest { profile_name }),
+        superadmin_request(GetProfileDetailsRequest { profile_name }),
     )
     .await
     .expect("expected successful profile details response")
@@ -405,7 +405,7 @@ async fn get_profile_details_returns_empty_tables_for_existing_profile() {
 
     let response = get_profile_details(
         &pool,
-        Request::new(GetProfileDetailsRequest {
+        superadmin_request(GetProfileDetailsRequest {
             profile_name: profile_name.clone(),
         }),
     )
@@ -424,7 +424,7 @@ async fn get_profile_details_rejects_missing_profile() {
 
     let err = get_profile_details(
         &pool,
-        Request::new(GetProfileDetailsRequest {
+        superadmin_request(GetProfileDetailsRequest {
             profile_name: "missing_profile".to_string(),
         }),
     )
@@ -442,7 +442,7 @@ async fn get_profile_details_rejects_blank_profile_name() {
 
     let err = get_profile_details(
         &pool,
-        Request::new(GetProfileDetailsRequest {
+        superadmin_request(GetProfileDetailsRequest {
             profile_name: "   ".to_string(),
         }),
     )
@@ -474,7 +474,7 @@ async fn get_profile_details_fails_on_corrupted_columns_metadata() {
 
     let err = get_profile_details(
         &pool,
-        Request::new(GetProfileDetailsRequest { profile_name }),
+        superadmin_request(GetProfileDetailsRequest { profile_name }),
     )
     .await
     .expect_err("expected corrupted metadata to fail");

@@ -1,4 +1,4 @@
-use crate::common::setup_isolated_db;
+use crate::common::{setup_isolated_db, superadmin_request};
 use common::proto::komp_ac::search::{
     SearchOrder, SearchOrderDirection, SearchRequest, searcher_server::Searcher,
 };
@@ -70,7 +70,7 @@ async fn search2_accepts_aliases_and_rejects_real_column_names() {
     };
 
     service
-        .search_table(Request::new(Search2Request {
+        .search_table(superadmin_request(Search2Request {
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
             column_filters: vec![ColumnFilter {
@@ -113,7 +113,7 @@ async fn search2_accepts_aliases_and_rejects_real_column_names() {
         },
     ] {
         let error = service
-            .search_table(Request::new(request))
+            .search_table(superadmin_request(request))
             .await
             .expect_err("real column names must be rejected by the public API");
         assert_eq!(error.code(), Code::InvalidArgument);

@@ -1,4 +1,4 @@
-use crate::common::{setup_test_db, test_profile_name};
+use crate::common::{setup_test_db, superadmin_request, test_profile_name};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::table_validation::validation_set_rule_item::Source as ValidationSetRuleItemSource;
 use common::proto::komp_ac::table_validation::{
@@ -13,7 +13,7 @@ use server::table_definition::handlers::post_table_definition;
 use server::table_validation::get::service::TableValidationSvc;
 use sqlx::PgPool;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tonic::{Code, Request};
+use tonic::Code;
 
 struct ValidationTestContext {
     pool: PgPool,
@@ -82,7 +82,7 @@ async fn update_field_validation_persists_and_get_returns_canonical_config() {
 
     let update_response = TableValidationService::update_field_validation(
         &svc,
-        Request::new(UpdateFieldValidationRequest {
+        superadmin_request(UpdateFieldValidationRequest {
             profile_name: ctx.profile_name.clone(),
             table_name: ctx.table_name.clone(),
             data_key: "code".into(),
@@ -132,7 +132,7 @@ async fn update_field_validation_persists_and_get_returns_canonical_config() {
 
     let response = TableValidationService::get_table_validation(
         &svc,
-        Request::new(GetTableValidationRequest {
+        superadmin_request(GetTableValidationRequest {
             profile_name: ctx.profile_name.clone(),
             table_name: ctx.table_name.clone(),
         }),
@@ -176,7 +176,7 @@ async fn replace_table_validation_removes_omitted_fields() {
     for data_key in ["code", "status"] {
         TableValidationService::update_field_validation(
             &svc,
-            Request::new(UpdateFieldValidationRequest {
+            superadmin_request(UpdateFieldValidationRequest {
                 profile_name: ctx.profile_name.clone(),
                 table_name: ctx.table_name.clone(),
                 data_key: data_key.into(),
@@ -203,7 +203,7 @@ async fn replace_table_validation_removes_omitted_fields() {
 
     let replace_response = TableValidationService::replace_table_validation(
         &svc,
-        Request::new(ReplaceTableValidationRequest {
+        superadmin_request(ReplaceTableValidationRequest {
             profile_name: ctx.profile_name.clone(),
             table_name: ctx.table_name.clone(),
             fields: vec![FieldValidation {
@@ -243,7 +243,7 @@ async fn replace_table_validation_removes_omitted_fields() {
 
     let response = TableValidationService::get_table_validation(
         &svc,
-        Request::new(GetTableValidationRequest {
+        superadmin_request(GetTableValidationRequest {
             profile_name: ctx.profile_name.clone(),
             table_name: ctx.table_name.clone(),
         }),
@@ -268,7 +268,7 @@ async fn update_field_validation_rejects_unknown_column() {
 
     let error = TableValidationService::update_field_validation(
         &svc,
-        Request::new(UpdateFieldValidationRequest {
+        superadmin_request(UpdateFieldValidationRequest {
             profile_name: ctx.profile_name.clone(),
             table_name: ctx.table_name.clone(),
             data_key: "missing_column".into(),
@@ -306,7 +306,7 @@ async fn validation_set_applies_resolved_rules_to_field() {
 
     TableValidationService::upsert_validation_rule(
         &svc,
-        Request::new(UpsertValidationRuleRequest {
+        superadmin_request(UpsertValidationRuleRequest {
             profile_name: ctx.profile_name.clone(),
             rule: Some(ValidationRuleDefinition {
                 id: None,
@@ -335,7 +335,7 @@ async fn validation_set_applies_resolved_rules_to_field() {
 
     TableValidationService::upsert_validation_rule(
         &svc,
-        Request::new(UpsertValidationRuleRequest {
+        superadmin_request(UpsertValidationRuleRequest {
             profile_name: ctx.profile_name.clone(),
             rule: Some(ValidationRuleDefinition {
                 id: None,
@@ -376,7 +376,7 @@ async fn validation_set_applies_resolved_rules_to_field() {
 
     TableValidationService::upsert_validation_set(
         &svc,
-        Request::new(UpsertValidationSetRequest {
+        superadmin_request(UpsertValidationSetRequest {
             profile_name: ctx.profile_name.clone(),
             set: Some(ValidationSetDefinition {
                 name: "phone".into(),
@@ -408,7 +408,7 @@ async fn validation_set_applies_resolved_rules_to_field() {
 
     let sets = TableValidationService::list_validation_sets(
         &svc,
-        Request::new(ListValidationSetsRequest {
+        superadmin_request(ListValidationSetsRequest {
             profile_name: ctx.profile_name.clone(),
         }),
     )
@@ -427,7 +427,7 @@ async fn validation_set_applies_resolved_rules_to_field() {
 
     TableValidationService::apply_validation_set(
         &svc,
-        Request::new(ApplyValidationSetRequest {
+        superadmin_request(ApplyValidationSetRequest {
             profile_name: ctx.profile_name.clone(),
             table_name: ctx.table_name.clone(),
             data_key: "code".into(),
@@ -439,7 +439,7 @@ async fn validation_set_applies_resolved_rules_to_field() {
 
     let response = TableValidationService::get_table_validation(
         &svc,
-        Request::new(GetTableValidationRequest {
+        superadmin_request(GetTableValidationRequest {
             profile_name: ctx.profile_name.clone(),
             table_name: ctx.table_name.clone(),
         }),
@@ -468,7 +468,7 @@ async fn inline_validation_set_applies_without_listing_inline_rule_globally() {
 
     TableValidationService::upsert_validation_set(
         &svc,
-        Request::new(UpsertValidationSetRequest {
+        superadmin_request(UpsertValidationSetRequest {
             profile_name: ctx.profile_name.clone(),
             set: Some(ValidationSetDefinition {
                 name: set_name.clone(),
@@ -490,7 +490,7 @@ async fn inline_validation_set_applies_without_listing_inline_rule_globally() {
 
     let rules = TableValidationService::list_validation_rules(
         &svc,
-        Request::new(ListValidationRulesRequest {
+        superadmin_request(ListValidationRulesRequest {
             profile_name: ctx.profile_name.clone(),
         }),
     )
@@ -502,7 +502,7 @@ async fn inline_validation_set_applies_without_listing_inline_rule_globally() {
 
     let sets = TableValidationService::list_validation_sets(
         &svc,
-        Request::new(ListValidationSetsRequest {
+        superadmin_request(ListValidationSetsRequest {
             profile_name: ctx.profile_name.clone(),
         }),
     )
@@ -529,7 +529,7 @@ async fn inline_validation_set_applies_without_listing_inline_rule_globally() {
 
     TableValidationService::apply_validation_set(
         &svc,
-        Request::new(ApplyValidationSetRequest {
+        superadmin_request(ApplyValidationSetRequest {
             profile_name: ctx.profile_name.clone(),
             table_name: ctx.table_name.clone(),
             data_key: "code".into(),
@@ -541,7 +541,7 @@ async fn inline_validation_set_applies_without_listing_inline_rule_globally() {
 
     let response = TableValidationService::get_table_validation(
         &svc,
-        Request::new(GetTableValidationRequest {
+        superadmin_request(GetTableValidationRequest {
             profile_name: ctx.profile_name.clone(),
             table_name: ctx.table_name.clone(),
         }),
@@ -571,7 +571,7 @@ async fn mixed_validation_set_resolves_global_updates_and_private_inline_updates
 
     let applied = TableValidationService::apply_validation_set(
         &svc,
-        Request::new(ApplyValidationSetRequest {
+        superadmin_request(ApplyValidationSetRequest {
             profile_name: ctx.profile_name.clone(),
             table_name: ctx.table_name.clone(),
             data_key: "code".into(),
@@ -592,7 +592,7 @@ async fn mixed_validation_set_resolves_global_updates_and_private_inline_updates
 
     let applied_after_global_update = TableValidationService::apply_validation_set(
         &svc,
-        Request::new(ApplyValidationSetRequest {
+        superadmin_request(ApplyValidationSetRequest {
             profile_name: ctx.profile_name.clone(),
             table_name: ctx.table_name.clone(),
             data_key: "status".into(),
@@ -620,7 +620,7 @@ async fn mixed_validation_set_resolves_global_updates_and_private_inline_updates
 
     let mixed_after_inline_update = TableValidationService::apply_validation_set(
         &svc,
-        Request::new(ApplyValidationSetRequest {
+        superadmin_request(ApplyValidationSetRequest {
             profile_name: ctx.profile_name.clone(),
             table_name: ctx.table_name.clone(),
             data_key: "code".into(),
@@ -644,7 +644,7 @@ async fn mixed_validation_set_resolves_global_updates_and_private_inline_updates
 
     let private_after_other_set_update = TableValidationService::apply_validation_set(
         &svc,
-        Request::new(ApplyValidationSetRequest {
+        superadmin_request(ApplyValidationSetRequest {
             profile_name: ctx.profile_name.clone(),
             table_name: ctx.table_name.clone(),
             data_key: "status".into(),
@@ -694,7 +694,7 @@ async fn upsert_required_rule(
 ) {
     TableValidationService::upsert_validation_rule(
         svc,
-        Request::new(UpsertValidationRuleRequest {
+        superadmin_request(UpsertValidationRuleRequest {
             profile_name: profile_name.to_string(),
             rule: Some(ValidationRuleDefinition {
                 id: None,
@@ -725,7 +725,7 @@ async fn upsert_inline_limits_set(
 ) {
     TableValidationService::upsert_validation_set(
         svc,
-        Request::new(UpsertValidationSetRequest {
+        superadmin_request(UpsertValidationSetRequest {
             profile_name: profile_name.to_string(),
             set: Some(ValidationSetDefinition {
                 name: set_name.to_string(),
@@ -755,7 +755,7 @@ async fn upsert_mixed_set(
 ) {
     TableValidationService::upsert_validation_set(
         svc,
-        Request::new(UpsertValidationSetRequest {
+        superadmin_request(UpsertValidationSetRequest {
             profile_name: profile_name.to_string(),
             set: Some(ValidationSetDefinition {
                 name: set_name.to_string(),
