@@ -27,6 +27,7 @@ use crate::accounting::{
     unmap_opening_balance_account,
 };
 use crate::auth::logic::jwt::Claims;
+use crate::auth::logic::rbac::{self, action, resource};
 use crate::indexer::{IndexCommand, IndexCommandData, notify_indexer};
 use uuid::Uuid;
 
@@ -50,17 +51,16 @@ fn authorize_accountant<T>(request: &Request<T>) -> Result<Uuid, Status> {
 }
 
 fn authorize_admin<T>(request: &Request<T>) -> Result<Uuid, Status> {
+    rbac::authorize(
+        request,
+        resource::OPENING_BALANCE_MAPPING,
+        action::MANAGE,
+    )?;
     let claims = request
         .extensions()
         .get::<Claims>()
         .ok_or(Status::unauthenticated("Missing authentication claims"))?;
-    if claims.role == "admin" {
-        Ok(claims.sub)
-    } else {
-        Err(Status::permission_denied(
-            "Only admin role can map opening balance accounts",
-        ))
-    }
+    Ok(claims.sub)
 }
 
 fn authorize_deleted_journal_read<T>(_request: &Request<T>) -> Result<(), Status> {
@@ -310,13 +310,21 @@ mod tests {
         assert_eq!(error.code(), Code::PermissionDenied);
     }
 
-    #[test]
-    fn admin_may_map_opening_balance_accounts() {
+    #[tokio::test]
+    async fn admin_may_map_opening_balance_accounts() {
+        let _ = crate::auth::logic::rbac::init_rbac().await;
         assert!(authorize_admin(&request_with_role("admin")).is_ok());
     }
 
-    #[test]
-    fn accountant_may_not_map_opening_balance_accounts() {
+    #[tokio::test]
+    async fn superadmin_may_map_opening_balance_accounts() {
+        let _ = crate::auth::logic::rbac::init_rbac().await;
+        assert!(authorize_admin(&request_with_role("superadmin")).is_ok());
+    }
+
+    #[tokio::test]
+    async fn accountant_may_not_map_opening_balance_accounts() {
+        let _ = crate::auth::logic::rbac::init_rbac().await;
         let error = authorize_admin(&request_with_role("accountant"))
             .expect_err("non-admin must be rejected");
         assert_eq!(error.code(), Code::PermissionDenied);

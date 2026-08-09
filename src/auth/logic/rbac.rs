@@ -47,6 +47,7 @@ pub mod resource {
     pub const SEARCH: &str = "search";
     pub const ANALYTICS: &str = "analytics";
     pub const AUTHORIZATION: &str = "authorization";
+    pub const OPENING_BALANCE_MAPPING: &str = "opening_balance_mapping";
 }
 
 /// Actions a role can perform on a resource.
@@ -59,7 +60,7 @@ pub mod action {
     pub const MANAGE: &str = "manage";
 }
 
-pub const KNOWN_RESOURCES: [&str; 9] = [
+pub const KNOWN_RESOURCES: [&str; 10] = [
     resource::TABLES_DATA,
     resource::TABLE_DEFINITION,
     resource::TABLE_SCRIPT,
@@ -69,6 +70,7 @@ pub const KNOWN_RESOURCES: [&str; 9] = [
     resource::SEARCH,
     resource::ANALYTICS,
     resource::AUTHORIZATION,
+    resource::OPENING_BALANCE_MAPPING,
 ];
 
 pub const KNOWN_ACTIONS: [&str; 4] = [action::READ, action::WRITE, action::BULK, action::MANAGE];
@@ -104,6 +106,7 @@ fn policies() -> Vec<Vec<String>> {
         ("admin", TABLES_DATA, BULK),
         ("admin", BACKUP, MANAGE),
         ("admin", AUTHORIZATION, MANAGE),
+        ("admin", OPENING_BALANCE_MAPPING, MANAGE),
         // superadmin: unrestricted
         ("superadmin", "*", "*"),
     ]
@@ -229,6 +232,14 @@ mod tests {
         assert!(enforce("admin", resource::TABLES_DATA, action::BULK).unwrap());
         assert!(enforce("admin", resource::BACKUP, action::MANAGE).unwrap());
         assert!(enforce("admin", resource::AUTHORIZATION, action::MANAGE).unwrap());
+        assert!(
+            enforce(
+                "admin",
+                resource::OPENING_BALANCE_MAPPING,
+                action::MANAGE
+            )
+            .unwrap()
+        );
     }
 
     #[tokio::test]

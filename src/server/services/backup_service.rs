@@ -1,4 +1,4 @@
-use crate::auth::logic::jwt::Claims;
+use crate::auth::logic::rbac::{self, action, resource};
 use common::proto::komp_ac::{
     backup::{
         BackupInfoResponse, BackupOperationResponse, BackupType, GetOperationStatusRequest,
@@ -71,18 +71,7 @@ impl PgBackRestConfig {
 }
 
 fn authorize_admin<T>(request: &Request<T>) -> Result<(), Status> {
-    let claims = request
-        .extensions()
-        .get::<Claims>()
-        .ok_or(Status::unauthenticated("Missing authentication claims"))?;
-
-    if claims.role != "admin" {
-        return Err(Status::permission_denied(
-            "Only admin role can manage database backups",
-        ));
-    }
-
-    Ok(())
+    rbac::authorize(request, resource::BACKUP, action::MANAGE)
 }
 
 #[tonic::async_trait]

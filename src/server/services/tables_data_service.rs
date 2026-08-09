@@ -5,6 +5,7 @@ use tokio::sync::mpsc;
 use tonic::{Request, Response, Status};
 
 use crate::auth::logic::jwt::Claims;
+use crate::auth::logic::rbac::{self, action, resource};
 use crate::shared::phone_number::validate_phone_country;
 use crate::shared::temporal::validate_timezone;
 use crate::tables_data::handlers::{
@@ -51,18 +52,7 @@ fn authorize_accountant<T>(request: &Request<T>) -> Result<Uuid, Status> {
 }
 
 fn authorize_admin<T>(request: &Request<T>) -> Result<(), Status> {
-    let claims = request
-        .extensions()
-        .get::<Claims>()
-        .ok_or(Status::unauthenticated("Missing authentication claims"))?;
-
-    if claims.role != "admin" {
-        return Err(Status::permission_denied(
-            "Only admin role can perform bulk table data operations",
-        ));
-    }
-
-    Ok(())
+    rbac::authorize(request, resource::TABLES_DATA, action::BULK)
 }
 
 /// Validates the client operation timestamp to bound the accepted replay window.
@@ -315,8 +305,9 @@ mod tests {
         assert_eq!(error.message(), "Missing authentication claims");
     }
 
-    #[test]
-    fn authorize_admin_allows_admin_role() {
+    #[tokio::test]
+    async fn authorize_admin_allows_admin_role() {
+        let _ = crate::auth::logic::rbac::init_rbac().await;
         let mut request = Request::new(());
         request.extensions_mut().insert(make_claims("admin"));
 
@@ -325,8 +316,20 @@ mod tests {
         assert!(result.is_ok());
     }
 
-    #[test]
-    fn authorize_admin_rejects_non_admin_role() {
+    #[tokio::test]
+    async fn authorize_admin_allows_superadmin_role() {
+        let _ = crate::auth::logic::rbac::init_rbac().await;
+        let mut request = Request::new(());
+        request.extensions_mut().insert(make_claims("superadmin"));
+
+        let result = authorize_admin(&request);
+
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn authorize_admin_rejects_non_admin_role() {
+        let _ = crate::auth::logic::rbac::init_rbac().await;
         let mut request = Request::new(());
         request.extensions_mut().insert(make_claims("accountant"));
 
@@ -335,7 +338,7 @@ mod tests {
         assert_eq!(error.code(), Code::PermissionDenied);
         assert_eq!(
             error.message(),
-            "Only admin role can perform bulk table data operations"
+            "Role 'accountant' may not perform 'bulk' on 'tables_data'"
         );
     }
 
