@@ -125,9 +125,9 @@ pub(crate) async fn create_managed_table(
 ) -> Result<CreatedManagedTable, Status> {
     let (create_sql, index_sql, post_create_sql) = generate_table_sql(tx, definition).await?;
     let stored_columns_json = serde_json::to_value(&definition.stored_columns)
-        .map_err(|error| Status::internal(format!("Failed to serialize columns: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to serialize columns: {error}")))?;
     let stored_indexes_json = serde_json::to_value(&definition.indexes)
-        .map_err(|error| Status::internal(format!("Failed to serialize indexes: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to serialize indexes: {error}")))?;
 
     let table_definition_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO table_definitions
@@ -149,7 +149,7 @@ pub(crate) async fn create_managed_table(
         }) {
             return Status::already_exists("Table already exists in this profile");
         }
-        Status::internal(format!("Database error: {error}"))
+        crate::shared::error::internal(format!("Database error: {error}"))
     })?;
 
     let mut column_ids = HashMap::new();
@@ -173,7 +173,7 @@ pub(crate) async fn create_managed_table(
         .bind(&column.currency)
         .fetch_one(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to save column mapping: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to save column mapping: {error}")))?;
         column_ids.insert(column.display_name.clone(), column_id);
     }
 
@@ -192,7 +192,7 @@ pub(crate) async fn create_managed_table(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Failed to insert default validation rule for column {}: {error}",
                 column.display_name
             ))
@@ -201,7 +201,7 @@ pub(crate) async fn create_managed_table(
 
     for (linked_id, link_name) in &definition.links {
         let column_id = column_ids.get(link_name).ok_or_else(|| {
-            Status::internal(format!("Link '{link_name}' has no column of its own"))
+            crate::shared::error::internal(format!("Link '{link_name}' has no column of its own"))
         })?;
         sqlx::query(
             r#"INSERT INTO table_definition_links
@@ -213,7 +213,7 @@ pub(crate) async fn create_managed_table(
         .bind(linked_id)
         .execute(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to save link: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to save link: {error}")))?;
     }
 
     let create_schema_sql = format!(
@@ -223,18 +223,18 @@ pub(crate) async fn create_managed_table(
     sqlx::query(sqlx::AssertSqlSafe(create_schema_sql))
         .execute(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Schema creation failed: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Schema creation failed: {error}")))?;
     sqlx::query(sqlx::AssertSqlSafe(create_sql.clone()))
         .execute(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Table creation failed: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Table creation failed: {error}")))?;
 
     for sql in post_create_sql {
         sqlx::query(sqlx::AssertSqlSafe(sql))
             .execute(&mut **tx)
             .await
             .map_err(|error| {
-                Status::internal(format!("System table setup failed: {error}"))
+                crate::shared::error::internal(format!("System table setup failed: {error}"))
             })?;
     }
 
@@ -242,7 +242,7 @@ pub(crate) async fn create_managed_table(
         sqlx::query(sqlx::AssertSqlSafe(sql.clone()))
             .execute(&mut **tx)
             .await
-            .map_err(|error| Status::internal(format!("Index creation failed: {error}")))?;
+            .map_err(|error| crate::shared::error::internal(format!("Index creation failed: {error}")))?;
     }
 
     Ok(CreatedManagedTable {
@@ -336,7 +336,7 @@ async fn generate_table_sql(
             .iter()
             .find(|column| &column.display_name == link_name)
             .ok_or_else(|| {
-                Status::internal(format!("Link '{link_name}' has no column of its own"))
+                crate::shared::error::internal(format!("Link '{link_name}' has no column of its own"))
             })?;
         all_indexes.push(format!(
             "CREATE INDEX {} ON {} ({})",
@@ -393,7 +393,7 @@ pub(crate) fn accounting_transfer_index_sql(
                 .find(|(column_name, _)| *column_name == display_name)
                 .map(|(_, physical_name)| *physical_name)
                 .ok_or_else(|| {
-                    Status::internal(format!(
+                    crate::shared::error::internal(format!(
                         "Generated accounting transfer column '{}' is missing",
                         display_name
                     ))
@@ -416,7 +416,7 @@ async fn get_table_name_by_id(
         .bind(table_id)
         .fetch_one(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Table lookup failed: {error}")))
+        .map_err(|error| crate::shared::error::internal(format!("Table lookup failed: {error}")))
 }
 
 fn quote_identifier(identifier: &str) -> String {

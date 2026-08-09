@@ -10,7 +10,7 @@ pub async fn table_has_rows(
     sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(query))
         .fetch_one(db_pool)
         .await
-        .map_err(|e| Status::internal(format!("Failed to check table data state: {}", e)))
+        .map_err(|e| crate::shared::error::internal(format!("Failed to check table data state: {}", e)))
 }
 
 pub async fn table_has_rows_in_tx(
@@ -22,7 +22,7 @@ pub async fn table_has_rows_in_tx(
     sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(query))
         .fetch_one(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Failed to check table data state: {}", e)))
+        .map_err(|e| crate::shared::error::internal(format!("Failed to check table data state: {}", e)))
 }
 
 pub async fn table_column_has_data_in_tx(
@@ -39,7 +39,7 @@ pub async fn table_column_has_data_in_tx(
     sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(query))
         .fetch_one(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Failed to check column data state: {}", e)))
+        .map_err(|e| crate::shared::error::internal(format!("Failed to check column data state: {}", e)))
 }
 
 pub fn reject_if_table_has_rows(

@@ -16,7 +16,7 @@ pub async fn get_table_data_count(
     .fetch_optional(db_pool)
     .await
     .map_err(|e| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Profile lookup error for '{}': {}",
             request.profile_name, e
         ))
@@ -43,7 +43,7 @@ pub async fn get_table_data_count(
     .fetch_one(db_pool)
     .await
     .map_err(|e| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Table definition verification error for '{}.{}': {}",
             request.profile_name, request.table_name, e
         ))
@@ -77,13 +77,13 @@ pub async fn get_table_data_count(
         Err(e) => {
             if let Some(db_err) = e.as_database_error() {
                 if db_err.code() == Some(std::borrow::Cow::Borrowed("42P01")) {
-                    return Err(Status::internal(format!(
+                    return Err(crate::shared::error::internal(format!(
                         "Table '{}' is defined but does not physically exist in the database as {}.",
                         request.table_name, qualified_table
                     )));
                 }
             }
-            Err(Status::internal(format!(
+            Err(crate::shared::error::internal(format!(
                 "Count query failed for table {}: {}",
                 qualified_table, e
             )))

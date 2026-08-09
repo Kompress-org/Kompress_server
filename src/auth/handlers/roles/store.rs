@@ -67,7 +67,7 @@ pub(crate) fn validate_role_name(name: &str) -> Result<&str, Status> {
 }
 
 pub(super) fn database_error(error: sqlx::Error) -> Status {
-    Status::internal(format!("Role database operation failed: {error}"))
+    crate::shared::error::internal(format!("Role database operation failed: {error}"))
 }
 
 #[cfg(test)]

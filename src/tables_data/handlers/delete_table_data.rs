@@ -33,7 +33,7 @@ pub async fn delete_table_data(
             result => return result,
         }
     }
-    Err(Status::internal("Serializable delete retry loop exhausted"))
+    Err(crate::shared::error::internal("Serializable delete retry loop exhausted"))
 }
 
 async fn delete_table_data_attempt(
@@ -58,7 +58,7 @@ async fn delete_table_data_attempt(
     )
     .fetch_optional(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Profile lookup error: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Profile lookup error: {}", e)))?;
 
     let schema_id = match schema {
         Some(s) => s.id,
@@ -74,7 +74,7 @@ async fn delete_table_data_attempt(
     )
     .fetch_optional(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Table verification error: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Table verification error: {}", e)))?;
 
     let table_definition =
         table_definition.ok_or_else(|| Status::not_found("Table not found in profile"))?;
@@ -84,13 +84,13 @@ async fn delete_table_data_attempt(
         qualify_table_name_for_data(db_pool, &request.profile_name, &request.table_name).await?;
 
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to start delete transaction: {}", error))
+        crate::shared::error::internal(format!("Failed to start delete transaction: {}", error))
     })?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         .execute(&mut *tx)
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to isolate delete transaction: {}", error))
+            crate::shared::error::internal(format!("Failed to isolate delete transaction: {}", error))
         })?;
     let context_query = format!(
         "SELECT id, deleted, row_revision FROM {} WHERE id = $1 FOR UPDATE",
@@ -104,12 +104,12 @@ async fn delete_table_data_attempt(
             if error.as_database_error().is_some_and(|db_error| {
                 db_error.code() == Some(std::borrow::Cow::Borrowed("42P01"))
             }) {
-                return Status::internal(format!(
+                return crate::shared::error::internal(format!(
                     "Table '{}' is defined but does not physically exist in the database as {}",
                     request.table_name, qualified_table
                 ));
             }
-            Status::internal(format!("Failed to load deleted row context: {}", error))
+            crate::shared::error::internal(format!("Failed to load deleted row context: {}", error))
         })?;
 
     let Some(previous_row) = previous_row else {
@@ -120,10 +120,10 @@ async fn delete_table_data_attempt(
     };
     let current_revision: i64 = previous_row
         .try_get("row_revision")
-        .map_err(|error| Status::internal(format!("Failed to decode row revision: {}", error)))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to decode row revision: {}", error)))?;
     let deleted: bool = previous_row
         .try_get("deleted")
-        .map_err(|error| Status::internal(format!("Failed to decode deletion state: {}", error)))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to decode deletion state: {}", error)))?;
 
     if deleted {
         return Err(row_stale_status(format!(
@@ -165,13 +165,13 @@ async fn delete_table_data_attempt(
             // Handle "relation does not exist" error specifically
             if let Some(db_err) = e.as_database_error() {
                 if db_err.code() == Some(std::borrow::Cow::Borrowed("42P01")) {
-                    return Err(Status::internal(format!(
+                    return Err(crate::shared::error::internal(format!(
                         "Table '{}' is defined but does not physically exist in the database as {}",
                         request.table_name, qualified_table
                     )));
                 }
             }
-            return Err(Status::internal(format!("Delete operation failed: {}", e)));
+            return Err(crate::shared::error::internal(format!("Delete operation failed: {}", e)));
         }
     };
 
@@ -195,13 +195,13 @@ async fn delete_table_data_attempt(
         )
         .await
         .map_err(|error| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Failed to persist search-index delete job: {error}"
             ))
         })?;
     }
     tx.commit().await.map_err(|error| {
-        Status::internal(format!("Failed to commit delete transaction: {}", error))
+        crate::shared::error::internal(format!("Failed to commit delete transaction: {}", error))
     })?;
     if success {
         let command = IndexCommand::Delete(IndexCommandData {

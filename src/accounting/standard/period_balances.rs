@@ -78,7 +78,7 @@ pub(super) async fn create_period_balance_snapshot(
     .await?
     {
         let path = account_paths.get(&account_id).ok_or_else(|| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Account {account_id} from period activity is missing from the account hierarchy"
             ))
         })?;
@@ -96,7 +96,7 @@ pub(super) async fn create_period_balance_snapshot(
     .await?
     {
         let path = account_paths.get(&account_id).ok_or_else(|| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Account {account_id} from denomination activity is missing from the account hierarchy"
             ))
         })?;
@@ -153,7 +153,7 @@ pub(super) async fn create_period_balance_snapshot(
                 load_activity(tx, relations, ActivityRange::Before(period_start), currency).await?
             {
                 let path = account_paths.get(&account_id).ok_or_else(|| {
-                    Status::internal(format!(
+                    crate::shared::error::internal(format!(
                         "Account {account_id} from opening activity is missing from the account hierarchy"
                     ))
                 })?;
@@ -165,7 +165,7 @@ pub(super) async fn create_period_balance_snapshot(
                     .await?
             {
                 let path = account_paths.get(&account_id).ok_or_else(|| {
-                    Status::internal(format!(
+                    crate::shared::error::internal(format!(
                         "Account {account_id} from opening denomination activity is missing from the account hierarchy"
                     ))
                 })?;
@@ -180,7 +180,7 @@ pub(super) async fn create_period_balance_snapshot(
                         path,
                         &denomination_currency,
                         debit.checked_sub(credit).ok_or_else(|| {
-                            Status::internal("Denomination opening balance overflow")
+                            crate::shared::error::internal("Denomination opening balance overflow")
                         })?,
                     )?;
                 }
@@ -210,7 +210,7 @@ pub(super) async fn create_period_balance_snapshot(
             .opening
             .checked_add(amounts.debit)
             .and_then(|value| value.checked_sub(amounts.credit))
-            .ok_or_else(|| Status::internal("Denomination closing balance overflow"))?;
+            .ok_or_else(|| crate::shared::error::internal("Denomination closing balance overflow"))?;
         denomination_rows.push(DenominationSnapshotRow {
             account_segments,
             denomination_currency,
@@ -274,7 +274,7 @@ async fn load_activity(
         ActivityRange::Before(start) => query.bind(start.to_sqlx()),
     };
     let rows = query.fetch_all(&mut **tx).await.map_err(|error| {
-        Status::internal(format!("Failed to aggregate {}: {error}", range.context()))
+        crate::shared::error::internal(format!("Failed to aggregate {}: {error}", range.context()))
     })?;
     rows.into_iter()
         .map(|(account_id, debit, credit)| {
@@ -297,7 +297,7 @@ async fn load_account_currencies(
     .fetch_all(&mut **tx)
     .await
     .map(|rows| rows.into_iter().collect())
-    .map_err(|error| Status::internal(format!("Failed to load account currencies: {error}")))
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load account currencies: {error}")))
 }
 
 async fn load_denomination_activity(
@@ -327,7 +327,7 @@ async fn load_denomination_activity(
         ActivityRange::Before(start) => query.bind(start.to_sqlx()),
     };
     query.fetch_all(&mut **tx).await.map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to aggregate {} denomination quantities: {error}",
             range.context()
         ))
@@ -340,7 +340,7 @@ fn ensure_account_denomination(
     account_currencies: &BTreeMap<i64, String>,
 ) -> Result<(), Status> {
     let account_currency = account_currencies.get(&account_id).ok_or_else(|| {
-        Status::internal(format!("Account {account_id} is missing its denomination currency"))
+        crate::shared::error::internal(format!("Account {account_id} is missing its denomination currency"))
     })?;
     if account_currency == activity_currency {
         Ok(())
@@ -368,11 +368,11 @@ fn add_denomination_activity(
     amounts.debit = amounts
         .debit
         .checked_add(debit)
-        .ok_or_else(|| Status::internal("Denomination debit overflow"))?;
+        .ok_or_else(|| crate::shared::error::internal("Denomination debit overflow"))?;
     amounts.credit = amounts
         .credit
         .checked_add(credit)
-        .ok_or_else(|| Status::internal("Denomination credit overflow"))?;
+        .ok_or_else(|| crate::shared::error::internal("Denomination credit overflow"))?;
     Ok(())
 }
 
@@ -392,7 +392,7 @@ fn add_denomination_opening(
     amounts.opening = amounts
         .opening
         .checked_add(opening)
-        .ok_or_else(|| Status::internal("Denomination opening balance overflow"))?;
+        .ok_or_else(|| crate::shared::error::internal("Denomination opening balance overflow"))?;
     Ok(())
 }
 
@@ -460,7 +460,7 @@ fn ensure_same_currency(left: &IsoMoney, right: &IsoMoney) -> Result<(), Status>
     if left.currency() == right.currency() {
         Ok(())
     } else {
-        Err(Status::internal(format!(
+        Err(crate::shared::error::internal(format!(
             "Account activity mixes {} and {}",
             left.currency().iso_alpha_code,
             right.currency().iso_alpha_code
@@ -491,7 +491,7 @@ async fn insert_snapshot_rows(
                 .push_bind(*row.closing.amount());
         });
         query.build().execute(&mut **tx).await.map_err(|error| {
-            Status::internal(format!("Failed to insert period balance snapshot: {error}"))
+            crate::shared::error::internal(format!("Failed to insert period balance snapshot: {error}"))
         })?;
     }
     Ok(())
@@ -521,7 +521,7 @@ async fn insert_denomination_snapshot_rows(
                 .push_bind(row.closing);
         });
         query.build().execute(&mut **tx).await.map_err(|error| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Failed to insert period denomination snapshot: {error}"
             ))
         })?;
@@ -530,11 +530,11 @@ async fn insert_denomination_snapshot_rows(
 }
 
 fn money_read_error(error: String) -> Status {
-    Status::internal(format!("Failed to read stored money: {error}"))
+    crate::shared::error::internal(format!("Failed to read stored money: {error}"))
 }
 
 fn money_calculation_error(error: String) -> Status {
-    Status::internal(format!("Failed to calculate period money: {error}"))
+    crate::shared::error::internal(format!("Failed to calculate period money: {error}"))
 }
 
 #[cfg(test)]

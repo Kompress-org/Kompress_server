@@ -71,7 +71,7 @@ async fn fetch_history_for_profile(
     .bind(profile_name)
     .fetch_all(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Failed to fetch column alias rename history: {}", e)))
+    .map_err(|e| crate::shared::error::internal(format!("Failed to fetch column alias rename history: {}", e)))
 }
 
 async fn fetch_history_for_table(
@@ -91,5 +91,5 @@ async fn fetch_history_for_table(
     .bind(table_definition_id)
     .fetch_all(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Failed to fetch column alias rename history: {}", e)))
+    .map_err(|e| crate::shared::error::internal(format!("Failed to fetch column alias rename history: {}", e)))
 }

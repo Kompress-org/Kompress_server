@@ -46,7 +46,7 @@ pub async fn reject_system_table_by_name(
     .bind(table_name)
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Table kind lookup failed: {}", error)))?
+    .map_err(|error| crate::shared::error::internal(format!("Table kind lookup failed: {}", error)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
     if table_kind == SYSTEM_TABLE_KIND {
@@ -64,7 +64,7 @@ pub async fn reject_system_table_by_id(
             .bind(table_definition_id)
             .fetch_optional(db_pool)
             .await
-            .map_err(|error| Status::internal(format!("Table kind lookup failed: {}", error)))?
+            .map_err(|error| crate::shared::error::internal(format!("Table kind lookup failed: {}", error)))?
             .ok_or_else(|| Status::not_found("Table definition not found"))?;
 
     if table_kind == SYSTEM_TABLE_KIND {
@@ -96,7 +96,7 @@ pub async fn reject_system_table_rows_by_id(
     .bind(table_definition_id)
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Table kind lookup failed: {}", error)))?
+    .map_err(|error| crate::shared::error::internal(format!("Table kind lookup failed: {}", error)))?
     .ok_or_else(|| Status::not_found("Table definition not found"))?;
 
     if table.1 == ACCOUNTS_TABLE_NAME {

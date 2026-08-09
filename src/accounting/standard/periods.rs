@@ -30,7 +30,7 @@ pub async fn configure_accounting_period(
 
     let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to start period configuration: {error}"))
+        crate::shared::error::internal(format!("Failed to start period configuration: {error}"))
     })?;
 
     lock_schema_periods_exclusive(&mut tx, relations.schema_id()).await?;
@@ -57,7 +57,7 @@ pub async fn configure_accounting_period(
         .bind(previous_period_id)
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to load previous period: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to load previous period: {error}")))?;
         let Some((previous_schema_id, previous_end, has_successor)) = previous else {
             return Err(Status::not_found(format!(
                 "Previous period {previous_period_id} was not found"
@@ -84,7 +84,7 @@ pub async fn configure_accounting_period(
             .fetch_optional(&mut *tx)
             .await
             .map_err(|error| {
-                Status::internal(format!("Failed to inspect target period chain: {error}"))
+                crate::shared::error::internal(format!("Failed to inspect target period chain: {error}"))
             })?;
             if let Some(existing_period) = existing_period {
                 return Err(Status::failed_precondition(format!(
@@ -102,7 +102,7 @@ pub async fn configure_accounting_period(
         .bind(relations.schema_id())
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to inspect root period: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to inspect root period: {error}")))?;
         if let Some(existing_root) = existing_root {
             return Err(Status::failed_precondition(format!(
                 "Profile already has root accounting period {existing_root}"
@@ -126,7 +126,7 @@ pub async fn configure_accounting_period(
     .map_err(configure_period_error)?;
 
     tx.commit().await.map_err(|error| {
-        Status::internal(format!("Failed to commit period configuration: {error}"))
+        crate::shared::error::internal(format!("Failed to commit period configuration: {error}"))
     })?;
     load_period(db_pool, period_id).await
 }
@@ -139,13 +139,13 @@ pub async fn close_accounting_period(
     validate_period_id(request.period_id)?;
 
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to start period close transaction: {error}"))
+        crate::shared::error::internal(format!("Failed to start period close transaction: {error}"))
     })?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         .execute(&mut *tx)
         .await
         .map_err(|error| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Failed to make period close transaction serializable: {error}"
             ))
         })?;
@@ -161,14 +161,14 @@ pub async fn close_accounting_period(
     .bind(request.period_id)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load accounting period: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load accounting period: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Period {} was not found", request.period_id)))?;
 
     let status: String = period.try_get("status").map_err(period_row_error)?;
     if status == "closed" {
         tx.commit()
             .await
-            .map_err(|error| Status::internal(format!("Failed to commit period close: {error}")))?;
+            .map_err(|error| crate::shared::error::internal(format!("Failed to commit period close: {error}")))?;
         return load_period(db_pool, request.period_id).await;
     }
 
@@ -194,7 +194,7 @@ pub async fn close_accounting_period(
         .bind(previous_period_id)
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to load previous period: {error}")))?
+        .map_err(|error| crate::shared::error::internal(format!("Failed to load previous period: {error}")))?
         .ok_or_else(|| {
             Status::failed_precondition(format!(
                 "Previous period {previous_period_id} was not found"
@@ -224,7 +224,7 @@ pub async fn close_accounting_period(
     .bind(period_end.to_sqlx())
     .fetch_one(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to inspect open journals: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to inspect open journals: {error}")))?;
     if open_journals > 0 {
         return Err(Status::failed_precondition(format!(
             "Period {} still has {open_journals} open journal(s) through its end date",
@@ -240,7 +240,7 @@ pub async fn close_accounting_period(
     .execute(&mut *tx)
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to clear previous period balances: {error}"))
+        crate::shared::error::internal(format!("Failed to clear previous period balances: {error}"))
     })?;
     sqlx::query(
         r#"DELETE FROM accounting_period_denomination_balances
@@ -250,7 +250,7 @@ pub async fn close_accounting_period(
     .execute(&mut *tx)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to clear previous period denomination balances: {error}"
         ))
     })?;
@@ -280,11 +280,11 @@ pub async fn close_accounting_period(
     .bind(closed_by_user_id)
     .execute(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to close accounting period: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to close accounting period: {error}")))?;
 
     tx.commit()
         .await
-        .map_err(|error| Status::internal(format!("Failed to commit period close: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to commit period close: {error}")))?;
     load_period(db_pool, request.period_id).await
 }
 
@@ -294,7 +294,7 @@ pub async fn reopen_accounting_period(
 ) -> Result<AccountingPeriod, Status> {
     validate_period_id(request.period_id)?;
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to start period reopen transaction: {error}"
         ))
     })?;
@@ -309,12 +309,12 @@ pub async fn reopen_accounting_period(
     .bind(request.period_id)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load accounting period: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load accounting period: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Period {} was not found", request.period_id)))?;
 
     if period.0 == "open" {
         tx.commit().await.map_err(|error| {
-            Status::internal(format!("Failed to commit period reopen: {error}"))
+            crate::shared::error::internal(format!("Failed to commit period reopen: {error}"))
         })?;
         return load_period(db_pool, request.period_id).await;
     }
@@ -339,7 +339,7 @@ pub async fn reopen_accounting_period(
     .bind(request.period_id)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to inspect later periods: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to inspect later periods: {error}")))?;
     if let Some((later_period_id, later_status)) = later_non_open {
         return Err(Status::failed_precondition(format!(
             "Later period {later_period_id} is {later_status} and must be reopened first"
@@ -353,7 +353,7 @@ pub async fn reopen_accounting_period(
     .bind(request.period_id)
     .execute(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to invalidate period balances: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to invalidate period balances: {error}")))?;
     sqlx::query(
         r#"DELETE FROM accounting_period_denomination_balances
            WHERE period_id = $1"#,
@@ -362,7 +362,7 @@ pub async fn reopen_accounting_period(
     .execute(&mut *tx)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to invalidate period denomination balances: {error}"
         ))
     })?;
@@ -378,10 +378,10 @@ pub async fn reopen_accounting_period(
     .bind(request.period_id)
     .execute(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to reopen accounting period: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to reopen accounting period: {error}")))?;
     tx.commit()
         .await
-        .map_err(|error| Status::internal(format!("Failed to commit period reopen: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to commit period reopen: {error}")))?;
     load_period(db_pool, request.period_id).await
 }
 
@@ -395,7 +395,7 @@ pub async fn approve_profile(
 ) -> Result<ProfileApproval, Status> {
     let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to start profile approval transaction: {error}"
         ))
     })?;
@@ -406,7 +406,7 @@ pub async fn approve_profile(
         .is_some()
     {
         tx.commit().await.map_err(|error| {
-            Status::internal(format!("Failed to commit profile approval: {error}"))
+            crate::shared::error::internal(format!("Failed to commit profile approval: {error}"))
         })?;
         return profile_approval(db_pool, &request.profile_name).await;
     }
@@ -421,7 +421,7 @@ pub async fn approve_profile(
     .bind(relations.schema_id())
     .fetch_all(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to inspect profile periods: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to inspect profile periods: {error}")))?;
     if periods.is_empty() {
         return Err(Status::failed_precondition(format!(
             "Profile '{}' has no accounting periods to approve",
@@ -442,11 +442,11 @@ pub async fn approve_profile(
     .bind(approved_by_user_id)
     .execute(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to approve profile: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to approve profile: {error}")))?;
 
     tx.commit()
         .await
-        .map_err(|error| Status::internal(format!("Failed to commit profile approval: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to commit profile approval: {error}")))?;
     profile_approval(db_pool, &request.profile_name).await
 }
 
@@ -462,11 +462,11 @@ async fn profile_approval(db_pool: &PgPool, profile_name: &str) -> Result<Profil
     let mut tx = db_pool
         .begin()
         .await
-        .map_err(|error| Status::internal(format!("Failed to read profile approval: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to read profile approval: {error}")))?;
     let approval = load_profile_approval(&mut tx, relations.schema_id()).await?;
     tx.commit()
         .await
-        .map_err(|error| Status::internal(format!("Failed to read profile approval: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to read profile approval: {error}")))?;
     Ok(match approval {
         None => ProfileApproval {
             profile_name: profile_name.to_string(),
@@ -495,7 +495,7 @@ async fn load_profile_approval(
     .bind(schema_id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load profile approval: {error}")))
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load profile approval: {error}")))
 }
 
 /// Once the financial statement is approved the books behind it are final: an
@@ -545,7 +545,7 @@ pub async fn list_accounting_periods(
     .bind(relations.schema_id())
     .fetch_all(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Failed to list accounting periods: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to list accounting periods: {error}")))?;
 
     let periods = rows
         .into_iter()
@@ -567,7 +567,7 @@ pub async fn list_period_balances(
     .bind(request.period_id)
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Failed to inspect accounting period: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to inspect accounting period: {error}")))?;
     let Some((status, denomination_balances_frozen)) = period_snapshot_state else {
         return Err(Status::not_found(format!(
             "Period {} was not found",
@@ -591,7 +591,7 @@ pub async fn list_period_balances(
     .bind(request.period_id)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Failed to list period balances: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to list period balances: {error}")))?;
 
     let mut balances = Vec::with_capacity(rows.len());
     for row in rows {
@@ -601,7 +601,7 @@ pub async fn list_period_balances(
             account: AccountPath::from_segments(
                 row.try_get("account_segments").map_err(period_row_error)?,
             )
-            .map_err(Status::internal)?
+            .map_err(crate::shared::error::internal)?
             .as_external(),
             currency: currency.clone(),
             opening_balance: decimal_text(&row, "opening_balance")?,
@@ -622,7 +622,7 @@ pub async fn list_period_balances(
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to list period denomination balances: {error}"
         ))
     })?;
@@ -633,7 +633,7 @@ pub async fn list_period_balances(
             account: AccountPath::from_segments(
                 row.try_get("account_segments").map_err(period_row_error)?,
             )
-            .map_err(Status::internal)?
+            .map_err(crate::shared::error::internal)?
             .as_external(),
             denomination_currency: row
                 .try_get("denomination_currency")
@@ -669,7 +669,7 @@ pub(crate) async fn ensure_accounting_date_mutable(
     .bind(accounting_date.to_sqlx())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to inspect closed periods: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to inspect closed periods: {error}")))?;
     if let Some(period_id) = closed_period {
         return Err(Status::failed_precondition(format!(
             "Accounting date {accounting_date} is at or before closed period {period_id}"
@@ -692,7 +692,7 @@ pub(crate) async fn ensure_journal_period_mutable(
     .bind(journal_id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load journal accounting date: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load journal accounting date: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Journal {journal_id} was not found")))?
     .to_jiff();
     ensure_accounting_date_mutable(tx, relations.schema_id(), accounting_date).await?;
@@ -799,7 +799,7 @@ async fn period_schema_id(
         .bind(period_id)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to locate accounting period: {error}")))?
+        .map_err(|error| crate::shared::error::internal(format!("Failed to locate accounting period: {error}")))?
         .ok_or_else(|| Status::not_found(format!("Period {period_id} was not found")))
 }
 
@@ -813,7 +813,7 @@ async fn lock_schema_periods_shared(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to coordinate period posting: {error}"))
+            crate::shared::error::internal(format!("Failed to coordinate period posting: {error}"))
         })?;
     Ok(())
 }
@@ -827,7 +827,7 @@ async fn lock_schema_periods_exclusive(
         .bind(lock_name)
         .execute(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to coordinate period state: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to coordinate period state: {error}")))?;
     Ok(())
 }
 
@@ -849,7 +849,7 @@ async fn load_period(db_pool: &PgPool, period_id: i64) -> Result<AccountingPerio
     .bind(period_id)
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load accounting period: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load accounting period: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Period {period_id} was not found")))?;
     period_from_row(row)
 }
@@ -861,7 +861,7 @@ fn period_from_row(row: sqlx::postgres::PgRow) -> Result<AccountingPeriod, Statu
         "year" => AccountingPeriodType::Year,
         "partial" => AccountingPeriodType::Partial,
         _ => {
-            return Err(Status::internal(format!(
+            return Err(crate::shared::error::internal(format!(
                 "Unknown accounting period type '{period_type}'"
             )));
         }
@@ -871,7 +871,7 @@ fn period_from_row(row: sqlx::postgres::PgRow) -> Result<AccountingPeriod, Statu
         "open" => AccountingPeriodStatus::Open,
         "closed" => AccountingPeriodStatus::Closed,
         _ => {
-            return Err(Status::internal(format!(
+            return Err(crate::shared::error::internal(format!(
                 "Unknown accounting period status '{status}'"
             )));
         }
@@ -915,7 +915,7 @@ async fn resolve_accounting_relations_for_schema(
         .bind(schema_id)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to resolve period profile: {error}")))?
+        .map_err(|error| crate::shared::error::internal(format!("Failed to resolve period profile: {error}")))?
         .ok_or_else(|| Status::not_found(format!("Schema {schema_id} was not found")))?;
     resolve_accounting_relations_in_transaction(tx, &profile_name).await
 }
@@ -943,7 +943,7 @@ fn configure_period_error(error: sqlx::Error) -> Status {
     {
         Status::not_found("previous_period_id was not found")
     } else {
-        Status::internal(format!("Failed to configure accounting period: {error}"))
+        crate::shared::error::internal(format!("Failed to configure accounting period: {error}"))
     }
 }
 
@@ -953,7 +953,7 @@ fn decimal_text(row: &sqlx::postgres::PgRow, column: &str) -> Result<String, Sta
 }
 
 fn period_row_error(error: sqlx::Error) -> Status {
-    Status::internal(format!("Failed to read accounting period: {error}"))
+    crate::shared::error::internal(format!("Failed to read accounting period: {error}"))
 }
 
 #[cfg(test)]

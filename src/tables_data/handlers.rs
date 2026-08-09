@@ -58,7 +58,7 @@ async fn resolve_account_input(
                 table_definition_id,
             )
             .await?
-            .ok_or_else(|| Status::internal("Accounting table has no account currency"))?;
+            .ok_or_else(|| crate::shared::error::internal("Accounting table has no account currency"))?;
             let account_id = crate::accounting::resolve_external_account_id(
                 db_pool,
                 profile_name,
@@ -93,7 +93,7 @@ async fn expose_account_output(
         String::new()
     } else {
         let account_id = stored.parse::<i64>().map_err(|_| {
-            Status::internal(format!("Stored account reference '{stored}' is invalid"))
+            crate::shared::error::internal(format!("Stored account reference '{stored}' is invalid"))
         })?;
         crate::accounting::external_account_for_id(db_pool, profile_name, account_id).await?
     };
@@ -102,19 +102,7 @@ async fn expose_account_output(
 }
 
 fn is_retryable_transaction_failure(status: &tonic::Status) -> bool {
-    database_message_starts_with(status, "could not serialize access")
-        || status.message().contains("SQLSTATE 40001")
-        || status.message().contains("code: \"40001\"")
-        || database_message_starts_with(status, "deadlock detected")
-        || status.message().contains("SQLSTATE 40P01")
-        || status.message().contains("code: \"40P01\"")
-}
-
-fn database_message_starts_with(status: &tonic::Status, expected: &str) -> bool {
-    status.message().rsplit_once(": ").map_or_else(
-        || status.message().starts_with(expected),
-        |(_, database_message)| database_message.starts_with(expected),
-    )
+    status.code() == tonic::Code::Aborted
 }
 
 async fn wait_before_transaction_retry(failed_attempt: usize) {
@@ -127,7 +115,6 @@ async fn wait_before_transaction_retry(failed_attempt: usize) {
 #[cfg(test)]
 mod tests {
     use super::is_retryable_transaction_failure;
-    use tonic::Status;
 
     #[test]
     fn retryable_transaction_failures_include_serialization_and_deadlock_codes() {
@@ -140,17 +127,17 @@ mod tests {
             "database error code: \"40P01\"",
         ] {
             assert!(
-                is_retryable_transaction_failure(&Status::internal(message)),
+                is_retryable_transaction_failure(&crate::shared::error::internal(message)),
                 "expected retryable transaction failure: {message}"
             );
         }
-        assert!(!is_retryable_transaction_failure(&Status::internal(
+        assert!(!is_retryable_transaction_failure(&crate::shared::error::internal(
             "unique constraint violation"
         )));
-        assert!(!is_retryable_transaction_failure(&Status::internal(
+        assert!(!is_retryable_transaction_failure(&crate::shared::error::internal(
             r#"constraint violation for value "deadlock detected""#
         )));
-        assert!(!is_retryable_transaction_failure(&Status::internal(
+        assert!(!is_retryable_transaction_failure(&crate::shared::error::internal(
             r#"constraint violation for value "could not serialize access""#
         )));
     }

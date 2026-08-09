@@ -130,16 +130,16 @@ async fn load_user_table_preferences(
     .bind(claims.sub)
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load user preferences: {}", error)))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load user preferences: {}", error)))?
     .ok_or_else(|| Status::unauthenticated("Authenticated user not found"))?;
     validate_timezone(&preferences.0).map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Stored user timezone is invalid: {}",
             error.message()
         ))
     })?;
     validate_phone_country(&preferences.1).map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Stored user phone country is invalid: {}",
             error.message()
         ))

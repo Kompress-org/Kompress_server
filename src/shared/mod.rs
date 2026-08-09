@@ -4,6 +4,7 @@ pub mod credit_card;
 pub mod database_calls;
 pub mod date_utils;
 pub mod email_address;
+pub mod error;
 pub mod gtin;
 pub mod iban;
 pub mod link_resolution;

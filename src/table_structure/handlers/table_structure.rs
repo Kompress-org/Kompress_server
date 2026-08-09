@@ -70,7 +70,7 @@ pub async fn get_table_structure(
         .fetch_optional(db_pool)
         .await
         .map_err(|e| {
-            Status::internal(format!("Failed to query profile '{}': {}", profile_name, e))
+            crate::shared::error::internal(format!("Failed to query profile '{}': {}", profile_name, e))
         })?;
 
     let schema_id = match schema {
@@ -90,7 +90,7 @@ pub async fn get_table_structure(
     .bind(&table_names)
     .fetch_all(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Failed to query table_definitions: {}", e)))?
+    .map_err(|e| crate::shared::error::internal(format!("Failed to query table_definitions: {}", e)))?
     .into_iter()
     .collect::<HashSet<_>>();
 
@@ -119,7 +119,7 @@ pub async fn get_table_structure(
     .bind(&table_names)
     .fetch_all(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Failed to load table mappings: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Failed to load table mappings: {}", e)))?;
 
     let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
     let mut quantity_ledger_by_table = HashMap::<String, HashMap<String, bool>>::new();
@@ -128,13 +128,13 @@ pub async fn get_table_structure(
     for row in mapping_rows {
         let table_definition_id: i64 = row
             .try_get("id")
-            .map_err(|e| Status::internal(format!("Failed to read table id: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Failed to read table id: {}", e)))?;
         let table_name: String = row
             .try_get("table_name")
-            .map_err(|e| Status::internal(format!("Failed to read table name: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Failed to read table name: {}", e)))?;
         let table_kind: String = row
             .try_get("table_kind")
-            .map_err(|e| Status::internal(format!("Failed to read table kind: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Failed to read table kind: {}", e)))?;
         // Only backend-owned system tables read as read-only. A user-maintained one is
         // written through this very API.
         if table_kind == "system" && !is_user_maintained_system_table(&table_name) {
@@ -142,9 +142,9 @@ pub async fn get_table_structure(
         }
         let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(
             row.try_get("columns")
-                .map_err(|e| Status::internal(format!("Failed to read column metadata: {}", e)))?,
+                .map_err(|e| crate::shared::error::internal(format!("Failed to read column metadata: {}", e)))?,
         )
-        .map_err(|e| Status::internal(format!("Failed to parse column metadata: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to parse column metadata: {}", e)))?;
         quantity_ledger_by_table.insert(
             table_name.clone(),
             stored_columns
@@ -166,7 +166,7 @@ pub async fn get_table_structure(
         );
         let mappings = load_table_column_mappings(db_pool, table_definition_id, &stored_columns)
             .await
-            .map_err(|e| Status::internal(format!("Failed to load column mappings: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Failed to load column mappings: {}", e)))?;
         display_names_by_table.insert(table_name, physical_to_display_map(&mappings));
     }
 
@@ -217,7 +217,7 @@ pub async fn get_table_structure(
         .fetch_all(db_pool)
         .await
         .map_err(|e| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Failed to query column information for profile '{}' tables [{}]: {}",
                 profile_name,
                 table_names.join(", "),
@@ -286,7 +286,7 @@ pub async fn get_table_structure(
         .collect::<Vec<_>>();
 
     if !missing_columns.is_empty() {
-        return Err(Status::internal(format!(
+        return Err(crate::shared::error::internal(format!(
             "Tables [{}] exist in table_definitions but have no columns in information_schema for profile '{}'",
             missing_columns.join(", "),
             profile_name

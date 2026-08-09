@@ -23,7 +23,7 @@ pub async fn set_timezone(
     .bind(user_id)
     .fetch_optional(pool)
     .await
-    .map_err(|error| Status::internal(format!("Failed to save timezone: {}", error)))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to save timezone: {}", error)))?
     .ok_or_else(|| Status::not_found("User not found"))?;
 
     Ok(Response::new(UserPreferences { timezone }))

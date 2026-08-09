@@ -29,6 +29,11 @@ pub async fn register(
     if payload.email.trim().is_empty() {
         return Err(Status::invalid_argument("Email is required"));
     }
+    if payload.username == payload.email {
+        return Err(Status::invalid_argument(
+            "Username and email must be different",
+        ));
+    }
 
     // Validate passwords match
     if payload.password != payload.password_confirmation {
@@ -40,11 +45,63 @@ pub async fn register(
     validate_timezone(&payload.timezone)?;
     let phone_country = validate_phone_country(&payload.phone_country)?;
 
-    // Hash password
+    let identity_exists = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM users
+               WHERE username = $1 OR email = $1
+                  OR username = $2 OR email = $2
+           )"#,
+    )
+    .bind(&payload.username)
+    .bind(&payload.email)
+    .fetch_one(pool)
+    .await
+    .map_err(crate::shared::error::internal)?;
+    if identity_exists {
+        return Err(Status::already_exists("Username or email already exists"));
+    }
+
     let password_hash = hash_password(&payload.password)
-        .map_err(|e| Status::internal(AuthError::HashingError(e.to_string()).to_string()))?;
+        .await
+        .map_err(super::password_error)?;
 
     let role_to_insert = DEFAULT_ROLE;
+    let mut transaction = pool
+        .begin()
+        .await
+        .map_err(crate::shared::error::internal)?;
+
+    // The two advisory locks serialize registrations that mention either
+    // identifier. Sorting prevents deadlocks when two requests swap username
+    // and email, while the second existence check closes the race between the
+    // initial validation and the insert.
+    let mut identifiers = [payload.username.as_str(), payload.email.as_str()];
+    identifiers.sort_unstable();
+    for identifier in identifiers {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(identifier)
+            .execute(&mut *transaction)
+            .await
+            .map_err(crate::shared::error::internal)?;
+    }
+
+    let identity_exists = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM users
+               WHERE username = $1 OR email = $1
+                  OR username = $2 OR email = $2
+           )"#,
+    )
+    .bind(&payload.username)
+    .bind(&payload.email)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(crate::shared::error::internal)?;
+    if identity_exists {
+        return Err(Status::already_exists("Username or email already exists"));
+    }
 
     // Insert user
     let user = sqlx::query_as::<_, RegisteredUser>(
@@ -60,7 +117,7 @@ pub async fn register(
     .bind(role_to_insert)
     .bind(payload.timezone)
     .bind(phone_country.as_ref())
-    .fetch_one(pool)
+    .fetch_one(&mut *transaction)
     .await
     .map_err(|e| {
         if let Some(db_err) = e.as_database_error() {
@@ -83,9 +140,14 @@ pub async fn register(
         if e.to_string().contains("duplicate key") {
             Status::already_exists(AuthError::UserExists.to_string())
         } else {
-            Status::internal(AuthError::DatabaseError(e.to_string()).to_string())
+            crate::shared::error::internal(AuthError::DatabaseError(e.to_string()))
         }
     })?;
+
+    transaction
+        .commit()
+        .await
+        .map_err(crate::shared::error::internal)?;
 
     audit::succeeded(
         pool,
@@ -99,7 +161,7 @@ pub async fn register(
 
     let email = user
         .email
-        .ok_or_else(|| Status::internal("Registered user has no email"))?;
+        .ok_or_else(|| crate::shared::error::internal("Registered user has no email"))?;
 
     Ok(Response::new(AuthResponse {
         id: user.id.to_string(),

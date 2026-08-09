@@ -94,7 +94,7 @@ pub async fn put_table_data_for_timezone(
             result => return result,
         }
     }
-    Err(Status::internal("Serializable update retry loop exhausted"))
+    Err(crate::shared::error::internal("Serializable update retry loop exhausted"))
 }
 
 async fn put_table_data_attempt(
@@ -118,7 +118,7 @@ async fn put_table_data_attempt(
     let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
         .fetch_optional(db_pool)
         .await
-        .map_err(|e| Status::internal(format!("Profile lookup error: {}", e)))?
+        .map_err(|e| crate::shared::error::internal(format!("Profile lookup error: {}", e)))?
         .ok_or_else(|| Status::not_found("Profile not found"))?;
     let schema_id = schema.id;
 
@@ -136,12 +136,12 @@ async fn put_table_data_attempt(
     )
     .fetch_optional(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Table lookup error: {}", e)))?
+    .map_err(|e| crate::shared::error::internal(format!("Table lookup error: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
-            .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Column parsing error: {}", e)))?;
     if let Some(column) = stored_columns
         .iter()
         .find(|column| column.quantity_ledger && request.data.contains_key(&column.name))
@@ -162,7 +162,7 @@ async fn put_table_data_attempt(
     }
     let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
         .await
-        .map_err(|e| Status::internal(format!("Column mapping lookup error: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Column mapping lookup error: {}", e)))?;
     let display_to_physical = display_to_physical_map(&column_mappings);
 
     let mut columns = Vec::new();
@@ -198,7 +198,7 @@ async fn put_table_data_attempt(
     .bind(table_def.id)
     .fetch_one(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Accounting reference lookup error: {e}")))?;
+    .map_err(|e| crate::shared::error::internal(format!("Accounting reference lookup error: {e}")))?;
     if has_account_reference {
         system_columns.push(ACCOUNT_REFERENCE_COLUMN.to_string());
     }
@@ -232,13 +232,13 @@ async fn put_table_data_attempt(
     .await?;
 
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to start data transaction: {}", error))
+        crate::shared::error::internal(format!("Failed to start data transaction: {}", error))
     })?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         .execute(&mut *tx)
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to isolate data transaction: {}", error))
+            crate::shared::error::internal(format!("Failed to isolate data transaction: {}", error))
         })?;
     let scripts = sqlx::query_as::<_, ScriptValidationRecord>(
         r#"SELECT script.id, target_column.display_name AS target_column, script.script
@@ -251,7 +251,7 @@ async fn put_table_data_attempt(
     .bind(table_def.id)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|e| Status::internal(format!("Failed to fetch scripts: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Failed to fetch scripts: {}", e)))?;
 
     let mut required_columns = std::collections::HashSet::new();
 
@@ -293,7 +293,7 @@ async fn put_table_data_attempt(
         )
         .fetch_all(&mut *tx)
         .await
-        .map_err(|e| Status::internal(format!("Failed to fetch script dependencies: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to fetch script dependencies: {}", e)))?;
 
         for dep in dependencies {
             if dep.dependency_type == "related_aggregate" {
@@ -351,7 +351,7 @@ async fn put_table_data_attempt(
         .bind(record_id)
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|e| Status::internal(format!("Failed to fetch current row state: {}", e)))?
+        .map_err(|e| crate::shared::error::internal(format!("Failed to fetch current row state: {}", e)))?
         .ok_or_else(|| Status::not_found("Record not found"))?;
 
     let mut current_row_data = HashMap::new();
@@ -365,7 +365,7 @@ async fn put_table_data_attempt(
                 .find(|mapping| mapping.display_name == *col_name)
                 .and_then(|mapping| mapping.currency.as_deref())
                 .ok_or_else(|| {
-                    Status::internal(format!(
+                    crate::shared::error::internal(format!(
                         "MONEY column '{}' is missing its currency",
                         col_name
                     ))
@@ -373,7 +373,7 @@ async fn put_table_data_attempt(
             current_row
                 .try_get::<Option<Decimal>, _>(col_name.as_str())
                 .map_err(|e| {
-                    Status::internal(format!(
+                    crate::shared::error::internal(format!(
                         "Failed to read current money value for '{}': {}",
                         col_name, e
                     ))
@@ -381,7 +381,7 @@ async fn put_table_data_attempt(
                 .map(|amount| {
                     money_from_decimal(amount, currency)
                         .map(|money| money.amount().to_string())
-                        .map_err(Status::internal)
+                        .map_err(crate::shared::error::internal)
                 })
                 .transpose()?
                 .unwrap_or_default()
@@ -392,7 +392,7 @@ async fn put_table_data_attempt(
             read_temporal_text(&current_row, col_name, temporal_type)?
         } else {
             current_row.try_get(col_name.as_str()).map_err(|e| {
-                Status::internal(format!(
+                crate::shared::error::internal(format!(
                     "Failed to read current value for '{}': {}",
                     col_name, e
                 ))
@@ -404,7 +404,7 @@ async fn put_table_data_attempt(
     let current_revision = current_row_data
         .get("row_revision")
         .and_then(|revision| revision.parse::<i64>().ok())
-        .ok_or_else(|| Status::internal("Stored row revision is invalid"))?;
+        .ok_or_else(|| crate::shared::error::internal("Stored row revision is invalid"))?;
     if current_row_data
         .get("deleted")
         .is_some_and(|deleted| deleted == "true")
@@ -508,12 +508,12 @@ async fn put_table_data_attempt(
 
         let script_output = script_output_vec
             .pop()
-            .ok_or_else(|| Status::internal("Script returned no values"))?;
+            .ok_or_else(|| crate::shared::error::internal("Script returned no values"))?;
 
         if update_data.contains_key(&target_column) {
             // Case A: Column is being updated - validate user input against script output
             let user_value = update_data.get(&target_column).ok_or_else(|| {
-                Status::internal(format!(
+                crate::shared::error::internal(format!(
                     "Internal error: Column '{}' missing from update data",
                     target_column
                 ))
@@ -532,7 +532,7 @@ async fn put_table_data_attempt(
                             ))
                         })?;
                         let script_decimal = parse_decimal_exact(&script_output).map_err(|_| {
-                            Status::internal(format!(
+                            crate::shared::error::internal(format!(
                                 "Script for '{}' produced invalid decimal",
                                 target_column
                             ))
@@ -543,7 +543,7 @@ async fn put_table_data_attempt(
                             .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
                         {
                             let currency = mapping.currency.as_deref().ok_or_else(|| {
-                                Status::internal(format!(
+                                crate::shared::error::internal(format!(
                                     "MONEY column '{}' is missing its currency",
                                     target_column
                                 ))
@@ -551,11 +551,11 @@ async fn put_table_data_attempt(
                             let rounding = stored_rounding(&mapping.rounding)?;
                             round_money(
                                 money_from_decimal(user_decimal, currency)
-                                    .map_err(Status::internal)?,
+                                    .map_err(crate::shared::error::internal)?,
                                 rounding,
                             ) == round_money(
                                 money_from_decimal(script_decimal, currency)
-                                    .map_err(Status::internal)?,
+                                    .map_err(crate::shared::error::internal)?,
                                 rounding,
                             )
                         } else {
@@ -570,7 +570,7 @@ async fn put_table_data_attempt(
                             ))
                         })?;
                         let script_int: i64 = script_output.parse().map_err(|_| {
-                            Status::internal(format!(
+                            crate::shared::error::internal(format!(
                                 "Script for '{}' produced invalid integer",
                                 target_column
                             ))
@@ -585,7 +585,7 @@ async fn put_table_data_attempt(
                             ))
                         })?;
                         let script_bool: bool = script_output.parse().map_err(|_| {
-                            Status::internal(format!(
+                            crate::shared::error::internal(format!(
                                 "Script for '{}' produced invalid boolean",
                                 target_column
                             ))
@@ -607,7 +607,7 @@ async fn put_table_data_attempt(
                 .get(&target_column)
                 .cloned()
                 .ok_or_else(|| {
-                    Status::internal(format!(
+                    crate::shared::error::internal(format!(
                         "Current value for '{}' is missing from fetched row data",
                         target_column
                     ))
@@ -620,13 +620,13 @@ async fn put_table_data_attempt(
                     s if s.starts_with("NUMERIC") => {
                         let current_decimal =
                             parse_decimal_exact(&current_value).map_err(|_| {
-                                Status::internal(format!(
+                                crate::shared::error::internal(format!(
                                     "Current value for '{}' is not a valid decimal",
                                     target_column
                                 ))
                             })?;
                         let script_decimal = parse_decimal_exact(&script_output).map_err(|_| {
-                            Status::internal(format!(
+                            crate::shared::error::internal(format!(
                                 "Script for '{}' produced invalid decimal",
                                 target_column
                             ))
@@ -637,7 +637,7 @@ async fn put_table_data_attempt(
                             .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
                         {
                             let currency = mapping.currency.as_deref().ok_or_else(|| {
-                                Status::internal(format!(
+                                crate::shared::error::internal(format!(
                                     "MONEY column '{}' is missing its currency",
                                     target_column
                                 ))
@@ -645,11 +645,11 @@ async fn put_table_data_attempt(
                             let rounding = stored_rounding(&mapping.rounding)?;
                             round_money(
                                 money_from_decimal(current_decimal, currency)
-                                    .map_err(Status::internal)?,
+                                    .map_err(crate::shared::error::internal)?,
                                 rounding,
                             ) == round_money(
                                 money_from_decimal(script_decimal, currency)
-                                    .map_err(Status::internal)?,
+                                    .map_err(crate::shared::error::internal)?,
                                 rounding,
                             )
                         } else {
@@ -658,13 +658,13 @@ async fn put_table_data_attempt(
                     }
                     "INTEGER" | "BIGINT" => {
                         let current_int: i64 = current_value.parse().map_err(|_| {
-                            Status::internal(format!(
+                            crate::shared::error::internal(format!(
                                 "Current value for '{}' is not a valid integer",
                                 target_column
                             ))
                         })?;
                         let script_int: i64 = script_output.parse().map_err(|_| {
-                            Status::internal(format!(
+                            crate::shared::error::internal(format!(
                                 "Script for '{}' produced invalid integer",
                                 target_column
                             ))
@@ -673,13 +673,13 @@ async fn put_table_data_attempt(
                     }
                     "BOOLEAN" => {
                         let current_bool: bool = current_value.parse().map_err(|_| {
-                            Status::internal(format!(
+                            crate::shared::error::internal(format!(
                                 "Current value for '{}' is not a valid boolean",
                                 target_column
                             ))
                         })?;
                         let script_bool: bool = script_output.parse().map_err(|_| {
-                            Status::internal(format!(
+                            crate::shared::error::internal(format!(
                                 "Script for '{}' produced invalid boolean",
                                 target_column
                             ))
@@ -752,7 +752,7 @@ async fn put_table_data_attempt(
                     }
                 }
                 .map_err(|e| {
-                    Status::internal(format!("Failed to add null parameter for {}: {}", col, e))
+                    crate::shared::error::internal(format!("Failed to add null parameter for {}: {}", col, e))
                 })?;
 
                 set_clauses.push(format!(
@@ -927,10 +927,10 @@ async fn put_table_data_attempt(
                     .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
                 {
                     let currency = mapping.currency.as_deref().ok_or_else(|| {
-                        Status::internal(format!("MONEY column '{}' is missing its currency", col))
+                        crate::shared::error::internal(format!("MONEY column '{}' is missing its currency", col))
                     })?;
                     *round_money(
-                        money_from_decimal(decimal_val, currency).map_err(Status::internal)?,
+                        money_from_decimal(decimal_val, currency).map_err(crate::shared::error::internal)?,
                         stored_rounding(&mapping.rounding)?,
                     )
                     .amount()
@@ -978,7 +978,7 @@ async fn put_table_data_attempt(
 
     params
         .add(record_id)
-        .map_err(|e| Status::internal(format!("Failed to add record_id parameter: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to add record_id parameter: {}", e)))?;
 
     let result = sqlx::query_scalar_with::<_, i64, _>(sqlx::AssertSqlSafe(sql), params)
         .fetch_optional(&mut *tx)
@@ -1007,7 +1007,7 @@ async fn put_table_data_attempt(
             // A database error names columns physically, so it is logged for
             // the operator and summarised for the caller.
             tracing::error!(error = %e, table = %table_name, "Row update failed");
-            return Err(Status::internal("Failed to update the row"));
+            return Err(crate::shared::error::internal("Failed to update the row"));
         }
     };
     for (script_id, effects) in quantity_effects_by_script {
@@ -1041,7 +1041,7 @@ async fn put_table_data_attempt(
             .execute(&mut *tx)
             .await
             .map_err(|error| {
-                Status::internal(format!("Failed to store raw temporal value: {}", error))
+                crate::shared::error::internal(format!("Failed to store raw temporal value: {}", error))
             })?;
         } else {
             sqlx::query(
@@ -1052,7 +1052,7 @@ async fn put_table_data_attempt(
             .bind(physical_column)
             .execute(&mut *tx)
             .await
-            .map_err(|error| Status::internal(format!("Failed to clear raw temporal value: {}", error)))?;
+            .map_err(|error| crate::shared::error::internal(format!("Failed to clear raw temporal value: {}", error)))?;
         }
     }
 
@@ -1062,7 +1062,7 @@ async fn put_table_data_attempt(
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to read updated row revision: {}", error))
+            crate::shared::error::internal(format!("Failed to read updated row revision: {}", error))
         })?;
     crate::accounting::repost_after_update(
         db_pool,
@@ -1087,9 +1087,9 @@ async fn put_table_data_attempt(
         SearchIndexOperation::Upsert,
     )
     .await
-    .map_err(|error| Status::internal(format!("Failed to persist search indexing job: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to persist search indexing job: {error}")))?;
     tx.commit().await.map_err(|error| {
-        Status::internal(format!("Failed to commit data transaction: {}", error))
+        crate::shared::error::internal(format!("Failed to commit data transaction: {}", error))
     })?;
     // Queue record for search index update
     let command = IndexCommand::AddOrUpdate(IndexCommandData {

@@ -35,7 +35,7 @@ pub async fn create_invoice_template_table(
     let mut tx = db_pool
         .begin()
         .await
-        .map_err(|error| Status::internal(format!("Failed to start transaction: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to start transaction: {error}")))?;
     let mut tables = Vec::with_capacity(prepared.len());
     for (table_name, collection_path, parent_table_name, definition) in prepared {
         let result = match execute_table_definition(&mut tx, definition).await {
@@ -76,7 +76,7 @@ pub async fn create_invoice_template_table(
 
     tx.commit()
         .await
-        .map_err(|error| Status::internal(format!("Failed to commit transaction: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to commit transaction: {error}")))?;
     Ok(CreateInvoiceTemplateTableResponse {
         success: true,
         tables,
@@ -106,11 +106,11 @@ async fn link_children_to_root(
     .bind(child_table_names)
     .execute(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to record table family: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to record table family: {error}")))?
     .rows_affected();
 
     if linked as usize != child_table_names.len() {
-        return Err(Status::internal(
+        return Err(crate::shared::error::internal(
             "Failed to record the generated table family completely",
         ));
     }
@@ -351,7 +351,7 @@ fn parse_contract(source: &str) -> Result<Vec<String>, Status> {
 
 fn parse_path_declaration(source: &str) -> Result<Vec<String>, Status> {
     let declaration = Regex::new(r"#let\s+komp_ac_fields\s*=")
-        .map_err(|error| Status::internal(format!("Failed to build contract parser: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to build contract parser: {error}")))?;
     let matches = declaration.find_iter(source).collect::<Vec<_>>();
     let matched = match matches.as_slice() {
         [matched] => *matched,
@@ -403,7 +403,7 @@ async fn load_profile_catalog(
     .fetch_all(db_pool)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to load table definitions for invoice registration: {error}"
         ))
     })?;
@@ -412,17 +412,17 @@ async fn load_profile_catalog(
     for row in rows {
         let table_name = row
             .try_get::<String, _>("table_name")
-            .map_err(|error| Status::internal(format!("Failed to read table name: {error}")))?;
+            .map_err(|error| crate::shared::error::internal(format!("Failed to read table name: {error}")))?;
         let columns_json = row
             .try_get::<serde_json::Value, _>("columns")
             .map_err(|error| {
-                Status::internal(format!(
+                crate::shared::error::internal(format!(
                     "Failed to read columns for table '{table_name}': {error}"
                 ))
             })?;
         let columns =
             serde_json::from_value::<Vec<ColumnDefinition>>(columns_json).map_err(|error| {
-                Status::internal(format!(
+                crate::shared::error::internal(format!(
                     "Failed to parse columns for table '{table_name}': {error}"
                 ))
             })?;

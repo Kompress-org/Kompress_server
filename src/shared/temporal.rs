@@ -398,7 +398,7 @@ pub fn format_interval_for_kind(
         TemporalKind::Duration => SignedDuration::try_from(span)
             .map(|duration| duration.to_string())
             .map_err(|error| {
-                Status::internal(format!(
+                crate::shared::error::internal(format!(
                     "Stored duration contains calendar components: {}",
                     error
                 ))
@@ -411,13 +411,13 @@ pub fn format_interval_for_kind(
                 || span.get_microseconds() != 0
                 || span.get_nanoseconds() != 0
             {
-                return Err(Status::internal(
+                return Err(crate::shared::error::internal(
                     "Stored period contains elapsed-time components",
                 ));
             }
             Ok(span.to_string())
         }
-        _ => Err(Status::internal(
+        _ => Err(crate::shared::error::internal(
             "Non-interval temporal kind used for INTERVAL value",
         )),
     }
@@ -429,7 +429,7 @@ pub fn read_temporal_text(
     temporal_type: TemporalType,
 ) -> Result<String, Status> {
     let read_error = |error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to read temporal column '{}': {}",
             column, error
         ))

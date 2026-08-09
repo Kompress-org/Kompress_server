@@ -52,7 +52,7 @@ impl TableScript for TableScriptService {
         )
         .fetch_optional(&self.db_pool)
         .await
-        .map_err(|e| Status::internal(format!("Profile lookup error: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Profile lookup error: {}", e)))?;
 
         let schema_id = schema
             .ok_or_else(|| Status::not_found("Profile not found"))?
@@ -65,7 +65,7 @@ impl TableScript for TableScriptService {
         )
         .fetch_optional(&self.db_pool)
         .await
-        .map_err(|e| Status::internal(format!("Table lookup error: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Table lookup error: {}", e)))?;
 
         let Some(table_definition_id) = table_exists else {
             return Err(Status::not_found("Table not found"));
@@ -77,23 +77,23 @@ impl TableScript for TableScriptService {
             .db_pool
             .begin()
             .await
-            .map_err(|e| Status::internal(format!("Failed to read column names: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Failed to read column names: {}", e)))?;
         let naming = ScriptNaming::load(&mut naming_tx, schema_id, table_definition_id).await?;
         naming_tx
             .rollback()
             .await
-            .map_err(|e| Status::internal(format!("Failed to read column names: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Failed to read column names: {}", e)))?;
 
         let scripts = get_scripts_for_table(&self.db_pool, schema_id, &request.table_name)
             .await
-            .map_err(|e| Status::internal(format!("Failed to fetch table scripts: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Failed to fetch table scripts: {}", e)))?;
 
         let mut out = Vec::with_capacity(scripts.len());
         for script in scripts {
             let deps = get_dependencies_for_script(&self.db_pool, script.id)
                 .await
                 .map_err(|e| {
-                    Status::internal(format!(
+                    crate::shared::error::internal(format!(
                         "Failed to fetch dependencies for script {}: {}",
                         script.id, e
                     ))

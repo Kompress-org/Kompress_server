@@ -37,7 +37,7 @@ async fn authorize_document_sources(
             .bind(schema_id)
             .fetch_optional(db_pool)
             .await
-            .map_err(|error| Status::internal(format!("Profile lookup failed: {error}")))?
+            .map_err(|error| crate::shared::error::internal(format!("Profile lookup failed: {error}")))?
             .ok_or_else(|| Status::not_found("Profile not found"))?;
         return rbac::may_read_any_in_profile(role, &profile);
     }
@@ -102,7 +102,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         )
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to create document data run: {error}"))
+            crate::shared::error::internal(format!("Failed to create document data run: {error}"))
         })?;
 
         let source_records = request
@@ -134,7 +134,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         )
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to save generated print JSON: {error}"))
+            crate::shared::error::internal(format!("Failed to save generated print JSON: {error}"))
         })?;
 
         Ok(Response::new(SaveDocumentResponse {
@@ -197,7 +197,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         )
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to save adjusted print JSON: {error}"))
+            crate::shared::error::internal(format!("Failed to save adjusted print JSON: {error}"))
         })?;
 
         Ok(Response::new(UpdateDocumentResponse {
@@ -225,7 +225,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
             limit,
         )
         .await
-        .map_err(|error| Status::internal(format!("Failed to get documents: {error}")))?
+        .map_err(|error| crate::shared::error::internal(format!("Failed to get documents: {error}")))?
         .into_iter()
         .map(snapshot_to_document)
         .collect::<Vec<_>>();
@@ -257,7 +257,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let request = request.into_inner();
         let document = get_latest_snapshot_for_run(&self.db_pool, request.document_id)
             .await
-            .map_err(|error| Status::internal(format!("Failed to get document: {error}")))?
+            .map_err(|error| crate::shared::error::internal(format!("Failed to get document: {error}")))?
             .map(snapshot_to_document);
 
         let document = self.visible_document(&role, document).await?;
@@ -277,7 +277,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
             request.version_number,
         )
         .await
-        .map_err(|error| Status::internal(format!("Failed to get document version: {error}")))?
+        .map_err(|error| crate::shared::error::internal(format!("Failed to get document version: {error}")))?
         .map(snapshot_to_document);
 
         let document = self.visible_document(&role, document).await?;

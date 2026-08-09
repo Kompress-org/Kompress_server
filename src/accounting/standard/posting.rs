@@ -55,7 +55,7 @@ pub async fn post_after_insert(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to load table accounting definition: {error}"
         ))
     })?;
@@ -70,7 +70,7 @@ pub async fn post_after_insert(
         &definition.debit_physical_column,
         &definition.credit_physical_column,
     )
-    .map_err(|error| Status::internal(format!("Invalid table accounting definition: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Invalid table accounting definition: {error}")))?;
     let currency = source_currency.ok_or_else(|| {
         Status::failed_precondition(format!(
             "Accounting-enabled table '{}' has no currency on its debit column",
@@ -135,7 +135,7 @@ pub async fn repost_after_update(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to inspect table accounting definition: {error}"
         ))
     })?;
@@ -168,7 +168,7 @@ async fn resolve_posted_account(
     let segments = load_account_paths(&mut **tx, &accounts)
         .await?
         .remove(&account_id)
-        .ok_or_else(|| Status::internal(format!("Account {account_id} was not found")))?;
+        .ok_or_else(|| crate::shared::error::internal(format!("Account {account_id} was not found")))?;
     AccountPath::from_segments(segments).map_err(Status::invalid_argument)
 }
 
@@ -214,13 +214,13 @@ async fn load_source_posting(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to load accounting source row: {error}"))
+            crate::shared::error::internal(format!("Failed to load accounting source row: {error}"))
         })?
         .ok_or_else(|| Status::failed_precondition("Inserted accounting row is unavailable"))?;
 
     let journal_name = row
         .try_get::<Option<String>, _>("journal_name")
-        .map_err(|error| Status::internal(format!("Failed to read journal name: {error}")))?
+        .map_err(|error| crate::shared::error::internal(format!("Failed to read journal name: {error}")))?
         .unwrap_or_default();
     if journal_name.is_empty() || journal_name != journal_name.trim() {
         return Err(Status::invalid_argument(
@@ -235,19 +235,19 @@ async fn load_source_posting(
     }
     let tax_point_date = row
         .try_get::<Option<jiff_sqlx::Date>, _>("tax_point_date")
-        .map_err(|error| Status::internal(format!("Failed to read tax point date: {error}")))?
+        .map_err(|error| crate::shared::error::internal(format!("Failed to read tax point date: {error}")))?
         .ok_or_else(|| Status::invalid_argument("Tax point date is required"))?
         .to_jiff();
     // The source row already references the account by id; rebuild its path so
     // the posting plan carries the same segments a gRPC caller would have sent.
     let account_id = row
         .try_get::<Option<i64>, _>("account_id")
-        .map_err(|error| Status::internal(format!("Failed to read accounting account: {error}")))?
+        .map_err(|error| crate::shared::error::internal(format!("Failed to read accounting account: {error}")))?
         .ok_or_else(|| Status::invalid_argument("Accounting row must reference an account"))?;
     let account_denomination_currency = row
         .try_get::<Option<String>, _>("account_denomination_currency")
         .map_err(|error| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Failed to read account denomination currency: {error}"
             ))
         })?
@@ -260,10 +260,10 @@ async fn load_source_posting(
     let account = resolve_posted_account(tx, profile_name, account_id).await?;
     let debit = row
         .try_get::<Option<Decimal>, _>("debit")
-        .map_err(|error| Status::internal(format!("Failed to read accounting debit: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to read accounting debit: {error}")))?;
     let credit = row
         .try_get::<Option<Decimal>, _>("credit")
-        .map_err(|error| Status::internal(format!("Failed to read accounting credit: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to read accounting credit: {error}")))?;
 
     let line = match (debit, credit) {
         (Some(amount), None) => PostingLine::debit(
@@ -313,11 +313,11 @@ async fn resolve_mutable_journal(
     .bind(tax_point_date.to_sqlx())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to create accounting journal: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to create accounting journal: {error}")))?;
     if let Some(journal_id) = inserted_id {
         let accounting_date = ensure_journal_period_mutable(tx, relations, journal_id).await?;
         if accounting_date != tax_point_date {
-            return Err(Status::internal(
+            return Err(crate::shared::error::internal(
                 "Created journal accounting date differs from its tax point date",
             ));
         }
@@ -334,14 +334,14 @@ async fn resolve_mutable_journal(
     .bind(journal_name)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to lock accounting journal: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to lock accounting journal: {error}")))?
     .ok_or_else(|| Status::aborted("Journal creation raced with another transaction; retry"))?;
     let journal_id: i64 = journal
         .try_get("id")
-        .map_err(|error| Status::internal(format!("Failed to read journal id: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to read journal id: {error}")))?;
     if journal
         .try_get::<bool, _>("closed")
-        .map_err(|error| Status::internal(format!("Failed to read journal state: {error}")))?
+        .map_err(|error| crate::shared::error::internal(format!("Failed to read journal state: {error}")))?
     {
         return Err(Status::failed_precondition(format!(
             "Journal '{}' is closed",
@@ -350,7 +350,7 @@ async fn resolve_mutable_journal(
     }
     let stored_currency: String = journal
         .try_get("currency")
-        .map_err(|error| Status::internal(format!("Failed to read journal currency: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to read journal currency: {error}")))?;
     if stored_currency != accounting_currency {
         return Err(Status::failed_precondition(format!(
             "Journal '{}' uses {}, but the profile accounting currency is {}",
@@ -383,7 +383,7 @@ async fn persist_posting(
     let line = posting
         .lines()
         .first()
-        .ok_or_else(|| Status::internal("Accounting posting did not contain a line"))?;
+        .ok_or_else(|| crate::shared::error::internal("Accounting posting did not contain a line"))?;
     let line_number = sqlx::query_scalar::<_, i32>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COALESCE(MAX(line_number), 0)::INTEGER + 1
            FROM {}
@@ -393,7 +393,7 @@ async fn persist_posting(
     .bind(journal_id)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to number journal line: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to number journal line: {error}")))?;
 
     let line_id = reserve_journal_line_id(tx, relations).await?;
     let journal_lines_definition_id = journal_lines_definition_id(tx, relations).await?;
@@ -444,7 +444,7 @@ async fn persist_posting(
     )
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to persist journal indexing job: {error}"))
+        crate::shared::error::internal(format!("Failed to persist journal indexing job: {error}"))
     })?;
     Ok(())
 }

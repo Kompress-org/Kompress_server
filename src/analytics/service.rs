@@ -148,7 +148,7 @@ fn analytics_status(error: AnalyticsError) -> Status {
         AnalyticsError::FailedPrecondition(_) => Status::failed_precondition(message),
         AnalyticsError::Unavailable(_) => Status::unavailable(message),
         AnalyticsError::DeadlineExceeded(_) => Status::deadline_exceeded(message),
-        AnalyticsError::Internal(_) => Status::internal(message),
+        AnalyticsError::Internal(_) => crate::shared::error::internal(message),
     }
 }
 
@@ -346,7 +346,7 @@ fn analytics_value(array: &dyn Array, row: usize) -> Result<AnalyticsValue, Stat
             DataType::Binary => checked_bytes(typed::<BinaryArray>(array)?.value(row))?,
             DataType::LargeBinary => checked_bytes(typed::<LargeBinaryArray>(array)?.value(row))?,
             _ => checked_string(&array_value_to_string(array, row).map_err(|error| {
-                Status::internal(format!("Result conversion failed: {}", error))
+                crate::shared::error::internal(format!("Result conversion failed: {}", error))
             })?)?,
         };
     Ok(AnalyticsValue { kind: Some(kind) })
@@ -354,7 +354,7 @@ fn analytics_value(array: &dyn Array, row: usize) -> Result<AnalyticsValue, Stat
 
 fn typed<T: Array + 'static>(array: &dyn Array) -> Result<&T, Status> {
     array.as_any().downcast_ref::<T>().ok_or_else(|| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Unexpected Arrow array for data type {}",
             array.data_type()
         ))

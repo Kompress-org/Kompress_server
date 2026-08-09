@@ -1,6 +1,7 @@
-use common::proto::komp_ac::auth::LoginRequest;
+use common::proto::komp_ac::auth::{LoginRequest, RegisterRequest};
 use server::auth::audit::{self, AuthEvent, AuthEventRecord};
 use server::auth::handlers::login::login;
+use server::auth::handlers::register::register;
 use server::auth::{jwt::Claims, rbac};
 use tonic::{Code, Request};
 use uuid::Uuid;
@@ -115,7 +116,11 @@ async fn a_login_with_the_wrong_password_names_the_account() {
     )
     .bind(user_id)
     .bind(&username)
-    .bind(server::auth::identity::hash_password("correct").expect("password must hash"))
+    .bind(
+        server::auth::identity::hash_password("correct")
+            .await
+            .expect("password must hash"),
+    )
     .execute(&pool)
     .await
     .expect("test user must be created");
@@ -136,6 +141,86 @@ async fn a_login_with_the_wrong_password_names_the_account() {
     assert_eq!(events[0].event, AuthEvent::LoginFailed.as_str());
     assert_eq!(events[0].detail.as_deref(), Some("Wrong password"));
     assert_eq!(events[0].subject_name.as_deref(), Some(username.as_str()));
+}
+
+#[tokio::test]
+async fn an_identifier_matching_two_accounts_is_rejected() {
+    let pool = setup_isolated_db().await;
+    let identifier = format!("ambiguous-{}", Uuid::new_v4());
+
+    sqlx::query(
+        r#"
+        INSERT INTO users (username, email, role, timezone, phone_country)
+        VALUES ($1, $2, 'guest', 'UTC', 'SK'),
+               ($2, $3, 'guest', 'UTC', 'SK')
+        "#,
+    )
+    .bind(&identifier)
+    .bind(format!("{identifier}@example.test"))
+    .bind(format!("other-{identifier}@example.test"))
+    .execute(&pool)
+    .await
+    .expect("the historical cross-namespace collision must be created");
+
+    let error = login(
+        &pool,
+        LoginRequest {
+            identifier: format!("{identifier}@example.test"),
+            password: "irrelevant".to_string(),
+        },
+    )
+    .await
+    .expect_err("an ambiguous identifier must not select an account");
+
+    assert_eq!(error.code(), Code::Unauthenticated);
+    assert_eq!(error.message(), "Invalid credentials");
+    let events = auth_events(&pool).await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].detail.as_deref(),
+        Some("Identifier matches more than one account")
+    );
+}
+
+#[tokio::test]
+async fn registration_rejects_cross_namespace_identity_collisions() {
+    let pool = setup_isolated_db().await;
+    let suffix = Uuid::new_v4();
+    let username = format!("existing-{suffix}");
+    let email = format!("existing-{suffix}@example.test");
+
+    sqlx::query(
+        r#"
+        INSERT INTO users (username, email, role, timezone, phone_country)
+        VALUES ($1, $2, 'guest', 'UTC', 'SK')
+        "#,
+    )
+    .bind(&username)
+    .bind(&email)
+    .execute(&pool)
+    .await
+    .expect("the existing identity must be created");
+
+    for (new_username, new_email) in [
+        (email.clone(), format!("new-{suffix}@example.test")),
+        (format!("new-{suffix}"), username.clone()),
+    ] {
+        let error = register(
+            &pool,
+            RegisterRequest {
+                username: new_username,
+                email: new_email,
+                password: "correct horse battery staple".to_string(),
+                password_confirmation: "correct horse battery staple".to_string(),
+                timezone: "UTC".to_string(),
+                phone_country: "SK".to_string(),
+            },
+        )
+        .await
+        .expect_err("username and email namespaces must not overlap");
+
+        assert_eq!(error.code(), Code::AlreadyExists);
+    }
 }
 
 /// The point of the trail: "who deleted this account" is worthless if the

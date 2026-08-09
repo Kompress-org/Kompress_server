@@ -42,7 +42,7 @@ pub async fn get_table_data_for_timezone(
     let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
         .fetch_optional(db_pool)
         .await
-        .map_err(|e| Status::internal(format!("Profile lookup error: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Profile lookup error: {}", e)))?;
 
     let schema_id = schema
         .ok_or_else(|| Status::not_found("Profile not found"))?
@@ -57,24 +57,24 @@ pub async fn get_table_data_for_timezone(
     .bind(&table_name)
     .fetch_optional(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Table lookup error: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Table lookup error: {}", e)))?;
 
     let table_def = table_def.ok_or_else(|| Status::not_found("Table not found"))?;
     let table_def_id: i64 = table_def
         .try_get("id")
-        .map_err(|e| Status::internal(format!("Table id read error: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Table id read error: {}", e)))?;
     let stored_columns_json: serde_json::Value = table_def
         .try_get("columns")
-        .map_err(|e| Status::internal(format!("Column metadata read error: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Column metadata read error: {}", e)))?;
     let mut row_display_columns: Vec<String> = table_def
         .try_get("row_display_columns")
-        .map_err(|e| Status::internal(format!("Row display columns read error: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Row display columns read error: {}", e)))?;
     // Parse user-defined columns from JSON
     let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(stored_columns_json)
-        .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Column parsing error: {}", e)))?;
     let column_mappings = load_table_column_mappings(db_pool, table_def_id, &stored_columns)
         .await
-        .map_err(|e| Status::internal(format!("Column mapping lookup error: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Column mapping lookup error: {}", e)))?;
 
     let user_columns = ordered_display_names(&column_mappings);
     let temporal_types = column_mappings
@@ -98,7 +98,7 @@ pub async fn get_table_data_for_timezone(
     .bind(table_def_id)
     .fetch_one(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Accounting reference lookup error: {e}")))?;
+    .map_err(|e| crate::shared::error::internal(format!("Accounting reference lookup error: {e}")))?;
     if has_account_reference {
         foreign_key_columns.push(ACCOUNT_REFERENCE_COLUMN.to_string());
     }
@@ -156,13 +156,13 @@ pub async fn get_table_data_for_timezone(
         Err(e) => {
             if let Some(db_err) = e.as_database_error() {
                 if db_err.code() == Some(std::borrow::Cow::Borrowed("42P01")) {
-                    return Err(Status::internal(format!(
+                    return Err(crate::shared::error::internal(format!(
                         "Table '{}' is defined but does not physically exist in the database as {}",
                         table_name, qualified_table
                     )));
                 }
             }
-            return Err(Status::internal(format!("Database error: {}", e)));
+            return Err(crate::shared::error::internal(format!("Database error: {}", e)));
         }
     };
 
@@ -177,19 +177,19 @@ pub async fn get_table_data_for_timezone(
             let currency = mapping
                 .and_then(|mapping| mapping.currency.as_deref())
                 .ok_or_else(|| {
-                    Status::internal(format!(
+                    crate::shared::error::internal(format!(
                         "MONEY column '{}' is missing its currency",
                         column_name
                     ))
                 })?;
             row.try_get::<Option<Decimal>, _>(column_name.as_str())
                 .map_err(|e| {
-                    Status::internal(format!("Failed to get money column {}: {}", column_name, e))
+                    crate::shared::error::internal(format!("Failed to get money column {}: {}", column_name, e))
                 })?
                 .map(|amount| {
                     money_from_decimal(amount, currency)
                         .map(|money| money.amount().to_string())
-                        .map_err(Status::internal)
+                        .map_err(crate::shared::error::internal)
                 })
                 .transpose()?
                 .unwrap_or_default()
@@ -197,14 +197,14 @@ pub async fn get_table_data_for_timezone(
             let mapping = column_mappings
                 .iter()
                 .find(|mapping| mapping.display_name == *column_name)
-                .ok_or_else(|| Status::internal(format!("Missing mapping for {}", column_name)))?;
+                .ok_or_else(|| crate::shared::error::internal(format!("Missing mapping for {}", column_name)))?;
             let kind = temporal_type.kind();
             match kind {
                 TemporalKind::Instant | TemporalKind::UserDateTime => {
                     let stored = row
                         .try_get::<Option<SqlxTimestamp>, _>(mapping.display_name.as_str())
                         .map_err(|e| {
-                            Status::internal(format!("Failed to get column {}: {}", column_name, e))
+                            crate::shared::error::internal(format!("Failed to get column {}: {}", column_name, e))
                         })?;
                     match stored {
                         Some(value) => format_timestamp_for_user(value.to_jiff(), user_timezone)?,
@@ -214,21 +214,21 @@ pub async fn get_table_data_for_timezone(
                 TemporalKind::RawDateTime => row
                     .try_get::<Option<SqlxDateTime>, _>(mapping.display_name.as_str())
                     .map_err(|e| {
-                        Status::internal(format!("Failed to get column {}: {}", column_name, e))
+                        crate::shared::error::internal(format!("Failed to get column {}: {}", column_name, e))
                     })?
                     .map(|value| value.to_jiff().to_string())
                     .unwrap_or_default(),
                 TemporalKind::Date => row
                     .try_get::<Option<SqlxDate>, _>(mapping.display_name.as_str())
                     .map_err(|e| {
-                        Status::internal(format!("Failed to get column {}: {}", column_name, e))
+                        crate::shared::error::internal(format!("Failed to get column {}: {}", column_name, e))
                     })?
                     .map(|value| value.to_jiff().to_string())
                     .unwrap_or_default(),
                 TemporalKind::Time => row
                     .try_get::<Option<SqlxTime>, _>(mapping.display_name.as_str())
                     .map_err(|e| {
-                        Status::internal(format!("Failed to get column {}: {}", column_name, e))
+                        crate::shared::error::internal(format!("Failed to get column {}: {}", column_name, e))
                     })?
                     .map(|value| value.to_jiff().to_string())
                     .unwrap_or_default(),
@@ -236,7 +236,7 @@ pub async fn get_table_data_for_timezone(
                     let stored = row
                         .try_get::<Option<SqlxSpan>, _>(mapping.display_name.as_str())
                         .map_err(|e| {
-                            Status::internal(format!("Failed to get column {}: {}", column_name, e))
+                            crate::shared::error::internal(format!("Failed to get column {}: {}", column_name, e))
                         })?;
                     match stored {
                         Some(value) => format_interval_for_kind(value, kind)?,
@@ -247,7 +247,7 @@ pub async fn get_table_data_for_timezone(
         } else {
             row.try_get::<String, _>(column_name.as_str())
                 .map_err(|e| {
-                    Status::internal(format!("Failed to get column {}: {}", column_name, e))
+                    crate::shared::error::internal(format!("Failed to get column {}: {}", column_name, e))
                 })?
         };
         data.insert(column_name.clone(), value);

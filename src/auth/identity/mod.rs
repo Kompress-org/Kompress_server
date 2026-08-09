@@ -5,5 +5,6 @@
 // rather than inside the login handler.
 
 pub mod password;
+pub mod rate_limit;
 
-pub use password::{hash_password, verify_password};
+pub use password::{PasswordError, hash_password, verify_password};

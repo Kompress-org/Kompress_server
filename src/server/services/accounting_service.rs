@@ -91,7 +91,7 @@ async fn profile_of_period(
     .bind(period_id)
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Accounting period lookup failed: {error}")))
+    .map_err(|error| crate::shared::error::internal(format!("Accounting period lookup failed: {error}")))
 }
 
 /// Authorizes a period-keyed call against the journal of the profile the period

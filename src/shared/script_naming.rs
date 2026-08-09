@@ -66,12 +66,12 @@ impl ScriptNaming {
         .bind(schema_id)
         .fetch_all(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to load column names: {}", error)))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to load column names: {}", error)))?;
 
         let mut by_table: HashMap<String, TableColumns> = HashMap::new();
         for row in rows {
             let read = |error: sqlx::Error| {
-                Status::internal(format!("Failed to read a column name: {}", error))
+                crate::shared::error::internal(format!("Failed to read a column name: {}", error))
             };
             let table: String = row.try_get("table_name").map_err(read)?;
             let alias: String = row.try_get("display_name").map_err(read)?;
@@ -112,7 +112,7 @@ impl ScriptNaming {
             .and_then(|columns| columns.alias_by_physical.get(physical))
             .cloned()
             .ok_or_else(|| {
-                Status::internal(format!(
+                crate::shared::error::internal(format!(
                     "'{}' no longer has the column this script reads",
                     table
                 ))
@@ -303,7 +303,7 @@ fn literal_at(list: &List, index: usize) -> Result<(String, (usize, usize)), Sta
         )
     })?;
     let ExprKind::Atom(atom) = argument else {
-        return Err(Status::internal("A string literal is not an atom"));
+        return Err(crate::shared::error::internal("A string literal is not an atom"));
     };
     let span = (atom.syn.span.start as usize, atom.syn.span.end as usize);
     Ok((written, span))

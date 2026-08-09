@@ -50,11 +50,11 @@ impl Search2 for Search2Service {
             &row_display_columns,
         )
         .await
-        .map_err(|e| Status::internal(format!("Database error: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Database error: {}", e)))?;
 
         let total_count = execute_count_query(&self.db_pool, &count_sql, &bind_values)
             .await
-            .map_err(|e| Status::internal(format!("Count query error: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Count query error: {}", e)))?;
 
         let hits = rows
             .into_iter()
@@ -299,19 +299,19 @@ async fn execute_query(
     let rows = query
         .fetch_all(pool)
         .await
-        .map_err(|error| Status::internal(format!("Search query failed: {}", error)))?;
+        .map_err(|error| crate::shared::error::internal(format!("Search query failed: {}", error)))?;
 
     let results = rows
         .into_iter()
         .map(|row| -> Result<QueryRow, Status> {
             let mut raw_json = row
                 .try_get::<serde_json::Value, _>("data")
-                .map_err(|error| Status::internal(format!("Search row read failed: {}", error)))?;
+                .map_err(|error| crate::shared::error::internal(format!("Search row read failed: {}", error)))?;
             if let Some(object) = raw_json.as_object_mut() {
                 let created_at = row
                     .try_get::<Option<jiff_sqlx::Timestamp>, _>("__system_created_at")
                     .map_err(|error| {
-                        Status::internal(format!("Search creation time read failed: {}", error))
+                        crate::shared::error::internal(format!("Search creation time read failed: {}", error))
                     })?;
                 object.insert(
                     "created_at".to_string(),
@@ -358,7 +358,7 @@ async fn execute_query(
                 .collect();
             Ok(QueryRow {
                 id: row.try_get("id").map_err(|error| {
-                    Status::internal(format!("Search id read failed: {}", error))
+                    crate::shared::error::internal(format!("Search id read failed: {}", error))
                 })?,
                 content_json: remapped_json.to_string(),
                 row_display_values,

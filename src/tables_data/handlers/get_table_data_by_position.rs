@@ -28,7 +28,7 @@ pub async fn get_table_data_by_position_for_timezone(
     let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
         .fetch_optional(db_pool)
         .await
-        .map_err(|e| Status::internal(format!("Profile lookup error: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Profile lookup error: {}", e)))?;
 
     let schema_id = schema
         .ok_or_else(|| Status::not_found("Profile not found"))?
@@ -44,7 +44,7 @@ pub async fn get_table_data_by_position_for_timezone(
     )
     .fetch_one(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Table verification error: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Table verification error: {}", e)))?;
 
     if !table_exists {
         return Err(Status::not_found("Table not found"));
@@ -72,13 +72,13 @@ pub async fn get_table_data_by_position_for_timezone(
             // Handle "relation does not exist" error specifically
             if let Some(db_err) = e.as_database_error() {
                 if db_err.code() == Some(std::borrow::Cow::Borrowed("42P01")) {
-                    return Err(Status::internal(format!(
+                    return Err(crate::shared::error::internal(format!(
                         "Table '{}' is defined but does not physically exist in the database as {}",
                         table_name, qualified_table
                     )));
                 }
             }
-            return Err(Status::internal(format!("Position query failed: {}", e)));
+            return Err(crate::shared::error::internal(format!("Position query failed: {}", e)));
         }
     };
 

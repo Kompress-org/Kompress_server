@@ -25,7 +25,7 @@ impl QuantityType {
             1 => Ok(Self::Integer),
             2 => Ok(Self::Decimal),
             3 => Ok(Self::Money),
-            _ => Err(Status::internal(format!(
+            _ => Err(crate::shared::error::internal(format!(
                 "Stored quantity type code '{}' is invalid",
                 value
             ))),

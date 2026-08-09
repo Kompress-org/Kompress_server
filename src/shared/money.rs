@@ -93,7 +93,7 @@ pub fn stored_rounding(value: &str) -> Result<MoneyRounding, Status> {
     match value {
         "none" => Ok(MoneyRounding::None),
         "half_up" => Ok(MoneyRounding::HalfUp),
-        _ => Err(Status::internal(format!(
+        _ => Err(crate::shared::error::internal(format!(
             "Stored money rounding policy is invalid: {}",
             value
         ))),

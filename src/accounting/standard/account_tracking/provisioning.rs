@@ -32,7 +32,7 @@ pub async fn provision_accounts_system_table(
             .bind(schema_id)
             .fetch_optional(&mut **tx)
             .await
-            .map_err(|error| Status::internal(format!("Failed to lock profile metadata: {error}")))?
+            .map_err(|error| crate::shared::error::internal(format!("Failed to lock profile metadata: {error}")))?
             .ok_or_else(|| Status::not_found(format!("Profile ID {schema_id} was not found")))?;
     if stored_profile_name != profile_name {
         return Err(Status::failed_precondition(format!(
@@ -49,7 +49,7 @@ pub async fn provision_accounts_system_table(
     .bind(ACCOUNTS_TABLE_NAME)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to inspect account metadata: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to inspect account metadata: {error}")))?;
     if let Some(existing_kind) = existing_kind {
         if existing_kind == "system" {
             return Ok(());
@@ -77,8 +77,8 @@ pub async fn provision_accounts_system_table(
     .bind(schema_id)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load accounting currency: {error}")))?
-    .ok_or_else(|| Status::internal("General ledger currency is missing"))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load accounting currency: {error}")))?
+    .ok_or_else(|| crate::shared::error::internal("General ledger currency is missing"))?;
     execute_ddl(
         tx,
         format!(
@@ -154,7 +154,7 @@ async fn backfill_accounts(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to load journals for account tracking backfill: {error}"
         ))
     })?;
@@ -185,7 +185,7 @@ fn managed_accounts_table(
         .map(|(index, (name, field_type))| {
             Ok(ManagedColumnDefinition {
                 ordinal: i32::try_from(index + 1)
-                    .map_err(|_| Status::internal("Account column ordinal overflow"))?,
+                    .map_err(|_| crate::shared::error::internal("Account column ordinal overflow"))?,
                 display_name: (*name).to_string(),
                 physical_name: (*name).to_string(),
                 field_type: (*field_type).to_string(),
@@ -224,7 +224,7 @@ async fn execute_ddl(
     sqlx::query(sqlx::AssertSqlSafe(sql))
         .execute(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to {action}: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to {action}: {error}")))?;
     Ok(())
 }
 

@@ -39,7 +39,8 @@ pub async fn set_initial_password(
     }
 
     let password_hash = hash_password(&payload.password)
-        .map_err(|e| Status::internal(AuthError::HashingError(e.to_string()).to_string()))?;
+        .await
+        .map_err(super::password_error)?;
 
     // The `password_hash IS NULL` predicate is the whole guard: it makes this
     // call a one-time claim rather than a password reset anyone could invoke.
@@ -55,7 +56,7 @@ pub async fn set_initial_password(
     .bind(&password_hash)
     .fetch_optional(pool)
     .await
-    .map_err(|e| Status::internal(AuthError::DatabaseError(e.to_string()).to_string()))?
+    .map_err(|e| crate::shared::error::internal(AuthError::DatabaseError(e.to_string()).to_string()))?
     .ok_or_else(|| {
         Status::failed_precondition(format!(
             "Account '{}' either does not exist or already has a password",

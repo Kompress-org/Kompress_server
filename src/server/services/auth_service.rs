@@ -16,6 +16,7 @@ use crate::auth::handlers::{
     users::{assign_user_role, list_users},
 };
 use crate::auth::middleware::authenticate;
+use crate::auth::identity::rate_limit;
 use common::proto::komp_ac::auth::{
     AddRoleRequest, AssignUserRoleRequest, AuthResponse, AuthorizationSnapshot,
     GetAuthorizationRequest, GrantPermissionRequest, ListGrantableObjectsRequest,
@@ -39,6 +40,7 @@ impl AuthService for AuthServiceImpl {
         &self,
         request: Request<RegisterRequest>,
     ) -> Result<Response<AuthResponse>, Status> {
+        rate_limit::check_registration(&request)?;
         register(&self.db_pool, request.into_inner()).await
     }
 
@@ -46,6 +48,7 @@ impl AuthService for AuthServiceImpl {
         &self,
         request: Request<LoginRequest>,
     ) -> Result<Response<LoginResponse>, Status> {
+        rate_limit::check_login(&request)?;
         login(&self.db_pool, request.into_inner()).await
     }
 

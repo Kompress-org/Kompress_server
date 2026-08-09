@@ -22,13 +22,13 @@ pub async fn delete_table(
     let mut transaction = db_pool
         .begin()
         .await
-        .map_err(|e| Status::internal(format!("Failed to start transaction: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to start transaction: {}", e)))?;
 
     // Get schema and validate existence
     let schema = sqlx::query!("SELECT id, name FROM schemas WHERE name = $1", profile_name)
         .fetch_optional(&mut *transaction)
         .await
-        .map_err(|e| Status::internal(format!("Schema lookup failed: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Schema lookup failed: {}", e)))?;
 
     let (schema_id, schema_name) = match schema {
         Some(s) => (s.id, s.name),
@@ -44,20 +44,20 @@ pub async fn delete_table(
     .bind(&table_name)
     .fetch_optional(&mut *transaction)
     .await
-    .map_err(|e| Status::internal(format!("Table lookup failed: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Table lookup failed: {}", e)))?;
 
     let table_def_id: i64 = match table_def {
         Some(t) => {
             let table_kind: String = t
                 .try_get("table_kind")
-                .map_err(|e| Status::internal(format!("Failed to read table kind: {}", e)))?;
+                .map_err(|e| crate::shared::error::internal(format!("Failed to read table kind: {}", e)))?;
             if table_kind == "system" {
                 return Err(Status::failed_precondition(
                     "System tables can only be modified through their dedicated backend APIs",
                 ));
             }
             t.try_get("id")
-                .map_err(|e| Status::internal(format!("Failed to read table id: {}", e)))?
+                .map_err(|e| crate::shared::error::internal(format!("Failed to read table id: {}", e)))?
         }
         None => return Err(Status::not_found("Table not found in profile")),
     };
@@ -78,13 +78,13 @@ pub async fn delete_table(
     sqlx::query(sqlx::AssertSqlSafe(drop_table_sql))
         .execute(&mut *transaction)
         .await
-        .map_err(|e| Status::internal(format!("Table drop failed: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Table drop failed: {}", e)))?;
 
     // Delete from table_definitions
     sqlx::query!("DELETE FROM table_definitions WHERE id = $1", table_def_id)
         .execute(&mut *transaction)
         .await
-        .map_err(|e| Status::internal(format!("Definition deletion failed: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Definition deletion failed: {}", e)))?;
 
     // Check and clean up schema if empty
     let remaining =
@@ -92,7 +92,7 @@ pub async fn delete_table(
             .bind(schema_id)
             .fetch_one(&mut *transaction)
             .await
-            .map_err(|e| Status::internal(format!("Count query failed: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Count query failed: {}", e)))?;
 
     if remaining == 0 {
         // Drop the PostgreSQL schema if empty
@@ -100,19 +100,19 @@ pub async fn delete_table(
         sqlx::query(sqlx::AssertSqlSafe(drop_schema_sql))
             .execute(&mut *transaction)
             .await
-            .map_err(|e| Status::internal(format!("Schema drop failed: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Schema drop failed: {}", e)))?;
 
         // Delete the schema record
         sqlx::query!("DELETE FROM schemas WHERE id = $1", schema_id)
             .execute(&mut *transaction)
             .await
-            .map_err(|e| Status::internal(format!("Schema cleanup failed: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Schema cleanup failed: {}", e)))?;
     }
 
     transaction
         .commit()
         .await
-        .map_err(|e| Status::internal(format!("Transaction commit failed: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Transaction commit failed: {}", e)))?;
 
     Ok(DeleteTableResponse {
         success: true,

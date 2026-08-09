@@ -70,13 +70,13 @@ async fn save_added_columns(
     let mut tx = db_pool
         .begin()
         .await
-        .map_err(|e| Status::internal(format!("Failed to start transaction: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to start transaction: {}", e)))?;
 
     match execute_add_columns(&mut tx, prepared).await {
         Ok(response) => {
             tx.commit()
                 .await
-                .map_err(|e| Status::internal(format!("Failed to commit transaction: {}", e)))?;
+                .map_err(|e| crate::shared::error::internal(format!("Failed to commit transaction: {}", e)))?;
             Ok(response)
         }
         Err(e) => {
@@ -210,7 +210,7 @@ async fn execute_add_columns(
     )
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|e| Status::internal(format!("Profile lookup failed: {}", e)))?
+    .map_err(|e| crate::shared::error::internal(format!("Profile lookup failed: {}", e)))?
     .ok_or_else(|| Status::not_found("Profile not found"))?;
 
     let table_def = sqlx::query_as::<_, ExistingTableDefinition>(
@@ -229,7 +229,7 @@ async fn execute_add_columns(
     .bind(&prepared.table_name)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|e| Status::internal(format!("Table lookup failed: {}", e)))?
+    .map_err(|e| crate::shared::error::internal(format!("Table lookup failed: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
     if table_def.table_kind == "system" {
@@ -246,9 +246,9 @@ async fn execute_add_columns(
 
     let mut stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
-            .map_err(|e| Status::internal(format!("Failed to parse table columns: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Failed to parse table columns: {}", e)))?;
     let mut stored_indexes: Vec<String> = serde_json::from_value(table_def.indexes.clone())
-        .map_err(|e| Status::internal(format!("Failed to parse table indexes: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to parse table indexes: {}", e)))?;
 
     let existing_columns = stored_columns
         .iter()
@@ -269,7 +269,7 @@ async fn execute_add_columns(
     .bind(table_def.id)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|e| Status::internal(format!("Failed to fetch column ordinal: {}", e)))?
+    .map_err(|e| crate::shared::error::internal(format!("Failed to fetch column ordinal: {}", e)))?
     .unwrap_or(0)
     .max(stored_columns.len() as i32);
 
@@ -329,7 +329,7 @@ async fn execute_add_columns(
         .bind(&linked_table)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Linked table lookup failed: {}", e)))?
+        .map_err(|e| crate::shared::error::internal(format!("Linked table lookup failed: {}", e)))?
         .ok_or_else(|| Status::not_found(format!("Linked table {} not found", linked_table)))?;
 
         resolved_links.push((column.physical_name.clone(), linked_id));
@@ -348,16 +348,16 @@ async fn execute_add_columns(
     stored_indexes.extend(prepared.indexes.iter().cloned());
 
     let columns_json = serde_json::to_value(&stored_columns)
-        .map_err(|e| Status::internal(format!("Failed to serialize table columns: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to serialize table columns: {}", e)))?;
     let indexes_json = serde_json::to_value(&stored_indexes)
-        .map_err(|e| Status::internal(format!("Failed to serialize table indexes: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to serialize table indexes: {}", e)))?;
 
     let alter_sql =
         generate_alter_table_sql(&prepared.profile_name, &prepared.table_name, &additions);
     sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
         .execute(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Column addition failed: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Column addition failed: {}", e)))?;
 
     sqlx::query(
         r#"
@@ -371,7 +371,7 @@ async fn execute_add_columns(
     .bind(table_def.id)
     .execute(&mut **tx)
     .await
-    .map_err(|e| Status::internal(format!("Failed to update table definition: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Failed to update table definition: {}", e)))?;
 
     for column in &additions {
         sqlx::query(
@@ -395,7 +395,7 @@ async fn execute_add_columns(
         .bind(&column.currency)
         .execute(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Failed to save column mapping: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to save column mapping: {}", e)))?;
 
         let mut validation = empty_field_validation(column.physical_name.clone());
         validation.required = column.required;
@@ -414,7 +414,7 @@ async fn execute_add_columns(
         .execute(&mut **tx)
         .await
         .map_err(|e| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Failed to insert default validation rule for column {}: {}",
                 column.display_name, e
             ))
@@ -433,7 +433,7 @@ async fn execute_add_columns(
         .bind(physical_name)
         .fetch_one(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Added link column lookup failed: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Added link column lookup failed: {}", e)))?;
 
         sqlx::query(
             r#"INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id)
@@ -444,7 +444,7 @@ async fn execute_add_columns(
         .bind(linked_id)
         .execute(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Failed to save link: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to save link: {}", e)))?;
 
         link_index_sql.push(format!(
             r#"CREATE INDEX "{}" ON "{}"."{}" ("{}")"#,
@@ -467,7 +467,7 @@ async fn execute_add_columns(
         sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .execute(&mut **tx)
             .await
-            .map_err(|e| Status::internal(format!("Index creation failed: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Index creation failed: {}", e)))?;
     }
 
     Ok(TableDefinitionResponse {

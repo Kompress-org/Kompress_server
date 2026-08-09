@@ -84,7 +84,7 @@ pub async fn copy_profile(
     let mut tx = db_pool
         .begin()
         .await
-        .map_err(|e| Status::internal(format!("Failed to start transaction: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to start transaction: {}", e)))?;
 
     match execute_copy_profile(
         &mut tx,
@@ -97,7 +97,7 @@ pub async fn copy_profile(
         Ok(stats) => {
             tx.commit()
                 .await
-                .map_err(|e| Status::internal(format!("Failed to commit transaction: {}", e)))?;
+                .map_err(|e| crate::shared::error::internal(format!("Failed to commit transaction: {}", e)))?;
             Ok(CopyProfileResponse {
                 success: true,
                 message: success_message(
@@ -153,7 +153,7 @@ async fn execute_copy_profile(
         .bind(&table.row_display_columns)
         .fetch_one(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Failed to copy table metadata: {}", e)))?
+        .map_err(|e| crate::shared::error::internal(format!("Failed to copy table metadata: {}", e)))?
         .get::<i64, _>("id");
 
         table_id_map.insert(table.id, new_id);
@@ -176,7 +176,7 @@ async fn execute_copy_profile(
             .bind(target_root_id)
             .execute(&mut **tx)
             .await
-            .map_err(|e| Status::internal(format!("Failed to copy table family: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Failed to copy table family: {}", e)))?;
     }
 
     let mut warnings = Vec::new();
@@ -214,9 +214,9 @@ async fn execute_copy_profile(
         .bind(&link.physical_name)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Failed to find copied link column: {}", e)))?
+        .map_err(|e| crate::shared::error::internal(format!("Failed to find copied link column: {}", e)))?
         .ok_or_else(|| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Copied table '{}' has no column for its link",
                 link.source_table_name
             ))
@@ -233,7 +233,7 @@ async fn execute_copy_profile(
         .bind(linked_id)
         .execute(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Failed to copy table link: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to copy table link: {}", e)))?;
 
         add_foreign_key(tx, target_profile_name, link).await?;
     }
@@ -395,7 +395,7 @@ async fn get_or_create_target_schema(
     .bind(source_schema_id)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|e| Status::internal(format!("Failed to create target profile: {}", e)))?
+    .map_err(|e| crate::shared::error::internal(format!("Failed to create target profile: {}", e)))?
     .get::<i64, _>("id");
 
     ensure_physical_schema(tx, target_profile_name).await?;
@@ -407,7 +407,7 @@ async fn get_or_create_target_schema(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to read source accounting currency: {error}"
         ))
     })?
@@ -433,7 +433,7 @@ async fn ensure_physical_schema(
     sqlx::query(sqlx::AssertSqlSafe(create_schema_sql.as_str()))
         .execute(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Failed to create target schema: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to create target schema: {}", e)))?;
     Ok(())
 }
 
@@ -446,7 +446,7 @@ async fn get_schema_id(
         .fetch_optional(&mut **tx)
         .await
         .map(|row| row.map(|row| row.get::<i64, _>("id")))
-        .map_err(|e| Status::internal(format!("Profile lookup failed: {}", e)))
+        .map_err(|e| crate::shared::error::internal(format!("Profile lookup failed: {}", e)))
 }
 
 async fn load_target_table_ids(
@@ -463,7 +463,7 @@ async fn load_target_table_ids(
     .bind(target_schema_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|e| Status::internal(format!("Failed to load target tables: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Failed to load target tables: {}", e)))?;
 
     Ok(rows
         .into_iter()
@@ -500,7 +500,7 @@ fn linked_target_table_id(
         .get(&link.linked_table_name)
         .copied()
         .ok_or_else(|| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Linked table '{}' was not copied and does not exist in target profile",
                 link.linked_table_name
             ))
@@ -534,7 +534,7 @@ async fn load_source_tables(
     .bind(schema_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|e| Status::internal(format!("Failed to load source tables: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Failed to load source tables: {}", e)))?;
 
     Ok(rows
         .into_iter()
@@ -567,7 +567,7 @@ async fn load_column_mappings(
     .bind(table_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|e| Status::internal(format!("Failed to load column mappings: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Failed to load column mappings: {}", e)))?;
 
     rows.into_iter()
         .map(|row| {
@@ -609,7 +609,7 @@ async fn copy_column_mappings(
         .bind(&column.currency)
         .execute(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Failed to copy column mapping: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to copy column mapping: {}", e)))?;
     }
 
     Ok(())
@@ -638,7 +638,7 @@ async fn load_links(
     .bind(schema_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|e| Status::internal(format!("Failed to load table links: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Failed to load table links: {}", e)))?;
 
     Ok(rows
         .into_iter()
@@ -679,13 +679,13 @@ async fn create_physical_table(
     sqlx::query(sqlx::AssertSqlSafe(create_sql.as_str()))
         .execute(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Failed to create copied table: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to create copied table: {}", e)))?;
 
     for statement in system_ddl.post_create_statements {
         sqlx::query(sqlx::AssertSqlSafe(statement))
             .execute(&mut **tx)
             .await
-            .map_err(|e| Status::internal(format!("Failed to set up copied table: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Failed to set up copied table: {}", e)))?;
     }
 
     for statement in system_ddl.index_statements {
@@ -693,7 +693,7 @@ async fn create_physical_table(
             .execute(&mut **tx)
             .await
             .map_err(|e| {
-                Status::internal(format!("Failed to index copied system column: {}", e))
+                crate::shared::error::internal(format!("Failed to index copied system column: {}", e))
             })?;
     }
 
@@ -719,7 +719,7 @@ async fn add_foreign_key(
     sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
         .execute(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Failed to add copied foreign key: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to add copied foreign key: {}", e)))?;
 
     Ok(())
 }
@@ -744,7 +744,7 @@ async fn create_indexes<'a>(
         sqlx::query(sqlx::AssertSqlSafe(index_sql.as_str()))
             .execute(&mut **tx)
             .await
-            .map_err(|e| Status::internal(format!("Failed to create copied FK index: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Failed to create copied FK index: {}", e)))?;
     }
 
     if accounting_transfer {
@@ -762,7 +762,7 @@ async fn create_indexes<'a>(
                 .execute(&mut **tx)
                 .await
                 .map_err(|e| {
-                    Status::internal(format!(
+                    crate::shared::error::internal(format!(
                         "Failed to create copied accounting transfer index: {}",
                         e
                     ))
@@ -775,7 +775,7 @@ async fn create_indexes<'a>(
             .iter()
             .find(|column| &column.display_name == display_name)
             .ok_or_else(|| {
-                Status::internal(format!(
+                crate::shared::error::internal(format!(
                     "Stored index column '{}' not found on table '{}'",
                     display_name, table_name
                 ))
@@ -791,7 +791,7 @@ async fn create_indexes<'a>(
         sqlx::query(sqlx::AssertSqlSafe(index_sql.as_str()))
             .execute(&mut **tx)
             .await
-            .map_err(|e| Status::internal(format!("Failed to create copied index: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Failed to create copied index: {}", e)))?;
     }
 
     Ok(())
@@ -799,7 +799,7 @@ async fn create_indexes<'a>(
 
 fn parse_indexes(indexes: &Value, table_name: &str) -> Result<Vec<String>, Status> {
     serde_json::from_value(indexes.clone()).map_err(|e| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to parse indexes for '{}': {}",
             table_name, e
         ))
@@ -823,7 +823,7 @@ async fn copy_validation_rules(
         .bind(*source_id)
         .execute(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Failed to copy validation rules: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to copy validation rules: {}", e)))?;
     }
 
     Ok(())
@@ -853,7 +853,7 @@ async fn copy_scripts(
     .bind(source_schema_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|e| Status::internal(format!("Failed to load scripts: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Failed to load scripts: {}", e)))?;
 
     let analyzer = DependencyAnalyzer::new(target_schema_id);
     let mut copied = 0;
@@ -890,7 +890,7 @@ async fn copy_scripts(
         .bind(target_schema_id)
         .fetch_one(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Failed to copy script: {}", e)))?
+        .map_err(|e| crate::shared::error::internal(format!("Failed to copy script: {}", e)))?
         .get::<i64, _>("id");
 
         let mut dependencies = analyzer
@@ -913,7 +913,7 @@ async fn copy_scripts(
 
 fn mapped_table_id(table_id_map: &HashMap<i64, i64>, source_table_id: i64) -> Result<i64, Status> {
     table_id_map.get(&source_table_id).copied().ok_or_else(|| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Copied profile metadata references missing source table id {}",
             source_table_id
         ))

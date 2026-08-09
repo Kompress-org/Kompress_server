@@ -14,13 +14,13 @@ pub async fn post_quantity_entry(
     entry: PostQuantityEntry,
 ) -> Result<QuantityLedgerEntry, Status> {
     let mut tx = pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to start quantity transaction: {error}"))
+        crate::shared::error::internal(format!("Failed to start quantity transaction: {error}"))
     })?;
     let posted = post_quantity_entry_in_transaction(&mut tx, entry).await?;
 
     tx.commit()
         .await
-        .map_err(|error| Status::internal(format!("Failed to commit quantity entry: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to commit quantity entry: {error}")))?;
     Ok(posted)
 }
 
@@ -36,7 +36,7 @@ pub(crate) async fn post_quantity_entry_in_transaction(
         .bind(lock_name)
         .execute(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to lock quantity ledger: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to lock quantity ledger: {error}")))?;
 
     let previous = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT "type", unit, balance
@@ -49,16 +49,16 @@ pub(crate) async fn post_quantity_entry_in_transaction(
     .bind(&entry.name)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load current quantity: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load current quantity: {error}")))?;
 
     let previous_balance = if let Some(previous) = previous {
         let previous_type_code: i16 = previous
             .try_get("type")
-            .map_err(|error| Status::internal(format!("Failed to read quantity type: {error}")))?;
+            .map_err(|error| crate::shared::error::internal(format!("Failed to read quantity type: {error}")))?;
         let previous_type = QuantityType::from_code(previous_type_code)?;
         let previous_unit: String = previous
             .try_get("unit")
-            .map_err(|error| Status::internal(format!("Failed to read quantity unit: {error}")))?;
+            .map_err(|error| crate::shared::error::internal(format!("Failed to read quantity unit: {error}")))?;
         if previous_type != entry.quantity_type || previous_unit != entry.unit {
             return Err(Status::failed_precondition(format!(
                 "Quantity '{}' already uses type '{:?}' and unit '{}'",
@@ -66,7 +66,7 @@ pub(crate) async fn post_quantity_entry_in_transaction(
             )));
         }
         previous.try_get("balance").map_err(|error| {
-            Status::internal(format!("Failed to read quantity balance: {error}"))
+            crate::shared::error::internal(format!("Failed to read quantity balance: {error}"))
         })?
     } else {
         Decimal::ZERO
@@ -103,7 +103,7 @@ pub(crate) async fn post_quantity_entry_in_transaction(
     .bind(balance)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to post quantity entry: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to post quantity entry: {error}")))?;
     entry_from_row(relation.profile_name(), &row)
 }
 
@@ -129,7 +129,7 @@ pub async fn get_current_quantity(
     .bind(name)
     .fetch_optional(pool)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load current quantity: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load current quantity: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Quantity '{name}' was not found")))?;
     entry_from_row(relation.profile_name(), &row)
 }
@@ -140,32 +140,32 @@ fn entry_from_row(
 ) -> Result<QuantityLedgerEntry, Status> {
     let stored_type: i16 = row
         .try_get("type")
-        .map_err(|error| Status::internal(format!("Failed to read quantity type: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to read quantity type: {error}")))?;
     Ok(QuantityLedgerEntry {
         id: row
             .try_get("id")
-            .map_err(|error| Status::internal(format!("Failed to read quantity id: {error}")))?,
+            .map_err(|error| crate::shared::error::internal(format!("Failed to read quantity id: {error}")))?,
         profile_name: profile_name.to_string(),
         name: row
             .try_get("name")
-            .map_err(|error| Status::internal(format!("Failed to read quantity name: {error}")))?,
+            .map_err(|error| crate::shared::error::internal(format!("Failed to read quantity name: {error}")))?,
         quantity_type: QuantityType::from_code(stored_type)?,
         unit: row
             .try_get("unit")
-            .map_err(|error| Status::internal(format!("Failed to read quantity unit: {error}")))?,
+            .map_err(|error| crate::shared::error::internal(format!("Failed to read quantity unit: {error}")))?,
         subtract: row.try_get("sub").map_err(|error| {
-            Status::internal(format!("Failed to read quantity subtraction: {error}"))
+            crate::shared::error::internal(format!("Failed to read quantity subtraction: {error}"))
         })?,
         add: row.try_get("add").map_err(|error| {
-            Status::internal(format!("Failed to read quantity addition: {error}"))
+            crate::shared::error::internal(format!("Failed to read quantity addition: {error}"))
         })?,
         balance: row.try_get("balance").map_err(|error| {
-            Status::internal(format!("Failed to read quantity balance: {error}"))
+            crate::shared::error::internal(format!("Failed to read quantity balance: {error}"))
         })?,
         created_at: row
             .try_get::<jiff_sqlx::Timestamp, _>("created_at")
             .map_err(|error| {
-                Status::internal(format!("Failed to read quantity creation time: {error}"))
+                crate::shared::error::internal(format!("Failed to read quantity creation time: {error}"))
             })?
             .to_jiff()
             .to_string(),

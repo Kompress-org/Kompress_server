@@ -39,7 +39,7 @@ pub async fn rename_column_alias(
     let mut tx = db_pool
         .begin()
         .await
-        .map_err(|e| Status::internal(format!("Failed to start transaction: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to start transaction: {}", e)))?;
 
     let response = execute_rename_column_alias(
         &mut tx,
@@ -52,7 +52,7 @@ pub async fn rename_column_alias(
 
     tx.commit()
         .await
-        .map_err(|e| Status::internal(format!("Failed to commit transaction: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to commit transaction: {}", e)))?;
 
     Ok(response)
 }
@@ -67,7 +67,7 @@ async fn execute_rename_column_alias(
     let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", &profile_name)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Profile lookup failed: {}", e)))?
+        .map_err(|e| crate::shared::error::internal(format!("Profile lookup failed: {}", e)))?
         .ok_or_else(|| Status::not_found("Profile not found"))?;
 
     let table_def = sqlx::query_as::<_, RenameTableDefinition>(
@@ -86,7 +86,7 @@ async fn execute_rename_column_alias(
     .bind(&table_name)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|e| Status::internal(format!("Table lookup failed: {}", e)))?
+    .map_err(|e| crate::shared::error::internal(format!("Table lookup failed: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
     if table_def.table_kind == "system" {
@@ -116,7 +116,7 @@ async fn execute_rename_column_alias(
     .bind(&old_column_name)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to inspect accounting columns: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to inspect accounting columns: {error}")))?;
     if generated_accounting_column {
         return Err(Status::failed_precondition(
             "Generated accounting columns cannot be renamed",
@@ -151,7 +151,7 @@ async fn execute_rename_column_alias(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to inspect accounting transfer columns: {error}"
         ))
     })?;
@@ -167,7 +167,7 @@ async fn execute_rename_column_alias(
     // there is nothing about holding data that makes a rename unsafe.
 
     let mut columns: Vec<ColumnDefinition> = serde_json::from_value(table_def.columns.clone())
-        .map_err(|e| Status::internal(format!("Failed to parse table columns: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to parse table columns: {}", e)))?;
 
     let old_exists = columns.iter().any(|column| column.name == old_column_name);
     if !old_exists {
@@ -191,7 +191,7 @@ async fn execute_rename_column_alias(
     }
 
     let columns_json = serde_json::to_value(&columns)
-        .map_err(|e| Status::internal(format!("Failed to serialize updated columns: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to serialize updated columns: {}", e)))?;
 
     sqlx::query(
         r#"
@@ -223,7 +223,7 @@ async fn execute_rename_column_alias(
     .bind(&new_column_name)
     .execute(&mut **tx)
     .await
-    .map_err(|e| Status::internal(format!("Failed to update table definition: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Failed to update table definition: {}", e)))?;
 
     let mapping_update = sqlx::query!(
         r#"
@@ -248,7 +248,7 @@ async fn execute_rename_column_alias(
                 ));
             }
         }
-        Status::internal(format!("Failed to update column mapping: {}", e))
+        crate::shared::error::internal(format!("Failed to update column mapping: {}", e))
     })?;
 
     if mapping_update.rows_affected() != 1 {
@@ -306,7 +306,7 @@ async fn record_column_alias_rename_history(
     .execute(&mut **tx)
     .await
     .map_err(|e| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to record column alias rename history: {}",
             e
         ))

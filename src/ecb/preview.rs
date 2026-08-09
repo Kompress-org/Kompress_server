@@ -76,7 +76,7 @@ pub async fn preview_ecb_conversion(
         .bind(observation.import_batch_id)
         .fetch_one(pool)
         .await
-        .map_err(|error| Status::internal(format!("ECB source lookup failed: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("ECB source lookup failed: {error}")))?;
         (
             Some(observation.id),
             Some(observation.observation_hash.clone()),
@@ -125,6 +125,6 @@ fn conversion_error_to_status(error: EcbError) -> Status {
         | EcbError::CustomRateNotEntered { .. }
         | EcbError::CustomRateTableMissing { .. } => Status::failed_precondition(error.to_string()),
         EcbError::ArithmeticOverflow => Status::out_of_range(error.to_string()),
-        _ => Status::internal(error.to_string()),
+        _ => crate::shared::error::internal(error.to_string()),
     }
 }

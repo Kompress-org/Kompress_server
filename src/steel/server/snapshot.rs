@@ -37,7 +37,7 @@ pub async fn prepare_script_context(
     .bind(script_id)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load script target: {}", error)))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load script target: {}", error)))?;
     let target_money_currency =
         if target.0.eq_ignore_ascii_case("money") {
             Some(target.1.ok_or_else(|| {
@@ -67,7 +67,7 @@ pub async fn prepare_script_context(
     .bind(script_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load script inputs: {}", error)))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load script inputs: {}", error)))?;
 
     let mut column_values = HashMap::new();
     let mut aggregate_values = HashMap::new();
@@ -95,10 +95,10 @@ pub async fn prepare_script_context(
                     name_in_script,
                 } =
                     serde_json::from_value(context).map_err(|error| {
-                        Status::internal(format!("Invalid column dependency: {}", error))
+                        crate::shared::error::internal(format!("Invalid column dependency: {}", error))
                     })?
                 else {
-                    return Err(Status::internal("Column dependency has aggregate context"));
+                    return Err(crate::shared::error::internal("Column dependency has aggregate context"));
                 };
                 // Every message below names the column the way its owner does.
                 let column_alias = naming.column_to_alias(&table, &column)?;
@@ -184,7 +184,7 @@ pub async fn prepare_script_context(
                                     .fetch_optional(&mut **tx)
                                     .await
                                     .map_err(|error| {
-                                        Status::internal(format!(
+                                        crate::shared::error::internal(format!(
                                             "Failed to load declared script input '{}.{}': {}",
                                             table, column, error
                                         ))
@@ -215,7 +215,7 @@ pub async fn prepare_script_context(
                                 .fetch_optional(&mut **tx)
                                 .await
                                 .map_err(|error| {
-                                    Status::internal(format!(
+                                    crate::shared::error::internal(format!(
                                         "Failed to load declared temporal script input '{}.{}': {}",
                                         table, column, error
                                     ))
@@ -237,7 +237,7 @@ pub async fn prepare_script_context(
                                 .fetch_optional(&mut **tx)
                                 .await
                                 .map_err(|error| {
-                                    Status::internal(format!(
+                                    crate::shared::error::internal(format!(
                                         "Failed to load declared script input '{}.{}': {}",
                                         table, column, error
                                     ))
@@ -265,10 +265,10 @@ pub async fn prepare_script_context(
                     via_table,
                     path,
                 } = serde_json::from_value(context).map_err(|error| {
-                    Status::internal(format!("Invalid aggregate dependency: {}", error))
+                    crate::shared::error::internal(format!("Invalid aggregate dependency: {}", error))
                 })?
                 else {
-                    return Err(Status::internal("Aggregate dependency has column context"));
+                    return Err(crate::shared::error::internal("Aggregate dependency has column context"));
                 };
                 let value = prepare_aggregate_value(
                     tx,
@@ -291,7 +291,7 @@ pub async fn prepare_script_context(
             }
             "quantity_effect" => {}
             other => {
-                return Err(Status::internal(format!(
+                return Err(crate::shared::error::internal(format!(
                     "Unsupported script dependency type '{}'",
                     other
                 )));
@@ -470,7 +470,7 @@ pub(crate) async fn aggregate_dependency_value(
         .unwrap_or(current_table)
         != target_table
     {
-        return Err(Status::internal(
+        return Err(crate::shared::error::internal(
             "Stored aggregate path ends at the wrong table",
         ));
     }
@@ -533,7 +533,7 @@ pub(crate) async fn aggregate_dependency_value(
             .bind(start_row_id)
             .fetch_one(&mut **tx)
             .await
-            .map_err(|error| Status::internal(format!("Related aggregate failed: {}", error)))?;
+            .map_err(|error| crate::shared::error::internal(format!("Related aggregate failed: {}", error)))?;
         return match amount {
             Some(amount) => money_from_decimal(amount, currency_code)
                 .map(ScriptValue::Money)
@@ -546,7 +546,7 @@ pub(crate) async fn aggregate_dependency_value(
             .bind(start_row_id)
             .fetch_one(&mut **tx)
             .await
-            .map_err(|error| Status::internal(format!("Related aggregate failed: {}", error)))?;
+            .map_err(|error| crate::shared::error::internal(format!("Related aggregate failed: {}", error)))?;
         return Ok(ScriptValue::Plain(read_temporal_text(
             &row,
             "value",
@@ -558,7 +558,7 @@ pub(crate) async fn aggregate_dependency_value(
         .bind(start_row_id)
         .fetch_one(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Related aggregate failed: {}", error)))?;
+        .map_err(|error| crate::shared::error::internal(format!("Related aggregate failed: {}", error)))?;
 
     match operation {
         "exists" => Ok(ScriptValue::Plain(
@@ -568,7 +568,7 @@ pub(crate) async fn aggregate_dependency_value(
             Ok(ScriptValue::Plain(raw_value.unwrap_or_default()))
         }
         _ => raw_value.map(ScriptValue::Plain).ok_or_else(|| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Aggregate '{}' returned no value for table '{}'",
                 operation, target_table
             ))
@@ -686,7 +686,7 @@ fn reachable_rows_sql(
         .unwrap_or(start_table)
         != target_table
     {
-        return Err(Status::internal(
+        return Err(crate::shared::error::internal(
             "Stored aggregate path ends at the wrong table",
         ));
     }
@@ -754,7 +754,7 @@ fn ensure_identifier(identifier: &str, kind: &str) -> Result<(), Status> {
 }
 
 fn internal_row_error(error: sqlx::Error) -> Status {
-    Status::internal(format!("Failed to read script dependency: {}", error))
+    crate::shared::error::internal(format!("Failed to read script dependency: {}", error))
 }
 
 #[cfg(test)]

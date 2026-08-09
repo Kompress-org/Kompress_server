@@ -43,18 +43,18 @@ pub async fn hydrate_script_dependencies(
     let mut transaction = db_pool
         .begin()
         .await
-        .map_err(|error| Status::internal(format!("Failed to start hydration: {}", error)))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to start hydration: {}", error)))?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *transaction)
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to configure hydration snapshot: {}", error))
+            crate::shared::error::internal(format!("Failed to configure hydration snapshot: {}", error))
         })?;
     let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
         .bind(&request.profile_name)
         .fetch_optional(&mut *transaction)
         .await
-        .map_err(|error| Status::internal(format!("Profile lookup failed: {}", error)))?
+        .map_err(|error| crate::shared::error::internal(format!("Profile lookup failed: {}", error)))?
         .ok_or_else(|| Status::not_found("Profile not found"))?;
     let owner_exists = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS(SELECT 1 FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND deleted = FALSE)",
@@ -63,7 +63,7 @@ pub async fn hydrate_script_dependencies(
     .bind(&request.table_name)
     .fetch_one(&mut *transaction)
     .await
-    .map_err(|error| Status::internal(format!("Table lookup failed: {}", error)))?;
+    .map_err(|error| crate::shared::error::internal(format!("Table lookup failed: {}", error)))?;
     if !owner_exists {
         return Err(Status::not_found("Table not found"));
     }
@@ -91,7 +91,7 @@ pub async fn hydrate_script_dependencies(
     .bind(&request.table_name)
     .fetch_all(&mut *transaction)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load dependencies: {}", error)))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load dependencies: {}", error)))?;
     let mut requested_columns = Vec::new();
     let mut requested_aggregates = Vec::new();
     let mut seen_columns = HashSet::new();
@@ -99,32 +99,32 @@ pub async fn hydrate_script_dependencies(
     for row in dependency_rows {
         let target_table: String = row
             .try_get("target_table")
-            .map_err(|error| Status::internal(format!("Invalid dependency row: {}", error)))?;
+            .map_err(|error| crate::shared::error::internal(format!("Invalid dependency row: {}", error)))?;
         let context: serde_json::Value = row
             .try_get("context_info")
-            .map_err(|error| Status::internal(format!("Invalid dependency context: {}", error)))?;
+            .map_err(|error| crate::shared::error::internal(format!("Invalid dependency context: {}", error)))?;
         let dependency_type: String = row
             .try_get("dependency_type")
-            .map_err(|error| Status::internal(format!("Invalid dependency type: {}", error)))?;
+            .map_err(|error| crate::shared::error::internal(format!("Invalid dependency type: {}", error)))?;
         let physical_name: Option<String> = row
             .try_get("physical_name")
-            .map_err(|error| Status::internal(format!("Invalid dependency column: {}", error)))?;
+            .map_err(|error| crate::shared::error::internal(format!("Invalid dependency column: {}", error)))?;
         let field_type: Option<String> = row.try_get("field_type").map_err(|error| {
-            Status::internal(format!("Invalid aggregate field type: {}", error))
+            crate::shared::error::internal(format!("Invalid aggregate field type: {}", error))
         })?;
         let currency: Option<String> = row
             .try_get("currency")
-            .map_err(|error| Status::internal(format!("Invalid aggregate currency: {}", error)))?;
+            .map_err(|error| crate::shared::error::internal(format!("Invalid aggregate currency: {}", error)))?;
         // Everything below this point is on its way to the client, which has
         // only ever heard the alias.
         let column_alias: Option<String> = row
             .try_get("column_alias")
-            .map_err(|error| Status::internal(format!("Invalid dependency column: {}", error)))?;
+            .map_err(|error| crate::shared::error::internal(format!("Invalid dependency column: {}", error)))?;
         let link_column: Option<String> = row
             .try_get("link_column")
-            .map_err(|error| Status::internal(format!("Invalid dependency link: {}", error)))?;
+            .map_err(|error| crate::shared::error::internal(format!("Invalid dependency link: {}", error)))?;
         let context: ScriptDependencyContext = serde_json::from_value(context)
-            .map_err(|error| Status::internal(format!("Invalid dependency context: {}", error)))?;
+            .map_err(|error| crate::shared::error::internal(format!("Invalid dependency context: {}", error)))?;
         match (dependency_type.as_str(), context) {
             ("column_access", ScriptDependencyContext::ColumnAccess { column: _, .. })
                 if target_table != request.table_name =>
@@ -242,7 +242,7 @@ pub async fn hydrate_script_dependencies(
     transaction
         .commit()
         .await
-        .map_err(|error| Status::internal(format!("Failed to finish hydration: {}", error)))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to finish hydration: {}", error)))?;
     Ok(HydrateScriptDependenciesResponse {
         columns,
         aggregates,
@@ -308,7 +308,7 @@ async fn hydrate_column_values(
             .fetch_optional(&mut **transaction)
             .await
             .map_err(|error| {
-                Status::internal(format!(
+                crate::shared::error::internal(format!(
                     "Failed to hydrate script dependencies from '{}': {}",
                     target_table, error
                 ))
@@ -331,7 +331,7 @@ async fn hydrate_column_values(
                 })?;
                 row.try_get::<Option<Decimal>, _>(value_name.as_str())
                     .map_err(|error| {
-                        Status::internal(format!("Invalid hydrated money value: {}", error))
+                        crate::shared::error::internal(format!("Invalid hydrated money value: {}", error))
                     })?
                     .map(|amount| {
                         money_from_decimal(amount, currency)
@@ -345,7 +345,7 @@ async fn hydrate_column_values(
             } else {
                 row.try_get::<String, _>(value_name.as_str())
                     .map_err(|error| {
-                        Status::internal(format!("Invalid hydrated value: {}", error))
+                        crate::shared::error::internal(format!("Invalid hydrated value: {}", error))
                     })?
             };
             hydrated.push(HydratedColumnValue {

@@ -83,7 +83,7 @@ pub(crate) async fn ensure_account_path(
         .bind(currency)
         .fetch_one(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to resolve account path: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to resolve account path: {error}")))?;
         if stored_currency != *currency {
             return Err(Status::failed_precondition(format!(
                 "Account '{}' already exists with denomination currency {}, not {}",
@@ -94,7 +94,7 @@ pub(crate) async fn ensure_account_path(
         }
         parent_account_id = Some(account_id);
     }
-    parent_account_id.ok_or_else(|| Status::internal("Validated account path was empty"))
+    parent_account_id.ok_or_else(|| crate::shared::error::internal("Validated account path was empty"))
 }
 
 pub async fn ensure_account(
@@ -103,7 +103,7 @@ pub async fn ensure_account(
 ) -> Result<Account, Status> {
     let path = AccountPath::parse(&request.account).map_err(Status::invalid_argument)?;
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to start account transaction: {error}"))
+        crate::shared::error::internal(format!("Failed to start account transaction: {error}"))
     })?;
     let accounting = super::super::relations::resolve_accounting_relations_in_transaction(
         &mut tx,
@@ -126,7 +126,7 @@ pub async fn ensure_account(
     .bind(account_id)
     .fetch_one(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load ensured account: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load ensured account: {error}")))?;
     let segments = path.segments().to_vec();
     let account = Account {
         id: account_id,
@@ -134,12 +134,12 @@ pub async fn ensure_account(
         segment: segments
             .last()
             .cloned()
-            .ok_or_else(|| Status::internal("Validated account path was empty"))?,
+            .ok_or_else(|| crate::shared::error::internal("Validated account path was empty"))?,
         account: path.as_external(),
         denomination_currency,
     };
     tx.commit().await.map_err(|error| {
-        Status::internal(format!("Failed to commit account transaction: {error}"))
+        crate::shared::error::internal(format!("Failed to commit account transaction: {error}"))
     })?;
     Ok(account)
 }
@@ -172,7 +172,7 @@ pub async fn resolve_external_account_id(
     .bind(&denomination_currency)
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Failed to resolve account: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to resolve account: {error}")))?
     .ok_or_else(|| {
         Status::failed_precondition(format!(
             "Account '{}' does not accept {}",
@@ -192,10 +192,10 @@ pub async fn external_account_for_id(
     let segments = load_account_paths(db_pool, &accounts)
         .await?
         .remove(&account_id)
-        .ok_or_else(|| Status::internal(format!("Account {account_id} was not found")))?;
+        .ok_or_else(|| crate::shared::error::internal(format!("Account {account_id} was not found")))?;
     AccountPath::from_segments(segments)
         .map(|path| path.as_external())
-        .map_err(Status::internal)
+        .map_err(crate::shared::error::internal)
 }
 
 pub(crate) async fn record_inserted_journal_lines(
@@ -229,7 +229,7 @@ pub(crate) async fn record_existing_journal_lines(
     .bind(journal_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load journal account lines: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load journal account lines: {error}")))?;
     record_inserted_journal_lines(tx, accounting, &line_ids).await
 }
 
@@ -273,9 +273,9 @@ async fn apply_journal_lines(
     .bind(line_ids)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load account movements: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load account movements: {error}")))?;
     if lines.len() != line_ids.len() {
-        return Err(Status::internal(
+        return Err(crate::shared::error::internal(
             "Not all journal lines were available for account tracking",
         ));
     }
@@ -334,7 +334,7 @@ fn signed_line_amount(
         "debit" => Decimal::ONE,
         "credit" => -Decimal::ONE,
         side => {
-            return Err(Status::internal(format!(
+            return Err(crate::shared::error::internal(format!(
                 "Invalid journal line side '{side}'"
             )));
         }
@@ -356,7 +356,7 @@ fn accumulate_line_mutation(
         "debit" => Decimal::ONE,
         "credit" => -Decimal::ONE,
         side => {
-            return Err(Status::internal(format!(
+            return Err(crate::shared::error::internal(format!(
                 "Invalid journal line side '{side}'"
             )));
         }
@@ -402,7 +402,7 @@ async fn transfer_journal_state(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to load journal state movements: {error}"))
+        crate::shared::error::internal(format!("Failed to load journal state movements: {error}"))
     })?;
     let currency = accounting_currency(tx, accounting).await?;
     let accounts = resolve_account_tracking_relation(&mut **tx, accounting.profile_name()).await?;
@@ -420,7 +420,7 @@ async fn transfer_journal_state(
             "debit" => amount,
             "credit" => -amount,
             side => {
-                return Err(Status::internal(format!(
+                return Err(crate::shared::error::internal(format!(
                     "Invalid journal line side '{side}'"
                 )));
             }
@@ -478,7 +478,7 @@ where
     )))
     .fetch_all(executor)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load account hierarchy: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load account hierarchy: {error}")))?;
 
     let mut nodes = BTreeMap::new();
     for row in rows {
@@ -495,13 +495,13 @@ where
         let mut current = Some(id);
         while let Some(node_id) = current {
             if !visited.insert(node_id) {
-                return Err(Status::internal(
+                return Err(crate::shared::error::internal(
                     "Stored account hierarchy contains a cycle",
                 ));
             }
             let (segment, parent_account_id) = nodes
                 .get(&node_id)
-                .ok_or_else(|| Status::internal(format!("Account {node_id} was not found")))?;
+                .ok_or_else(|| crate::shared::error::internal(format!("Account {node_id} was not found")))?;
             segments.push(segment.clone());
             current = *parent_account_id;
         }
@@ -521,7 +521,7 @@ async fn account_ids_leaf_to_root(
     let mut account_id = Some(leaf_account_id);
     while let Some(current_id) = account_id {
         if !visited.insert(current_id) {
-            return Err(Status::internal(
+            return Err(crate::shared::error::internal(
                 "Stored account hierarchy contains a cycle",
             ));
         }
@@ -533,8 +533,8 @@ async fn account_ids_leaf_to_root(
         .bind(current_id)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to load account parent: {error}")))?
-        .ok_or_else(|| Status::internal(format!("Account {current_id} was not found")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to load account parent: {error}")))?
+        .ok_or_else(|| crate::shared::error::internal(format!("Account {current_id} was not found")))?;
     }
     Ok(hierarchy)
 }
@@ -576,12 +576,12 @@ async fn post_account_change(
     .bind(balance)
     .execute(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to update account {column}: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to update account {column}: {error}")))?;
     Ok(())
 }
 
 fn row_error(error: sqlx::Error) -> Status {
-    Status::internal(format!("Failed to read account movement: {error}"))
+    crate::shared::error::internal(format!("Failed to read account movement: {error}"))
 }
 
 fn quote_identifier(identifier: &str) -> String {

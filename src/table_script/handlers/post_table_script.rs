@@ -240,7 +240,7 @@ async fn validate_math_operations_column_types(
     )
     .fetch_all(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Failed to fetch table definitions: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Failed to fetch table definitions: {}", e)))?;
 
     // Build a map of table_name -> column_name -> column_type
     let mut table_column_types: HashMap<String, HashMap<String, String>> = HashMap::new();
@@ -248,7 +248,7 @@ async fn validate_math_operations_column_types(
     for table_def in table_definitions {
         let columns: Vec<ColumnDefinition> =
             serde_json::from_value(table_def.columns).map_err(|e| {
-                Status::internal(format!(
+                crate::shared::error::internal(format!(
                     "Invalid column data for table '{}': {}",
                     table_def.table_name, e
                 ))
@@ -423,7 +423,7 @@ async fn validate_script_column_references(
         .fetch_optional(db_pool)
         .await
         .map_err(|e| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Failed to fetch table definition for '{}': {}",
                 table_name, e
             ))
@@ -484,10 +484,10 @@ async fn validate_related_aggregates(
         .bind(table)
         .fetch_optional(db_pool)
         .await
-        .map_err(|error| Status::internal(format!("Failed to load aggregate column: {}", error)))?
+        .map_err(|error| crate::shared::error::internal(format!("Failed to load aggregate column: {}", error)))?
         .ok_or_else(|| Status::invalid_argument(format!("Table '{}' does not exist", table)))?;
         let columns = serde_json::from_value::<Vec<ColumnDefinition>>(columns)
-            .map_err(|error| Status::internal(format!("Invalid column metadata: {}", error)))?;
+            .map_err(|error| crate::shared::error::internal(format!("Invalid column metadata: {}", error)))?;
         let field_type = columns
             .iter()
             .find(|definition| definition.name == column.as_str())
@@ -864,12 +864,12 @@ async fn validate_quantity_effect_targets(
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Failed to validate quantity ledger target: {error}"
             ))
         })?;
         let columns: Vec<ColumnDefinition> = serde_json::from_value(columns).map_err(|error| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Failed to parse quantity ledger target metadata: {error}"
             ))
         })?;
@@ -906,17 +906,17 @@ async fn validate_money_expression(
     .bind(schema_id)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load money metadata: {}", error)))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load money metadata: {}", error)))?;
     let mut column_types = HashMap::new();
     for row in table_rows {
         let table: String = row.try_get("table_name").map_err(|error| {
-            Status::internal(format!("Failed to read money table metadata: {}", error))
+            crate::shared::error::internal(format!("Failed to read money table metadata: {}", error))
         })?;
         let columns: Value = row.try_get("columns").map_err(|error| {
-            Status::internal(format!("Failed to read money column metadata: {}", error))
+            crate::shared::error::internal(format!("Failed to read money column metadata: {}", error))
         })?;
         for column in serde_json::from_value::<Vec<ColumnDefinition>>(columns)
-            .map_err(|error| Status::internal(format!("Invalid column metadata: {}", error)))?
+            .map_err(|error| crate::shared::error::internal(format!("Invalid column metadata: {}", error)))?
         {
             let value_type = if column.field_type.eq_ignore_ascii_case("money") {
                 ScriptValueType::Money(
@@ -1000,7 +1000,7 @@ pub async fn post_table_script(
     let mut tx = db_pool
         .begin()
         .await
-        .map_err(|e| Status::internal(format!("Failed to start transaction: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to start transaction: {}", e)))?;
 
     // Fetch the table definition
     let table_def = sqlx::query!(
@@ -1016,7 +1016,7 @@ pub async fn post_table_script(
     )
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|e| Status::internal(format!("Failed to fetch table definition: {}", e)))?
+    .map_err(|e| crate::shared::error::internal(format!("Failed to fetch table definition: {}", e)))?
     .ok_or_else(|| Status::not_found("Table definition not found"))?;
 
     // Validate the target column and get its type (includes prohibited type check)
@@ -1027,7 +1027,7 @@ pub async fn post_table_script(
     )
     .map_err(Status::invalid_argument)?;
     let target_column = serde_json::from_value::<Vec<ColumnDefinition>>(table_def.columns.clone())
-        .map_err(|error| Status::internal(format!("Invalid column metadata: {}", error)))?
+        .map_err(|error| crate::shared::error::internal(format!("Invalid column metadata: {}", error)))?
         .into_iter()
         .find(|column| column.name == request.target_column)
         .ok_or_else(|| Status::invalid_argument("Target column does not exist"))?;
@@ -1050,9 +1050,9 @@ pub async fn post_table_script(
     .bind(&request.target_column)
     .fetch_one(&mut *tx)
     .await
-    .map_err(|e| Status::internal(format!("Failed to fetch target column mapping: {}", e)))?
+    .map_err(|e| crate::shared::error::internal(format!("Failed to fetch target column mapping: {}", e)))?
     .ok_or_else(|| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Column mapping for '{}' not found",
             request.target_column
         ))
@@ -1178,7 +1178,7 @@ pub async fn post_table_script(
         {
             Status::already_exists("Script already exists for this column")
         }
-        _ => Status::internal(format!("Failed to insert script: {}", e)),
+        _ => crate::shared::error::internal(format!("Failed to insert script: {}", e)),
     })?;
 
     // Save the dependencies within the same transaction
@@ -1186,7 +1186,7 @@ pub async fn post_table_script(
         .save_dependencies(
             &mut tx,
             script_record.try_get("id").map_err(|error| {
-                Status::internal(format!("Failed to read script id: {}", error))
+                crate::shared::error::internal(format!("Failed to read script id: {}", error))
             })?,
             table_def.id,
             &dependencies,
@@ -1197,7 +1197,7 @@ pub async fn post_table_script(
     // Only now commit the entire transaction - script + dependencies together
     tx.commit()
         .await
-        .map_err(|e| Status::internal(format!("Failed to commit transaction: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to commit transaction: {}", e)))?;
 
     // Generate warnings for potential issues
     let warnings = generate_warnings(&dependencies);
@@ -1205,7 +1205,7 @@ pub async fn post_table_script(
     Ok(TableScriptResponse {
         id: script_record
             .try_get("id")
-            .map_err(|error| Status::internal(format!("Failed to read script id: {}", error)))?,
+            .map_err(|error| crate::shared::error::internal(format!("Failed to read script id: {}", error)))?,
         warnings,
     })
 }

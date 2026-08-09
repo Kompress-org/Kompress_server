@@ -480,13 +480,13 @@ async fn save_table_definition(
     let mut tx = db_pool
         .begin()
         .await
-        .map_err(|e| Status::internal(format!("Failed to start transaction: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to start transaction: {}", e)))?;
 
     match execute_table_definition(&mut tx, prepared).await {
         Ok(response) => {
             tx.commit()
                 .await
-                .map_err(|e| Status::internal(format!("Failed to commit transaction: {}", e)))?;
+                .map_err(|e| crate::shared::error::internal(format!("Failed to commit transaction: {}", e)))?;
             Ok(response)
         }
         Err(e) => {
@@ -516,7 +516,7 @@ pub(crate) async fn execute_table_definition(
     let existing_schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", &profile_name)
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Schema lookup failed: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Schema lookup failed: {}", e)))?;
 
     let schema_id = existing_schema.map(|schema| schema.id);
     let mut resolved_links = Vec::new();
@@ -536,7 +536,7 @@ pub(crate) async fn execute_table_definition(
         )
         .fetch_optional(&mut **tx)
         .await
-        .map_err(|e| Status::internal(format!("Linked table lookup failed: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Linked table lookup failed: {}", e)))?;
 
         let linked_id = linked_table
             .ok_or_else(|| {
@@ -560,7 +560,7 @@ pub(crate) async fn execute_table_definition(
             .bind(accounting_currency.as_deref())
             .fetch_one(&mut **tx)
             .await
-            .map_err(|e| Status::internal(format!("Schema error: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Schema error: {}", e)))?;
             schema_id
         }
     };
@@ -600,7 +600,7 @@ pub(crate) async fn execute_table_definition(
                 .find(|column| column.display_name == display_name)
                 .map(|column| column.physical_name.as_str())
                 .ok_or_else(|| {
-                    Status::internal(format!(
+                    crate::shared::error::internal(format!(
                         "Generated accounting column '{}' is missing",
                         display_name
                     ))
@@ -628,7 +628,7 @@ pub(crate) async fn execute_table_definition(
                     .find(|column| column.display_name == *display_name)
                     .map(|column| column.physical_name.clone())
                     .ok_or_else(|| {
-                        Status::internal(format!(
+                        crate::shared::error::internal(format!(
                             "Generated accounting transfer column '{}' is missing",
                             display_name
                         ))

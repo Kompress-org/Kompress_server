@@ -316,7 +316,7 @@ impl From<DependencyError> for Status {
                 Status::invalid_argument(format!("Script parsing failed: {}", error))
             }
             DependencyError::DatabaseError { error } => {
-                Status::internal(format!("Database error: {}", error))
+                crate::shared::error::internal(format!("Database error: {}", error))
             }
             DependencyError::LinkResolution(error) => error.into(),
         }

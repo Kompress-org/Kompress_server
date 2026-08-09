@@ -101,7 +101,7 @@ pub async fn post_journal(
     };
 
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to start journal transaction: {}", error))
+        crate::shared::error::internal(format!("Failed to start journal transaction: {}", error))
     })?;
     let accounting_currency = accounting_currency(&mut tx, &relations).await?;
     let (journal_id, posting_currency, transaction_date) = match journal_id {
@@ -211,11 +211,11 @@ pub async fn post_journal(
     )
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to persist journal indexing job: {}", error))
+        crate::shared::error::internal(format!("Failed to persist journal indexing job: {}", error))
     })?;
 
     tx.commit().await.map_err(|error| {
-        Status::internal(format!("Failed to commit journal posting: {}", error))
+        crate::shared::error::internal(format!("Failed to commit journal posting: {}", error))
     })?;
     load_journal(db_pool, &profile_name, journal_id, false).await
 }
@@ -229,7 +229,7 @@ pub async fn close_journal(
     let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
 
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to start journal close transaction: {}",
             error
         ))
@@ -244,7 +244,7 @@ pub async fn close_journal(
     .bind(request.journal_id)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load journal close state: {}", error)))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load journal close state: {}", error)))?
     .ok_or_else(|| Status::not_found(format!("Journal {} was not found", request.journal_id)))?;
     let closed: bool = state.try_get("closed").map_err(row_error)?;
     if !closed {
@@ -257,7 +257,7 @@ pub async fn close_journal(
         .bind(request.journal_id)
         .fetch_one(&mut *tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to verify journal balance: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to verify journal balance: {error}")))?;
         if !balanced {
             return Err(Status::failed_precondition(format!(
                 "Journal {} must be balanced before it can be closed",
@@ -290,12 +290,12 @@ pub async fn close_journal(
     )
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to persist journal indexing job: {}", error))
+        crate::shared::error::internal(format!("Failed to persist journal indexing job: {}", error))
     })?;
 
     tx.commit()
         .await
-        .map_err(|error| Status::internal(format!("Failed to commit journal close: {}", error)))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to commit journal close: {}", error)))?;
     load_journal(db_pool, &request.profile_name, request.journal_id, false).await
 }
 
@@ -306,7 +306,7 @@ pub async fn reopen_journal(
     validate_journal_id(request.journal_id)?;
     let relations = resolve_accounting_relations(db_pool, &request.profile_name).await?;
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to start journal reopen transaction: {error}"
         ))
     })?;
@@ -320,7 +320,7 @@ pub async fn reopen_journal(
     .bind(request.journal_id)
     .fetch_optional(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load journal state: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load journal state: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Journal {} was not found", request.journal_id)))?;
 
     if closed {
@@ -349,11 +349,11 @@ pub async fn reopen_journal(
     )
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to persist journal indexing job: {error}"))
+        crate::shared::error::internal(format!("Failed to persist journal indexing job: {error}"))
     })?;
     tx.commit()
         .await
-        .map_err(|error| Status::internal(format!("Failed to commit journal reopen: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to commit journal reopen: {error}")))?;
     load_journal(db_pool, &request.profile_name, request.journal_id, false).await
 }
 
@@ -386,7 +386,7 @@ pub async fn search_journals(
     .bind(name_query)
     .fetch_one(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Failed to count journals: {}", error)))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to count journals: {}", error)))?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT id AS journal_id,
                   journal_name,
@@ -411,7 +411,7 @@ pub async fn search_journals(
     .bind(fetch_limit)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Failed to search journals: {}", error)))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to search journals: {}", error)))?;
 
     let mut journals = rows
         .into_iter()
@@ -453,7 +453,7 @@ pub async fn get_accounting_status(
     .fetch_one(db_pool)
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to calculate accounting status: {}", error))
+        crate::shared::error::internal(format!("Failed to calculate accounting status: {}", error))
     })?;
 
     let unbalanced_journal_count: i64 = row
@@ -496,7 +496,7 @@ pub async fn list_unbalanced_journals(
     .bind(currency.as_deref())
     .fetch_one(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Failed to count unbalanced journals: {}", error)))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to count unbalanced journals: {}", error)))?;
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT id AS journal_id,
                   journal_name,
@@ -523,7 +523,7 @@ pub async fn list_unbalanced_journals(
     .bind(fetch_limit)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Failed to list unbalanced journals: {}", error)))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to list unbalanced journals: {}", error)))?;
 
     let mut journals = rows
         .into_iter()
@@ -557,7 +557,7 @@ pub async fn soft_delete_journal_line(
     }
 
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to start journal transaction: {}", error))
+        crate::shared::error::internal(format!("Failed to start journal transaction: {}", error))
     })?;
     let relations =
         resolve_accounting_relations_in_transaction(&mut tx, &request.profile_name).await?;
@@ -599,11 +599,11 @@ pub async fn soft_delete_journal_line(
     )
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to persist journal indexing job: {}", error))
+        crate::shared::error::internal(format!("Failed to persist journal indexing job: {}", error))
     })?;
 
     tx.commit().await.map_err(|error| {
-        Status::internal(format!("Failed to commit journal deletion: {}", error))
+        crate::shared::error::internal(format!("Failed to commit journal deletion: {}", error))
     })?;
     load_journal(db_pool, &request.profile_name, request.journal_id, false).await
 }
@@ -622,7 +622,7 @@ pub async fn soft_delete_source_lines(
     .bind(table_definition_id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to resolve source profile: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to resolve source profile: {error}")))?
     .ok_or_else(|| Status::not_found("Source table definition was not found"))?;
     let relations = resolve_accounting_relations_in_transaction(tx, &profile_name).await?;
     let affected_journals = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -646,7 +646,7 @@ pub async fn soft_delete_source_lines(
     .bind(source_record_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load affected journals: {}", error)))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load affected journals: {}", error)))?;
 
     for journal in &affected_journals {
         let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
@@ -690,7 +690,7 @@ pub async fn soft_delete_source_lines(
         )
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to persist journal indexing job: {}", error))
+            crate::shared::error::internal(format!("Failed to persist journal indexing job: {}", error))
         })?;
     }
 
@@ -712,7 +712,7 @@ pub(super) async fn refresh_journal_totals(
     .await
     .map_err(|error| journal_mutation_error("load journal currency", error))?
     .ok_or_else(|| Status::not_found(format!("Journal {} was not found", journal_id)))?;
-    let currency_definition = require_iso_currency_code(&currency).map_err(Status::internal)?;
+    let currency_definition = require_iso_currency_code(&currency).map_err(crate::shared::error::internal)?;
     let mut total_debit = rusty_money::Money::from_decimal(Decimal::ZERO, currency_definition);
     let mut total_credit = rusty_money::Money::from_decimal(Decimal::ZERO, currency_definition);
     let lines = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -731,13 +731,13 @@ pub(super) async fn refresh_journal_totals(
             line.try_get::<Decimal, _>("amount").map_err(row_error)?,
             &currency,
         )
-        .map_err(Status::internal)?;
+        .map_err(crate::shared::error::internal)?;
         match side.as_str() {
             "debit" => total_debit = add_money(total_debit, money).map_err(Status::out_of_range)?,
             "credit" => {
                 total_credit = add_money(total_credit, money).map_err(Status::out_of_range)?
             }
-            _ => return Err(Status::internal("Stored journal side is invalid")),
+            _ => return Err(crate::shared::error::internal("Stored journal side is invalid")),
         }
     }
 
@@ -859,7 +859,7 @@ async fn lock_mutable_journal(
     .bind(journal_id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to lock journal: {}", error)))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to lock journal: {}", error)))?
     .ok_or_else(|| Status::not_found(format!("Journal {} was not found", journal_id)))?;
     let closed: bool = row.try_get("closed").map_err(row_error)?;
     if closed {
@@ -885,7 +885,7 @@ async fn next_line_number(
     .bind(journal_id)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to number journal line: {}", error)))
+    .map_err(|error| crate::shared::error::internal(format!("Failed to number journal line: {}", error)))
 }
 
 async fn load_journal(
@@ -912,7 +912,7 @@ async fn load_journal(
     .bind(journal_id)
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load journal: {}", error)))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load journal: {}", error)))?
     .ok_or_else(|| Status::not_found(format!("Journal {} was not found", journal_id)))?;
     let currency: String = header.try_get("currency").map_err(row_error)?;
 
@@ -941,7 +941,7 @@ async fn load_journal(
     .bind(include_deleted)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load journal lines: {}", error)))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load journal lines: {}", error)))?;
 
     let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
     let account_paths = load_account_paths(db_pool, &accounts).await?;
@@ -950,21 +950,21 @@ async fn load_journal(
     for row in rows {
         let side: String = row
             .try_get("side")
-            .map_err(|error| Status::internal(format!("Failed to read journal side: {}", error)))?;
+            .map_err(|error| crate::shared::error::internal(format!("Failed to read journal side: {}", error)))?;
         let side = match side.as_str() {
             "debit" => JournalSide::Debit,
             "credit" => JournalSide::Credit,
-            _ => return Err(Status::internal("Stored journal side is invalid")),
+            _ => return Err(crate::shared::error::internal("Stored journal side is invalid")),
         };
         let amount = money_from_decimal(
             row.try_get::<Decimal, _>("amount").map_err(|error| {
-                Status::internal(format!("Failed to read journal amount: {}", error))
+                crate::shared::error::internal(format!("Failed to read journal amount: {}", error))
             })?,
             &currency,
         )
-        .map_err(Status::internal)?;
+        .map_err(crate::shared::error::internal)?;
         let deleted: bool = row.try_get("deleted").map_err(|error| {
-            Status::internal(format!("Failed to read journal deletion: {}", error))
+            crate::shared::error::internal(format!("Failed to read journal deletion: {}", error))
         })?;
 
         lines.push(JournalLine {
@@ -974,10 +974,10 @@ async fn load_journal(
             account: {
                 let account_id: i64 = row.try_get("account_id").map_err(row_error)?;
                 let segments = account_paths.get(&account_id).cloned().ok_or_else(|| {
-                    Status::internal(format!("Account {account_id} was not found"))
+                    crate::shared::error::internal(format!("Account {account_id} was not found"))
                 })?;
                 AccountPath::from_segments(segments)
-                    .map_err(Status::internal)?
+                    .map_err(crate::shared::error::internal)?
                     .as_external()
             },
             amount: amount.amount().to_string(),
@@ -1051,7 +1051,7 @@ fn unbalanced_journal_from_row(
         "debit" => JournalSide::Debit,
         "credit" => JournalSide::Credit,
         _ => {
-            return Err(Status::internal(
+            return Err(crate::shared::error::internal(
                 "Calculated missing journal side is invalid",
             ));
         }
@@ -1162,7 +1162,7 @@ fn date_text(
 }
 
 fn row_error(error: sqlx::Error) -> Status {
-    Status::internal(format!("Failed to read journal: {}", error))
+    crate::shared::error::internal(format!("Failed to read journal: {}", error))
 }
 
 fn quote_identifier(identifier: &str) -> String {
@@ -1261,7 +1261,7 @@ pub(super) async fn reserve_journal_line_id(
     )))
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to reserve journal line: {error}")))
+    .map_err(|error| crate::shared::error::internal(format!("Failed to reserve journal line: {error}")))
 }
 
 fn conversion_evidence_error(error: EcbError) -> Status {
@@ -1273,7 +1273,7 @@ fn conversion_evidence_error(error: EcbError) -> Status {
         | EcbError::UnknownProfile { .. }
         | EcbError::CustomRateTableMissing { .. } => Status::failed_precondition(error.to_string()),
         EcbError::InvalidCurrency(_) => Status::invalid_argument(error.to_string()),
-        other => Status::internal(format!("Failed to convert journal line: {other}")),
+        other => crate::shared::error::internal(format!("Failed to convert journal line: {other}")),
     }
 }
 
@@ -1286,7 +1286,7 @@ fn journal_money_text(
     let amount = row.try_get::<Decimal, _>(column).map_err(row_error)?;
     money_from_decimal(amount, currency)
         .map(|money| money.amount().to_string())
-        .map_err(Status::internal)
+        .map_err(crate::shared::error::internal)
 }
 
 pub(super) fn journal_mutation_error(action: &str, error: sqlx::Error) -> Status {
@@ -1301,7 +1301,7 @@ pub(super) fn journal_mutation_error(action: &str, error: sqlx::Error) -> Status
             .unwrap_or_else(|| "Journal is closed".to_string());
         Status::failed_precondition(message)
     } else {
-        Status::internal(format!("Failed to {}: {}", action, error))
+        crate::shared::error::internal(format!("Failed to {}: {}", action, error))
     }
 }
 
@@ -1316,20 +1316,20 @@ fn create_journal_error(journal_name: &str, error: sqlx::Error) -> Status {
             journal_name
         ))
     } else {
-        Status::internal(format!("Failed to create journal: {}", error))
+        crate::shared::error::internal(format!("Failed to create journal: {}", error))
     }
 }
 
 fn accounting_status_row_error(error: sqlx::Error) -> Status {
-    Status::internal(format!("Failed to read accounting status: {}", error))
+    crate::shared::error::internal(format!("Failed to read accounting status: {}", error))
 }
 
 fn unbalanced_journal_row_error(error: sqlx::Error) -> Status {
-    Status::internal(format!("Failed to read unbalanced journal: {}", error))
+    crate::shared::error::internal(format!("Failed to read unbalanced journal: {}", error))
 }
 
 fn journal_search_row_error(error: sqlx::Error) -> Status {
-    Status::internal(format!("Failed to read journal search result: {}", error))
+    crate::shared::error::internal(format!("Failed to read journal search result: {}", error))
 }
 
 #[cfg(test)]

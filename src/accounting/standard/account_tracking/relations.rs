@@ -52,7 +52,7 @@ where
     .bind(ACCOUNTS_TABLE_NAME)
     .fetch_optional(executor)
     .await
-    .map_err(|error| Status::internal(format!("Account tracking lookup failed: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Account tracking lookup failed: {error}")))?
     .ok_or_else(|| {
         Status::failed_precondition(format!(
             "Account tracking is not enabled for profile '{profile_name}'"

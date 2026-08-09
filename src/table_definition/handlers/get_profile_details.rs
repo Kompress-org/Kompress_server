@@ -34,14 +34,14 @@ pub async fn get_profile_details(
         crate::auth::rbac::area::TABLE,
         crate::auth::rbac::MANAGE,
     )
-    .map_err(|e| Status::internal(e.to_string()))?;
+    .map_err(|e| crate::shared::error::internal(e.to_string()))?;
     let request = request.into_inner();
     let profile_name = validate_exact_identifier(&request.profile_name, "profile_name")?;
 
     let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
         .fetch_optional(db_pool)
         .await
-        .map_err(|e| Status::internal(format!("Failed to fetch profile: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to fetch profile: {}", e)))?;
 
     let schema_id = schema
         .map(|schema| schema.id)
@@ -61,7 +61,7 @@ pub async fn get_profile_details(
     .bind(schema_id)
     .fetch_all(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Failed to fetch tables: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Failed to fetch tables: {}", e)))?;
 
     // Same rule as the profile tree: a data role sees only what it may read.
     let mut visible_records = Vec::with_capacity(table_records.len());
@@ -73,7 +73,7 @@ pub async fn get_profile_details(
                 &object,
                 crate::auth::rbac::action::READ,
             )
-            .map_err(|e| Status::internal(e.to_string()))?
+            .map_err(|e| crate::shared::error::internal(e.to_string()))?
         {
             visible_records.push(record);
         }
@@ -108,14 +108,14 @@ pub async fn get_profile_details(
     )
     .fetch_all(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Failed to fetch scripts: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Failed to fetch scripts: {}", e)))?;
 
     // Scripts are kept in real column names, which mean nothing outside the
     // server, so each is put back into the aliases its columns carry now.
     let mut naming_tx = db_pool
         .begin()
         .await
-        .map_err(|e| Status::internal(format!("Failed to read column names: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to read column names: {}", e)))?;
     let mut scripts_by_table: HashMap<i64, Vec<ScriptInfo>> = HashMap::new();
     for rec in script_records {
         let naming =
@@ -135,7 +135,7 @@ pub async fn get_profile_details(
     naming_tx
         .rollback()
         .await
-        .map_err(|e| Status::internal(format!("Failed to read column names: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to read column names: {}", e)))?;
 
     let tables = table_records
         .into_iter()
@@ -143,7 +143,7 @@ pub async fn get_profile_details(
             let table_name = rec.table_name;
             let columns: Vec<ColumnDefinition> =
                 serde_json::from_value(rec.columns).map_err(|e| {
-                    Status::internal(format!(
+                    crate::shared::error::internal(format!(
                         "Failed to parse columns for table '{}': {}",
                         table_name, e
                     ))

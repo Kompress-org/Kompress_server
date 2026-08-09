@@ -19,13 +19,13 @@ pub async fn get_profile_tree(
 ) -> Result<Response<ProfileTreeResponse>, Status> {
     let role = rbac::role_of(db_pool, &request).await?;
     let sees_every_table = rbac::enforce(&role, rbac::area::TABLE, rbac::MANAGE)
-        .map_err(|e| Status::internal(e.to_string()))?;
+        .map_err(|e| crate::shared::error::internal(e.to_string()))?;
     let mut profiles = Vec::new();
 
     let schema_records = sqlx::query!("SELECT id, name FROM schemas ORDER BY name")
         .fetch_all(db_pool)
         .await
-        .map_err(|e| Status::internal(format!("Failed to fetch schemas: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to fetch schemas: {}", e)))?;
 
     for schema in schema_records {
         let tables = sqlx::query(
@@ -58,7 +58,7 @@ pub async fn get_profile_tree(
         .bind(schema.id)
         .fetch_all(db_pool)
         .await
-        .map_err(|e| Status::internal(format!("Failed to fetch tables: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Failed to fetch tables: {}", e)))?;
 
         let mut visible_tables = Vec::with_capacity(tables.len());
         for record in tables {
@@ -67,11 +67,11 @@ pub async fn get_profile_tree(
                 continue;
             }
             let permission_table: String = record.try_get("permission_table").map_err(|e| {
-                Status::internal(format!("Failed to read permission table: {}", e))
+                crate::shared::error::internal(format!("Failed to read permission table: {}", e))
             })?;
             let object = rbac::table_object(&schema.name, &permission_table);
             if rbac::enforce(&role, &object, rbac::action::READ)
-                .map_err(|e| Status::internal(e.to_string()))?
+                .map_err(|e| crate::shared::error::internal(e.to_string()))?
             {
                 visible_tables.push(record);
             }
@@ -87,14 +87,14 @@ pub async fn get_profile_tree(
             .map(|record| -> Result<Table, Status> {
                 let table_name: String = record
                     .try_get("table_name")
-                    .map_err(|e| Status::internal(format!("Failed to read table name: {}", e)))?;
+                    .map_err(|e| crate::shared::error::internal(format!("Failed to read table name: {}", e)))?;
                 let dependencies = record
                     .try_get::<Option<serde_json::Value>, _>("dependencies")
-                    .map_err(|e| Status::internal(format!("Failed to read dependencies: {}", e)))?
+                    .map_err(|e| crate::shared::error::internal(format!("Failed to read dependencies: {}", e)))?
                     .map(serde_json::from_value::<Vec<serde_json::Value>>)
                     .transpose()
                     .map_err(|e| {
-                        Status::internal(format!(
+                        crate::shared::error::internal(format!(
                             "Failed to parse dependencies for table '{}': {}",
                             table_name, e
                         ))
@@ -103,7 +103,7 @@ pub async fn get_profile_tree(
                 Ok(Table {
                     id: record
                         .try_get("table_id")
-                        .map_err(|e| Status::internal(format!("Failed to read table id: {}", e)))?,
+                        .map_err(|e| crate::shared::error::internal(format!("Failed to read table id: {}", e)))?,
                     name: table_name,
                     depends_on: dependencies
                         .into_iter()
@@ -115,10 +115,10 @@ pub async fn get_profile_tree(
                         })
                         .collect(),
                     row_display_columns: record.try_get("row_display_columns").map_err(|e| {
-                        Status::internal(format!("Failed to read row display column: {}", e))
+                        crate::shared::error::internal(format!("Failed to read row display column: {}", e))
                     })?,
                     table_kind: record.try_get("table_kind").map_err(|e| {
-                        Status::internal(format!("Failed to read table kind: {}", e))
+                        crate::shared::error::internal(format!("Failed to read table kind: {}", e))
                     })?,
                 })
             })

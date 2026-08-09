@@ -256,7 +256,7 @@ async fn post_table_data_with_script_engine(
             result => return result,
         }
     }
-    Err(Status::internal("Insert transaction retry loop exhausted"))
+    Err(crate::shared::error::internal("Insert transaction retry loop exhausted"))
 }
 
 async fn post_table_data_attempt(
@@ -279,7 +279,7 @@ async fn post_table_data_attempt(
     let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
         .fetch_optional(db_pool)
         .await
-        .map_err(|e| Status::internal(format!("Profile lookup error: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Profile lookup error: {}", e)))?;
     if let Some(metrics) = bulk_metrics.as_deref_mut() {
         metrics.schema_lookup_ms += phase_start.elapsed().as_millis();
     }
@@ -304,7 +304,7 @@ async fn post_table_data_attempt(
     .bind(&table_name)
     .fetch_optional(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Table lookup error: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Table lookup error: {}", e)))?;
     if let Some(metrics) = bulk_metrics.as_deref_mut() {
         metrics.table_lookup_ms += phase_start.elapsed().as_millis();
     }
@@ -313,7 +313,7 @@ async fn post_table_data_attempt(
 
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
-            .map_err(|e| Status::internal(format!("Column parsing error: {}", e)))?;
+            .map_err(|e| crate::shared::error::internal(format!("Column parsing error: {}", e)))?;
     if let Some(column) = stored_columns
         .iter()
         .find(|column| column.quantity_ledger && request.data.contains_key(&column.name))
@@ -335,7 +335,7 @@ async fn post_table_data_attempt(
     let phase_start = Instant::now();
     let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
         .await
-        .map_err(|e| Status::internal(format!("Column mapping lookup error: {}", e)))?;
+        .map_err(|e| crate::shared::error::internal(format!("Column mapping lookup error: {}", e)))?;
     if let Some(metrics) = bulk_metrics.as_deref_mut() {
         metrics.column_mapping_ms += phase_start.elapsed().as_millis();
     }
@@ -378,7 +378,7 @@ async fn post_table_data_attempt(
     .bind(table_def.id)
     .fetch_one(db_pool)
     .await
-    .map_err(|e| Status::internal(format!("Accounting reference lookup error: {e}")))?;
+    .map_err(|e| crate::shared::error::internal(format!("Accounting reference lookup error: {e}")))?;
     if has_account_reference {
         system_columns.push(ACCOUNT_REFERENCE_COLUMN.to_string());
     }
@@ -443,7 +443,7 @@ async fn post_table_data_attempt(
 
     // Execute validation scripts for computed columns
     let mut tx = db_pool.begin().await.map_err(|error| {
-        Status::internal(format!("Failed to start data transaction: {}", error))
+        crate::shared::error::internal(format!("Failed to start data transaction: {}", error))
     })?;
     let transaction_started = Instant::now();
     let pre_transaction_ms = request_started.elapsed().as_millis();
@@ -453,7 +453,7 @@ async fn post_table_data_attempt(
         .execute(&mut *tx)
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to isolate data transaction: {}", error))
+            crate::shared::error::internal(format!("Failed to isolate data transaction: {}", error))
         })?;
     if let Some(idempotency) = &idempotency {
         let reserved = sqlx::query(
@@ -469,7 +469,7 @@ async fn post_table_data_attempt(
         .bind(&idempotency.request_hash)
         .execute(&mut *tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to reserve idempotency key: {}", error)))?
+        .map_err(|error| crate::shared::error::internal(format!("Failed to reserve idempotency key: {}", error)))?
         .rows_affected()
             == 1;
 
@@ -485,7 +485,7 @@ async fn post_table_data_attempt(
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(|error| {
-                    Status::internal(format!("Failed to read idempotent result: {}", error))
+                    crate::shared::error::internal(format!("Failed to read idempotent result: {}", error))
                 })?;
 
             if previous.0 != profile_name
@@ -498,12 +498,12 @@ async fn post_table_data_attempt(
             }
 
             let (Some(inserted_id), Some(row_revision)) = (previous.3, previous.4) else {
-                return Err(Status::internal(
+                return Err(crate::shared::error::internal(
                     "Committed idempotency record has no stored result",
                 ));
             };
             tx.rollback().await.map_err(|error| {
-                Status::internal(format!(
+                crate::shared::error::internal(format!(
                     "Failed to close idempotent retry transaction: {}",
                     error
                 ))
@@ -528,7 +528,7 @@ async fn post_table_data_attempt(
     .bind(table_def.id)
     .fetch_all(&mut *tx)
     .await
-    .map_err(|e| Status::internal(format!("Failed to fetch scripts: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Failed to fetch scripts: {}", e)))?;
     let script_fetch_ms = phase_start.elapsed().as_millis();
     if let Some(metrics) = bulk_metrics.as_deref_mut() {
         metrics.script_fetch_ms += script_fetch_ms;
@@ -600,7 +600,7 @@ async fn post_table_data_attempt(
 
         let expected_value = script_output
             .pop()
-            .ok_or_else(|| Status::internal("Script returned no values"))?;
+            .ok_or_else(|| crate::shared::error::internal("Script returned no values"))?;
 
         if user_value.is_empty() || expected_value.is_empty() {
             if user_value != &expected_value {
@@ -622,7 +622,7 @@ async fn post_table_data_attempt(
         })?;
 
         let expected_decimal = parse_decimal_exact(&expected_value).map_err(|_| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Script for column '{}' produced an invalid decimal format: {}",
                 target_column, expected_value
             ))
@@ -633,7 +633,7 @@ async fn post_table_data_attempt(
             .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
         {
             let currency = mapping.currency.as_deref().ok_or_else(|| {
-                Status::internal(format!(
+                crate::shared::error::internal(format!(
                     "MONEY column '{}' is missing its currency",
                     target_column
                 ))
@@ -641,12 +641,12 @@ async fn post_table_data_attempt(
             let rounding = stored_rounding(&mapping.rounding)?;
             (
                 *round_money(
-                    money_from_decimal(user_decimal, currency).map_err(Status::internal)?,
+                    money_from_decimal(user_decimal, currency).map_err(crate::shared::error::internal)?,
                     rounding,
                 )
                 .amount(),
                 *round_money(
-                    money_from_decimal(expected_decimal, currency).map_err(Status::internal)?,
+                    money_from_decimal(expected_decimal, currency).map_err(crate::shared::error::internal)?,
                     rounding,
                 )
                 .amount(),
@@ -715,7 +715,7 @@ async fn post_table_data_attempt(
                     }
                 }
                 .map_err(|e| {
-                    Status::internal(format!("Failed to add null parameter for {}: {}", col, e))
+                    crate::shared::error::internal(format!("Failed to add null parameter for {}: {}", col, e))
                 })?;
 
                 columns_list.push(format!("\"{}\"", sql_column_name));
@@ -891,11 +891,11 @@ async fn post_table_data_attempt(
                     .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
                 {
                     let currency = mapping.currency.as_deref().ok_or_else(|| {
-                        Status::internal(format!("MONEY column '{}' is missing its currency", col))
+                        crate::shared::error::internal(format!("MONEY column '{}' is missing its currency", col))
                     })?;
                     let rounding = stored_rounding(&mapping.rounding)?;
                     *round_money(
-                        money_from_decimal(decimal_val, currency).map_err(Status::internal)?,
+                        money_from_decimal(decimal_val, currency).map_err(crate::shared::error::internal)?,
                         rounding,
                     )
                     .amount()
@@ -964,7 +964,7 @@ async fn post_table_data_attempt(
                         )));
                     }
                     Some("42P01") => {
-                        return Err(Status::internal(format!(
+                        return Err(crate::shared::error::internal(format!(
                             "Table '{}' is defined but does not physically exist in the database as {}",
                             table_name, qualified_table
                         )));
@@ -985,7 +985,7 @@ async fn post_table_data_attempt(
             // A database error names columns physically, so it is logged for
             // the operator and summarised for the caller.
             tracing::error!(error = %e, table = %table_name, "Row insert failed");
-            return Err(Status::internal("Failed to insert the row"));
+            return Err(crate::shared::error::internal("Failed to insert the row"));
         }
     };
     let quantity_reconciliation_started = Instant::now();
@@ -1017,7 +1017,7 @@ async fn post_table_data_attempt(
         .execute(&mut *tx)
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to store raw temporal value: {}", error))
+            crate::shared::error::internal(format!("Failed to store raw temporal value: {}", error))
         })?;
     }
 
@@ -1027,7 +1027,7 @@ async fn post_table_data_attempt(
         .fetch_one(&mut *tx)
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to read inserted row revision: {}", error))
+            crate::shared::error::internal(format!("Failed to read inserted row revision: {}", error))
         })?;
     crate::accounting::post_after_insert(
         db_pool,
@@ -1052,7 +1052,7 @@ async fn post_table_data_attempt(
         SearchIndexOperation::Upsert,
     )
     .await
-    .map_err(|error| Status::internal(format!("Failed to persist search indexing job: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to persist search indexing job: {error}")))?;
     if let Some(idempotency) = &idempotency {
         let updated = sqlx::query(
             r#"UPDATE table_data_post_idempotency
@@ -1065,14 +1065,14 @@ async fn post_table_data_attempt(
         .bind(idempotency.actor_id)
         .execute(&mut *tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to store idempotent result: {}", error)))?
+        .map_err(|error| crate::shared::error::internal(format!("Failed to store idempotent result: {}", error)))?
         .rows_affected();
         if updated != 1 {
-            return Err(Status::internal("Failed to match reserved idempotency key"));
+            return Err(crate::shared::error::internal("Failed to match reserved idempotency key"));
         }
     }
     tx.commit().await.map_err(|error| {
-        Status::internal(format!("Failed to commit data transaction: {}", error))
+        crate::shared::error::internal(format!("Failed to commit data transaction: {}", error))
     })?;
     if std::env::var_os("BENCHMARK_ORDER_LINE_TIMINGS").is_some()
         && table_name == "sales_order_lines"

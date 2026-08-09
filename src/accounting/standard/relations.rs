@@ -60,7 +60,7 @@ pub(crate) async fn accounting_currency(
     .bind(relations.schema_id())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to resolve accounting currency: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to resolve accounting currency: {error}")))?
     .flatten()
     .ok_or_else(|| {
         Status::failed_precondition(format!(
@@ -87,7 +87,7 @@ pub(crate) async fn journal_lines_definition_id(
     .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to resolve journal line metadata: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to resolve journal line metadata: {error}")))?
     .ok_or_else(|| {
         Status::failed_precondition(format!(
             "Accounting is not enabled for profile '{}'",
@@ -116,7 +116,7 @@ pub(super) async fn resolve_accounting_relations(
     .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(pool)
     .await
-    .map_err(|error| Status::internal(format!("Accounting lookup failed: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Accounting lookup failed: {error}")))?
     .ok_or_else(|| {
         Status::failed_precondition(format!(
             "Accounting is not enabled for profile '{profile_name}'"
@@ -145,7 +145,7 @@ pub(crate) async fn resolve_accounting_relations_in_transaction(
     .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Accounting lookup failed: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Accounting lookup failed: {error}")))?
     .ok_or_else(|| {
         Status::failed_precondition(format!(
             "Accounting is not enabled for profile '{profile_name}'"
@@ -174,7 +174,7 @@ pub(crate) async fn resolve_accounting_relations_for_schema_id(
     .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Accounting lookup failed: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Accounting lookup failed: {error}")))?
     .ok_or_else(|| Status::failed_precondition("Accounting is not enabled for this profile"))?;
     Ok(AccountingRelations::new(profile.0, profile.1))
 }

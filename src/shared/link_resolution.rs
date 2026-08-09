@@ -70,7 +70,7 @@ impl From<LinkResolutionError> for tonic::Status {
                 aliases.join(", ")
             )),
             LinkResolutionError::Database(error) => {
-                tonic::Status::internal(format!("Failed to resolve script links: {error}"))
+                crate::shared::error::internal(format!("Failed to resolve script links: {error}"))
             }
         }
     }

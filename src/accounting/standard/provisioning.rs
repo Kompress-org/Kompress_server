@@ -97,7 +97,7 @@ pub async fn provision_journal_system_table(
     .bind(schema_id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to lock profile metadata: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to lock profile metadata: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Profile ID {schema_id} was not found")))?;
     if profile.0 != profile_name {
         return Err(Status::failed_precondition(format!(
@@ -118,7 +118,7 @@ pub async fn provision_journal_system_table(
     .bind(CUSTOM_EXCHANGE_RATES_TABLE_NAME)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to inspect accounting metadata: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to inspect accounting metadata: {error}")))?;
     if !existing.is_empty() {
         let complete = existing.len() == 3
             && existing
@@ -139,7 +139,7 @@ pub async fn provision_journal_system_table(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to store accounting currency: {error}"))
+            crate::shared::error::internal(format!("Failed to store accounting currency: {error}"))
         })?;
 
     let profile_schema = quote_identifier(profile_name);
@@ -411,7 +411,7 @@ fn managed_accounting_table(
         .map(|(index, (name, field_type))| {
             Ok(ManagedColumnDefinition {
                 ordinal: i32::try_from(index + 1)
-                    .map_err(|_| Status::internal("Accounting column ordinal overflow"))?,
+                    .map_err(|_| crate::shared::error::internal("Accounting column ordinal overflow"))?,
                 display_name: (*name).to_string(),
                 physical_name: (*name).to_string(),
                 field_type: (*field_type).to_string(),
@@ -446,7 +446,7 @@ async fn execute_ddl(
     sqlx::query(sqlx::AssertSqlSafe(sql))
         .execute(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to {action}: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to {action}: {error}")))?;
     Ok(())
 }
 

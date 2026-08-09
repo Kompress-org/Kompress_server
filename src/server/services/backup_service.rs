@@ -158,7 +158,7 @@ impl BackupService for BackupServiceImpl {
         let connected: String = sqlx::query_scalar("SELECT current_database()")
             .fetch_one(&self.db_pool)
             .await
-            .map_err(|error| Status::internal(format!("failed to identify database: {error}")))?;
+            .map_err(|error| crate::shared::error::internal(format!("failed to identify database: {error}")))?;
         if connected != self.state.database.database_name {
             return Err(Status::failed_precondition(format!(
                 "refusing to dump {}: this server is connected to {connected}",
@@ -344,7 +344,7 @@ impl OperationOutcome {
 async fn run_pgbackrest(binary: &str, args: Vec<String>) -> Result<ProcessOutput, Status> {
     process::run(binary, args, &[])
         .await
-        .map_err(Status::internal)
+        .map_err(crate::shared::error::internal)
 }
 
 fn unix_seconds() -> i64 {

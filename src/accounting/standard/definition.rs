@@ -50,7 +50,7 @@ pub async fn register_accounting_definition(
         debit_physical_column,
         credit_physical_column,
     )
-    .map_err(Status::internal)?;
+    .map_err(crate::shared::error::internal)?;
 
     sqlx::query(
         r#"INSERT INTO table_accounting_definitions (
@@ -66,7 +66,7 @@ pub async fn register_accounting_definition(
     .bind(credit_physical_column)
     .execute(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to save accounting definition: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to save accounting definition: {error}")))?;
 
     Ok(())
 }
@@ -87,7 +87,7 @@ pub async fn accounting_reference_currency(
     .fetch_optional(db_pool)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to load accounting reference currency: {error}"
         ))
     })
@@ -111,7 +111,7 @@ pub async fn clone_accounting_definitions(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to load accounting definition: {error}"))
+            crate::shared::error::internal(format!("Failed to load accounting definition: {error}"))
         })?;
         let Some(definition) = definition else {
             continue;
@@ -130,7 +130,7 @@ pub async fn clone_accounting_definitions(
             &credit_physical_column,
         )
         .map_err(|error| {
-            Status::internal(format!("Copied accounting definition is invalid: {error}"))
+            crate::shared::error::internal(format!("Copied accounting definition is invalid: {error}"))
         })?;
         sqlx::query(
             r#"INSERT INTO table_accounting_definitions (
@@ -148,7 +148,7 @@ pub async fn clone_accounting_definitions(
         .execute(&mut **tx)
         .await
         .map_err(|error| {
-            Status::internal(format!("Failed to copy accounting definition: {error}"))
+            crate::shared::error::internal(format!("Failed to copy accounting definition: {error}"))
         })?;
     }
     Ok(())

@@ -30,7 +30,7 @@ where
     .bind(table_name)
     .fetch_one(executor)
     .await
-    .map_err(|e| Status::internal(format!("Schema lookup failed: {}", e)))?;
+    .map_err(|e| crate::shared::error::internal(format!("Schema lookup failed: {}", e)))?;
 
     if definition_exists {
         Ok(format!(

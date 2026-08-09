@@ -129,7 +129,7 @@ pub async fn register_accounting_transfer_definition(
         || physical_columns.iter().any(String::is_empty)
         || physical_columns.iter().collect::<BTreeSet<_>>().len() != physical_columns.len()
     {
-        return Err(Status::internal(
+        return Err(crate::shared::error::internal(
             "Accounting transfer requires twelve distinct physical columns",
         ));
     }
@@ -162,7 +162,7 @@ pub async fn register_accounting_transfer_definition(
     .execute(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to save accounting transfer definition: {error}"
         ))
     })?;
@@ -192,7 +192,7 @@ pub async fn clone_accounting_transfer_definitions(
         .fetch_optional(&mut **tx)
         .await
         .map_err(|error| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Failed to load copied accounting transfer definition: {error}"
             ))
         })?;
@@ -308,7 +308,7 @@ pub async fn map_opening_balance_account(
     .bind(created_by_user_id)
     .execute(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to create account mapping: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to create account mapping: {error}")))?;
     tx.commit().await.map_err(internal_commit)?;
     load_mapping(db_pool, target.id, &target_segments).await
 }
@@ -331,7 +331,7 @@ pub async fn unmap_opening_balance_account(
     .bind(&target_segments)
     .execute(&mut *tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to remove account mapping: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to remove account mapping: {error}")))?;
     tx.commit().await.map_err(internal_commit)?;
     Ok(UnmapOpeningBalanceAccountResponse {
         removed: result.rows_affected() == 1,
@@ -386,7 +386,7 @@ pub async fn generate_accounting_transfer(
         .execute(&mut *tx)
         .await
         .map_err(|error| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Failed to make accounting transfer transaction serializable: {error}"
             ))
         })?;
@@ -472,7 +472,7 @@ async fn load_accounting_transfer_definition(
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to load accounting transfer definition: {error}"
         ))
     })?
@@ -555,7 +555,7 @@ async fn ensure_transfer_not_materialized(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to inspect accounting transfer rows: {error}"))
+        crate::shared::error::internal(format!("Failed to inspect accounting transfer rows: {error}"))
     })?;
     if exists {
         Err(Status::already_exists(format!(
@@ -587,7 +587,7 @@ async fn insert_transfer_rows(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to load accounting transfer scripts: {error}"))
+        crate::shared::error::internal(format!("Failed to load accounting transfer scripts: {error}"))
     })?;
     if let Some(script) = scripts
         .iter()
@@ -658,20 +658,20 @@ async fn insert_transfer_rows(
             let (mut output, effects) = result.into_strings_and_quantity_effects();
             let output = output
                 .pop()
-                .ok_or_else(|| Status::internal("Accounting transfer script returned no value"))?;
+                .ok_or_else(|| crate::shared::error::internal("Accounting transfer script returned no value"))?;
             apply_transfer_script_output(row, &script.target_column, &output)?;
             values.insert(script.target_column.clone(), output);
             quantity_effects.push((script.id, effects));
         }
 
         let source_account = serde_json::to_string(&row.account_segments).map_err(|error| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Failed to serialize accounting transfer source account: {error}"
             ))
         })?;
         let target_account =
             serde_json::to_string(&row.target_account_segments).map_err(|error| {
-                Status::internal(format!(
+                crate::shared::error::internal(format!(
                     "Failed to serialize accounting transfer target account: {error}"
                 ))
             })?;
@@ -692,7 +692,7 @@ async fn insert_transfer_rows(
             .fetch_one(&mut **tx)
             .await
             .map_err(|error| {
-                Status::internal(format!("Failed to materialize accounting transfer: {error}"))
+                crate::shared::error::internal(format!("Failed to materialize accounting transfer: {error}"))
             })?;
         for (script_id, effects) in quantity_effects {
             crate::quantity_ledger::reconcile_script_quantity_effects(
@@ -715,9 +715,9 @@ fn transfer_row_values(
     row: &TransferRow,
 ) -> Result<HashMap<String, String>, Status> {
     let source_account = serde_json::to_string(&row.account_segments)
-        .map_err(|error| Status::internal(format!("Failed to serialize source account: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to serialize source account: {error}")))?;
     let target_account = serde_json::to_string(&row.target_account_segments)
-        .map_err(|error| Status::internal(format!("Failed to serialize target account: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to serialize target account: {error}")))?;
     Ok(HashMap::from([
         (TRANSFER_SOURCE_PERIOD_COLUMN.to_string(), source_period_id.to_string()),
         (TRANSFER_SOURCE_ACCOUNT_COLUMN.to_string(), source_account),
@@ -926,7 +926,7 @@ async fn account_aggregate_balances(
 
     loop {
         if !visited.insert(cursor.id) {
-            return Err(Status::internal(format!(
+            return Err(crate::shared::error::internal(format!(
                 "Accounting period chain contains a cycle at period {}",
                 cursor.id
             )));
@@ -981,7 +981,7 @@ async fn account_denomination_balances(
 
     loop {
         if !visited.insert(cursor.id) {
-            return Err(Status::internal(format!(
+            return Err(crate::shared::error::internal(format!(
                 "Accounting period chain contains a cycle at period {}",
                 cursor.id
             )));
@@ -1039,14 +1039,14 @@ async fn calculate_open_period_denomination_balances(
     )))
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load account currencies: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load account currencies: {error}")))?
     .into_iter()
     .collect::<BTreeMap<_, _>>();
     let paths_to_currencies = account_paths
         .iter()
         .map(|(id, path)| {
             let currency = account_currencies.get(id).ok_or_else(|| {
-                Status::internal(format!("Account {id} is missing its denomination currency"))
+                crate::shared::error::internal(format!("Account {id} is missing its denomination currency"))
             })?;
             Ok((path.clone(), currency.clone()))
         })
@@ -1107,7 +1107,7 @@ async fn calculate_open_period_denomination_balances(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to aggregate source denomination activity: {error}"
         ))
     })?;
@@ -1116,7 +1116,7 @@ async fn calculate_open_period_denomination_balances(
             continue;
         }
         let segments = account_paths.get(&account_id).ok_or_else(|| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Account {account_id} from denomination activity is missing from the account hierarchy"
             ))
         })?;
@@ -1137,7 +1137,7 @@ fn add_denomination_balance(
 ) -> Result<(), Status> {
     let current = balances.entry(key.clone()).or_insert(Decimal::ZERO);
     *current = current.checked_add(amount).ok_or_else(|| {
-        Status::internal(format!("Denomination balance overflow for {:?}", key.0))
+        crate::shared::error::internal(format!("Denomination balance overflow for {:?}", key.0))
     })?;
     Ok(())
 }
@@ -1202,7 +1202,7 @@ async fn load_closed_balance_rows(
     .bind(period.id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load source account balances: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load source account balances: {error}")))?;
     ensure_closed_balance_currency(period.id, &period.currency, &rows)?;
     Ok(rows)
 }
@@ -1227,7 +1227,7 @@ async fn load_closed_denomination_balance_rows(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to load source denomination balances: {error}"
         ))
     })
@@ -1302,11 +1302,11 @@ async fn calculate_open_period_balances(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to aggregate source period activity: {error}"))
+        crate::shared::error::internal(format!("Failed to aggregate source period activity: {error}"))
     })?;
     for (account_id, balance) in rows {
         let segments = account_paths.get(&account_id).ok_or_else(|| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Account {account_id} from source period activity is missing from the account hierarchy"
             ))
         })?;
@@ -1347,13 +1347,13 @@ fn direct_account_balances(
         }
         let parent_segments = &child_segments[..child_segments.len() - 1];
         let parent_balance = direct_balances.get_mut(parent_segments).ok_or_else(|| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Aggregate account balance {:?} is missing its parent {:?}",
                 child_segments, parent_segments
             ))
         })?;
         *parent_balance = parent_balance.checked_sub(*child_balance).ok_or_else(|| {
-            Status::internal(format!(
+            crate::shared::error::internal(format!(
                 "Account balance overflow while separating direct balance for {:?}",
                 parent_segments
             ))
@@ -1404,10 +1404,10 @@ fn add_decimal_balance(
     amount: Decimal,
 ) -> Result<(), Status> {
     let balance = balances.get_mut(segments).ok_or_else(|| {
-        Status::internal(format!("Account {:?} is missing from the account hierarchy", segments))
+        crate::shared::error::internal(format!("Account {:?} is missing from the account hierarchy", segments))
     })?;
     *balance = balance.checked_add(amount).ok_or_else(|| {
-        Status::internal(format!("Account balance overflow for {:?}", segments))
+        crate::shared::error::internal(format!("Account balance overflow for {:?}", segments))
     })?;
     Ok(())
 }
@@ -1533,7 +1533,7 @@ async fn ending_balance(
 
     loop {
         if !visited.insert(cursor.id) {
-            return Err(Status::internal(format!(
+            return Err(crate::shared::error::internal(format!(
                 "Accounting period chain contains a cycle at period {}",
                 cursor.id
             )));
@@ -1616,7 +1616,7 @@ async fn load_materialized_transfer_openings(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to find accounting transfer tables: {error}"
         ))
     })?;
@@ -1699,7 +1699,7 @@ async fn load_materialized_transfer_openings(
         add_decimal_balance(&mut direct_book, &target_segments, target_book)?;
         book_total = book_total
             .checked_add(target_book)
-            .ok_or_else(|| Status::internal("Accounting transfer book total overflow"))?;
+            .ok_or_else(|| crate::shared::error::internal("Accounting transfer book total overflow"))?;
 
         match (
             row.target_denomination_quantity,
@@ -1707,7 +1707,7 @@ async fn load_materialized_transfer_openings(
         ) {
             (Some(quantity), Some(currency)) => {
                 let account_currency = target_currencies.get(&target_segments).ok_or_else(|| {
-                    Status::internal(format!(
+                    crate::shared::error::internal(format!(
                         "Target account {:?} is missing its denomination currency",
                         target_segments
                     ))
@@ -1727,7 +1727,7 @@ async fn load_materialized_transfer_openings(
                     .entry(currency.to_string())
                     .or_insert(Decimal::ZERO);
                 *total = total.checked_add(quantity).ok_or_else(|| {
-                    Status::internal("Accounting transfer denomination total overflow")
+                    crate::shared::error::internal("Accounting transfer denomination total overflow")
                 })?;
             }
             (None, None) => {}
@@ -1864,7 +1864,7 @@ async fn transfer_source_is_materialized(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to inspect accounting transfer source rows: {error}"
         ))
     })
@@ -1915,7 +1915,7 @@ async fn load_stored_transfer_rows(
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!("Failed to load accounting transfer rows: {error}"))
+        crate::shared::error::internal(format!("Failed to load accounting transfer rows: {error}"))
     })
 }
 
@@ -1955,7 +1955,7 @@ async fn load_account_denomination_currencies(
     .await
     .map(|rows| rows.into_iter().collect())
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to load target account denomination currencies: {error}"
         ))
     })
@@ -1973,7 +1973,7 @@ pub(super) async fn closing_opening_balances(
 ) -> Result<Vec<(Vec<String>, String, Decimal)>, Status> {
     let target = load_period_context(tx, target_period_id).await?;
     if target.schema_id != target_schema_id {
-        return Err(Status::internal(format!(
+        return Err(crate::shared::error::internal(format!(
             "Target period {target_period_id} changed profile while carrying balances forward"
         )));
     }
@@ -2092,7 +2092,7 @@ pub(super) async fn closing_opening_denomination_balances(
 ) -> Result<Vec<(Vec<String>, String, Decimal)>, Status> {
     let target = load_period_context(tx, target_period_id).await?;
     if target.schema_id != target_schema_id {
-        return Err(Status::internal(format!(
+        return Err(crate::shared::error::internal(format!(
             "Target period {target_period_id} changed profile while carrying denomination balances forward"
         )));
     }
@@ -2253,7 +2253,7 @@ async fn period_activity(
     .bind(closed_only)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to calculate account activity: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Failed to calculate account activity: {error}")))?;
     Ok((
         row.try_get("debit").map_err(row_error)?,
         row.try_get("credit").map_err(row_error)?,
@@ -2293,7 +2293,7 @@ async fn period_denomination_activity(
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Failed to calculate account denomination activity: {error}"
         ))
     })?;
@@ -2351,7 +2351,7 @@ async fn account_denomination_currency(
     .bind(segments)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to locate account currency: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to locate account currency: {error}")))?
     .ok_or_else(|| {
         Status::not_found(format!(
             "Account {:?} was not found in profile '{}'",
@@ -2398,7 +2398,7 @@ async fn account_id_for_path(
     .bind(segments)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to locate account: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to locate account: {error}")))?
     .ok_or_else(|| {
         Status::not_found(format!(
             "Account {:?} was not found in profile '{}'",
@@ -2424,7 +2424,7 @@ async fn load_period_context(
     .bind(period_id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| Status::internal(format!("Failed to load accounting period: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Failed to load accounting period: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Period {period_id} was not found")))?;
     let currency = row
         .try_get::<Option<String>, _>("accounting_currency")
@@ -2471,7 +2471,7 @@ pub(super) async fn lock_opening_balance_mappings(
         .bind(lock_name)
         .execute(&mut **tx)
         .await
-        .map_err(|error| Status::internal(format!("Failed to lock account mappings: {error}")))?;
+        .map_err(|error| crate::shared::error::internal(format!("Failed to lock account mappings: {error}")))?;
     Ok(())
 }
 
@@ -2490,7 +2490,7 @@ fn validated_segments(segments: Vec<String>, field: &str) -> Result<Vec<String>,
 fn external_account(segments: Vec<String>) -> Result<String, Status> {
     AccountPath::from_segments(segments)
         .map(|path| path.as_external())
-        .map_err(Status::internal)
+        .map_err(crate::shared::error::internal)
 }
 
 fn paths_overlap(left: &[String], right: &[String]) -> bool {
@@ -2524,23 +2524,23 @@ fn decimal_text(value: Decimal) -> String {
 }
 
 fn row_error(error: sqlx::Error) -> Status {
-    Status::internal(format!("Failed to read opening balance data: {error}"))
+    crate::shared::error::internal(format!("Failed to read opening balance data: {error}"))
 }
 
 fn internal_start(error: sqlx::Error) -> Status {
-    Status::internal(format!(
+    crate::shared::error::internal(format!(
         "Failed to start opening balance transaction: {error}"
     ))
 }
 
 fn internal_commit(error: sqlx::Error) -> Status {
-    Status::internal(format!(
+    crate::shared::error::internal(format!(
         "Failed to commit opening balance transaction: {error}"
     ))
 }
 
 fn internal_mapping_read(error: sqlx::Error) -> Status {
-    Status::internal(format!("Failed to read account mappings: {error}"))
+    crate::shared::error::internal(format!("Failed to read account mappings: {error}"))
 }
 
 #[cfg(test)]

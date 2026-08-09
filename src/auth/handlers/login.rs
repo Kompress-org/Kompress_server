@@ -29,7 +29,7 @@ pub async fn login(
     // known about whoever sent it.
     let refused = |detail: &'static str| AuthEventRecord::new().actor_name(identifier.as_str()).detail(detail);
 
-    let user = sqlx::query_as::<_, LoginUser>(
+    let mut users = sqlx::query_as::<_, LoginUser>(
         r#"
         SELECT id, username, password_hash, role, timezone, phone_country
         FROM users
@@ -37,11 +37,22 @@ pub async fn login(
         "#,
     )
     .bind(&identifier)
-    .fetch_optional(pool)
+    .fetch_all(pool)
     .await
-    .map_err(|e| Status::internal(e.to_string()))?;
+    .map_err(crate::shared::error::internal)?;
 
-    let Some(user) = user else {
+    if users.len() > 1 {
+        audit::failed(
+            pool,
+            AuthEvent::LoginFailed,
+            refused("Identifier matches more than one account"),
+        )
+        .await;
+        tracing::error!(identifier, "ambiguous username/email login identifier");
+        return Err(Status::unauthenticated("Invalid credentials"));
+    }
+
+    let Some(user) = users.pop() else {
         audit::failed(pool, AuthEvent::LoginFailed, refused("No such username or email")).await;
         return Err(Status::unauthenticated("Invalid credentials"));
     };
@@ -62,7 +73,8 @@ pub async fn login(
 
     // Verify the password
     if !verify_password(&request.password, &password_hash)
-        .map_err(|e| Status::internal(e.to_string()))?
+        .await
+        .map_err(super::password_error)?
     {
         audit::failed(
             pool,
@@ -74,7 +86,7 @@ pub async fn login(
     }
 
     let token = jwt::generate_token(user.id)
-        .map_err(|e| Status::internal(e.to_string()))?;
+        .map_err(|e| crate::shared::error::internal(e.to_string()))?;
 
     audit::succeeded(
         pool,
@@ -102,7 +114,7 @@ pub async fn login(
 
 pub fn authorization_snapshot(role: &str) -> Result<AuthorizationSnapshot, Status> {
     let permissions = rbac::effective_permissions(role)
-        .map_err(|e| Status::internal(e.to_string()))?
+        .map_err(|e| crate::shared::error::internal(e.to_string()))?
         .into_iter()
         .map(|(object, action)| Permission { object, action })
         .collect();

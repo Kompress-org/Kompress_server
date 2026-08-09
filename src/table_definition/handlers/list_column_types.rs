@@ -33,7 +33,7 @@ fn column_type(spec: &ColumnTypeSpec) -> Result<ColumnType, Status> {
     let sql_type = spec.sql_type().map_err(|error| {
         // The catalog names a type map_field_type does not know: the two have
         // drifted, which is a bug here rather than anything the caller did.
-        Status::internal(format!(
+        crate::shared::error::internal(format!(
             "Column type '{}' has no SQL mapping: {error}",
             spec.name
         ))

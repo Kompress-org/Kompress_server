@@ -52,7 +52,7 @@ pub async fn list_ecb_conversion_evidence(
     .bind(&request.table_name)
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Table lookup failed: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Table lookup failed: {error}")))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
     let physical_column_name = sqlx::query_scalar::<_, String>(
@@ -66,7 +66,7 @@ pub async fn list_ecb_conversion_evidence(
     .bind(&request.column_name)
     .fetch_optional(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Money-column lookup failed: {error}")))?
+    .map_err(|error| crate::shared::error::internal(format!("Money-column lookup failed: {error}")))?
     .ok_or_else(|| Status::not_found("Money column not found"))?;
 
     let has_exchange = sqlx::query_scalar::<_, bool>(
@@ -84,7 +84,7 @@ pub async fn list_ecb_conversion_evidence(
     .bind(&physical_column_name)
     .fetch_one(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Conversion-evidence lookup failed: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Conversion-evidence lookup failed: {error}")))?;
 
     let fetch_limit = i64::from(limit) + 1;
     let rows = sqlx::query(
@@ -129,7 +129,7 @@ pub async fn list_ecb_conversion_evidence(
     .bind(fetch_limit)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| Status::internal(format!("Conversion-evidence history failed: {error}")))?;
+    .map_err(|error| crate::shared::error::internal(format!("Conversion-evidence history failed: {error}")))?;
 
     let has_more = rows.len() > limit as usize;
     let evidence = rows
@@ -170,13 +170,13 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
             .map_err(row_read_error)?,
         &original_currency,
     )
-    .map_err(Status::internal)?;
+    .map_err(crate::shared::error::internal)?;
     let eur_money = money_from_decimal(
         row.try_get::<Decimal, _>("eur_amount")
             .map_err(row_read_error)?,
         "EUR",
     )
-    .map_err(Status::internal)?;
+    .map_err(crate::shared::error::internal)?;
 
     Ok(EcbConversionEvidence {
         evidence_id: row.try_get("id").map_err(row_read_error)?,
@@ -217,5 +217,5 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
 }
 
 fn row_read_error(error: sqlx::Error) -> Status {
-    Status::internal(format!("Invalid stored conversion evidence: {error}"))
+    crate::shared::error::internal(format!("Invalid stored conversion evidence: {error}"))
 }
