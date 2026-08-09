@@ -9,8 +9,8 @@ use crate::auth::handlers::{
     login::{authorization_snapshot, login},
     register::register,
     roles::{
-        add_role, grant_permission, list_role_permissions, list_roles, remove_role,
-        revoke_permission,
+        add_role, grant_permission, list_grantable_objects, list_role_permissions, list_roles,
+        remove_role, revoke_permission,
     },
     timezone::set_timezone as save_timezone,
     users::{assign_user_role, list_users},
@@ -18,10 +18,11 @@ use crate::auth::handlers::{
 use crate::auth::logic::middleware::authenticate;
 use common::proto::komp_ac::auth::{
     AddRoleRequest, AssignUserRoleRequest, AuthResponse, AuthorizationSnapshot,
-    GetAuthorizationRequest, GrantPermissionRequest, ListRolePermissionsRequest, ListRolesRequest,
-    ListRolesResponse, ListUsersRequest, ListUsersResponse, LoginRequest, LoginResponse,
-    RegisterRequest, RemoveRoleRequest, RevokePermissionRequest, Role, RolePermissions,
-    SetInitialPasswordRequest, SetTimezoneRequest, UserPreferences, UserSummary,
+    GetAuthorizationRequest, GrantPermissionRequest, ListGrantableObjectsRequest,
+    ListGrantableObjectsResponse, ListRolePermissionsRequest, ListRolesRequest, ListRolesResponse,
+    ListUsersRequest, ListUsersResponse, LoginRequest, LoginResponse, RegisterRequest,
+    RemoveRoleRequest, RevokePermissionRequest, Role, RolePermissions, SetInitialPasswordRequest,
+    SetTimezoneRequest, UserPreferences, UserSummary,
     auth_service_server::AuthService,
 };
 use sqlx::PgPool;
@@ -114,6 +115,14 @@ impl AuthService for AuthServiceImpl {
     ) -> Result<Response<RolePermissions>, Status> {
         authenticate(&mut request)?;
         list_role_permissions(&self.db_pool, request).await
+    }
+
+    async fn list_grantable_objects(
+        &self,
+        mut request: Request<ListGrantableObjectsRequest>,
+    ) -> Result<Response<ListGrantableObjectsResponse>, Status> {
+        authenticate(&mut request)?;
+        list_grantable_objects(&self.db_pool, request).await
     }
 
     async fn assign_user_role(

@@ -12,11 +12,12 @@
 
 use crate::auth::logic::rbac::{self, RoleKind};
 use common::proto::komp_ac::auth::{
-    AddRoleRequest, GrantPermissionRequest, ListRolePermissionsRequest, ListRolesRequest,
-    ListRolesResponse, Permission, RemoveRoleRequest, RevokePermissionRequest, Role,
-    RolePermissions,
+    AddRoleRequest, GrantPermissionRequest, GrantableObject, ListGrantableObjectsRequest,
+    ListGrantableObjectsResponse, ListRolePermissionsRequest, ListRolesRequest, ListRolesResponse,
+    Permission, RemoveRoleRequest, RevokePermissionRequest, Role, RolePermissions,
 };
 use sqlx::PgPool;
+use std::collections::BTreeMap;
 use tonic::{Request, Response, Status};
 
 const MAX_ROLE_NAME_LENGTH: usize = 50;
@@ -27,6 +28,12 @@ struct StoredRole {
     kind: String,
     built_in: bool,
     parent: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct GrantableObjectRow {
+    profile_name: String,
+    table_name: Option<String>,
 }
 
 impl From<StoredRole> for Role {
@@ -260,6 +267,101 @@ pub async fn list_role_permissions(
     load_role(pool, &role).await?;
 
     role_permissions(pool, &role).await.map(Response::new)
+}
+
+pub async fn list_grantable_objects(
+    pool: &PgPool,
+    request: Request<ListGrantableObjectsRequest>,
+) -> Result<Response<ListGrantableObjectsResponse>, Status> {
+    rbac::authorize_area(&request, rbac::area::ROLE)?;
+    let actor = rbac::role_of(&request)?.to_string();
+    let target = validate_role_name(&request.get_ref().target_role)?.to_string();
+    let target_role = load_role(pool, &target).await?;
+
+    if !rbac::outranks(&actor, &target) {
+        return Err(Status::permission_denied(format!(
+            "Role '{actor}' may not edit the permissions of '{target}'"
+        )));
+    }
+
+    let target_kind =
+        RoleKind::parse(&target_role.kind).map_err(|e| Status::internal(e.to_string()))?;
+    let allowed_actions = match target_kind {
+        RoleKind::Structural => vec![rbac::action::READ.to_string()],
+        RoleKind::Data => rbac::DATA_ACTIONS
+            .iter()
+            .map(|action| (*action).to_string())
+            .collect(),
+    };
+
+    let rows = sqlx::query_as::<_, GrantableObjectRow>(
+        r#"
+        SELECT schema.name AS profile_name, definition.table_name AS table_name
+        FROM schemas schema
+        LEFT JOIN table_definitions definition
+          ON definition.schema_id = schema.id
+         AND definition.deleted = FALSE
+         AND definition.root_table_definition_id IS NULL
+        ORDER BY schema.name, definition.table_name
+        "#,
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(database_error)?;
+
+    let mut profiles: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for row in rows {
+        if let Some(table) = row.table_name {
+            profiles.entry(row.profile_name).or_default().push(table);
+        } else {
+            profiles.entry(row.profile_name).or_default();
+        }
+    }
+
+    let mut objects = vec![
+        GrantableObject {
+            object: rbac::ALL_DATA.to_string(),
+            profile: String::new(),
+            table: String::new(),
+            kind: "global_data".to_string(),
+            allowed_actions: allowed_actions.clone(),
+        },
+        GrantableObject {
+            object: rbac::ALL_JOURNALS.to_string(),
+            profile: String::new(),
+            table: String::new(),
+            kind: "global_journal".to_string(),
+            allowed_actions: allowed_actions.clone(),
+        },
+    ];
+
+    for (profile, tables) in profiles {
+        objects.push(GrantableObject {
+            object: rbac::profile_object(&profile),
+            profile: profile.clone(),
+            table: String::new(),
+            kind: "profile".to_string(),
+            allowed_actions: allowed_actions.clone(),
+        });
+        objects.push(GrantableObject {
+            object: rbac::journal_object(&profile),
+            profile: profile.clone(),
+            table: String::new(),
+            kind: "journal".to_string(),
+            allowed_actions: allowed_actions.clone(),
+        });
+        for table in tables {
+            objects.push(GrantableObject {
+                object: rbac::table_object(&profile, &table),
+                profile: profile.clone(),
+                table,
+                kind: "table".to_string(),
+                allowed_actions: allowed_actions.clone(),
+            });
+        }
+    }
+
+    Ok(Response::new(ListGrantableObjectsResponse { objects }))
 }
 
 /// Validates a proposed grant against every rule that keeps the two planes
