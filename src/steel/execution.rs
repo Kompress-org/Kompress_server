@@ -1,22 +1,23 @@
 // src/steel/execution.rs
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use steel::parser::interner::InternedString;
 use steel::rvals::{FromSteelVal, SteelVal};
 use steel::steel_vm::engine::Engine;
+use steel_decimal::set_execution_precision;
 use thiserror::Error;
-use tracing::error;
+use tracing::{error, warn};
 
-use super::builtins::functions::{QuantityEffect, SteelContext};
+use super::builtins::functions::{ContextGuard, QuantityEffect, SteelContext};
 use super::builtins::money::ScriptMoney;
-use super::runtime::{ContextGuard, PrecisionGuard, get_fresh_engine};
+use super::runtime::{RuntimeError, get_fresh_engine};
+pub(crate) use super::runtime::ScriptEngineCacheSet;
 
 #[cfg(test)]
-use super::builtins::functions::QuantityEffectOperation;
+use super::builtins::functions::{QuantityEffectOperation, current_context};
 #[cfg(test)]
-use super::runtime::{
-    ScriptEngineCache, ScriptEngineCacheSet, current_context, execute_script_with_reused_engine,
-};
+use super::runtime::ScriptEngineCache;
 
 #[derive(Debug)]
 pub enum Value {
@@ -49,6 +50,32 @@ pub enum ExecutionError {
     UnsupportedType(String),
 }
 
+impl From<RuntimeError> for ExecutionError {
+    fn from(error: RuntimeError) -> Self {
+        Self::RuntimeError(error.to_string())
+    }
+}
+
+/// Clears steel-decimal's thread-local precision for one script run.
+///
+/// Table scripts may call `(set-precision ...)`, and that setting lives in a
+/// thread-local owned by steel-decimal. Clear it before and after execution so a
+/// worker thread never carries decimal rounding policy between requests.
+struct PrecisionGuard;
+
+impl PrecisionGuard {
+    fn enter() -> Self {
+        set_execution_precision(None);
+        Self
+    }
+}
+
+impl Drop for PrecisionGuard {
+    fn drop(&mut self) {
+        set_execution_precision(None);
+    }
+}
+
 pub async fn execute_script(
     script: String,
     target_type: &str,
@@ -61,7 +88,7 @@ pub async fn execute_script(
     execute_validated_script(vm, script, target_type, context).await
 }
 
-pub(crate) async fn execute_validated_script(
+async fn execute_validated_script(
     vm: Engine,
     script: String,
     target_type: &str,
@@ -72,7 +99,7 @@ pub(crate) async fn execute_validated_script(
         .map(|(result, _)| result)?
 }
 
-pub(crate) async fn execute_validated_script_returning_engine(
+async fn execute_validated_script_returning_engine(
     mut vm: Engine,
     script: String,
     target_type: &str,
@@ -120,6 +147,118 @@ pub(crate) async fn execute_validated_script_returning_engine(
     .map_err(|error_value| {
         ExecutionError::RuntimeError(format!("Steel execution thread failed: {}", error_value))
     })
+}
+
+/// Engines are only worth pooling up to the number of scripts that can run at
+/// once, which is bounded by the blocking pool, not by request concurrency.
+/// Each engine holds a full Steel standard library (~6.6 MB resident).
+const MAX_POOLED_ENGINES: usize = 16;
+
+/// Steel's compiler accumulates source and constant-map entries on every run
+/// (~0.35 KB), so a pooled engine is retired before that growth is worth
+/// noticing. Rebuilding costs ~69 ms, amortised here to ~7 µs per run.
+const MAX_RUNS_PER_ENGINE: u32 = 10_000;
+
+/// A pooled engine together with the set of global bindings it had when it was
+/// built.
+///
+/// Scripts are checked against the expanded-AST allow-list before storage. The
+/// fingerprint remains a defense in depth against an unexpected compiler or
+/// validation bug that lets a script introduce global names.
+///
+/// Comparing global bindings after each run catches that structurally, without
+/// needing to enumerate the forms that can cause it.
+struct PooledEngine {
+    engine: Engine,
+    baseline_globals: Vec<InternedString>,
+    runs: u32,
+}
+
+impl PooledEngine {
+    fn new() -> Result<Self, ExecutionError> {
+        let engine = get_fresh_engine()?;
+        let baseline_globals = engine.globals().clone();
+        Ok(Self {
+            engine,
+            baseline_globals,
+            runs: 0,
+        })
+    }
+
+    /// True when the last run left no new global bindings behind.
+    ///
+    /// `globals()` has a fixed length, so this compares contents rather than
+    /// length: a `struct` expansion replaces entries in place instead of
+    /// growing the vector.
+    fn is_uncontaminated(&self) -> bool {
+        *self.engine.globals() == self.baseline_globals
+    }
+}
+
+fn engine_pool() -> &'static Mutex<Vec<PooledEngine>> {
+    static ENGINE_POOL: OnceLock<Mutex<Vec<PooledEngine>>> = OnceLock::new();
+    ENGINE_POOL.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn pool_lock<T>(
+    pool: &'static Mutex<T>,
+) -> Result<std::sync::MutexGuard<'static, T>, ExecutionError> {
+    pool.lock()
+        .map_err(|_| ExecutionError::RuntimeError("Steel engine pool is poisoned".to_string()))
+}
+
+pub(crate) async fn execute_script_with_reused_engine(
+    script: String,
+    target_type: &str,
+    context: SteelContext,
+) -> Result<Value, ExecutionError> {
+    let pool = engine_pool();
+    let checked_out = pool_lock(pool)?.pop();
+    let PooledEngine {
+        engine,
+        baseline_globals,
+        runs,
+    } = match checked_out {
+        Some(pooled) => pooled,
+        None => PooledEngine::new()?,
+    };
+
+    // A panic inside the run drops the engine with the `?` below rather than
+    // returning it to the pool, which is the conservative choice.
+    let (result, engine) =
+        execute_validated_script_returning_engine(engine, script, target_type, context).await?;
+
+    let pooled = PooledEngine {
+        engine,
+        baseline_globals,
+        runs: runs + 1,
+    };
+
+    if !pooled.is_uncontaminated() {
+        // Dropped, never reused. A failed run is not enough to reach here: the
+        // script has to have left a global binding behind.
+        warn!(
+            "Steel script left new global bindings on the engine; discarding it \
+             instead of returning it to the pool"
+        );
+    } else if pooled.runs < MAX_RUNS_PER_ENGINE {
+        let mut engines = pool_lock(pool)?;
+        if engines.len() < MAX_POOLED_ENGINES {
+            engines.push(pooled);
+        }
+    }
+
+    result
+}
+
+pub(crate) async fn execute_script_with_engine_cache(
+    engine_caches: &mut ScriptEngineCacheSet,
+    script: String,
+    target_type: &str,
+    context: SteelContext,
+) -> Result<Value, ExecutionError> {
+    let vm = engine_caches.clone_engine_for_script(&script)?;
+    execute_validated_script(vm, script, target_type, context).await
 }
 
 fn process_string_results(

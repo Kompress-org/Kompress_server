@@ -1,4 +1,5 @@
 use rust_decimal::Decimal;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use steel::rvals::{FromSteelVal, IntoSteelVal, SteelVal};
@@ -9,7 +10,43 @@ use thiserror::Error;
 use tracing::{debug, error};
 
 use super::money::{IsoMoney, ScriptMoney, SteelValue, parse_decimal_exact};
-use crate::steel::runtime::current_context;
+
+thread_local! {
+    /// The request context the currently-running script may read from.
+    ///
+    /// The engine's column/variable functions read this thread-local instead of
+    /// capturing a per-request `Arc<SteelContext>`.
+    static STEEL_CONTEXT: RefCell<Option<Arc<SteelContext>>> = const { RefCell::new(None) };
+}
+
+/// Returns the context the currently-running script may read from, bumping the
+/// `Arc` and releasing the borrow immediately so no `RefCell` borrow is held
+/// across the blocking DB work inside `SteelContext`'s methods.
+pub(crate) fn current_context() -> Result<Arc<SteelContext>, String> {
+    STEEL_CONTEXT
+        .with(|context| context.borrow().clone())
+        .ok_or_else(|| "No active script context".to_string())
+}
+
+/// Sets `STEEL_CONTEXT` for the duration of a script run and restores the
+/// previous value on drop (including on panic / early return).
+pub(crate) struct ContextGuard {
+    previous: Option<Arc<SteelContext>>,
+}
+
+impl ContextGuard {
+    pub(crate) fn enter(context: Arc<SteelContext>) -> Self {
+        let previous = STEEL_CONTEXT.with(|current| current.borrow_mut().replace(context));
+        Self { previous }
+    }
+}
+
+impl Drop for ContextGuard {
+    fn drop(&mut self) {
+        let previous = self.previous.take();
+        STEEL_CONTEXT.with(|current| *current.borrow_mut() = previous);
+    }
+}
 
 pub(crate) fn register(engine: &mut Engine) {
     debug!("Registering decimal math functions");

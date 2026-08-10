@@ -24,7 +24,7 @@ use crate::accounting::accounts::tracking::ACCOUNTS_TABLE_NAME;
 use crate::accounting::relations::{AccountingRelations, resolve_accounting_relations_for_schema_id};
 use crate::accounting::AccountPath;
 use crate::column_types::money::parse_decimal_exact;
-use crate::steel::runtime;
+use crate::steel::execution;
 use crate::table_definition::models::{
     TRANSFER_SOURCE_ACCOUNT_COLUMN, TRANSFER_SOURCE_BOOK_BALANCE_COLUMN,
     TRANSFER_SOURCE_BOOK_CURRENCY_COLUMN, TRANSFER_SOURCE_DENOMINATION_CURRENCY_COLUMN,
@@ -643,7 +643,7 @@ async fn insert_transfer_rows(
                 &HashMap::new(),
             )
             .await?;
-            let result = runtime::execute_script_with_reused_engine(
+            let result = execution::execute_script_with_reused_engine(
                 script.script.clone(),
                 "STRINGS",
                 context,

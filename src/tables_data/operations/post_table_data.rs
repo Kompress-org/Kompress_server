@@ -19,7 +19,7 @@ use std::time::Instant;
 use tonic::Status;
 use uuid::Uuid;
 
-use crate::steel::runtime;
+use crate::steel::execution;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 
 use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
@@ -225,7 +225,7 @@ async fn post_table_data_with_script_engine(
     db_pool: &PgPool,
     request: PostTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
-    mut script_engine_caches: Option<&mut runtime::ScriptEngineCacheSet>,
+    mut script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
     mut bulk_metrics: Option<&mut BulkPostPerformanceMetrics>,
     queue_index_update: bool,
     user_timezone: &str,
@@ -263,7 +263,7 @@ async fn post_table_data_attempt(
     db_pool: &PgPool,
     mut request: PostTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
-    mut script_engine_caches: Option<&mut runtime::ScriptEngineCacheSet>,
+    mut script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
     mut bulk_metrics: Option<&mut BulkPostPerformanceMetrics>,
     queue_index_update: bool,
     user_timezone: &str,
@@ -566,7 +566,7 @@ async fn post_table_data_attempt(
         script_context_ms += context_elapsed_ms;
         let script_engine_started = Instant::now();
         let script_result = if let Some(engine_caches) = script_engine_caches.as_deref_mut() {
-            runtime::execute_script_with_engine_cache(
+            execution::execute_script_with_engine_cache(
                 engine_caches,
                 script_record.script,
                 "STRINGS",
@@ -574,7 +574,7 @@ async fn post_table_data_attempt(
             )
             .await
         } else {
-            runtime::execute_script_with_reused_engine(
+            execution::execute_script_with_reused_engine(
                 script_record.script,
                 "STRINGS",
                 script_context,
@@ -1154,7 +1154,7 @@ pub async fn post_table_data_bulk_for_timezone(
     );
 
     let mut responses = Vec::with_capacity(row_count);
-    let mut script_engine_caches = runtime::ScriptEngineCacheSet::new();
+    let mut script_engine_caches = execution::ScriptEngineCacheSet::new();
     let mut perf_metrics = BulkPostPerformanceMetrics::default();
     let mut slowest_row_ms = 0;
     let mut slowest_row_index = 0;
