@@ -10,14 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.40] — 2026-08-10
+
 ### Added
 
 - **Authentication audit trail** — an append-only `auth_events` table records every login (successful or refused, with the identifier that was presented), bootstrap account claim, self-registration, role creation and removal, permission grant and revocation, and user role assignment. Audit rows carry no foreign keys, so a record outlives the account it names. An audit write that fails is logged rather than propagated: a broken trail must not lock users out.
-- **Shared column-type vocabulary** — a new `ListColumnTypes` gRPC endpoint returns every column type a table may declare, along with the SQL type it maps to and client-facing options (declarable, compound, spelling, currency requirement, creation-only, quantity-ledger support, and grouping).
-- **ERP simulation suite** — `simulation/` provides a reproducible demo environment with an ERP-style accounting profile, seeded demo data, scripted user activity, and an analytics graph walkthrough (`bootstrap_erp.sh`, `seed_demo_data.sh`, `simulate_activity.sh`, `run_simulation.sh`).
 - **Dynamic roles and grants** — roles live in the database in two kinds: *structural* roles (superadmin, admin) that shape the system and *data* roles that carry row-data grants. Admins and superadmins can create data roles, grant or revoke read/insert/update/delete access per profile or table, and build role hierarchies through inheritance. A template family (an invoice header and its children) is a single permission object: a grant on the root covers all of its children.
-- **Link column type** — a declarable `link(table)` column type whose column stores the target table's id and gets a real foreign key from the server. A table may declare several links to one target, each identified by its own alias.
 - **One-time password bootstrap** — a fresh database ships with passwordless `superadmin` and `admin` accounts; each is claimed exactly once through the new `SetInitialPassword` endpoint.
+- **Verified database dumps for superadmin** — a new `StartDump` endpoint writes a logical `pg_dump` of the served database in custom format into a private directory, verifies the archive by reading it back with `pg_restore`, records a sha256 checksum, and only then renames the file from `.partial` to its final name. The database password travels in the environment, never in the process arguments, and a configuration that would dump a database other than the one this server is connected to is refused; operation records report the artifact path and checksum.
+- **Authentication rate limiting** — login and registration are rate-limited per client address, and bcrypt hashing and verification moved off the async runtime into a bounded worker pool, so password work can no longer stall the server or be flooded by one peer.
+- **Registration race hardening** — registrations are serialized with advisory locks and duplicate usernames or emails are rejected atomically inside the transaction; username and email must differ, and a login identifier matching more than one account is refused as invalid credentials.
 
 ### Changed
 
@@ -27,12 +29,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolves the user's current role from `users` before enforcing the live
   Casbin policy, so grants, revocations, role assignments and deleted users
   take effect without globally invalidating sessions.
+- **Columns carry a required flag** — table-definition columns declare their own requiredness, and the accounting tax-point date is forced required on accounting tables.
+- **Structural authorization via Casbin** — hardcoded role checks were replaced by Casbin enforcement over the structural areas (profile, table, script, validation, role, user, accounting, backup), while data grants stay in the database; ECB preview and evidence access enforces the same policy.
+
+### Removed
+
+- **pgBackRest restore endpoints** — `RestoreLatest` and `RestoreTarget` were removed: the application creates and inspects backups but no longer exposes or executes restoration.
+
+## [v0.8.39] — 2026-08-08
+
+### Added
+
+- **Shared column-type vocabulary** — a new `ListColumnTypes` gRPC endpoint returns every column type a table may declare, along with the SQL type it maps to and client-facing options (declarable, compound, spelling, currency requirement, creation-only, quantity-ledger support, and grouping).
+- **ERP simulation suite** — `simulation/` provides a reproducible demo environment with an ERP-style accounting profile, seeded demo data, scripted user activity, and an analytics graph walkthrough (`bootstrap_erp.sh`, `seed_demo_data.sh`, `simulate_activity.sh`, `run_simulation.sh`).
+- **Link column type** — a declarable `link(table)` column type whose column stores the target table's id and gets a real foreign key from the server. A table may declare several links to one target, each identified by its own alias.
+
+### Changed
+
 - **Automatic indexing of ACCOUNTING_TRANSFER tables** — the generated source- and target-period columns are now indexed automatically (filtered on `deleted = FALSE`), and definition rows (`accounting`, `accounting_transfer`) can no longer be indexed manually.
 - **Column alias is surface, physical name is internal** — a column now has an immutable physical name plus a freely renameable alias. The server, stored scripts, and derived database objects all use the physical name, so renaming an alias is a one-row change that works even on tables with data, and the `_id` suffix is free again.
 - **AST-based alias rewriting** — when an alias changes, stored scripts are rewritten by parsing the Steel source and replacing exactly the parsed column positions; comments or strings that merely spell out a call are untouched.
 - **Account passed as a path string** — clients send a slash-delimited account path in a public `account` field and the server resolves it to the internal account reference. The `account` name is reserved on accounting-enabled tables and can no longer be declared as a column or link.
-- **Columns carry a required flag** — table-definition columns declare their own requiredness, and the accounting tax-point date is forced required on accounting tables.
-- **Structural authorization via Casbin** — hardcoded role checks were replaced by Casbin enforcement over the structural areas (profile, table, script, validation, role, user, backup), while data grants stay in the database.
 - **Display masks choose their storage mode** — a mask can store its value raw or formatted, set through a new `storage_mode` option.
 - **Centralized object naming** — every database object name derived from a column is built from the physical name in one module that budgets the Postgres identifier length, so derived names can no longer silently collide after truncation.
 
