@@ -1,6 +1,8 @@
 use rust_decimal::Decimal;
 use std::fmt::Debug;
 use steel::rvals::Custom;
+use steel::steel_vm::engine::Engine;
+use steel::steel_vm::register_fn::RegisterFn;
 
 pub use crate::column_types::money::{
     IsoMoney, money_from_decimal, money_from_strings, parse_decimal_exact,
@@ -31,6 +33,22 @@ impl<T> SteelValue<T> {
 }
 
 pub type ScriptMoney = SteelValue<IsoMoney>;
+
+pub(crate) fn register(engine: &mut Engine) {
+    engine.register_type::<ScriptMoney>("money?");
+    engine.register_fn("money-new", money_new);
+    engine.register_fn("money-add", money_add);
+    engine.register_fn("money-sub", money_sub);
+    engine.register_fn("money-mul", money_mul);
+    engine.register_fn("money-div", money_div);
+    engine.register_fn("money-abs", money_abs);
+    engine.register_fn("money-amount", money_amount);
+    engine.register_fn("money-eq", money_eq);
+    engine.register_fn("money-gt", money_gt);
+    engine.register_fn("money-gte", money_gte);
+    engine.register_fn("money-lt", money_lt);
+    engine.register_fn("money-lte", money_lte);
+}
 
 fn parse_scalar(value: String) -> Result<Decimal, String> {
     parse_decimal_exact(&value).map_err(|_| format!("Invalid decimal scalar: {}", value))

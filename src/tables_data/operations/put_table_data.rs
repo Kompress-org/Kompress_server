@@ -31,7 +31,7 @@ use crate::catalog::system_table::{
 use crate::column_types::temporal::{
     TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx, read_temporal_text,
 };
-use crate::steel::execution;
+use crate::steel::runtime;
 use crate::table_definition::models::{
     is_accounting_transfer_source_type, map_field_type,
 };
@@ -488,7 +488,7 @@ async fn put_table_data_attempt(
             &HashMap::new(),
         )
         .await?;
-        let script_result = execution::execute_script_with_reused_engine(
+        let script_result = runtime::execute_script_with_reused_engine(
             script_record.script.clone(),
             "STRINGS",
             script_context,

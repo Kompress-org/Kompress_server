@@ -2,9 +2,97 @@ use rust_decimal::Decimal;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use steel::rvals::{FromSteelVal, IntoSteelVal, SteelVal};
+use steel::steel_vm::engine::Engine;
+use steel::steel_vm::register_fn::RegisterFn;
+use steel_decimal::FunctionRegistry;
 use thiserror::Error;
+use tracing::{debug, error};
 
 use super::money::{IsoMoney, ScriptMoney, SteelValue, parse_decimal_exact};
+use crate::steel::runtime::current_context;
+
+pub(crate) fn register(engine: &mut Engine) {
+    debug!("Registering decimal math functions");
+    FunctionRegistry::register_all(engine);
+
+    engine.register_fn(
+        "steel_get_column",
+        |table: String, column: String| -> Result<SteelVal, String> {
+            debug!(
+                "steel_get_column called with table: '{}', column: '{}'",
+                table, column
+            );
+            current_context()?
+                .steel_get_column(&table, &column)
+                .map_err(|error| {
+                    error!("steel_get_column failed: {:?}", error);
+                    error.to_string()
+                })
+        },
+    );
+
+    engine.register_fn(
+        "steel_related_aggregate",
+        |operation: String,
+         table: String,
+         column: String,
+         anchor: String|
+         -> Result<SteelVal, String> {
+            current_context()?
+                .steel_related_aggregate(&operation, &table, &column, &anchor)
+                .map_err(|error| error.to_string())
+        },
+    );
+
+    engine.register_fn(
+        "steel_related_count_rows",
+        |table: String, anchor: String| -> Result<SteelVal, String> {
+            current_context()?
+                .steel_related_count_rows(&table, &anchor)
+                .map_err(|error| error.to_string())
+        },
+    );
+
+    engine.register_fn(
+        "steel_related_exists",
+        |table: String, anchor: String| -> Result<SteelVal, String> {
+            current_context()?
+                .steel_related_exists(&table, &anchor)
+                .map_err(|error| error.to_string())
+        },
+    );
+
+    engine.register_fn(
+        "quantity-add",
+        |table: String, column: String, amount: SteelVal| -> Result<SteelVal, String> {
+            current_context()?.record_quantity_effect(
+                QuantityEffectOperation::Add,
+                table,
+                column,
+                &amount,
+            )?;
+            Ok(amount)
+        },
+    );
+    engine.register_fn(
+        "quantity-subtract",
+        |table: String, column: String, amount: SteelVal| -> Result<SteelVal, String> {
+            current_context()?.record_quantity_effect(
+                QuantityEffectOperation::Subtract,
+                table,
+                column,
+                &amount,
+            )?;
+            Ok(amount)
+        },
+    );
+
+    engine.register_fn("has-var?", |name: String| -> bool {
+        current_context()
+            .map(|context| context.has_variable(&name))
+            .unwrap_or(false)
+    });
+}
 
 #[derive(Debug, Error)]
 pub enum FunctionError {

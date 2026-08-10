@@ -1,4 +1,4 @@
-// src/table_script/operations/dependency_analyzer.rs
+// src/table_script/dependencies.rs
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

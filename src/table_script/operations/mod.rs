@@ -1,10 +1,8 @@
 // src/table_script/operations/mod.rs
-pub mod dependency_analyzer;
-pub mod hydrate_script_dependencies;
-pub mod post_table_script;
+pub mod get;
+pub mod hydrate;
+pub mod post;
 
-pub use dependency_analyzer::{
-    Dependency, DependencyAnalyzer, DependencyError, DependencyType, ScriptDependencyContext,
-};
-pub use hydrate_script_dependencies::hydrate_script_dependencies;
-pub use post_table_script::post_table_script;
+pub use get::get_table_scripts;
+pub use hydrate::hydrate_script_dependencies;
+pub use post::post_table_script;

@@ -6,7 +6,7 @@ use tonic::Status;
 
 use crate::script_support::naming::ScriptNaming;
 use crate::column_types::temporal::{TemporalType, read_temporal_text};
-use crate::table_script::operations::dependency_analyzer::{
+use crate::table_script::dependencies::{
     RelationshipHop, ScriptDependencyContext,
 };
 

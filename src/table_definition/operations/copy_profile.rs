@@ -9,7 +9,7 @@ use crate::table_definition::operations::post_table_definition::{
 use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::managed_table::{accounting_transfer_index_sql, managed_system_ddl};
 use crate::table_definition::models::map_field_type;
-use crate::table_script::operations::DependencyAnalyzer;
+use crate::table_script::DependencyAnalyzer;
 use common::proto::komp_ac::table_definition::{CopyProfileRequest, CopyProfileResponse};
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};

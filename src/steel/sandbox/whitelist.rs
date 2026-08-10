@@ -24,8 +24,7 @@ use steel::steel_vm::engine::Engine;
 
 /// Functions this server registers on every engine.
 ///
-/// Keep in sync with `register_context_functions`, `register_context_predicates`
-/// and `register_money_functions` in [`crate::steel::execution`].
+/// Keep in sync with the registration functions in [`crate::steel::builtins`].
 const REGISTERED_FUNCTIONS: &[&str] = &[
     "steel_get_column",
     "steel_related_aggregate",

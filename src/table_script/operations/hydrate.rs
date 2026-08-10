@@ -1,5 +1,5 @@
 use crate::steel::{ScriptValue, aggregate_dependency_value};
-use crate::table_script::operations::dependency_analyzer::{
+use crate::table_script::dependencies::{
     RelationshipHop, ScriptDependencyContext,
 };
 use common::proto::komp_ac::table_script::{
