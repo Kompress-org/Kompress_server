@@ -26,8 +26,10 @@ pub enum AuthEvent {
     LoginSucceeded,
     /// A login was refused, for any reason. The reason is in `detail`.
     LoginFailed,
-    /// A bootstrap account was claimed through SetInitialPassword.
-    PasswordClaimed,
+    /// A user changed their own password.
+    PasswordChanged,
+    /// An administrator reset another user's password.
+    PasswordReset,
     /// Someone self-registered.
     UserRegistered,
     /// A data role was created.
@@ -47,7 +49,8 @@ impl AuthEvent {
         match self {
             AuthEvent::LoginSucceeded => "login_succeeded",
             AuthEvent::LoginFailed => "login_failed",
-            AuthEvent::PasswordClaimed => "password_claimed",
+            AuthEvent::PasswordChanged => "password_changed",
+            AuthEvent::PasswordReset => "password_reset",
             AuthEvent::UserRegistered => "user_registered",
             AuthEvent::RoleCreated => "role_created",
             AuthEvent::RoleRemoved => "role_removed",

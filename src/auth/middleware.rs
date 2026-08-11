@@ -13,9 +13,9 @@ pub struct AuthenticatedUser {
 pub struct AuthInterceptor;
 
 /// Authenticates a request in place. AuthService cannot sit behind
-/// [`AuthInterceptor`] because Register, Login and SetInitialPassword must
-/// stay reachable without a token, so its administrative calls authenticate
-/// themselves through this instead.
+/// [`AuthInterceptor`] because Register and Login must stay reachable without
+/// a token, so its authenticated calls authenticate themselves through this
+/// instead.
 pub fn authenticate<T>(request: &mut tonic::Request<T>) -> Result<(), Status> {
     let token = request
         .metadata()

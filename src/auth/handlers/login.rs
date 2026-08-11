@@ -18,11 +18,16 @@ struct LoginUser {
     phone_country: String,
 }
 
-fn passwordless_builtin_matches(user: &LoginUser, password: &str) -> bool {
+pub(super) fn passwordless_builtin_matches(
+    username: &str,
+    role: &str,
+    password_hash: Option<&str>,
+    password: &str,
+) -> bool {
     password.is_empty()
-        && user.password_hash.is_none()
-        && ((user.username == rbac::SUPERADMIN && user.role == rbac::SUPERADMIN)
-            || (user.username == rbac::ADMIN && user.role == rbac::ADMIN))
+        && password_hash.is_none()
+        && ((username == rbac::SUPERADMIN && role == rbac::SUPERADMIN)
+            || (username == rbac::ADMIN && role == rbac::ADMIN))
 }
 
 pub async fn login(
@@ -68,7 +73,12 @@ pub async fn login(
         Some(password_hash) => verify_password(&request.password, password_hash)
             .await
             .map_err(super::password_error)?,
-        None => passwordless_builtin_matches(&user, &request.password),
+        None => passwordless_builtin_matches(
+            &user.username,
+            &user.role,
+            user.password_hash.as_deref(),
+            &request.password,
+        ),
     };
 
     if !password_matches {
@@ -132,8 +142,18 @@ mod tests {
             (rbac::ADMIN, rbac::ADMIN),
         ] {
             let user = passwordless_user(username, role);
-            assert!(passwordless_builtin_matches(&user, ""));
-            assert!(!passwordless_builtin_matches(&user, "password"));
+            assert!(passwordless_builtin_matches(
+                &user.username,
+                &user.role,
+                user.password_hash.as_deref(),
+                ""
+            ));
+            assert!(!passwordless_builtin_matches(
+                &user.username,
+                &user.role,
+                user.password_hash.as_deref(),
+                "password"
+            ));
         }
     }
 
@@ -145,7 +165,9 @@ mod tests {
             ("someone", rbac::GUEST),
         ] {
             assert!(!passwordless_builtin_matches(
-                &passwordless_user(username, role),
+                username,
+                role,
+                None,
                 ""
             ));
         }

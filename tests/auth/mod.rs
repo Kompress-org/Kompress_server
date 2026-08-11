@@ -1,12 +1,25 @@
-use common::proto::komp_ac::auth::{LoginRequest, RegisterRequest};
+use common::proto::komp_ac::auth::{
+    ChangePasswordRequest, LoginRequest, RegisterRequest, ResetUserPasswordRequest,
+};
 use server::auth::audit::{self, AuthEvent, AuthEventRecord};
 use server::auth::handlers::login::login;
+use server::auth::handlers::password::{change_password, reset_user_password};
 use server::auth::handlers::register::register;
 use server::auth::{jwt::Claims, rbac};
 use tonic::{Code, Request};
 use uuid::Uuid;
 
 use crate::common::setup_isolated_db;
+
+fn authenticated_request<T>(user_id: Uuid, message: T) -> Request<T> {
+    let mut request = Request::new(message);
+    request.extensions_mut().insert(Claims {
+        sub: user_id,
+        exp: i64::MAX,
+        iat: 0,
+    });
+    request
+}
 
 #[derive(sqlx::FromRow)]
 struct StoredAuthEvent {
@@ -141,6 +154,153 @@ async fn a_login_with_the_wrong_password_names_the_account() {
     assert_eq!(events[0].event, AuthEvent::LoginFailed.as_str());
     assert_eq!(events[0].detail.as_deref(), Some("Wrong password"));
     assert_eq!(events[0].subject_name.as_deref(), Some(username.as_str()));
+}
+
+#[tokio::test]
+async fn a_passwordless_builtin_user_can_set_a_password() {
+    let pool = setup_isolated_db().await;
+    let user_id = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&pool)
+        .await
+        .expect("seeded superadmin must exist");
+
+    change_password(
+        &pool,
+        authenticated_request(
+            user_id,
+            ChangePasswordRequest {
+                current_password: String::new(),
+                new_password: "new superadmin password".to_string(),
+                new_password_confirmation: "new superadmin password".to_string(),
+            },
+        ),
+    )
+    .await
+    .expect("the passwordless superadmin must be able to set a password");
+
+    let password_hash = sqlx::query_scalar::<_, String>(
+        "SELECT password_hash FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await
+    .expect("the new password hash must be stored");
+    assert!(
+        server::auth::identity::verify_password("new superadmin password", &password_hash)
+            .await
+            .expect("the new password must verify")
+    );
+}
+
+#[tokio::test]
+async fn changing_a_password_requires_the_current_password() {
+    let pool = setup_isolated_db().await;
+    let user_id = Uuid::new_v4();
+    let password_hash = server::auth::identity::hash_password("current password")
+        .await
+        .expect("password must hash");
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, role, timezone, phone_country)
+         VALUES ($1, $2, $3, 'guest', 'UTC', 'SK')",
+    )
+    .bind(user_id)
+    .bind(format!("password-change-{user_id}"))
+    .bind(password_hash)
+    .execute(&pool)
+    .await
+    .expect("test user must be created");
+
+    let error = change_password(
+        &pool,
+        authenticated_request(
+            user_id,
+            ChangePasswordRequest {
+                current_password: "wrong password".to_string(),
+                new_password: "new password".to_string(),
+                new_password_confirmation: "new password".to_string(),
+            },
+        ),
+    )
+    .await
+    .expect_err("a wrong current password must be rejected");
+    assert_eq!(error.code(), Code::Unauthenticated);
+}
+
+#[tokio::test]
+async fn an_admin_can_reset_a_lower_ranked_users_password() {
+    let pool = setup_isolated_db().await;
+    let _ = rbac::init_rbac(&pool).await;
+    let admin_id = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'admin'")
+        .fetch_one(&pool)
+        .await
+        .expect("seeded admin must exist");
+    let target_id = Uuid::new_v4();
+    let target_username = format!("password-reset-{target_id}");
+    let old_hash = server::auth::identity::hash_password("old password")
+        .await
+        .expect("password must hash");
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, role, timezone, phone_country)
+         VALUES ($1, $2, $3, 'guest', 'UTC', 'SK')",
+    )
+    .bind(target_id)
+    .bind(&target_username)
+    .bind(old_hash)
+    .execute(&pool)
+    .await
+    .expect("target user must be created");
+
+    reset_user_password(
+        &pool,
+        authenticated_request(
+            admin_id,
+            ResetUserPasswordRequest {
+                username: target_username,
+                new_password: "reset password".to_string(),
+                new_password_confirmation: "reset password".to_string(),
+            },
+        ),
+    )
+    .await
+    .expect("admin must be able to reset a guest password");
+
+    let password_hash = sqlx::query_scalar::<_, String>(
+        "SELECT password_hash FROM users WHERE id = $1",
+    )
+    .bind(target_id)
+    .fetch_one(&pool)
+    .await
+    .expect("the reset password hash must be stored");
+    assert!(
+        server::auth::identity::verify_password("reset password", &password_hash)
+            .await
+            .expect("the reset password must verify")
+    );
+}
+
+#[tokio::test]
+async fn an_admin_cannot_reset_a_superadmins_password() {
+    let pool = setup_isolated_db().await;
+    let _ = rbac::init_rbac(&pool).await;
+    let admin_id = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'admin'")
+        .fetch_one(&pool)
+        .await
+        .expect("seeded admin must exist");
+
+    let error = reset_user_password(
+        &pool,
+        authenticated_request(
+            admin_id,
+            ResetUserPasswordRequest {
+                username: "superadmin".to_string(),
+                new_password: "not allowed".to_string(),
+                new_password_confirmation: "not allowed".to_string(),
+            },
+        ),
+    )
+    .await
+    .expect_err("admin must not reset a superadmin password");
+    assert_eq!(error.code(), Code::PermissionDenied);
 }
 
 #[tokio::test]

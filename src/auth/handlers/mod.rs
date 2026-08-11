@@ -1,7 +1,7 @@
 // src/auth/handlers/mod.rs
 
-pub mod bootstrap;
 pub mod login;
+pub mod password;
 pub mod register;
 pub mod roles;
 pub mod timezone;

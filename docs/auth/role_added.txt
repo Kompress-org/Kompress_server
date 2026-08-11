@@ -67,3 +67,21 @@ Two things an admin cannot do, by design:
   * read or write row data (superadmin reads it; only data roles write it), and
   * create, edit or assign a role at or above their own authority -- so an
     admin can never mint another admin, and never grant themselves data access.
+
+Change your own password by sending the current password. For a freshly seeded
+structural account, the current password is empty.
+
+❯ grpcurl -plaintext -H "authorization: Bearer $ADMIN_TOKEN" -d '{
+  "current_password": "",
+  "new_password": "new secret",
+  "new_password_confirmation": "new secret"
+}' localhost:50051 komp_ac.auth.AuthService/ChangePassword
+
+An administrator can reset the password of a user whose role is strictly below
+the administrator's own role.
+
+❯ grpcurl -plaintext -H "authorization: Bearer $ADMIN_TOKEN" -d '{
+  "username": "jana",
+  "new_password": "replacement secret",
+  "new_password_confirmation": "replacement secret"
+}' localhost:50051 komp_ac.auth.AuthService/ResetUserPassword

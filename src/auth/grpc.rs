@@ -1,12 +1,12 @@
 // src/auth/grpc.rs
 //
-// AuthService deliberately does not sit behind AuthInterceptor: Register,
-// Login and SetInitialPassword have to be reachable without a token. Its
-// administrative calls authenticate themselves with `authenticate` and are
-// then authorized inside the handlers.
+// AuthService deliberately does not sit behind AuthInterceptor: Register and
+// Login have to be reachable without a token. Authenticated calls
+// authenticate themselves with `authenticate` and are then authorized inside
+// the handlers.
 use crate::auth::handlers::{
-    bootstrap::set_initial_password,
     login::{authorization_snapshot, login},
+    password::{change_password, reset_user_password},
     register::register,
     roles::{
         add_role, grant_permission, list_grantable_objects, list_role_permissions, list_roles,
@@ -19,11 +19,12 @@ use crate::auth::middleware::authenticate;
 use crate::auth::identity::rate_limit;
 use common::proto::komp_ac::auth::{
     AddRoleRequest, AssignUserRoleRequest, AuthResponse, AuthorizationSnapshot,
-    GetAuthorizationRequest, GrantPermissionRequest, ListGrantableObjectsRequest,
-    ListGrantableObjectsResponse, ListRolePermissionsRequest, ListRolesRequest, ListRolesResponse,
-    ListUsersRequest, ListUsersResponse, LoginRequest, LoginResponse, RegisterRequest,
-    RemoveRoleRequest, RevokePermissionRequest, Role, RolePermissions, SetInitialPasswordRequest,
-    SetTimezoneRequest, UserPreferences, UserSummary,
+    ChangePasswordRequest, GetAuthorizationRequest, GrantPermissionRequest,
+    ListGrantableObjectsRequest, ListGrantableObjectsResponse, ListRolePermissionsRequest,
+    ListRolesRequest, ListRolesResponse, ListUsersRequest, ListUsersResponse, LoginRequest,
+    LoginResponse, PasswordOperationResponse, RegisterRequest, RemoveRoleRequest,
+    ResetUserPasswordRequest, RevokePermissionRequest, Role, RolePermissions, SetTimezoneRequest,
+    UserPreferences, UserSummary,
     auth_service_server::AuthService,
 };
 use sqlx::PgPool;
@@ -52,11 +53,12 @@ impl AuthService for AuthServiceImpl {
         login(&self.db_pool, request.into_inner()).await
     }
 
-    async fn set_initial_password(
+    async fn change_password(
         &self,
-        request: Request<SetInitialPasswordRequest>,
-    ) -> Result<Response<AuthResponse>, Status> {
-        set_initial_password(&self.db_pool, request.into_inner()).await
+        mut request: Request<ChangePasswordRequest>,
+    ) -> Result<Response<PasswordOperationResponse>, Status> {
+        authenticate(&mut request)?;
+        change_password(&self.db_pool, request).await
     }
 
     async fn get_authorization(
@@ -134,6 +136,14 @@ impl AuthService for AuthServiceImpl {
     ) -> Result<Response<UserSummary>, Status> {
         authenticate(&mut request)?;
         assign_user_role(&self.db_pool, request).await
+    }
+
+    async fn reset_user_password(
+        &self,
+        mut request: Request<ResetUserPasswordRequest>,
+    ) -> Result<Response<PasswordOperationResponse>, Status> {
+        authenticate(&mut request)?;
+        reset_user_password(&self.db_pool, request).await
     }
 
     async fn list_users(
