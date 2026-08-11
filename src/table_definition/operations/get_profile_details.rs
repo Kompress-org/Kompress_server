@@ -10,6 +10,7 @@ use tonic::{Request, Response, Status};
 
 use crate::accounting::ACCOUNTS_TABLE_NAME;
 use crate::catalog::system_table::is_user_maintained_system_table;
+use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::operations::post_table_definition::validate_exact_identifier;
 use crate::table_definition::models::column_behavior;
 
@@ -41,8 +42,10 @@ pub async fn get_profile_details(
     let profile_name = validate_exact_identifier(&request.profile_name, "profile_name")?;
 
     let schema = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM schemas WHERE name = $1 AND name <> '__global'",
+        "SELECT id FROM schemas WHERE name = $1 AND name <> $2",
     )
+        .bind(&profile_name)
+        .bind(GLOBAL_SCHEMA_NAME)
         .fetch_optional(db_pool)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to fetch profile: {}", e)))?;

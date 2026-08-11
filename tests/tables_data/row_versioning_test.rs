@@ -2,14 +2,14 @@ use std::collections::HashMap;
 
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::{
-    ArchiveTableDataRequest, GetTableDataVersionRequest, GetTableDataRequest, TableUpdateImpactRequest,
-    PostTableDataRequest, PutTableDataRequest,
+    ArchiveTableDataRequest, DeleteTableDataRequest, GetTableDataVersionRequest,
+    GetTableDataRequest, TableUpdateImpactRequest, PostTableDataRequest, PutTableDataRequest,
 };
 use prost_types::{Value, value::Kind};
 use server::table_definition::post_table_definition;
 use server::tables_data::{
-    archive_table_data, get_table_data_version_for_timezone, get_table_data, table_update_impact, post_table_data,
-    put_table_data, put_table_data_confirmed_for_timezone,
+    archive_table_data, delete_table_data, get_table_data_version_for_timezone, get_table_data,
+    table_update_impact, post_table_data, put_table_data, put_table_data_confirmed_for_timezone,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -301,8 +301,8 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     assert_eq!(versions, [1, 2]);
 
     let current_document = get_table_data(&pool, GetTableDataRequest {
-        profile_name: profile,
-        table_name: documents,
+        profile_name: profile.clone(),
+        table_name: documents.clone(),
         id: new_document.inserted_id,
     }).await.unwrap();
     let current_link = &current_document.resolved_links["customer"];
@@ -312,4 +312,30 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     );
     assert_eq!(current_link.saved.as_ref().unwrap().version, 2);
     assert!(current_link.newer.is_none());
+
+    delete_table_data(&pool, DeleteTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: documents.clone(),
+        record_id: new_document.inserted_id,
+        expected_revision: new_document.row_revision,
+    }, &indexer_tx).await.unwrap();
+    delete_table_data(&pool, DeleteTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: companies,
+        record_id: company.inserted_id,
+        expected_revision: updated_company.row_revision,
+    }, &indexer_tx).await.unwrap();
+
+    let historical_document = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile,
+        table_name: documents,
+        id: document.inserted_id,
+    }).await.unwrap();
+    let historical_link = &historical_document.resolved_links["customer"];
+    assert_eq!(historical_link.saved.as_ref().unwrap().data["name"], "Old name");
+    assert_eq!(
+        historical_link.status,
+        common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Deleted as i32,
+    );
+    assert!(historical_link.newer.is_none());
 }

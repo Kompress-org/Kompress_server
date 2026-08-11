@@ -98,7 +98,9 @@ async fn load_table_data_version_for_timezone(
             user_timezone,
         )
         .await?;
-        let (status, newer) = if saved.current_version == link.saved_version {
+        let (status, newer) = if saved.current_deleted {
+            (ResolvedTableLinkStatus::Deleted, None)
+        } else if saved.current_version == link.saved_version {
             (ResolvedTableLinkStatus::Current, None)
         } else {
             match load_table_data_payload_for_timezone(
@@ -160,6 +162,7 @@ struct StoredLink {
 struct LoadedRowPayload {
     response: GetTableDataResponse,
     current_version: i64,
+    current_deleted: bool,
     links: Vec<StoredLink>,
 }
 
@@ -334,7 +337,7 @@ async fn load_table_data_payload_for_timezone(
     } else {
         format!(
             "SELECT {} FROM {} WHERE id = $1 AND deleted = false",
-            columns_clause, qualified_table
+            columns_clause, qualified_table,
         )
     };
 
@@ -483,6 +486,7 @@ async fn load_table_data_payload_for_timezone(
             row_version: selected_version,
         },
         current_version,
+        current_deleted,
         links,
     })
 }

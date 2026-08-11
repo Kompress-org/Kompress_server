@@ -11,7 +11,9 @@ use sqlx::{Arguments, PgPool, Postgres, Row, Transaction, postgres::PgArguments}
 use tonic::Status;
 use uuid::Uuid;
 
-use crate::catalog::table_resolution::{require_profile, resolve_visible_table, ResolvedTable};
+use crate::catalog::table_resolution::{
+    GLOBAL_SCHEMA_NAME, ResolvedTable, require_profile, resolve_visible_table,
+};
 
 pub async fn table_update_impact(
     db_pool: &PgPool,
@@ -301,8 +303,14 @@ async fn profiles_using_incoming_links(
     params.add(version).map_err(|error| {
         crate::error::internal(format!("Failed to bind referenced row version: {error}"))
     })?;
+    let has_global_source = links.iter().any(|link| link.source_is_global);
+    if has_global_source {
+        params.add(GLOBAL_SCHEMA_NAME).map_err(|error| {
+            crate::error::internal(format!("Failed to bind global schema name: {error}"))
+        })?;
+    }
     let mut branches = Vec::with_capacity(links.len());
-    let mut next_parameter = 3;
+    let mut next_parameter = if has_global_source { 4 } else { 3 };
     for link in links {
         let reference_exists = format!(
             "EXISTS (SELECT 1 FROM {} WHERE {} = $1 AND {} = $2 AND deleted = FALSE)",
@@ -312,7 +320,7 @@ async fn profiles_using_incoming_links(
         );
         if link.source_is_global {
             branches.push(format!(
-                "SELECT name AS profile FROM schemas WHERE name <> '__global' AND {reference_exists}"
+                "SELECT name AS profile FROM schemas WHERE name <> $3 AND {reference_exists}"
             ));
         } else {
             params.add(link.schema).map_err(|error| {

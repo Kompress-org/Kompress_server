@@ -7,6 +7,7 @@ use common::proto::komp_ac::{
     },
 };
 use crate::auth::rbac;
+use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
 use sqlx::{PgPool, Row};
 use tonic::{Request, Response, Status};
 
@@ -23,8 +24,9 @@ pub async fn get_profile_tree(
     let mut profiles = Vec::new();
 
     let schema_records = sqlx::query_as::<_, (i64, String)>(
-        "SELECT id, name FROM schemas WHERE name <> '__global' ORDER BY name",
+        "SELECT id, name FROM schemas WHERE name <> $1 ORDER BY name",
     )
+        .bind(GLOBAL_SCHEMA_NAME)
         .fetch_all(db_pool)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to fetch schemas: {}", e)))?;

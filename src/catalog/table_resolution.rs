@@ -48,9 +48,10 @@ pub async fn resolve_visible_table(
 
 pub async fn require_profile(executor: impl PgExecutor<'_>, profile_name: &str) -> Result<i64, Status> {
     sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM schemas WHERE name = $1 AND name <> '__global'",
+        "SELECT id FROM schemas WHERE name = $1 AND name <> $2",
     )
     .bind(profile_name)
+    .bind(GLOBAL_SCHEMA_NAME)
     .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?

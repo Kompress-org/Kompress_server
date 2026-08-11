@@ -4,6 +4,7 @@
 
 use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::rbac::{self, RoleKind};
+use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
 use common::proto::komp_ac::auth::{
     GrantPermissionRequest, GrantableObject, ListGrantableObjectsRequest,
     ListGrantableObjectsResponse, ListRolePermissionsRequest, Permission, RevokePermissionRequest,
@@ -170,10 +171,11 @@ pub async fn list_grantable_objects(
           ON (definition.schema_id = schema.id OR definition.is_global = TRUE)
          AND definition.deleted = FALSE
          AND definition.root_table_definition_id IS NULL
-        WHERE schema.name <> '__global'
+        WHERE schema.name <> $1
         ORDER BY schema.name, definition.table_name
         "#,
     )
+    .bind(GLOBAL_SCHEMA_NAME)
     .fetch_all(pool)
     .await
     .map_err(database_error)?;

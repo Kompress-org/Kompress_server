@@ -4,6 +4,7 @@ use std::time::Instant;
 use crate::search::fulltext::schema::{self as search_schema, SchemaFields};
 use crate::catalog::column_mapping::load_internal_column_names;
 use crate::catalog::schema_qualifier::qualify_table_name_for_data;
+use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::column_types::temporal::{TemporalType, read_temporal_text};
 #[cfg(test)]
 use common::search::JOURNAL_TABLE_NAME;
@@ -185,7 +186,7 @@ pub async fn enqueue_search_index_job(
                (profile_name, table_name, row_id, operation)
            SELECT visible_profile.name, $2, $3, $4
            FROM schemas visible_profile
-           WHERE visible_profile.name <> '__global'
+           WHERE visible_profile.name <> $5
              AND EXISTS (
                  SELECT 1
                  FROM table_definitions definition
@@ -209,6 +210,7 @@ pub async fn enqueue_search_index_job(
     .bind(table_name)
     .bind(row_id)
     .bind(operation.as_str())
+    .bind(GLOBAL_SCHEMA_NAME)
     .execute(&mut **tx)
     .await?;
     Ok(())
