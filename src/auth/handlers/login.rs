@@ -18,6 +18,13 @@ struct LoginUser {
     phone_country: String,
 }
 
+fn passwordless_builtin_matches(user: &LoginUser, password: &str) -> bool {
+    password.is_empty()
+        && user.password_hash.is_none()
+        && ((user.username == rbac::SUPERADMIN && user.role == rbac::SUPERADMIN)
+            || (user.username == rbac::ADMIN && user.role == rbac::ADMIN))
+}
+
 pub async fn login(
     pool: &PgPool,
     request: LoginRequest,
@@ -57,25 +64,14 @@ pub async fn login(
         return Err(Status::unauthenticated("Invalid credentials"));
     };
 
-    // A bootstrap account that has not been claimed yet cannot log in; it has
-    // to go through SetInitialPassword first.
-    let Some(password_hash) = user.password_hash else {
-        audit::failed(
-            pool,
-            AuthEvent::LoginFailed,
-            refused("Account has not been claimed yet").subject_user(user.id, user.username.as_str()),
-        )
-        .await;
-        return Err(Status::failed_precondition(
-            "This account has no password yet; claim it with SetInitialPassword",
-        ));
+    let password_matches = match user.password_hash.as_deref() {
+        Some(password_hash) => verify_password(&request.password, password_hash)
+            .await
+            .map_err(super::password_error)?,
+        None => passwordless_builtin_matches(&user, &request.password),
     };
 
-    // Verify the password
-    if !verify_password(&request.password, &password_hash)
-        .await
-        .map_err(super::password_error)?
-    {
+    if !password_matches {
         audit::failed(
             pool,
             AuthEvent::LoginFailed,
@@ -110,6 +106,50 @@ pub async fn login(
         timezone: user.timezone,
         phone_country: user.phone_country,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LoginUser, passwordless_builtin_matches};
+    use crate::auth::rbac;
+    use uuid::Uuid;
+
+    fn passwordless_user(username: &str, role: &str) -> LoginUser {
+        LoginUser {
+            id: Uuid::new_v4(),
+            username: username.to_string(),
+            password_hash: None,
+            role: role.to_string(),
+            timezone: "UTC".to_string(),
+            phone_country: "SK".to_string(),
+        }
+    }
+
+    #[test]
+    fn seeded_structural_accounts_accept_only_an_empty_password() {
+        for (username, role) in [
+            (rbac::SUPERADMIN, rbac::SUPERADMIN),
+            (rbac::ADMIN, rbac::ADMIN),
+        ] {
+            let user = passwordless_user(username, role);
+            assert!(passwordless_builtin_matches(&user, ""));
+            assert!(!passwordless_builtin_matches(&user, "password"));
+        }
+    }
+
+    #[test]
+    fn other_null_password_hashes_do_not_enable_passwordless_login() {
+        for (username, role) in [
+            ("someone", rbac::ADMIN),
+            (rbac::ADMIN, rbac::GUEST),
+            ("someone", rbac::GUEST),
+        ] {
+            assert!(!passwordless_builtin_matches(
+                &passwordless_user(username, role),
+                ""
+            ));
+        }
+    }
 }
 
 pub fn authorization_snapshot(role: &str) -> Result<AuthorizationSnapshot, Status> {

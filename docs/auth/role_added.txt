@@ -1,23 +1,20 @@
 Bootstrapping a fresh database and handing out permissions.
 
 A fresh database ships with two passwordless accounts, `superadmin` and
-`admin`. Neither can log in until it is claimed. Everyone who registers
-themselves lands on `guest`, which holds nothing.
+`admin`. Everyone who registers themselves lands on `guest`, which holds
+nothing.
 
-1. Claim the bootstrap accounts.
+1. Log in to a structural account with an empty password.
 
 ❯ grpcurl -plaintext -d '{
-  "username": "superadmin",
-  "password": "secret",
-  "password_confirmation": "secret"
-}' localhost:50051 komp_ac.auth.AuthService/SetInitialPassword
+  "identifier": "superadmin",
+  "password": ""
+}' localhost:50051 komp_ac.auth.AuthService/Login
 {
-  "id": "...",
+  "access_token": "...",
   "username": "superadmin",
   "role": "superadmin"
 }
-
-Calling it twice fails: the account already has a password.
 
 2. Self-registration always yields `guest`. There is no role field on the
    request; an admin decides what a user may do afterwards.
