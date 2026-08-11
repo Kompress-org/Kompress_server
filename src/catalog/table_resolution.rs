@@ -8,6 +8,7 @@ pub struct ResolvedTable {
     pub schema_id: i64,
     pub schema_name: String,
     pub table_definition_id: i64,
+    pub table_name: String,
     pub is_global: bool,
 }
 
@@ -21,7 +22,8 @@ pub async fn resolve_visible_table(
 ) -> Result<ResolvedTable, Status> {
     let row = sqlx::query(
         r#"SELECT schema_meta.id AS schema_id, schema_meta.name AS schema_name,
-                  definition.id AS table_definition_id, definition.is_global
+                  definition.id AS table_definition_id, definition.table_name,
+                  definition.is_global
            FROM table_definitions definition
            JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
            WHERE definition.table_name = $2
@@ -41,6 +43,7 @@ pub async fn resolve_visible_table(
         schema_id: row.try_get("schema_id").map_err(row_error)?,
         schema_name: row.try_get("schema_name").map_err(row_error)?,
         table_definition_id: row.try_get("table_definition_id").map_err(row_error)?,
+        table_name: row.try_get("table_name").map_err(row_error)?,
         is_global: row.try_get("is_global").map_err(row_error)?,
     })
 }

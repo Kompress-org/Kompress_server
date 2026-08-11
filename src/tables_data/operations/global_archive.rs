@@ -7,7 +7,7 @@ use common::proto::komp_ac::tables_data::{
 use jiff::Timestamp;
 use prost_types::{value::Kind, Value as ProtoValue};
 use serde_json::Value;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{Arguments, PgPool, Postgres, Row, Transaction, postgres::PgArguments};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -294,7 +294,16 @@ async fn profiles_using_incoming_links(
     if links.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let branches = links.into_iter().map(|link| {
+    let mut params = PgArguments::default();
+    params.add(row_id).map_err(|error| {
+        crate::error::internal(format!("Failed to bind referenced row id: {error}"))
+    })?;
+    params.add(version).map_err(|error| {
+        crate::error::internal(format!("Failed to bind referenced row version: {error}"))
+    })?;
+    let mut branches = Vec::with_capacity(links.len());
+    let mut next_parameter = 3;
+    for link in links {
         let reference_exists = format!(
             "EXISTS (SELECT 1 FROM {} WHERE {} = $1 AND {} = $2 AND deleted = FALSE)",
             qualified(&link.schema, &link.table),
@@ -302,23 +311,24 @@ async fn profiles_using_incoming_links(
             quote(&link.version_column),
         );
         if link.source_is_global {
-            format!(
+            branches.push(format!(
                 "SELECT name AS profile FROM schemas WHERE name <> '__global' AND {reference_exists}"
-            )
+            ));
         } else {
-            format!(
-                "SELECT {} AS profile WHERE {reference_exists}",
-                quote_literal(&link.schema),
-            )
+            params.add(link.schema).map_err(|error| {
+                crate::error::internal(format!("Failed to bind referencing profile: {error}"))
+            })?;
+            branches.push(format!(
+                "SELECT ${next_parameter}::TEXT AS profile WHERE {reference_exists}"
+            ));
+            next_parameter += 1;
         }
-    }).collect::<Vec<_>>();
+    }
     let sql = format!(
         "SELECT DISTINCT profile FROM ({}) incoming_references ORDER BY profile",
         branches.join(" UNION ALL "),
     );
-    let profiles = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
-        .bind(row_id)
-        .bind(version)
+    let profiles = sqlx::query_scalar_with::<_, String, _>(sqlx::AssertSqlSafe(sql), params)
         .fetch_all(&mut **tx)
         .await
         .map_err(internal("check incoming links"))?;
@@ -330,16 +340,9 @@ async fn current_version(
     target: &ResolvedTable,
     row_id: i64,
 ) -> Result<i64, Status> {
-    let table_name = sqlx::query_scalar::<_, String>(
-        "SELECT table_name FROM table_definitions WHERE id = $1",
-    )
-    .bind(target.table_definition_id)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(internal("load target table"))?;
     let sql = format!(
         "SELECT version FROM {} WHERE id = $1 AND deleted = FALSE FOR KEY SHARE",
-        qualified(&target.schema_name, &table_name),
+        qualified(&target.schema_name, &target.table_name),
     );
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(row_id)
@@ -367,10 +370,6 @@ fn qualified(schema: &str, table: &str) -> String {
 
 fn quote(identifier: &str) -> String {
     format!(r#""{}""#, identifier.replace('"', "\"\""))
-}
-
-fn quote_literal(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
 }
 
 fn internal(context: &'static str) -> impl FnOnce(sqlx::Error) -> Status {
