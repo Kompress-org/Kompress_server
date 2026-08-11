@@ -10,9 +10,9 @@ use crate::column_types::phone_number::validate_phone_country;
 use crate::column_types::temporal::validate_timezone;
 use crate::tables_data::operations::{
     delete_table_data, get_table_data_by_position_for_timezone, get_table_data_count,
-    get_table_data_for_timezone, get_global_table_data_version_for_timezone, post_table_data_bulk_for_timezone,
+    get_table_data_for_timezone, get_table_data_version_for_timezone, post_table_data_bulk_for_timezone,
     post_table_data_idempotent_for_timezone, put_table_data_for_timezone,
-    put_table_data_confirmed_for_timezone, archive_global_table_data, global_update_impact,
+    put_table_data_confirmed_for_timezone, archive_table_data, table_update_impact,
 };
 use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
@@ -20,9 +20,9 @@ use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, DeleteTableDataResponse, GetTableDataByPositionRequest,
     GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse, PostTableDataBulkRequest,
     PostTableDataBulkResponse, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
-    PutTableDataResponse, ArchiveGlobalTableDataRequest, ArchiveGlobalTableDataResponse,
-    GlobalTableUpdateImpactRequest, GlobalTableUpdateImpactResponse,
-    GetGlobalTableDataVersionRequest,
+    PutTableDataResponse, PutTableDataConfirmedRequest, ArchiveTableDataRequest, ArchiveTableDataResponse,
+    TableUpdateImpactRequest, TableUpdateImpactResponse,
+    GetTableDataVersionRequest,
 };
 use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
@@ -237,33 +237,38 @@ impl TablesData for TablesDataService {
 
     async fn put_table_data_confirmed(
         &self,
-        request: Request<PutTableDataRequest>,
+        request: Request<PutTableDataConfirmedRequest>,
     ) -> Result<Response<PutTableDataResponse>, Status> {
+        let update = request.get_ref().update.as_ref()
+            .ok_or_else(|| Status::invalid_argument("Confirmed update is required"))?;
         authorize_table_action(
             &self.db_pool,
             &request,
-            &request.get_ref().profile_name,
-            &request.get_ref().table_name,
+            &update.profile_name,
+            &update.table_name,
             action::UPDATE,
         )
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
+        let update = request.update
+            .ok_or_else(|| Status::invalid_argument("Confirmed update is required"))?;
         let response = put_table_data_confirmed_for_timezone(
             &self.db_pool,
-            request,
+            update,
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),
+            request.expected_affected_profiles,
         )
         .await?;
         Ok(Response::new(response))
     }
 
-    async fn get_global_table_update_impact(
+    async fn get_table_update_impact(
         &self,
-        request: Request<GlobalTableUpdateImpactRequest>,
-    ) -> Result<Response<GlobalTableUpdateImpactResponse>, Status> {
+        request: Request<TableUpdateImpactRequest>,
+    ) -> Result<Response<TableUpdateImpactResponse>, Status> {
         authorize_table_action(
             &self.db_pool,
             &request,
@@ -272,13 +277,13 @@ impl TablesData for TablesDataService {
             action::UPDATE,
         )
         .await?;
-        Ok(Response::new(global_update_impact(&self.db_pool, request.into_inner()).await?))
+        Ok(Response::new(table_update_impact(&self.db_pool, request.into_inner()).await?))
     }
 
-    async fn archive_global_table_data(
+    async fn archive_table_data(
         &self,
-        request: Request<ArchiveGlobalTableDataRequest>,
-    ) -> Result<Response<ArchiveGlobalTableDataResponse>, Status> {
+        request: Request<ArchiveTableDataRequest>,
+    ) -> Result<Response<ArchiveTableDataResponse>, Status> {
         let actor_id = authorize_table_action(
             &self.db_pool,
             &request,
@@ -288,7 +293,7 @@ impl TablesData for TablesDataService {
         )
         .await?;
         Ok(Response::new(
-            archive_global_table_data(&self.db_pool, request.into_inner(), actor_id).await?,
+            archive_table_data(&self.db_pool, request.into_inner(), actor_id).await?,
         ))
     }
 
@@ -328,9 +333,9 @@ impl TablesData for TablesDataService {
         Ok(Response::new(response))
     }
 
-    async fn get_global_table_data_version(
+    async fn get_table_data_version(
         &self,
-        request: Request<GetGlobalTableDataVersionRequest>,
+        request: Request<GetTableDataVersionRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
         authorize_table_action(
             &self.db_pool,
@@ -341,7 +346,7 @@ impl TablesData for TablesDataService {
         )
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
-        let response = get_global_table_data_version_for_timezone(
+        let response = get_table_data_version_for_timezone(
             &self.db_pool,
             request.into_inner(),
             &preferences.timezone,

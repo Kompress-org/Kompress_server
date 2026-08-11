@@ -9,6 +9,7 @@ use crate::table_definition::models::{
     expand_generated_columns, link_target, map_field_type, validate_quantity_ledger_column,
 };
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
+use crate::table_definition::managed_table::link_version_column_name;
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, MoneyRounding, TableDefinitionResponse,
 };
@@ -325,8 +326,8 @@ async fn execute_add_columns(
             ));
         }
 
-        let linked = sqlx::query_as::<_, (i64, bool)>(
-            r#"SELECT definition.id, definition.is_global
+        let linked = sqlx::query_as::<_, (i64, String)>(
+            r#"SELECT definition.id, target_schema.name
                FROM table_definitions definition
                JOIN schemas target_schema ON target_schema.id = definition.schema_id
                WHERE definition.table_name = $2
@@ -363,16 +364,15 @@ async fn execute_add_columns(
     let indexes_json = serde_json::to_value(&stored_indexes)
         .map_err(|e| crate::error::internal(format!("Failed to serialize table indexes: {}", e)))?;
 
-    let global_link_columns = resolved_links
+    let link_schemas = resolved_links
         .iter()
-        .filter(|(_, _, global)| *global)
-        .map(|(column, _, _)| column.clone())
-        .collect::<HashSet<_>>();
+        .map(|(column, _, schema)| (column.clone(), schema.clone()))
+        .collect::<std::collections::HashMap<_, _>>();
     let alter_sql = generate_alter_table_sql(
         &physical_schema,
         &prepared.table_name,
         &additions,
-        &global_link_columns,
+        &link_schemas,
     );
     sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
         .execute(&mut **tx)
@@ -456,12 +456,14 @@ async fn execute_add_columns(
         .map_err(|e| crate::error::internal(format!("Added link column lookup failed: {}", e)))?;
 
         sqlx::query(
-            r#"INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id)
-               VALUES ($1, $2, $3)"#,
+            r#"INSERT INTO table_definition_links
+               (column_id, source_table_id, linked_table_id, version_column_name)
+               VALUES ($1, $2, $3, $4)"#,
         )
         .bind(column_id)
         .bind(table_def.id)
         .bind(linked_id)
+        .bind(link_version_column_name(physical_name))
         .execute(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to save link: {}", e)))?;
@@ -500,7 +502,7 @@ fn generate_alter_table_sql(
     profile_name: &str,
     table_name: &str,
     additions: &[SqlColumnAddition],
-    global_link_columns: &HashSet<String>,
+    link_schemas: &std::collections::HashMap<String, String>,
 ) -> String {
     let clauses = additions
         .iter()
@@ -508,19 +510,17 @@ fn generate_alter_table_sql(
             // A link brings its foreign key with it, exactly as it would had
             // the column been declared when the table was created.
             if let Some(linked_table) = link_target(&column.field_type) {
-                if global_link_columns.contains(&column.physical_name) {
-                    return format!(
-                        r#"ADD COLUMN "{}" {}"#,
-                        column.physical_name, column.sql_type
-                    );
-                }
+                let linked_schema = link_schemas
+                    .get(&column.physical_name)
+                    .expect("every prepared link has a resolved schema");
                 return format!(
-                    r#"ADD COLUMN "{}" {} CONSTRAINT "{}" REFERENCES "{}"."{}"(id)"#,
+                    r#"ADD COLUMN "{}" {} CONSTRAINT "{}" REFERENCES "{}"."{}"(id), ADD COLUMN "{}" BIGINT"#,
                     column.physical_name,
                     column.sql_type,
                     foreign_key_name(&column.physical_name),
-                    profile_name,
-                    linked_table
+                    linked_schema,
+                    linked_table,
+                    link_version_column_name(&column.physical_name),
                 );
             }
             let ledger_clause = if column.quantity_ledger {

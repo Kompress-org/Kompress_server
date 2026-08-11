@@ -82,7 +82,7 @@ async fn delete_table_data_attempt(
     .await?
     {
         return Err(Status::failed_precondition(
-            "Archive this global row before deleting it because current records still use it",
+            "Archive this row before deleting it because current records still use its version",
         ));
     }
     let context_query = format!(

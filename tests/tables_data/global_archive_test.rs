@@ -2,14 +2,14 @@ use std::collections::HashMap;
 
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::{
-    ArchiveGlobalTableDataRequest, GetGlobalTableDataVersionRequest, GetTableDataRequest, GlobalTableUpdateImpactRequest,
+    ArchiveTableDataRequest, GetTableDataVersionRequest, GetTableDataRequest, TableUpdateImpactRequest,
     PostTableDataRequest, PutTableDataRequest,
 };
 use prost_types::{Value, value::Kind};
 use server::table_definition::post_table_definition;
 use server::tables_data::{
-    archive_global_table_data, get_global_table_data_version_for_timezone, get_table_data, global_update_impact, post_table_data,
-    put_table_data,
+    archive_table_data, get_table_data_version_for_timezone, get_table_data, table_update_impact, post_table_data,
+    put_table_data, put_table_data_confirmed_for_timezone,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -77,12 +77,12 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
         }, &indexer_tx).await.unwrap();
     }
 
-    let impact = global_update_impact(&pool, GlobalTableUpdateImpactRequest {
+    let impact = table_update_impact(&pool, TableUpdateImpactRequest {
         profile_name: first_profile.clone(),
         table_name: global_table.clone(),
         id: current.inserted_id,
     }).await.unwrap();
-    assert_eq!(impact.affected_profiles, [second_profile.clone()]);
+    assert_eq!(impact.affected_profiles, [first_profile.clone(), second_profile.clone()]);
 
     let refused = put_table_data(&pool, PutTableDataRequest {
         profile_name: first_profile.clone(),
@@ -93,10 +93,43 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
     }, &indexer_tx).await.unwrap_err();
     assert_eq!(
         refused.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
-        common::grpc_error::GLOBAL_UPDATE_CONFIRMATION_REASON,
+        common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
     );
 
-    let archived = archive_global_table_data(&pool, ArchiveGlobalTableDataRequest {
+    let late_profile = unique_profile_name();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: late_profile.clone(),
+        table_name: local_table.to_string(),
+        columns: vec![column("company", &format!("link({global_table})"))],
+        accounting_currency: "EUR".to_string(),
+        ..Default::default()
+    }).await.unwrap();
+    post_table_data(&pool, PostTableDataRequest {
+        profile_name: late_profile.clone(),
+        table_name: local_table.to_string(),
+        data: HashMap::from([("company".to_string(), number(current.inserted_id))]),
+    }, &indexer_tx).await.unwrap();
+
+    let changed_impact = put_table_data_confirmed_for_timezone(
+        &pool,
+        PutTableDataRequest {
+            profile_name: first_profile.clone(),
+            table_name: global_table.clone(),
+            id: current.inserted_id,
+            data: HashMap::from([("address".to_string(), text("New Street"))]),
+            expected_revision: current.row_revision,
+        },
+        &indexer_tx,
+        "UTC",
+        None,
+        vec![first_profile.clone(), second_profile.clone()],
+    ).await.unwrap_err();
+    assert_eq!(
+        changed_impact.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+        common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
+    );
+
+    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
         profile_name: first_profile.clone(),
         table_name: global_table.clone(),
         id: current.inserted_id,
@@ -104,7 +137,9 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
     }, Uuid::nil()).await.unwrap();
     assert_eq!(archived.archived_version, 1);
     assert_eq!(archived.current_version, 2);
-    assert_eq!(archived.affected_profiles, [first_profile.clone(), second_profile.clone()]);
+    let mut expected_profiles = vec![first_profile.clone(), second_profile.clone(), late_profile];
+    expected_profiles.sort();
+    assert_eq!(archived.affected_profiles, expected_profiles);
 
     for profile in [&first_profile, &second_profile] {
         let physical = resolve_db_column_name(&pool, profile, local_table, "company").await;
@@ -114,12 +149,15 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
         assert_eq!(stored, current.inserted_id);
     }
 
-    let stored_versions: Vec<i64> = sqlx::query_scalar(
-        "SELECT target_version FROM global_table_link_versions ORDER BY source_table_definition_id",
-    ).fetch_all(&pool).await.unwrap();
-    assert_eq!(stored_versions, [1, 1]);
+    for profile in [&first_profile, &second_profile] {
+        let physical = resolve_db_column_name(&pool, profile, local_table, "company").await;
+        let stored_version: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT \"{physical}_version\" FROM \"{profile}\".\"{local_table}\""
+        ))).fetch_one(&pool).await.unwrap();
+        assert_eq!(stored_version, 1);
+    }
 
-    let old = get_global_table_data_version_for_timezone(&pool, GetGlobalTableDataVersionRequest {
+    let old = get_table_data_version_for_timezone(&pool, GetTableDataVersionRequest {
         profile_name: first_profile.clone(),
         table_name: global_table.clone(),
         id: current.inserted_id,
@@ -148,8 +186,92 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
         table_name: local_table.to_string(),
         data: HashMap::from([("company".to_string(), number(current.inserted_id))]),
     }, &indexer_tx).await.unwrap();
-    let versions: Vec<i64> = sqlx::query_scalar(
-        "SELECT target_version FROM global_table_link_versions ORDER BY source_row_id",
-    ).fetch_all(&pool).await.unwrap();
-    assert_eq!(versions, [1, 1, 2]);
+    let physical = resolve_db_column_name(&pool, &first_profile, local_table, "company").await;
+    let versions: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT \"{physical}_version\" FROM \"{first_profile}\".\"{local_table}\" ORDER BY id"
+    ))).fetch_all(&pool).await.unwrap();
+    assert_eq!(versions, [1, 2]);
+}
+
+#[tokio::test]
+async fn profile_table_links_are_versioned_and_require_archiving_too() {
+    let pool = setup_isolated_db().await;
+    let profile = test_profile_name(&pool).await;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let companies = format!("companies_{}", &suffix[..8]);
+    let documents = format!("documents_{}", &suffix[..8]);
+    let (indexer_tx, _indexer_rx) = mpsc::channel(32);
+
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: companies.clone(),
+        columns: vec![column("name", "text")],
+        accounting_currency: "EUR".to_string(),
+        ..Default::default()
+    }).await.unwrap();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: documents.clone(),
+        columns: vec![
+            column("customer", &format!("link({companies})")),
+            column("supplier", &format!("link({companies})")),
+        ],
+        accounting_currency: "EUR".to_string(),
+        ..Default::default()
+    }).await.unwrap();
+
+    let company = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: companies.clone(),
+        data: HashMap::from([("name".to_string(), text("Old name"))]),
+    }, &indexer_tx).await.unwrap();
+    post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: documents.clone(),
+        data: HashMap::from([
+            ("customer".to_string(), number(company.inserted_id)),
+            ("supplier".to_string(), number(company.inserted_id)),
+        ]),
+    }, &indexer_tx).await.unwrap();
+
+    let refused = put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: companies.clone(),
+        id: company.inserted_id,
+        data: HashMap::from([("name".to_string(), text("New name"))]),
+        expected_revision: company.row_revision,
+    }, &indexer_tx).await.unwrap_err();
+    assert_eq!(
+        refused.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+        common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
+    );
+
+    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: companies.clone(),
+        id: company.inserted_id,
+        expected_revision: company.row_revision,
+    }, Uuid::nil()).await.unwrap();
+    assert_eq!(archived.affected_profiles, [profile.clone()]);
+    assert_eq!(archived.current_version, 2);
+
+    let customer = resolve_db_column_name(&pool, &profile, &documents, "customer").await;
+    let supplier = resolve_db_column_name(&pool, &profile, &documents, "supplier").await;
+    let old_versions: (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT \"{customer}_version\", \"{supplier}_version\" FROM \"{profile}\".\"{documents}\""
+    ))).fetch_one(&pool).await.unwrap();
+    assert_eq!(old_versions, (1, 1));
+
+    post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: documents.clone(),
+        data: HashMap::from([
+            ("customer".to_string(), number(company.inserted_id)),
+            ("supplier".to_string(), number(company.inserted_id)),
+        ]),
+    }, &indexer_tx).await.unwrap();
+    let versions: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT \"{customer}_version\" FROM \"{profile}\".\"{documents}\" ORDER BY id"
+    ))).fetch_all(&pool).await.unwrap();
+    assert_eq!(versions, [1, 2]);
 }

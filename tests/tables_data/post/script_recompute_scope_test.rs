@@ -3,7 +3,7 @@ use common::proto::komp_ac::table_definition::{
 };
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use common::proto::komp_ac::tables_data::{
-    GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
+    ArchiveTableDataRequest, GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
 };
 use prost_types::Value;
 use prost_types::value::Kind;
@@ -13,6 +13,7 @@ use server::table_script::post_table_script;
 use server::tables_data::get_table_data;
 use server::tables_data::post_table_data;
 use server::tables_data::put_table_data;
+use server::tables_data::archive_table_data;
 use sqlx::PgPool;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -161,6 +162,19 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: P
     .await
     .unwrap();
 
+    let archived = archive_table_data(
+        &pool,
+        ArchiveTableDataRequest {
+            profile_name: profile.to_string(),
+            table_name: "item".to_string(),
+            id: item.inserted_id,
+            expected_revision: item.row_revision,
+        },
+        uuid::Uuid::nil(),
+    )
+    .await
+    .unwrap();
+
     put_table_data(
         &pool,
         PutTableDataRequest {
@@ -168,7 +182,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: P
             table_name: "item".to_string(),
             id: item.inserted_id,
             data: HashMap::from([("price".to_string(), number_value(12.0))]),
-            expected_revision: item.row_revision,
+            expected_revision: archived.row_revision,
         },
         &indexer_tx,
     )

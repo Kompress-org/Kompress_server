@@ -1,6 +1,6 @@
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::system_column::{
-    ACCOUNT_REFERENCE_COLUMN, LEADING_SYSTEM_COLUMNS, TRAILING_SYSTEM_COLUMNS,
+    ACCOUNT_REFERENCE_COLUMN, LEADING_SYSTEM_COLUMNS, ROW_VERSION_COLUMN, TRAILING_SYSTEM_COLUMNS,
 };
 use sqlx::{Postgres, Transaction};
 use std::collections::HashMap;
@@ -71,6 +71,10 @@ pub(crate) struct ManagedSystemDdl {
     pub(crate) index_statements: Vec<String>,
 }
 
+pub(crate) fn link_version_column_name(link_physical_name: &str) -> String {
+    format!("{link_physical_name}_version")
+}
+
 // TODO: If another conditional system column is introduced, replace the
 // `account_reference` flag with a generic system-capability model in which each
 // capability contributes its columns, constraints, indexes, and triggers.
@@ -88,6 +92,10 @@ pub(crate) fn managed_system_ddl(
         .iter()
         .map(|column| column.definition.to_string())
         .collect::<Vec<_>>();
+    leading_columns.push(format!(
+        "{} BIGINT NOT NULL DEFAULT 1",
+        quote_identifier(ROW_VERSION_COLUMN),
+    ));
     let mut index_statements = Vec::new();
 
     if account_reference {
@@ -205,14 +213,19 @@ pub(crate) async fn create_managed_table(
         let column_id = column_ids.get(link_name).ok_or_else(|| {
             crate::error::internal(format!("Link '{link_name}' has no column of its own"))
         })?;
+        let physical_name = definition.columns.iter()
+            .find(|column| &column.display_name == link_name)
+            .map(|column| column.physical_name.as_str())
+            .ok_or_else(|| crate::error::internal(format!("Link '{link_name}' has no physical column")))?;
         sqlx::query(
             r#"INSERT INTO table_definition_links
-               (column_id, source_table_id, linked_table_id)
-               VALUES ($1, $2, $3)"#,
+               (column_id, source_table_id, linked_table_id, version_column_name)
+               VALUES ($1, $2, $3, $4)"#,
         )
         .bind(column_id)
         .bind(table_definition_id)
         .bind(linked_id)
+        .bind(link_version_column_name(physical_name))
         .execute(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to save link: {error}")))?;
@@ -297,22 +310,14 @@ async fn generate_table_sql(
         .iter()
         .map(|column| {
             if let Some(linked_table) = link_targets.get(&column.display_name) {
-                if linked_table.is_global {
-                    // Archived global references are represented by negative
-                    // archive ids, so their integrity is checked in Rust.
-                    return Ok(format!(
-                        "{} {}",
-                        quote_identifier(&column.physical_name),
-                        LINK_SQL_TYPE,
-                    ));
-                }
                 return Ok(format!(
-                    "{} {} CONSTRAINT {} REFERENCES {}.{}(id)",
+                    "{} {} CONSTRAINT {} REFERENCES {}.{}(id), {} BIGINT",
                     quote_identifier(&column.physical_name),
                     LINK_SQL_TYPE,
                     quote_identifier(&foreign_key_name(&column.physical_name)),
                     quote_identifier(&linked_table.schema_name),
-                    quote_identifier(&linked_table.table_name)
+                    quote_identifier(&linked_table.table_name),
+                    quote_identifier(&link_version_column_name(&column.physical_name)),
                 ));
             }
             let ledger_clause = if column.quantity_ledger {
@@ -422,15 +427,14 @@ pub(crate) fn accounting_transfer_index_sql(
 struct LinkedTable {
     table_name: String,
     schema_name: String,
-    is_global: bool,
 }
 
 async fn get_table_by_id(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
 ) -> Result<LinkedTable, Status> {
-    let row = sqlx::query_as::<_, (String, String, bool)>(
-        r#"SELECT definition.table_name, schema_meta.name, definition.is_global
+    let row = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT definition.table_name, schema_meta.name
            FROM table_definitions definition
            JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
            WHERE definition.id = $1"#,
@@ -442,7 +446,6 @@ async fn get_table_by_id(
     Ok(LinkedTable {
         table_name: row.0,
         schema_name: row.1,
-        is_global: row.2,
     })
 }
 

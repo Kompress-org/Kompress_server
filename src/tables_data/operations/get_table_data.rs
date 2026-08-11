@@ -6,7 +6,7 @@ use crate::column_types::temporal::{
     TemporalKind, TemporalType, format_interval_for_kind, format_timestamp_for_user,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::proto::komp_ac::tables_data::{GetGlobalTableDataVersionRequest, GetTableDataRequest, GetTableDataResponse};
+use common::proto::komp_ac::tables_data::{GetTableDataVersionRequest, GetTableDataRequest, GetTableDataResponse};
 use common::system_column::{
     ACCOUNT_API_COLUMN, ACCOUNT_REFERENCE_COLUMN, LEADING_SYSTEM_COLUMNS,
 };
@@ -34,7 +34,7 @@ pub async fn get_table_data_for_timezone(
     request: GetTableDataRequest,
     user_timezone: &str,
 ) -> Result<GetTableDataResponse, Status> {
-    get_table_data_version_for_timezone(
+    load_table_data_version_for_timezone(
         db_pool,
         request.profile_name,
         request.table_name,
@@ -44,12 +44,12 @@ pub async fn get_table_data_for_timezone(
     ).await
 }
 
-pub async fn get_global_table_data_version_for_timezone(
+pub async fn get_table_data_version_for_timezone(
     db_pool: &PgPool,
-    request: GetGlobalTableDataVersionRequest,
+    request: GetTableDataVersionRequest,
     user_timezone: &str,
 ) -> Result<GetTableDataResponse, Status> {
-    get_table_data_version_for_timezone(
+    load_table_data_version_for_timezone(
         db_pool,
         request.profile_name,
         request.table_name,
@@ -59,7 +59,7 @@ pub async fn get_global_table_data_version_for_timezone(
     ).await
 }
 
-async fn get_table_data_version_for_timezone(
+async fn load_table_data_version_for_timezone(
     db_pool: &PgPool,
     profile_name: String,
     table_name: String,
@@ -139,23 +139,24 @@ async fn get_table_data_version_for_timezone(
     all_column_names.extend(user_columns.clone());
     all_column_names.extend(foreign_key_columns);
 
-    if requested_version < 0 || (requested_version > 0 && !resolved.is_global) {
+    if requested_version < 0 {
         return Err(Status::not_found("Record not found"));
     }
-    let current_version = if resolved.is_global {
-        sqlx::query_scalar::<_, i64>(
-            "SELECT current_version FROM global_table_current_versions \
-             WHERE table_definition_id = $1 AND row_id = $2",
-        ).bind(table_def_id).bind(record_id).fetch_optional(db_pool).await
-          .map_err(|e| crate::error::internal(format!("Global version lookup error: {e}")))?
-          .ok_or_else(|| Status::not_found("Record not found"))?
-    } else {
-        0
-    };
+    let qualified_table = qualify_table_name_for_data(db_pool, &profile_name, &table_name).await?;
+    let version_sql = format!(
+        "SELECT version FROM {} WHERE id = $1 AND deleted = FALSE",
+        qualified_table,
+    );
+    let current_version = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(version_sql))
+        .bind(record_id)
+        .fetch_optional(db_pool)
+        .await
+        .map_err(|e| crate::error::internal(format!("Version lookup error: {e}")))?
+        .ok_or_else(|| Status::not_found("Record not found"))?;
     let selected_version = if requested_version == 0 { current_version } else { requested_version };
-    let archived = resolved.is_global && selected_version != current_version;
+    let archived = selected_version != current_version;
     let qualifier = if archived { "restored." } else { "" };
-    let columns_clause = all_column_names
+    let mut select_columns = all_column_names
         .iter()
         .map(|name| {
             if let Some(mapping) = column_mappings
@@ -179,13 +180,36 @@ async fn get_table_data_version_for_timezone(
                 format!("COALESCE({qualifier}\"{0}\"::TEXT, '') AS \"{0}\"", name)
             }
         })
-        .collect::<Vec<_>>()
-        .join(", ");
-    let qualified_table = qualify_table_name_for_data(db_pool, &profile_name, &table_name).await?;
+        .collect::<Vec<_>>();
+    let link_version_rows = sqlx::query(
+        r#"SELECT source_column.display_name, link.version_column_name
+           FROM table_definition_links link
+           JOIN table_definition_columns source_column ON source_column.id = link.column_id
+           WHERE link.source_table_id = $1
+           ORDER BY source_column.ordinal"#,
+    )
+    .bind(table_def_id)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|e| crate::error::internal(format!("Link version lookup error: {e}")))?;
+    let mut link_version_aliases = Vec::with_capacity(link_version_rows.len());
+    for (index, link) in link_version_rows.into_iter().enumerate() {
+        let display_name: String = link.try_get("display_name")
+            .map_err(|e| crate::error::internal(format!("Link name read error: {e}")))?;
+        let version_column: String = link.try_get("version_column_name")
+            .map_err(|e| crate::error::internal(format!("Link version column read error: {e}")))?;
+        let alias = format!("__link_version_{index}");
+        select_columns.push(format!(
+            "{qualifier}\"{}\" AS \"{}\"",
+            version_column.replace('"', "\"\""), alias,
+        ));
+        link_version_aliases.push((display_name, alias));
+    }
+    let columns_clause = select_columns.join(", ");
 
     let sql = if archived {
         format!(
-            "SELECT {} FROM global_table_row_archives archive_row \
+            "SELECT {} FROM table_row_archives archive_row \
              CROSS JOIN LATERAL jsonb_populate_record(NULL::{}, archive_row.snapshot) restored \
              WHERE archive_row.source_row_id = $1 AND archive_row.table_definition_id = $2 \
                AND archive_row.version_number = $3",
@@ -321,12 +345,14 @@ async fn get_table_data_version_for_timezone(
         .iter()
         .map(|column| data.get(column).cloned().unwrap_or_default())
         .collect();
-    let link_versions = super::global_archive::link_versions_for_row(
-        db_pool,
-        table_def_id,
-        record_id,
-        if resolved.is_global { selected_version } else { 0 },
-    ).await?;
+    let mut link_versions = HashMap::new();
+    for (display_name, alias) in link_version_aliases {
+        if let Some(version) = row.try_get::<Option<i64>, _>(alias.as_str())
+            .map_err(|e| crate::error::internal(format!("Link version read error: {e}")))?
+        {
+            link_versions.insert(display_name, version);
+        }
+    }
 
     Ok(GetTableDataResponse {
         data,

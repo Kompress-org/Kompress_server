@@ -75,7 +75,7 @@ pub async fn put_table_data_for_timezone(
     phone_country: Option<&str>,
 ) -> Result<PutTableDataResponse, Status> {
     put_table_data_with_confirmation_for_timezone(
-        db_pool, request, indexer_tx, user_timezone, phone_country, false,
+        db_pool, request, indexer_tx, user_timezone, phone_country, false, Vec::new(),
     )
     .await
 }
@@ -86,9 +86,11 @@ pub async fn put_table_data_confirmed_for_timezone(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
+    expected_affected_profiles: Vec<String>,
 ) -> Result<PutTableDataResponse, Status> {
     put_table_data_with_confirmation_for_timezone(
         db_pool, request, indexer_tx, user_timezone, phone_country, true,
+        expected_affected_profiles,
     )
     .await
 }
@@ -100,6 +102,7 @@ async fn put_table_data_with_confirmation_for_timezone(
     user_timezone: &str,
     phone_country: Option<&str>,
     confirmed: bool,
+    expected_affected_profiles: Vec<String>,
 ) -> Result<PutTableDataResponse, Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
         let result = put_table_data_attempt(
@@ -109,6 +112,7 @@ async fn put_table_data_with_confirmation_for_timezone(
             user_timezone,
             phone_country,
             confirmed,
+            &expected_affected_profiles,
         )
         .await;
         match result {
@@ -132,6 +136,7 @@ async fn put_table_data_attempt(
     user_timezone: &str,
     phone_country: Option<&str>,
     confirmed: bool,
+    expected_affected_profiles: &[String],
 ) -> Result<PutTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
@@ -385,7 +390,7 @@ async fn put_table_data_attempt(
         .map_err(|e| crate::error::internal(format!("Failed to fetch current row state: {}", e)))?
         .ok_or_else(|| Status::not_found("Record not found"))?;
 
-    if resolved.is_global && !confirmed && !request.data.is_empty() {
+    if !request.data.is_empty() {
         let affected = super::global_archive::affected_profiles_for_put(
             &mut tx,
             &resolved,
@@ -393,11 +398,14 @@ async fn put_table_data_attempt(
             &profile_name,
         )
         .await?;
-        if !affected.is_empty() {
-            return Err(super::global_update_confirmation_status(format!(
-                "This global row is currently used by profiles: {}",
+        let mut expected = expected_affected_profiles.to_vec();
+        expected.sort();
+        expected.dedup();
+        if !affected.is_empty() && (!confirmed || affected != expected) {
+            return Err(super::versioned_update_confirmation_status(format!(
+                "This row version is currently used by profiles: {}",
                 affected.join(", ")
-            )));
+            ), &affected));
         }
     }
 
@@ -454,7 +462,13 @@ async fn put_table_data_attempt(
         Some(&current_row_data),
     )
     .await?;
-    let global_link_data = request.data.clone();
+    let link_version_writes = super::global_archive::link_version_writes(
+        &mut tx,
+        table_def.id,
+        &request.data,
+        Some(&current_row_data),
+    )
+    .await?;
 
     let current_revision = current_row_data
         .get("row_revision")
@@ -1015,6 +1029,14 @@ async fn put_table_data_attempt(
         param_idx += 1;
     }
 
+    for (version_column, version) in link_version_writes {
+        params.add(version).map_err(|e| {
+            crate::error::internal(format!("Failed to add link version parameter: {}", e))
+        })?;
+        set_clauses.push(format!("\"{}\" = ${}", version_column, param_idx));
+        param_idx += 1;
+    }
+
     if set_clauses.is_empty() {
         return Ok(PutTableDataResponse {
             success: true,
@@ -1066,13 +1088,6 @@ async fn put_table_data_attempt(
         }
     };
 
-    super::global_archive::sync_global_link_versions(
-        &mut tx,
-        table_def.id,
-        updated_id,
-        &global_link_data,
-    )
-    .await?;
     for (script_id, effects) in quantity_effects_by_script {
         crate::quantity_ledger::reconcile_script_quantity_effects(
             &mut tx,

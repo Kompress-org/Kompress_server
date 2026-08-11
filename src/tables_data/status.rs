@@ -27,13 +27,22 @@ pub(crate) fn row_id_conflict(message: String) -> tonic::Status {
     status
 }
 
-pub(crate) fn global_update_confirmation(message: String) -> tonic::Status {
+pub(crate) fn versioned_update_confirmation(
+    message: String,
+    affected_profiles: &[String],
+) -> tonic::Status {
     let mut status = tonic::Status::failed_precondition(message);
     status.metadata_mut().insert(
         common::grpc_error::ERROR_REASON_METADATA_KEY,
         tonic::metadata::MetadataValue::from_static(
-            common::grpc_error::GLOBAL_UPDATE_CONFIRMATION_REASON,
+            common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
         ),
     );
+    if let Ok(value) = affected_profiles.join(",").parse() {
+        status.metadata_mut().insert(
+            common::grpc_error::AFFECTED_PROFILES_METADATA_KEY,
+            value,
+        );
+    }
     status
 }

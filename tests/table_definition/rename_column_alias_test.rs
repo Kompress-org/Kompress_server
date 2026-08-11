@@ -651,8 +651,8 @@ async fn a_link_added_to_an_existing_table_creates_its_foreign_key() {
     .expect("a link can be added to an existing table");
 
     // The metadata row exists and points at the right table.
-    let linked: String = sqlx::query_scalar(
-        r#"SELECT linked.table_name
+    let linked: (String, String) = sqlx::query_as(
+        r#"SELECT linked.table_name, tdl.version_column_name
            FROM table_definition_links tdl
            JOIN table_definitions linked ON linked.id = tdl.linked_table_id
            JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
@@ -662,7 +662,19 @@ async fn a_link_added_to_an_existing_table_creates_its_foreign_key() {
     .fetch_one(&pool)
     .await
     .expect("the added link should have a metadata row");
-    assert_eq!(linked, "adresar");
+    assert_eq!(linked.0, "adresar");
+    let version_column_exists: bool = sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM information_schema.columns
+               WHERE table_schema = $1 AND table_name = 'faktura' AND column_name = $2
+           )"#,
+    )
+    .bind(&profile_name)
+    .bind(&linked.1)
+    .fetch_one(&pool)
+    .await
+    .expect("link version column should be readable");
+    assert!(version_column_exists, "the added link must have a hidden version column");
 
     // Postgres has the constraint, not just a loose BIGINT.
     let fk_count: i64 = sqlx::query_scalar(

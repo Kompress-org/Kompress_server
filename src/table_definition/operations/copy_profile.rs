@@ -7,7 +7,9 @@ use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
 };
 use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
-use crate::table_definition::managed_table::{accounting_transfer_index_sql, managed_system_ddl};
+use crate::table_definition::managed_table::{
+    accounting_transfer_index_sql, link_version_column_name, managed_system_ddl,
+};
 use crate::table_definition::models::map_field_type;
 use crate::table_script::DependencyAnalyzer;
 use common::proto::komp_ac::table_definition::{CopyProfileRequest, CopyProfileResponse};
@@ -225,20 +227,21 @@ async fn execute_copy_profile(
 
         sqlx::query(
             r#"
-            INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id)
-            VALUES ($1, $2, $3)
+            INSERT INTO table_definition_links
+                (column_id, source_table_id, linked_table_id, version_column_name)
+            VALUES ($1, $2, $3, $4)
             "#,
         )
         .bind(column_id)
         .bind(source_id)
         .bind(linked_id)
+        .bind(link_version_column_name(&link.physical_name))
         .execute(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to copy table link: {}", e)))?;
 
-        if !link.linked_table_global {
-            add_foreign_key(tx, target_profile_name, link).await?;
-        }
+        add_link_version_column(tx, target_profile_name, link).await?;
+        add_foreign_key(tx, target_profile_name, link).await?;
     }
 
     for table in &source_tables {
@@ -719,13 +722,18 @@ async fn add_foreign_key(
     link: &Link,
 ) -> Result<(), Status> {
     let fk_name = foreign_key_name(&link.physical_name);
+    let linked_schema = if link.linked_table_global {
+        crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME
+    } else {
+        profile_name
+    };
     let alter_sql = format!(
         r#"ALTER TABLE "{}"."{}" ADD CONSTRAINT "{}" FOREIGN KEY ("{}") REFERENCES "{}"."{}"(id)"#,
         profile_name,
         link.source_table_name,
         fk_name,
         link.physical_name,
-        profile_name,
+        linked_schema,
         link.linked_table_name
     );
 
@@ -734,6 +742,24 @@ async fn add_foreign_key(
         .await
         .map_err(|e| crate::error::internal(format!("Failed to add copied foreign key: {}", e)))?;
 
+    Ok(())
+}
+
+async fn add_link_version_column(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    link: &Link,
+) -> Result<(), Status> {
+    let alter_sql = format!(
+        r#"ALTER TABLE "{}"."{}" ADD COLUMN "{}" BIGINT"#,
+        profile_name,
+        link.source_table_name,
+        link_version_column_name(&link.physical_name),
+    );
+    sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| crate::error::internal(format!("Failed to add copied link version: {}", e)))?;
     Ok(())
 }
 

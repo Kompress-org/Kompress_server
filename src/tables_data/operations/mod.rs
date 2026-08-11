@@ -14,18 +14,18 @@ use super::retry::{
 };
 use super::status::{
     computed_value_mismatch as computed_value_mismatch_status,
-    global_update_confirmation as global_update_confirmation_status,
+    versioned_update_confirmation as versioned_update_confirmation_status,
     row_id_conflict as row_id_conflict_status, row_stale as row_stale_status,
 };
 
 pub use delete_table_data::delete_table_data;
 pub use get_ecb_conversion_evidence::list_ecb_conversion_evidence;
-pub use get_table_data::{get_global_table_data_version_for_timezone, get_table_data, get_table_data_for_timezone};
+pub use get_table_data::{get_table_data_version_for_timezone, get_table_data, get_table_data_for_timezone};
 pub use get_table_data_by_position::{
     get_table_data_by_position, get_table_data_by_position_for_timezone,
 };
 pub use get_table_data_count::get_table_data_count;
-pub use global_archive::{archive_global_table_data, global_update_impact};
+pub use global_archive::{archive_table_data, table_update_impact};
 pub use post_table_data::{
     post_table_data, post_table_data_bulk, post_table_data_bulk_for_timezone,
     post_table_data_for_timezone, post_table_data_idempotent_for_timezone,

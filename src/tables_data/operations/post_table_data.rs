@@ -462,7 +462,13 @@ async fn post_table_data_attempt(
         None,
     )
     .await?;
-    let global_link_data = request.data.clone();
+    let link_version_writes = super::global_archive::link_version_writes(
+        &mut tx,
+        table_def.id,
+        &request.data,
+        None,
+    )
+    .await?;
     if let Some(idempotency) = &idempotency {
         let reserved = sqlx::query(
             r#"INSERT INTO table_data_post_idempotency
@@ -931,6 +937,15 @@ async fn post_table_data_attempt(
         param_idx += 1;
     }
 
+    for (version_column, version) in link_version_writes {
+        params.add(version).map_err(|e| {
+            crate::error::internal(format!("Failed to add link version parameter: {}", e))
+        })?;
+        columns_list.push(format!("\"{}\"", version_column));
+        placeholders.push(format!("${}", param_idx));
+        param_idx += 1;
+    }
+
     if columns_list.is_empty() {
         return Err(Status::invalid_argument("No valid columns to insert"));
     }
@@ -997,14 +1012,6 @@ async fn post_table_data_attempt(
         }
     };
 
-    super::global_archive::register_global_row(&mut tx, &resolved, inserted_id).await?;
-    super::global_archive::sync_global_link_versions(
-        &mut tx,
-        table_def.id,
-        inserted_id,
-        &global_link_data,
-    )
-    .await?;
     let quantity_reconciliation_started = Instant::now();
     for (script_id, effects) in quantity_effects_by_script {
         crate::quantity_ledger::reconcile_script_quantity_effects(
