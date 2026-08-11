@@ -6,7 +6,10 @@ use crate::column_types::temporal::{
     TemporalKind, TemporalType, format_interval_for_kind, format_timestamp_for_user,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::proto::komp_ac::tables_data::{GetTableDataVersionRequest, GetTableDataRequest, GetTableDataResponse};
+use common::proto::komp_ac::tables_data::{
+    GetTableDataVersionRequest, GetTableDataRequest, GetTableDataResponse, ResolvedTableLink,
+    ResolvedTableLinkStatus, ResolvedTableLinkUpdate, ResolvedTableLinkVersion,
+};
 use common::system_column::{
     ACCOUNT_API_COLUMN, ACCOUNT_REFERENCE_COLUMN, LEADING_SYSTEM_COLUMNS,
 };
@@ -16,7 +19,7 @@ use jiff_sqlx::{
 };
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use tonic::Status;
 
 use crate::column_types::money::money_from_decimal;
@@ -67,6 +70,107 @@ async fn load_table_data_version_for_timezone(
     requested_version: i64,
     user_timezone: &str,
 ) -> Result<GetTableDataResponse, Status> {
+    let mut loaded = load_table_data_payload_for_timezone(
+        db_pool,
+        profile_name.clone(),
+        table_name,
+        record_id,
+        requested_version,
+        user_timezone,
+    )
+    .await?;
+
+    for link in loaded.links {
+        let Some(id) = loaded
+            .response
+            .data
+            .get(&link.display_name)
+            .and_then(|value| value.trim().parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let saved = load_table_data_payload_for_timezone(
+            db_pool,
+            profile_name.clone(),
+            link.target_table.clone(),
+            id,
+            link.saved_version,
+            user_timezone,
+        )
+        .await?;
+        let (status, newer) = if saved.current_version == link.saved_version {
+            (ResolvedTableLinkStatus::Current, None)
+        } else {
+            match load_table_data_payload_for_timezone(
+                db_pool,
+                profile_name.clone(),
+                link.target_table,
+                id,
+                0,
+                user_timezone,
+            )
+            .await
+            {
+                Ok(current) => {
+                    let changed_fields =
+                        changed_link_fields(&saved.response.data, &current.response.data);
+                    (
+                        ResolvedTableLinkStatus::Superseded,
+                        Some(ResolvedTableLinkUpdate {
+                            version: current.response.row_version,
+                            data: current.response.data,
+                            row_display_values: current.response.row_display_values,
+                            changed_fields,
+                        }),
+                    )
+                }
+                Err(status) if status.code() == tonic::Code::NotFound => {
+                    (ResolvedTableLinkStatus::Unavailable, None)
+                }
+                Err(status) => return Err(status),
+            }
+        };
+
+        loaded.response.resolved_links.insert(
+            link.display_name,
+            ResolvedTableLink {
+                id,
+                saved: Some(ResolvedTableLinkVersion {
+                    version: link.saved_version,
+                    data: saved.response.data,
+                    row_display_values: saved.response.row_display_values,
+                    row_display_columns: saved.response.row_display_columns,
+                }),
+                status: status as i32,
+                newer,
+            },
+        );
+    }
+
+    Ok(loaded.response)
+}
+
+#[derive(Debug)]
+struct StoredLink {
+    display_name: String,
+    target_table: String,
+    saved_version: i64,
+}
+
+struct LoadedRowPayload {
+    response: GetTableDataResponse,
+    current_version: i64,
+    links: Vec<StoredLink>,
+}
+
+async fn load_table_data_payload_for_timezone(
+    db_pool: &PgPool,
+    profile_name: String,
+    table_name: String,
+    record_id: i64,
+    requested_version: i64,
+    user_timezone: &str,
+) -> Result<LoadedRowPayload, Status> {
 
     crate::catalog::table_resolution::require_profile(db_pool, &profile_name).await?;
     let resolved = crate::catalog::table_resolution::resolve_visible_table(
@@ -144,17 +248,26 @@ async fn load_table_data_version_for_timezone(
     }
     let qualified_table = qualify_table_name_for_data(db_pool, &profile_name, &table_name).await?;
     let version_sql = format!(
-        "SELECT version FROM {} WHERE id = $1 AND deleted = FALSE",
+        "SELECT version, deleted FROM {} WHERE id = $1",
         qualified_table,
     );
-    let current_version = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(version_sql))
+    let current_row = sqlx::query(sqlx::AssertSqlSafe(version_sql))
         .bind(record_id)
         .fetch_optional(db_pool)
         .await
         .map_err(|e| crate::error::internal(format!("Version lookup error: {e}")))?
         .ok_or_else(|| Status::not_found("Record not found"))?;
+    let current_version: i64 = current_row
+        .try_get("version")
+        .map_err(|e| crate::error::internal(format!("Version read error: {e}")))?;
+    let current_deleted: bool = current_row
+        .try_get("deleted")
+        .map_err(|e| crate::error::internal(format!("Deleted state read error: {e}")))?;
     let selected_version = if requested_version == 0 { current_version } else { requested_version };
     let archived = selected_version != current_version;
+    if current_deleted && !archived {
+        return Err(Status::not_found("Record not found"));
+    }
     let qualifier = if archived { "restored." } else { "" };
     let mut select_columns = all_column_names
         .iter()
@@ -182,9 +295,10 @@ async fn load_table_data_version_for_timezone(
         })
         .collect::<Vec<_>>();
     let link_version_rows = sqlx::query(
-        r#"SELECT source_column.display_name, link.version_column_name
+        r#"SELECT source_column.display_name, link.version_column_name, target.table_name
            FROM table_definition_links link
            JOIN table_definition_columns source_column ON source_column.id = link.column_id
+           JOIN table_definitions target ON target.id = link.linked_table_id
            WHERE link.source_table_id = $1
            ORDER BY source_column.ordinal"#,
     )
@@ -198,12 +312,14 @@ async fn load_table_data_version_for_timezone(
             .map_err(|e| crate::error::internal(format!("Link name read error: {e}")))?;
         let version_column: String = link.try_get("version_column_name")
             .map_err(|e| crate::error::internal(format!("Link version column read error: {e}")))?;
+        let target_table: String = link.try_get("table_name")
+            .map_err(|e| crate::error::internal(format!("Link target read error: {e}")))?;
         let alias = format!("__link_version_{index}");
         select_columns.push(format!(
             "{qualifier}\"{}\" AS \"{}\"",
             version_column.replace('"', "\"\""), alias,
         ));
-        link_version_aliases.push((display_name, alias));
+        link_version_aliases.push((display_name, target_table, alias));
     }
     let columns_clause = select_columns.join(", ");
 
@@ -345,19 +461,43 @@ async fn load_table_data_version_for_timezone(
         .iter()
         .map(|column| data.get(column).cloned().unwrap_or_default())
         .collect();
-    let mut link_versions = HashMap::new();
-    for (display_name, alias) in link_version_aliases {
+    let mut links = Vec::new();
+    for (display_name, target_table, alias) in link_version_aliases {
         if let Some(version) = row.try_get::<Option<i64>, _>(alias.as_str())
             .map_err(|e| crate::error::internal(format!("Link version read error: {e}")))?
         {
-            link_versions.insert(display_name, version);
+            links.push(StoredLink {
+                display_name,
+                target_table,
+                saved_version: version,
+            });
         }
     }
 
-    Ok(GetTableDataResponse {
-        data,
-        row_display_values,
-        row_display_columns,
-        link_versions,
+    Ok(LoadedRowPayload {
+        response: GetTableDataResponse {
+            data,
+            row_display_values,
+            row_display_columns,
+            resolved_links: HashMap::new(),
+            row_version: selected_version,
+        },
+        current_version,
+        links,
     })
+}
+
+fn changed_link_fields(
+    saved: &HashMap<String, String>,
+    current: &HashMap<String, String>,
+) -> Vec<String> {
+    saved
+        .keys()
+        .chain(current.keys())
+        .filter(|column| !matches!(column.as_str(), "id" | "deleted" | "row_revision"))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|column| saved.get(*column) != current.get(*column))
+        .cloned()
+        .collect()
 }

@@ -1,9 +1,10 @@
 // src/search/structured/grpc.rs
 use crate::catalog::column_mapping::{
-    TableColumnMapping, display_to_physical_map, load_table_column_mappings,
+    TableColumnMapping, display_to_physical_map, load_internal_column_names,
+    load_table_column_mappings,
     remap_row_json_to_display_names,
 };
-use common::system_column::is_system_column;
+use common::system_column::{ROW_VERSION_COLUMN, is_system_column};
 use crate::catalog::schema_qualifier::qualify_table_name_for_data;
 use crate::column_types::temporal::{TemporalType, read_temporal_text};
 use crate::table_definition::operations::post_table_definition::validate_identifier_format;
@@ -134,6 +135,10 @@ async fn build_search_query(
     let column_mappings = load_table_column_mappings(db_pool, table_definition_id, &stored_columns)
         .await
         .map_err(|e| format!("Column mapping lookup error: {}", e))?;
+    let internal_columns = load_internal_column_names(db_pool, table_definition_id)
+        .await
+        .map_err(|e| format!("Internal column lookup error: {e}"))?;
+    let row_json = row_json_without_internal_columns(&internal_columns);
     let display_to_physical = display_to_physical_map(&column_mappings);
 
     let mut conditions = vec!["deleted = FALSE".to_string()];
@@ -148,7 +153,7 @@ async fn build_search_query(
         if !text_query.trim().is_empty() {
             bind_values.push(format!("%{}%", text_query.to_lowercase()));
             conditions.push(format!(
-                "EXISTS (SELECT 1 FROM jsonb_each_text(to_jsonb(t)) as kv(key, value) WHERE LOWER(value) LIKE ${})",
+                "EXISTS (SELECT 1 FROM jsonb_each_text({row_json}) as kv(key, value) WHERE LOWER(value) LIKE ${})",
                 bind_values.len()
             ));
         }
@@ -173,7 +178,7 @@ async fn build_search_query(
 
     let mut result_columns = vec![
         "id".to_string(),
-        "to_jsonb(t) AS data".to_string(),
+        format!("{row_json} AS data"),
         "t.created_at AS __system_created_at".to_string(),
     ];
     for (index, mapping) in column_mappings.iter().enumerate() {
@@ -205,6 +210,22 @@ async fn build_search_query(
         column_mappings,
         row_display_columns,
     ))
+}
+
+fn row_json_without_internal_columns(
+    internal_columns: &std::collections::HashSet<String>,
+) -> String {
+    if internal_columns.is_empty() {
+        return "to_jsonb(t)".to_string();
+    }
+    let mut columns = internal_columns.iter().collect::<Vec<_>>();
+    columns.sort();
+    let literals = columns
+        .into_iter()
+        .map(|column| format!("'{}'", column.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("to_jsonb(t) - ARRAY[{literals}]::TEXT[]")
 }
 
 fn build_filter_condition(
@@ -278,7 +299,7 @@ fn resolve_public_column<'a>(
     if let Some(physical_name) = display_to_physical.get(public_name) {
         return Ok(physical_name);
     }
-    if is_system_column(public_name) {
+    if is_system_column(public_name) && public_name != ROW_VERSION_COLUMN {
         return Ok(public_name);
     }
     Err(format!("Column alias '{}' was not found", public_name))

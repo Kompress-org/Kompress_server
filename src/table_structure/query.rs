@@ -199,6 +199,18 @@ pub async fn get_table_structure(
         WHERE
             c.table_schema = ANY($1)
             AND c.table_name = ANY($2)
+            AND c.column_name <> 'version'
+            AND NOT EXISTS (
+                SELECT 1
+                FROM table_definition_links internal_link
+                JOIN table_definitions source_definition
+                  ON source_definition.id = internal_link.source_table_id
+                JOIN schemas source_schema
+                  ON source_schema.id = source_definition.schema_id
+                WHERE source_schema.name = c.table_schema
+                  AND source_definition.table_name = c.table_name
+                  AND internal_link.version_column_name = c.column_name
+            )
         ORDER BY
             c.table_name,
             c.ordinal_position;

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use crate::search::fulltext::schema::{self as search_schema, SchemaFields};
+use crate::catalog::column_mapping::load_internal_column_names;
 use crate::catalog::schema_qualifier::qualify_table_name_for_data;
 use crate::column_types::temporal::{TemporalType, read_temporal_text};
 #[cfg(test)]
@@ -438,6 +439,14 @@ async fn handle_add_or_update(
     let temporal_columns =
         load_indexed_temporal_columns(&mut *connection, &data.profile_name, &data.table_name)
             .await?;
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        &mut *connection,
+        &data.profile_name,
+        &data.table_name,
+    )
+    .await?;
+    let internal_columns =
+        load_internal_column_names(&mut *connection, resolved.table_definition_id).await?;
     let query_str = format!(
         "SELECT {} FROM {} t WHERE id = $1",
         index_result_columns(&temporal_columns, false),
@@ -452,6 +461,7 @@ async fn handle_add_or_update(
     let indexed = if let Some(row) = row {
         let raw_json: Value = row.try_get("data")?;
         let raw_json = normalize_indexed_temporal_values(&row, raw_json, &temporal_columns)?;
+        let raw_json = remove_internal_columns(raw_json, &internal_columns);
         add_row_to_writer(
             &mut writer,
             &fields,
@@ -493,6 +503,14 @@ async fn handle_bulk_add_or_update(
     let temporal_columns =
         load_indexed_temporal_columns(&mut *connection, &data.profile_name, &data.table_name)
             .await?;
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        &mut *connection,
+        &data.profile_name,
+        &data.table_name,
+    )
+    .await?;
+    let internal_columns =
+        load_internal_column_names(&mut *connection, resolved.table_definition_id).await?;
     let query_str = format!(
         "SELECT {} FROM {} t WHERE id = ANY($1)",
         index_result_columns(&temporal_columns, true),
@@ -516,6 +534,7 @@ async fn handle_bulk_add_or_update(
         let row_id: i64 = row.try_get("id")?;
         let raw_json: Value = row.try_get("data")?;
         let raw_json = normalize_indexed_temporal_values(&row, raw_json, &temporal_columns)?;
+        let raw_json = remove_internal_columns(raw_json, &internal_columns);
         if add_row_to_writer(&mut writer, &fields, &data.table_name, row_id, &raw_json)? {
             indexed_rows += 1;
         } else {
@@ -649,6 +668,18 @@ fn project_for_index(raw: &Value) -> Value {
     }
 
     Value::Object(out)
+}
+
+fn remove_internal_columns(
+    mut raw: Value,
+    internal_columns: &std::collections::HashSet<String>,
+) -> Value {
+    if let Some(object) = raw.as_object_mut() {
+        for column in internal_columns {
+            object.remove(column);
+        }
+    }
+    raw
 }
 
 fn projected_to_object(projected: &Value) -> BTreeMap<String, OwnedValue> {

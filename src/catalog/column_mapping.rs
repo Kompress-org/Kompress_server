@@ -1,8 +1,8 @@
 use crate::catalog::object_naming::foreign_key_physical_column;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::system_column::is_system_column;
-use sqlx::{PgPool, Row};
-use std::collections::HashMap;
+use common::system_column::{ROW_VERSION_COLUMN, is_system_column};
+use sqlx::{PgExecutor, PgPool, Row};
+use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
 #[derive(Debug, Clone)]
@@ -48,6 +48,26 @@ pub async fn load_table_column_mappings(
             })
         })
         .collect()
+}
+
+pub async fn load_internal_column_names<'e, E>(
+    executor: E,
+    table_definition_id: i64,
+) -> Result<HashSet<String>, sqlx::Error>
+where
+    E: PgExecutor<'e>,
+{
+    let columns = sqlx::query_scalar::<_, String>(
+        r#"SELECT version_column_name
+           FROM table_definition_links
+           WHERE source_table_id = $1"#,
+    )
+    .bind(table_definition_id)
+    .fetch_all(executor)
+    .await?;
+    let mut internal = HashSet::from([ROW_VERSION_COLUMN.to_string()]);
+    internal.extend(columns);
+    Ok(internal)
 }
 
 pub fn display_to_physical_map(mappings: &[TableColumnMapping]) -> HashMap<String, String> {

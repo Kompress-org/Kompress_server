@@ -225,7 +225,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
         table_name: companies.clone(),
         data: HashMap::from([("name".to_string(), text("Old name"))]),
     }, &indexer_tx).await.unwrap();
-    post_table_data(&pool, PostTableDataRequest {
+    let document = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(),
         table_name: documents.clone(),
         data: HashMap::from([
@@ -262,7 +262,32 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     ))).fetch_one(&pool).await.unwrap();
     assert_eq!(old_versions, (1, 1));
 
-    post_table_data(&pool, PostTableDataRequest {
+    let updated_company = put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: companies.clone(),
+        id: company.inserted_id,
+        data: HashMap::from([("name".to_string(), text("New name"))]),
+        expected_revision: archived.row_revision,
+    }, &indexer_tx).await.unwrap();
+    assert_eq!(updated_company.row_revision, archived.row_revision + 1);
+
+    let stored_document = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: documents.clone(),
+        id: document.inserted_id,
+    }).await.unwrap();
+    for link_name in ["customer", "supplier"] {
+        let link = &stored_document.resolved_links[link_name];
+        let saved = link.saved.as_ref().unwrap();
+        let newer = link.newer.as_ref().unwrap();
+        assert_eq!(saved.version, 1);
+        assert_eq!(newer.version, 2);
+        assert_eq!(saved.data["name"], "Old name");
+        assert_eq!(newer.data["name"], "New name");
+        assert_eq!(newer.changed_fields, ["name"]);
+    }
+
+    let new_document = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(),
         table_name: documents.clone(),
         data: HashMap::from([
@@ -274,4 +299,17 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
         "SELECT \"{customer}_version\" FROM \"{profile}\".\"{documents}\" ORDER BY id"
     ))).fetch_all(&pool).await.unwrap();
     assert_eq!(versions, [1, 2]);
+
+    let current_document = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile,
+        table_name: documents,
+        id: new_document.inserted_id,
+    }).await.unwrap();
+    let current_link = &current_document.resolved_links["customer"];
+    assert_eq!(
+        current_link.status,
+        common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Current as i32,
+    );
+    assert_eq!(current_link.saved.as_ref().unwrap().version, 2);
+    assert!(current_link.newer.is_none());
 }
