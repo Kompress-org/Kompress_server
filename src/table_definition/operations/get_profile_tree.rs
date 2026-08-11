@@ -22,7 +22,9 @@ pub async fn get_profile_tree(
         .map_err(|e| crate::error::internal(e.to_string()))?;
     let mut profiles = Vec::new();
 
-    let schema_records = sqlx::query!("SELECT id, name FROM schemas ORDER BY name")
+    let schema_records = sqlx::query_as::<_, (i64, String)>(
+        "SELECT id, name FROM schemas WHERE name <> '__global' ORDER BY name",
+    )
         .fetch_all(db_pool)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to fetch schemas: {}", e)))?;
@@ -35,6 +37,7 @@ pub async fn get_profile_tree(
                 td.table_name,
                 td.row_display_columns,
                 td.table_kind,
+                td.is_global,
                 COALESCE(root.table_name, td.table_name) AS permission_table,
                 COALESCE(
                     json_agg(
@@ -46,16 +49,18 @@ pub async fn get_profile_tree(
                     '[]'::json
                 ) as dependencies
             FROM table_definitions td
+            JOIN schemas owner_schema ON owner_schema.id = td.schema_id
             LEFT JOIN table_definition_links tdl ON td.id = tdl.source_table_id
             LEFT JOIN table_definitions ltd ON tdl.linked_table_id = ltd.id
             LEFT JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
             LEFT JOIN table_definitions root ON root.id = td.root_table_definition_id
-            WHERE td.schema_id = $1
-            GROUP BY td.id, td.table_name, td.row_display_columns, td.table_kind, root.table_name
+            WHERE td.schema_id = $1 OR td.is_global = TRUE
+            GROUP BY td.id, td.table_name, td.row_display_columns, td.table_kind,
+                     td.is_global, root.table_name
             ORDER BY td.table_name
             "#,
         )
-        .bind(schema.id)
+        .bind(schema.0)
         .fetch_all(db_pool)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to fetch tables: {}", e)))?;
@@ -69,7 +74,7 @@ pub async fn get_profile_tree(
             let permission_table: String = record.try_get("permission_table").map_err(|e| {
                 crate::error::internal(format!("Failed to read permission table: {}", e))
             })?;
-            let object = rbac::table_object(&schema.name, &permission_table);
+            let object = rbac::table_object(&schema.1, &permission_table);
             if rbac::enforce(&role, &object, rbac::action::READ)
                 .map_err(|e| crate::error::internal(e.to_string()))?
             {
@@ -120,12 +125,15 @@ pub async fn get_profile_tree(
                     table_kind: record.try_get("table_kind").map_err(|e| {
                         crate::error::internal(format!("Failed to read table kind: {}", e))
                     })?,
+                    global: record.try_get("is_global").map_err(|e| {
+                        crate::error::internal(format!("Failed to read table scope: {}", e))
+                    })?,
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
 
         profiles.push(Profile {
-            name: schema.name,
+            name: schema.1,
             tables: proto_tables,
         });
     }

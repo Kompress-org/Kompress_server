@@ -276,17 +276,19 @@ async fn post_table_data_attempt(
 
     // Fetch schema and table metadata
     let phase_start = Instant::now();
-    let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
-        .fetch_optional(db_pool)
-        .await
-        .map_err(|e| crate::error::internal(format!("Profile lookup error: {}", e)))?;
+    crate::catalog::table_resolution::require_profile(db_pool, &profile_name).await?;
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        db_pool,
+        &profile_name,
+        &table_name,
+    )
+    .await?;
     if let Some(metrics) = bulk_metrics.as_deref_mut() {
         metrics.schema_lookup_ms += phase_start.elapsed().as_millis();
     }
 
-    let schema_id = schema
-        .ok_or_else(|| Status::not_found("Profile not found"))?
-        .id;
+    let schema_id = resolved.schema_id;
+    let storage_schema_name = resolved.schema_name.clone();
 
     reject_system_table_rows_by_name(db_pool, schema_id, &table_name).await?;
     validate_user_maintained_system_table_write(
@@ -297,11 +299,9 @@ async fn post_table_data_attempt(
 
     let phase_start = Instant::now();
     let table_def = sqlx::query_as::<_, TableDefinitionDataRecord>(
-        r#"SELECT id, columns FROM table_definitions
-        WHERE schema_id = $1 AND table_name = $2"#,
+        r#"SELECT id, columns FROM table_definitions WHERE id = $1"#,
     )
-    .bind(schema_id)
-    .bind(&table_name)
+    .bind(resolved.table_definition_id)
     .fetch_optional(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?;
@@ -455,6 +455,14 @@ async fn post_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to isolate data transaction: {}", error))
         })?;
+    super::global_archive::validate_global_link_values(
+        &mut tx,
+        table_def.id,
+        &request.data,
+        None,
+    )
+    .await?;
+    let global_link_data = request.data.clone();
     if let Some(idempotency) = &idempotency {
         let reserved = sqlx::query(
             r#"INSERT INTO table_data_post_idempotency
@@ -555,7 +563,7 @@ async fn post_table_data_attempt(
         let script_context = crate::steel::snapshot::prepare_script_context(
             &mut tx,
             script_record.id,
-            &profile_name,
+            &storage_schema_name,
             &table_name,
             None,
             &string_data_for_scripts,
@@ -988,6 +996,15 @@ async fn post_table_data_attempt(
             return Err(crate::error::internal("Failed to insert the row"));
         }
     };
+
+    super::global_archive::register_global_row(&mut tx, &resolved, inserted_id).await?;
+    super::global_archive::sync_global_link_versions(
+        &mut tx,
+        table_def.id,
+        inserted_id,
+        &global_link_data,
+    )
+    .await?;
     let quantity_reconciliation_started = Instant::now();
     for (script_id, effects) in quantity_effects_by_script {
         crate::quantity_ledger::reconcile_script_quantity_effects(

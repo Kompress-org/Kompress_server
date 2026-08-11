@@ -20,6 +20,7 @@ async fn create_integer_robustness_tables(pool: &PgPool, profile_name: &str) -> 
 
     // Table with both INTEGER and BIGINT columns
     let mixed_def = PostTableDefinitionRequest {
+        global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.into(),
         table_name: mixed_table.clone(),
@@ -37,6 +38,7 @@ async fn create_integer_robustness_tables(pool: &PgPool, profile_name: &str) -> 
 
     // Table with only BIGINT columns
     let bigint_def = PostTableDefinitionRequest {
+        global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.into(),
         table_name: bigint_table.clone(),
@@ -52,6 +54,7 @@ async fn create_integer_robustness_tables(pool: &PgPool, profile_name: &str) -> 
 
     // Table with only INTEGER columns  
     let integer_def = PostTableDefinitionRequest {
+        global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.into(),
         table_name: integer_table.clone(),

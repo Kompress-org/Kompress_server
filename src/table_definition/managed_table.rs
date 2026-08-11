@@ -42,6 +42,7 @@ pub(crate) struct ManagedColumnDefinition {
 #[derive(Debug)]
 pub(crate) struct ManagedTableDefinition {
     pub(crate) schema_id: i64,
+    pub(crate) global: bool,
     pub(crate) profile_name: String,
     pub(crate) table_name: String,
     pub(crate) stored_columns: Vec<ColumnDefinition>,
@@ -131,8 +132,8 @@ pub(crate) async fn create_managed_table(
 
     let table_definition_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO table_definitions
-           (schema_id, table_name, columns, indexes, table_kind, row_display_columns)
-           VALUES ($1, $2, $3, $4, $5, $6)
+           (schema_id, table_name, columns, indexes, table_kind, row_display_columns, is_global)
+           VALUES ($1, $2, $3, $4, $5, $6, $7)
            RETURNING id"#,
     )
     .bind(definition.schema_id)
@@ -141,6 +142,7 @@ pub(crate) async fn create_managed_table(
     .bind(stored_indexes_json)
     .bind(definition.table_kind.as_str())
     .bind(&definition.row_display_columns)
+    .bind(definition.global)
     .fetch_one(&mut **tx)
     .await
     .map_err(|error| {
@@ -271,7 +273,7 @@ async fn generate_table_sql(
     // other -- so its target is resolved here and applied in the column loop.
     let mut link_targets = HashMap::new();
     for (linked_id, link_name) in &definition.links {
-        let linked_table = get_table_name_by_id(tx, *linked_id).await?;
+        let linked_table = get_table_by_id(tx, *linked_id).await?;
         link_targets.insert(link_name.clone(), linked_table);
     }
 
@@ -295,13 +297,22 @@ async fn generate_table_sql(
         .iter()
         .map(|column| {
             if let Some(linked_table) = link_targets.get(&column.display_name) {
+                if linked_table.is_global {
+                    // Archived global references are represented by negative
+                    // archive ids, so their integrity is checked in Rust.
+                    return Ok(format!(
+                        "{} {}",
+                        quote_identifier(&column.physical_name),
+                        LINK_SQL_TYPE,
+                    ));
+                }
                 return Ok(format!(
                     "{} {} CONSTRAINT {} REFERENCES {}.{}(id)",
                     quote_identifier(&column.physical_name),
                     LINK_SQL_TYPE,
                     quote_identifier(&foreign_key_name(&column.physical_name)),
-                    quote_identifier(&definition.profile_name),
-                    quote_identifier(linked_table)
+                    quote_identifier(&linked_table.schema_name),
+                    quote_identifier(&linked_table.table_name)
                 ));
             }
             let ledger_clause = if column.quantity_ledger {
@@ -408,15 +419,31 @@ pub(crate) fn accounting_transfer_index_sql(
         .collect()
 }
 
-async fn get_table_name_by_id(
+struct LinkedTable {
+    table_name: String,
+    schema_name: String,
+    is_global: bool,
+}
+
+async fn get_table_by_id(
     tx: &mut Transaction<'_, Postgres>,
     table_id: i64,
-) -> Result<String, Status> {
-    sqlx::query_scalar::<_, String>("SELECT table_name FROM table_definitions WHERE id = $1")
+) -> Result<LinkedTable, Status> {
+    let row = sqlx::query_as::<_, (String, String, bool)>(
+        r#"SELECT definition.table_name, schema_meta.name, definition.is_global
+           FROM table_definitions definition
+           JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
+           WHERE definition.id = $1"#,
+    )
         .bind(table_id)
         .fetch_one(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))
+        .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?;
+    Ok(LinkedTable {
+        table_name: row.0,
+        schema_name: row.1,
+        is_global: row.2,
+    })
 }
 
 fn quote_identifier(identifier: &str) -> String {

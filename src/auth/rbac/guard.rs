@@ -106,7 +106,10 @@ pub async fn resolve_table_object(
         FROM table_definitions definition
         JOIN schemas schema ON schema.id = definition.schema_id
         LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
-        WHERE schema.name = $1 AND definition.table_name = $2 AND definition.deleted = FALSE
+        WHERE (schema.name = $1 OR definition.is_global = TRUE)
+          AND definition.table_name = $2 AND definition.deleted = FALSE
+        ORDER BY definition.is_global ASC
+        LIMIT 1
         "#,
     )
     .bind(profile)

@@ -74,6 +74,33 @@ pub async fn put_table_data_for_timezone(
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<PutTableDataResponse, Status> {
+    put_table_data_with_confirmation_for_timezone(
+        db_pool, request, indexer_tx, user_timezone, phone_country, false,
+    )
+    .await
+}
+
+pub async fn put_table_data_confirmed_for_timezone(
+    db_pool: &PgPool,
+    request: PutTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+) -> Result<PutTableDataResponse, Status> {
+    put_table_data_with_confirmation_for_timezone(
+        db_pool, request, indexer_tx, user_timezone, phone_country, true,
+    )
+    .await
+}
+
+async fn put_table_data_with_confirmation_for_timezone(
+    db_pool: &PgPool,
+    request: PutTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+    confirmed: bool,
+) -> Result<PutTableDataResponse, Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
         let result = put_table_data_attempt(
             db_pool,
@@ -81,6 +108,7 @@ pub async fn put_table_data_for_timezone(
             indexer_tx,
             user_timezone,
             phone_country,
+            confirmed,
         )
         .await;
         match result {
@@ -103,6 +131,7 @@ async fn put_table_data_attempt(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     user_timezone: &str,
     phone_country: Option<&str>,
+    confirmed: bool,
 ) -> Result<PutTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
@@ -115,12 +144,15 @@ async fn put_table_data_attempt(
     }
 
     // Fetch schema and table metadata
-    let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
-        .fetch_optional(db_pool)
-        .await
-        .map_err(|e| crate::error::internal(format!("Profile lookup error: {}", e)))?
-        .ok_or_else(|| Status::not_found("Profile not found"))?;
-    let schema_id = schema.id;
+    crate::catalog::table_resolution::require_profile(db_pool, &profile_name).await?;
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        db_pool,
+        &profile_name,
+        &table_name,
+    )
+    .await?;
+    let schema_id = resolved.schema_id;
+    let storage_schema_name = resolved.schema_name.clone();
 
     reject_system_table_rows_by_name(db_pool, schema_id, &table_name).await?;
     validate_user_maintained_system_table_write(
@@ -130,9 +162,8 @@ async fn put_table_data_attempt(
     )?;
 
     let table_def = sqlx::query!(
-        "SELECT id, columns FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
-        schema_id,
-        table_name
+        "SELECT id, columns FROM table_definitions WHERE id = $1",
+        resolved.table_definition_id
     )
     .fetch_optional(db_pool)
     .await
@@ -354,6 +385,22 @@ async fn put_table_data_attempt(
         .map_err(|e| crate::error::internal(format!("Failed to fetch current row state: {}", e)))?
         .ok_or_else(|| Status::not_found("Record not found"))?;
 
+    if resolved.is_global && !confirmed && !request.data.is_empty() {
+        let affected = super::global_archive::affected_profiles_for_put(
+            &mut tx,
+            &resolved,
+            record_id,
+            &profile_name,
+        )
+        .await?;
+        if !affected.is_empty() {
+            return Err(super::global_update_confirmation_status(format!(
+                "This global row is currently used by profiles: {}",
+                affected.join(", ")
+            )));
+        }
+    }
+
     let mut current_row_data = HashMap::new();
     for col_name in &required_columns {
         let value = if logical_types
@@ -400,6 +447,14 @@ async fn put_table_data_attempt(
         };
         current_row_data.insert(col_name.clone(), value);
     }
+    super::global_archive::validate_global_link_values(
+        &mut tx,
+        table_def.id,
+        &request.data,
+        Some(&current_row_data),
+    )
+    .await?;
+    let global_link_data = request.data.clone();
 
     let current_revision = current_row_data
         .get("row_revision")
@@ -481,7 +536,7 @@ async fn put_table_data_attempt(
         let script_context = crate::steel::snapshot::prepare_script_context(
             &mut tx,
             script_record.id,
-            &profile_name,
+            &storage_schema_name,
             &table_name,
             Some(record_id),
             &final_context_data,
@@ -1010,6 +1065,14 @@ async fn put_table_data_attempt(
             return Err(crate::error::internal("Failed to update the row"));
         }
     };
+
+    super::global_archive::sync_global_link_versions(
+        &mut tx,
+        table_def.id,
+        updated_id,
+        &global_link_data,
+    )
+    .await?;
     for (script_id, effects) in quantity_effects_by_script {
         crate::quantity_ledger::reconcile_script_quantity_effects(
             &mut tx,

@@ -20,6 +20,8 @@ struct TableRecord {
     columns: serde_json::Value,
     row_display_columns: Vec<String>,
     table_kind: String,
+    schema_id: i64,
+    is_global: bool,
     /// Family root name; equals `table_name` when the table is its own root.
     permission_table: String,
 }
@@ -38,23 +40,26 @@ pub async fn get_profile_details(
     let request = request.into_inner();
     let profile_name = validate_exact_identifier(&request.profile_name, "profile_name")?;
 
-    let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
+    let schema = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM schemas WHERE name = $1 AND name <> '__global'",
+    )
         .fetch_optional(db_pool)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to fetch profile: {}", e)))?;
 
     let schema_id = schema
-        .map(|schema| schema.id)
         .ok_or_else(|| Status::not_found(format!("Profile '{}' not found", profile_name)))?;
 
     let table_records = sqlx::query_as::<_, TableRecord>(
         r#"
         SELECT definition.id, definition.table_name, definition.columns,
                definition.row_display_columns, definition.table_kind,
+               definition.schema_id, definition.is_global,
                COALESCE(root.table_name, definition.table_name) AS permission_table
         FROM table_definitions definition
+        JOIN schemas owner_schema ON owner_schema.id = definition.schema_id
         LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
-        WHERE definition.schema_id = $1
+        WHERE definition.schema_id = $1 OR definition.is_global = TRUE
         ORDER BY definition.table_name
         "#,
     )
@@ -90,6 +95,7 @@ pub async fn get_profile_details(
     }
 
     let table_records = visible_records;
+    let visible_table_ids = table_records.iter().map(|record| record.id).collect::<Vec<_>>();
 
     let script_records = sqlx::query!(
         r#"
@@ -101,10 +107,10 @@ pub async fn get_profile_details(
         JOIN table_definition_columns target_column
           ON target_column.table_definition_id = ts.table_definitions_id
          AND target_column.physical_name = ts.target_column
-        WHERE td.schema_id = $1
+        WHERE td.id = ANY($1)
         ORDER BY ts.table_definitions_id, target_column.display_name
         "#,
-        schema_id
+        &visible_table_ids
     )
     .fetch_all(db_pool)
     .await
@@ -118,8 +124,13 @@ pub async fn get_profile_details(
         .map_err(|e| crate::error::internal(format!("Failed to read column names: {}", e)))?;
     let mut scripts_by_table: HashMap<i64, Vec<ScriptInfo>> = HashMap::new();
     for rec in script_records {
+        let owner_schema_id = table_records
+            .iter()
+            .find(|record| record.id == rec.table_definitions_id)
+            .map(|record| record.schema_id)
+            .ok_or_else(|| crate::error::internal("Script owner table is missing"))?;
         let naming =
-            ScriptNaming::load(&mut naming_tx, schema_id, rec.table_definitions_id).await?;
+            ScriptNaming::load(&mut naming_tx, owner_schema_id, rec.table_definitions_id).await?;
         let script_info = ScriptInfo {
             script_id: rec.id,
             target_column: rec.target_column,
@@ -179,6 +190,7 @@ pub async fn get_profile_details(
                 row_display_columns: rec.row_display_columns,
                 column_behaviors,
                 table_kind: rec.table_kind,
+                global: rec.is_global,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;

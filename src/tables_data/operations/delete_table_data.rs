@@ -51,34 +51,16 @@ async fn delete_table_data_attempt(
             "Expected row revision must be positive",
         ));
     }
-    // Lookup profile
-    let schema = sqlx::query!(
-        "SELECT id FROM schemas WHERE name = $1",
-        request.profile_name
+    crate::catalog::table_resolution::require_profile(db_pool, &request.profile_name).await?;
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        db_pool,
+        &request.profile_name,
+        &request.table_name,
     )
-    .fetch_optional(db_pool)
-    .await
-    .map_err(|e| crate::error::internal(format!("Profile lookup error: {}", e)))?;
-
-    let schema_id = match schema {
-        Some(s) => s.id,
-        None => return Err(Status::not_found("Profile not found")),
-    };
+    .await?;
 
     // Verify table exists in profile
-    let table_definition = sqlx::query!(
-        "SELECT id FROM table_definitions
-        WHERE schema_id = $1 AND table_name = $2",
-        schema_id,
-        request.table_name
-    )
-    .fetch_optional(db_pool)
-    .await
-    .map_err(|e| crate::error::internal(format!("Table verification error: {}", e)))?;
-
-    let table_definition =
-        table_definition.ok_or_else(|| Status::not_found("Table not found in profile"))?;
-    reject_system_table_rows_by_id(db_pool, table_definition.id).await?;
+    reject_system_table_rows_by_id(db_pool, resolved.table_definition_id).await?;
     // Qualify table name with schema
     let qualified_table =
         qualify_table_name_for_data(db_pool, &request.profile_name, &request.table_name).await?;
@@ -92,6 +74,17 @@ async fn delete_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to isolate delete transaction: {}", error))
         })?;
+    if super::global_archive::global_row_has_current_references(
+        &mut tx,
+        &resolved,
+        request.record_id,
+    )
+    .await?
+    {
+        return Err(Status::failed_precondition(
+            "Archive this global row before deleting it because current records still use it",
+        ));
+    }
     let context_query = format!(
         "SELECT id, deleted, row_revision FROM {} WHERE id = $1 FOR UPDATE",
         qualified_table,
@@ -141,7 +134,7 @@ async fn delete_table_data_attempt(
     crate::quantity_ledger::reverse_row_quantity_effects(
         &mut tx,
         &request.profile_name,
-        table_definition.id,
+        resolved.table_definition_id,
         request.record_id,
     )
     .await?;
@@ -180,7 +173,7 @@ async fn delete_table_data_attempt(
     if success {
         crate::accounting::soft_delete_source_lines(
             &mut tx,
-            table_definition.id,
+            resolved.table_definition_id,
             request.record_id,
         )
         .await?;

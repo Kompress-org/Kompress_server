@@ -53,6 +53,7 @@ async fn setup_quantity_tables(pool: &PgPool, indexer_tx: &mpsc::Sender<IndexCom
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: PROFILE.to_string(),
             table_name: PRODUCT_TABLE.to_string(),
@@ -80,6 +81,7 @@ async fn setup_quantity_tables(pool: &PgPool, indexer_tx: &mpsc::Sender<IndexCom
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            global: false,
             profile_name: PROFILE.to_string(),
             table_name: DELIVERY_TABLE.to_string(),
             columns: vec![

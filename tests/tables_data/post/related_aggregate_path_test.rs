@@ -106,6 +106,7 @@ async fn invoice_and_lines(pool: &PgPool) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: PROFILE.to_string(),
             table_name: "invoice".to_string(),
@@ -119,6 +120,7 @@ async fn invoice_and_lines(pool: &PgPool) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: PROFILE.to_string(),
             table_name: "line".to_string(),

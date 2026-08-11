@@ -117,6 +117,7 @@ async fn quantity_ledger_column_is_zero_read_only_and_cannot_own_a_script(pool: 
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile.to_string(),
             table_name: table.to_string(),
@@ -253,6 +254,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile.to_string(),
             table_name: product_table.to_string(),
@@ -280,6 +282,7 @@ async fn concurrent_quantity_effect_inserts_preserve_every_contribution_and_bala
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             columns: vec![
@@ -473,6 +476,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile.to_string(),
             table_name: product_table.to_string(),
@@ -500,6 +504,7 @@ async fn steel_quantity_effects_follow_fk_and_reconcile_source_contribution(pool
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             profile_name: profile.to_string(),
             table_name: delivery_table.to_string(),
             columns: vec![

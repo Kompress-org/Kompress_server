@@ -51,12 +51,16 @@ pub async fn prepare_script_context(
     let naming = ScriptNaming::load(tx, target.3, target.2).await?;
 
     let dependencies = sqlx::query(
-        r#"SELECT target.table_name, dependency.dependency_type,
+        r#"SELECT target.id AS target_table_id, target.table_name,
+                  target_schema.name AS target_schema_name, target.is_global,
+                  dependency.dependency_type,
                   dependency.context_info, column_meta.physical_name,
                   column_meta.field_type, column_meta.currency,
-                  link_column.display_name AS link_column
+                  link_column.display_name AS link_column,
+                  dependency.link_column_id
            FROM script_dependencies dependency
            JOIN table_definitions target ON target.id = dependency.target_table_id
+           JOIN schemas target_schema ON target_schema.id = target.schema_id
            LEFT JOIN table_definition_columns column_meta
              ON column_meta.table_definition_id = target.id
             AND column_meta.physical_name = dependency.context_info->>'column'
@@ -78,6 +82,15 @@ pub async fn prepare_script_context(
             .map_err(internal_row_error)?;
         let dependency_type: String = dependency
             .try_get("dependency_type")
+            .map_err(internal_row_error)?;
+        let dependency_schema: String = dependency
+            .try_get("target_schema_name")
+            .map_err(internal_row_error)?;
+        let dependency_is_global: bool = dependency
+            .try_get("is_global")
+            .map_err(internal_row_error)?;
+        let dependency_table_id: i64 = dependency
+            .try_get("target_table_id")
             .map_err(internal_row_error)?;
         let context: serde_json::Value = dependency
             .try_get("context_info")
@@ -150,6 +163,46 @@ pub async fn prepare_script_context(
                             ))
                         })?;
 
+                    let archived_version = if dependency_is_global {
+                        let link_column_id: Option<i64> = dependency
+                            .try_get("link_column_id")
+                            .map_err(internal_row_error)?;
+                        if let (Some(source_row_id), Some(link_column_id)) =
+                            (current_row_id, link_column_id)
+                        {
+                            let linked_version = sqlx::query_scalar::<_, i64>(
+                                r#"SELECT target_version
+                                   FROM global_table_link_versions
+                                   WHERE source_table_definition_id = $1
+                                     AND source_row_id = $2
+                                     AND link_column_id = $3
+                                     AND target_row_id = $4
+                                   ORDER BY source_version DESC LIMIT 1"#,
+                            ).bind(target.2).bind(source_row_id).bind(link_column_id).bind(row_id)
+                              .fetch_optional(&mut **tx).await
+                              .map_err(|error| crate::error::internal(format!(
+                                  "Failed to load linked global version: {error}"
+                              )))?;
+                            if let Some(version) = linked_version {
+                                let current = sqlx::query_scalar::<_, i64>(
+                                    "SELECT current_version FROM global_table_current_versions \
+                                     WHERE table_definition_id = $1 AND row_id = $2",
+                                ).bind(dependency_table_id).bind(row_id)
+                                  .fetch_optional(&mut **tx).await
+                                  .map_err(|error| crate::error::internal(format!(
+                                      "Failed to load current global version: {error}"
+                                  )))?;
+                                (current != Some(version)).then_some(version)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
                     if let Some(value) =
                         value_overrides.get(&(table.clone(), row_id, column.clone()))
                     {
@@ -164,7 +217,7 @@ pub async fn prepare_script_context(
                                 table, column_alias
                             ))
                         })?;
-                        ensure_identifier(schema_name, "schema")?;
+                        ensure_identifier(&dependency_schema, "schema")?;
                         ensure_identifier(&table, "table")?;
                         ensure_identifier(&physical_column, "physical column")?;
                         if field_type
@@ -174,13 +227,14 @@ pub async fn prepare_script_context(
                             let currency = currency.as_deref().ok_or_else(|| {
                                 Status::failed_precondition("Money script input has no currency")
                             })?;
-                            let sql = format!(
-                                "SELECT \"{}\" FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE",
-                                physical_column, schema_name, table
-                            );
-                            let amount =
-                                sqlx::query_scalar::<_, Option<Decimal>>(sqlx::AssertSqlSafe(sql))
-                                    .bind(row_id)
+                            let (sql, stored_id, archived) = dependency_column_sql(
+                                &dependency_schema, &table, &physical_column,
+                                row_id, archived_version, false, false,
+                            )?;
+                            let mut query = sqlx::query_scalar::<_, Option<Decimal>>(sqlx::AssertSqlSafe(sql))
+                                    .bind(stored_id);
+                            if archived { query = query.bind(dependency_table_id).bind(archived_version.unwrap()); }
+                            let amount = query
                                     .fetch_optional(&mut **tx)
                                     .await
                                     .map_err(|error| {
@@ -206,12 +260,13 @@ pub async fn prepare_script_context(
                             .as_deref()
                             .and_then(|field_type| TemporalType::parse(field_type).ok())
                         {
-                            let sql = format!(
-                                "SELECT \"{}\" AS value FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE",
-                                physical_column, schema_name, table
-                            );
-                            let row = sqlx::query(sqlx::AssertSqlSafe(sql))
-                                .bind(row_id)
+                            let (sql, stored_id, archived) = dependency_column_sql(
+                                &dependency_schema, &table, &physical_column,
+                                row_id, archived_version, false, true,
+                            )?;
+                            let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(stored_id);
+                            if archived { query = query.bind(dependency_table_id).bind(archived_version.unwrap()); }
+                            let row = query
                                 .fetch_optional(&mut **tx)
                                 .await
                                 .map_err(|error| {
@@ -228,12 +283,14 @@ pub async fn prepare_script_context(
                                 })?;
                             ScriptValue::Plain(read_temporal_text(&row, "value", temporal_type)?)
                         } else {
-                            let sql = format!(
-                                "SELECT COALESCE(\"{}\"::TEXT, '') FROM \"{}\".\"{}\" WHERE id = $1 AND deleted = FALSE",
-                                physical_column, schema_name, table
-                            );
-                            let value = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
-                                .bind(row_id)
+                            let (sql, stored_id, archived) = dependency_column_sql(
+                                &dependency_schema, &table, &physical_column,
+                                row_id, archived_version, true, false,
+                            )?;
+                            let mut query = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
+                                .bind(stored_id);
+                            if archived { query = query.bind(dependency_table_id).bind(archived_version.unwrap()); }
+                            let value = query
                                 .fetch_optional(&mut **tx)
                                 .await
                                 .map_err(|error| {
@@ -305,6 +362,49 @@ pub async fn prepare_script_context(
         row_data.keys().cloned().collect::<HashSet<_>>(),
         target_money_currency,
     ))
+}
+
+fn dependency_column_sql(
+    schema: &str,
+    table: &str,
+    column: &str,
+    row_id: i64,
+    archived_version: Option<i64>,
+    text_output: bool,
+    value_alias: bool,
+) -> Result<(String, i64, bool), Status> {
+    ensure_identifier(schema, "schema")?;
+    ensure_identifier(table, "table")?;
+    ensure_identifier(column, "physical column")?;
+    let archived = archived_version.is_some();
+    let stored_id = row_id;
+    let qualifier = if archived { "restored." } else { "" };
+    let expression = if text_output {
+        format!("COALESCE({qualifier}\"{column}\"::TEXT, '')")
+    } else {
+        format!("{qualifier}\"{column}\"")
+    };
+    let expression = if value_alias {
+        format!("{expression} AS value")
+    } else {
+        expression
+    };
+    let sql = if archived {
+        format!(
+            "SELECT {expression} FROM global_table_row_archives archive_row \
+             CROSS JOIN LATERAL jsonb_populate_record(\
+                 NULL::\"{schema}\".\"{table}\", archive_row.snapshot\
+             ) restored \
+             WHERE archive_row.source_row_id = $1 AND archive_row.table_definition_id = $2
+               AND archive_row.version_number = $3"
+        )
+    } else {
+        format!(
+            "SELECT {expression} FROM \"{schema}\".\"{table}\" \
+             WHERE id = $1 AND deleted = FALSE"
+        )
+    };
+    Ok((sql, stored_id, archived))
 }
 
 /// The alias a link column currently carries, for the one place a stored path

@@ -46,6 +46,7 @@ struct Link {
     /// The link column's physical name, which the copy preserves.
     physical_name: String,
     linked_table_name: String,
+    linked_table_global: bool,
 }
 
 struct CopyStats {
@@ -235,7 +236,9 @@ async fn execute_copy_profile(
         .await
         .map_err(|e| crate::error::internal(format!("Failed to copy table link: {}", e)))?;
 
-        add_foreign_key(tx, target_profile_name, link).await?;
+        if !link.linked_table_global {
+            add_foreign_key(tx, target_profile_name, link).await?;
+        }
     }
 
     for table in &source_tables {
@@ -352,6 +355,9 @@ fn select_links(
         .into_iter()
         .filter(|link| selected_table_ids.contains(&link.source_table_id))
         .map(|link| {
+            if link.linked_table_global {
+                return Ok(link);
+            }
             if !selected_table_ids.contains(&link.linked_table_id) {
                 if target_existing_tables.contains_key(&link.linked_table_name) {
                     warnings.push(format!(
@@ -492,6 +498,10 @@ fn linked_target_table_id(
     copied_table_id_map: &HashMap<i64, i64>,
     target_existing_tables: &HashMap<String, i64>,
 ) -> Result<i64, Status> {
+    if link.linked_table_global {
+        return Ok(link.linked_table_id);
+    }
+
     if let Some(id) = copied_table_id_map.get(&link.linked_table_id) {
         return Ok(*id);
     }
@@ -626,10 +636,12 @@ async fn load_links(
             source.table_name AS source_table_name,
             tdl.linked_table_id,
             tdc.physical_name,
-            linked.table_name AS linked_table_name
+            linked.table_name AS linked_table_name,
+            linked.is_global AS linked_table_global
         FROM table_definition_links tdl
         JOIN table_definitions source ON source.id = tdl.source_table_id
         JOIN table_definitions linked ON linked.id = tdl.linked_table_id
+        JOIN schemas linked_schema ON linked_schema.id = linked.schema_id
         JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
         WHERE source.schema_id = $1
         ORDER BY tdl.source_table_id, tdc.ordinal
@@ -648,6 +660,7 @@ async fn load_links(
             linked_table_id: row.get("linked_table_id"),
             physical_name: row.get("physical_name"),
             linked_table_name: row.get("linked_table_name"),
+            linked_table_global: row.get("linked_table_global"),
         })
         .collect())
 }

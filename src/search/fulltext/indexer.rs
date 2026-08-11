@@ -66,9 +66,9 @@ async fn load_indexed_temporal_columns(
           ON table_definition.id = column_definition.table_definition_id
         JOIN schemas profile
           ON profile.id = table_definition.schema_id
-        WHERE profile.name = $1
+        WHERE (profile.name = $1 OR table_definition.is_global = TRUE)
           AND table_definition.table_name = $2
-        ORDER BY column_definition.ordinal
+        ORDER BY table_definition.is_global ASC, column_definition.ordinal
         "#,
     )
     .bind(profile_name)
@@ -181,8 +181,28 @@ pub async fn enqueue_search_index_job(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"INSERT INTO search_index_outbox
-           (profile_name, table_name, row_id, operation)
-           VALUES ($1, $2, $3, $4)"#,
+               (profile_name, table_name, row_id, operation)
+           SELECT visible_profile.name, $2, $3, $4
+           FROM schemas visible_profile
+           WHERE visible_profile.name <> '__global'
+             AND EXISTS (
+                 SELECT 1
+                 FROM table_definitions definition
+                 JOIN schemas owner ON owner.id = definition.schema_id
+                 WHERE definition.table_name = $2
+                   AND definition.deleted = FALSE
+                   AND definition.is_global = TRUE
+             )
+           UNION ALL
+           SELECT $1, $2, $3, $4
+           WHERE NOT EXISTS (
+               SELECT 1
+               FROM table_definitions definition
+               JOIN schemas owner ON owner.id = definition.schema_id
+               WHERE definition.table_name = $2
+                 AND definition.deleted = FALSE
+                 AND definition.is_global = TRUE
+           )"#,
     )
     .bind(profile_name)
     .bind(table_name)

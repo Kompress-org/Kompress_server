@@ -27,6 +27,7 @@ async fn create_table(
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),

@@ -25,6 +25,7 @@ pub struct AnalyticsLinkMetadata {
 pub struct AnalyticsTableMetadata {
     pub id: i64,
     pub table_name: String,
+    pub physical_schema: String,
     pub columns: Vec<AnalyticsColumnMetadata>,
     pub links: Vec<AnalyticsLinkMetadata>,
 }
@@ -33,6 +34,7 @@ pub struct AnalyticsTableMetadata {
 struct TableRow {
     id: i64,
     table_name: String,
+    physical_schema: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -74,10 +76,12 @@ pub async fn load_profile_catalog(
 
     let table_rows = sqlx::query_as::<_, TableRow>(
         r#"
-        SELECT id, table_name
-        FROM table_definitions
-        WHERE schema_id = $1 AND deleted = FALSE
-        ORDER BY table_name
+        SELECT definition.id, definition.table_name, owner.name AS physical_schema
+        FROM table_definitions definition
+        JOIN schemas owner ON owner.id = definition.schema_id
+        WHERE (definition.schema_id = $1 OR definition.is_global = TRUE)
+          AND definition.deleted = FALSE
+        ORDER BY definition.table_name
         "#,
     )
     .bind(schema_id)
@@ -158,6 +162,7 @@ pub async fn load_profile_catalog(
         .map(|row| AnalyticsTableMetadata {
             id: row.id,
             table_name: row.table_name,
+            physical_schema: row.physical_schema,
             columns: columns_by_table.remove(&row.id).unwrap_or_default(),
             links: links_by_table.remove(&row.id).unwrap_or_default(),
         })

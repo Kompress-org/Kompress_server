@@ -199,6 +199,7 @@ fn managed_accounts_table(
 
     Ok(ManagedTableDefinition {
         schema_id,
+        global: false,
         profile_name: profile_name.to_string(),
         table_name: ACCOUNTS_TABLE_NAME.to_string(),
         stored_columns,

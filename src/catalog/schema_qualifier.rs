@@ -18,29 +18,30 @@ pub async fn qualify_table_name<'e, E>(
 where
     E: Executor<'e, Database = Postgres>,
 {
-    // Check if a definition exists for this table in the given profile.
-    let definition_exists = sqlx::query_scalar::<_, bool>(
-        r#"SELECT EXISTS (
-             SELECT 1 FROM table_definitions td
-             JOIN schemas s ON td.schema_id = s.id
-             WHERE s.name = $1 AND td.table_name = $2
-           )"#,
+    let schema_name = sqlx::query_scalar::<_, String>(
+        r#"SELECT schema_meta.name
+           FROM table_definitions definition
+           JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
+           WHERE definition.table_name = $2
+             AND definition.deleted = FALSE
+             AND (schema_meta.name = $1 OR definition.is_global = TRUE)
+           ORDER BY definition.is_global ASC
+           LIMIT 1"#,
     )
     .bind(profile_name)
     .bind(table_name)
-    .fetch_one(executor)
+    .fetch_optional(executor)
     .await
     .map_err(|e| crate::error::internal(format!("Schema lookup failed: {}", e)))?;
 
-    if definition_exists {
-        Ok(format!(
+    Ok(match schema_name {
+        Some(schema_name) => format!(
             "{}.{}",
-            quote_identifier(profile_name),
+            quote_identifier(&schema_name),
             quote_identifier(table_name)
-        ))
-    } else {
-        Ok(quote_identifier(table_name))
-    }
+        ),
+        None => quote_identifier(table_name),
+    })
 }
 
 /// Qualifies table names for data operations

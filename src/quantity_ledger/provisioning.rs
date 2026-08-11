@@ -132,6 +132,7 @@ fn managed_quantity_ledger_table(
 
     Ok(ManagedTableDefinition {
         schema_id,
+        global: false,
         profile_name: profile_name.to_string(),
         table_name: QUANTITY_LEDGER_TABLE_NAME.to_string(),
         stored_columns,

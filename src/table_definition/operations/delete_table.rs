@@ -24,24 +24,21 @@ pub async fn delete_table(
         .await
         .map_err(|e| crate::error::internal(format!("Failed to start transaction: {}", e)))?;
 
-    // Get schema and validate existence
-    let schema = sqlx::query!("SELECT id, name FROM schemas WHERE name = $1", profile_name)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|e| crate::error::internal(format!("Schema lookup failed: {}", e)))?;
-
-    let (schema_id, schema_name) = match schema {
-        Some(s) => (s.id, s.name),
-        None => return Err(Status::not_found("Profile not found")),
-    };
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        &mut *transaction,
+        &profile_name,
+        &table_name,
+    )
+    .await?;
+    let schema_id = resolved.schema_id;
+    let schema_name = resolved.schema_name;
 
     // Get table definition and validate existence
     let table_def = sqlx::query(
         "SELECT id, table_kind FROM table_definitions
-        WHERE schema_id = $1 AND table_name = $2",
+        WHERE id = $1",
     )
-    .bind(schema_id)
-    .bind(&table_name)
+    .bind(resolved.table_definition_id)
     .fetch_optional(&mut *transaction)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup failed: {}", e)))?;

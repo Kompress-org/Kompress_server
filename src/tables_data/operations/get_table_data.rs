@@ -6,7 +6,7 @@ use crate::column_types::temporal::{
     TemporalKind, TemporalType, format_interval_for_kind, format_timestamp_for_user,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::proto::komp_ac::tables_data::{GetTableDataRequest, GetTableDataResponse};
+use common::proto::komp_ac::tables_data::{GetGlobalTableDataVersionRequest, GetTableDataRequest, GetTableDataResponse};
 use common::system_column::{
     ACCOUNT_API_COLUMN, ACCOUNT_REFERENCE_COLUMN, LEADING_SYSTEM_COLUMNS,
 };
@@ -34,27 +34,54 @@ pub async fn get_table_data_for_timezone(
     request: GetTableDataRequest,
     user_timezone: &str,
 ) -> Result<GetTableDataResponse, Status> {
-    let profile_name = request.profile_name;
-    let table_name = request.table_name;
-    let record_id = request.id;
+    get_table_data_version_for_timezone(
+        db_pool,
+        request.profile_name,
+        request.table_name,
+        request.id,
+        0,
+        user_timezone,
+    ).await
+}
 
-    // Lookup profile
-    let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
-        .fetch_optional(db_pool)
-        .await
-        .map_err(|e| crate::error::internal(format!("Profile lookup error: {}", e)))?;
+pub async fn get_global_table_data_version_for_timezone(
+    db_pool: &PgPool,
+    request: GetGlobalTableDataVersionRequest,
+    user_timezone: &str,
+) -> Result<GetTableDataResponse, Status> {
+    get_table_data_version_for_timezone(
+        db_pool,
+        request.profile_name,
+        request.table_name,
+        request.id,
+        request.version,
+        user_timezone,
+    ).await
+}
 
-    let schema_id = schema
-        .ok_or_else(|| Status::not_found("Profile not found"))?
-        .id;
+async fn get_table_data_version_for_timezone(
+    db_pool: &PgPool,
+    profile_name: String,
+    table_name: String,
+    record_id: i64,
+    requested_version: i64,
+    user_timezone: &str,
+) -> Result<GetTableDataResponse, Status> {
+
+    crate::catalog::table_resolution::require_profile(db_pool, &profile_name).await?;
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        db_pool,
+        &profile_name,
+        &table_name,
+    )
+    .await?;
 
     // Lookup table_definition
     let table_def = sqlx::query(
         r#"SELECT id, columns, row_display_columns FROM table_definitions
-        WHERE schema_id = $1 AND table_name = $2"#,
+        WHERE id = $1"#,
     )
-    .bind(schema_id)
-    .bind(&table_name)
+    .bind(resolved.table_definition_id)
     .fetch_optional(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?;
@@ -112,6 +139,22 @@ pub async fn get_table_data_for_timezone(
     all_column_names.extend(user_columns.clone());
     all_column_names.extend(foreign_key_columns);
 
+    if requested_version < 0 || (requested_version > 0 && !resolved.is_global) {
+        return Err(Status::not_found("Record not found"));
+    }
+    let current_version = if resolved.is_global {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT current_version FROM global_table_current_versions \
+             WHERE table_definition_id = $1 AND row_id = $2",
+        ).bind(table_def_id).bind(record_id).fetch_optional(db_pool).await
+          .map_err(|e| crate::error::internal(format!("Global version lookup error: {e}")))?
+          .ok_or_else(|| Status::not_found("Record not found"))?
+    } else {
+        0
+    };
+    let selected_version = if requested_version == 0 { current_version } else { requested_version };
+    let archived = resolved.is_global && selected_version != current_version;
+    let qualifier = if archived { "restored." } else { "" };
     let columns_clause = all_column_names
         .iter()
         .map(|name| {
@@ -123,32 +166,45 @@ pub async fn get_table_data_for_timezone(
                     || mapping.field_type.eq_ignore_ascii_case("money")
                 {
                     format!(
-                        "\"{}\" AS \"{}\"",
-                        mapping.physical_name, mapping.display_name
+                        "{}\"{}\" AS \"{}\"",
+                        qualifier, mapping.physical_name, mapping.display_name
                     )
                 } else {
                     format!(
-                        "COALESCE(\"{}\"::TEXT, '') AS \"{}\"",
-                        mapping.physical_name, mapping.display_name
+                        "COALESCE({}\"{}\"::TEXT, '') AS \"{}\"",
+                        qualifier, mapping.physical_name, mapping.display_name
                     )
                 }
             } else {
-                format!("COALESCE(\"{0}\"::TEXT, '') AS \"{0}\"", name)
+                format!("COALESCE({qualifier}\"{0}\"::TEXT, '') AS \"{0}\"", name)
             }
         })
         .collect::<Vec<_>>()
         .join(", ");
     let qualified_table = qualify_table_name_for_data(db_pool, &profile_name, &table_name).await?;
 
-    let sql = format!(
-        "SELECT {} FROM {} WHERE id = $1 AND deleted = false",
-        columns_clause, qualified_table
-    );
+    let sql = if archived {
+        format!(
+            "SELECT {} FROM global_table_row_archives archive_row \
+             CROSS JOIN LATERAL jsonb_populate_record(NULL::{}, archive_row.snapshot) restored \
+             WHERE archive_row.source_row_id = $1 AND archive_row.table_definition_id = $2 \
+               AND archive_row.version_number = $3",
+            columns_clause, qualified_table,
+        )
+    } else {
+        format!(
+            "SELECT {} FROM {} WHERE id = $1 AND deleted = false",
+            columns_clause, qualified_table
+        )
+    };
 
-    let row_result = sqlx::query(sqlx::AssertSqlSafe(sql))
-        .bind(record_id)
-        .fetch_one(db_pool)
-        .await;
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
+    if archived {
+        query = query.bind(record_id).bind(table_def_id).bind(selected_version);
+    } else {
+        query = query.bind(record_id);
+    }
+    let row_result = query.fetch_one(db_pool).await;
 
     let row = match row_result {
         Ok(row) => row,
@@ -265,10 +321,17 @@ pub async fn get_table_data_for_timezone(
         .iter()
         .map(|column| data.get(column).cloned().unwrap_or_default())
         .collect();
+    let link_versions = super::global_archive::link_versions_for_row(
+        db_pool,
+        table_def_id,
+        record_id,
+        if resolved.is_global { selected_version } else { 0 },
+    ).await?;
 
     Ok(GetTableDataResponse {
         data,
         row_display_values,
         row_display_columns,
+        link_versions,
     })
 }

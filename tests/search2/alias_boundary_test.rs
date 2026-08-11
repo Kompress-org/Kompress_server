@@ -33,6 +33,7 @@ async fn search2_accepts_aliases_and_rejects_real_column_names() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".to_string(),
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),
@@ -129,6 +130,7 @@ async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() 
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".to_string(),
             profile_name: profile_name.clone(),
             table_name: table_name.to_string(),

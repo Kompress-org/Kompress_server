@@ -204,14 +204,18 @@ async fn execute_add_columns(
     tx: &mut Transaction<'_, Postgres>,
     prepared: PreparedAddColumns,
 ) -> Result<TableDefinitionResponse, Status> {
-    let schema = sqlx::query!(
-        "SELECT id FROM schemas WHERE name = $1",
-        &prepared.profile_name
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        &mut **tx,
+        &prepared.profile_name,
+        &prepared.table_name,
     )
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|e| crate::error::internal(format!("Profile lookup failed: {}", e)))?
-    .ok_or_else(|| Status::not_found("Profile not found"))?;
+    .await?;
+    let physical_schema = resolved.schema_name.clone();
+    if resolved.is_global && prepared.columns.iter().any(|column| column.quantity_ledger) {
+        return Err(Status::invalid_argument(
+            "Global tables cannot use quantity-ledger columns",
+        ));
+    }
 
     let table_def = sqlx::query_as::<_, ExistingTableDefinition>(
         r#"
@@ -222,11 +226,10 @@ async fn execute_add_columns(
                    WHERE accounting.table_definition_id = definition.id
                ) AS accounting
         FROM table_definitions definition
-        WHERE definition.schema_id = $1 AND definition.table_name = $2
+        WHERE definition.id = $1
         "#,
     )
-    .bind(schema.id)
-    .bind(&prepared.table_name)
+    .bind(resolved.table_definition_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup failed: {}", e)))?
@@ -322,17 +325,25 @@ async fn execute_add_columns(
             ));
         }
 
-        let linked_id = sqlx::query_scalar::<_, i64>(
-            "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
+        let linked = sqlx::query_as::<_, (i64, bool)>(
+            r#"SELECT definition.id, definition.is_global
+               FROM table_definitions definition
+               JOIN schemas target_schema ON target_schema.id = definition.schema_id
+               WHERE definition.table_name = $2
+                 AND definition.deleted = FALSE
+                 AND (definition.schema_id = $1 OR (definition.is_global = TRUE AND $3 = FALSE))
+               ORDER BY definition.is_global ASC
+               LIMIT 1"#,
         )
-        .bind(schema.id)
+        .bind(resolved.schema_id)
         .bind(&linked_table)
+        .bind(resolved.is_global)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Linked table lookup failed: {}", e)))?
         .ok_or_else(|| Status::not_found(format!("Linked table {} not found", linked_table)))?;
 
-        resolved_links.push((column.physical_name.clone(), linked_id));
+        resolved_links.push((column.physical_name.clone(), linked.0, linked.1));
     }
 
     for column in &additions {
@@ -352,8 +363,17 @@ async fn execute_add_columns(
     let indexes_json = serde_json::to_value(&stored_indexes)
         .map_err(|e| crate::error::internal(format!("Failed to serialize table indexes: {}", e)))?;
 
-    let alter_sql =
-        generate_alter_table_sql(&prepared.profile_name, &prepared.table_name, &additions);
+    let global_link_columns = resolved_links
+        .iter()
+        .filter(|(_, _, global)| *global)
+        .map(|(column, _, _)| column.clone())
+        .collect::<HashSet<_>>();
+    let alter_sql = generate_alter_table_sql(
+        &physical_schema,
+        &prepared.table_name,
+        &additions,
+        &global_link_columns,
+    );
     sqlx::query(sqlx::AssertSqlSafe(alter_sql.as_str()))
         .execute(&mut **tx)
         .await
@@ -424,7 +444,7 @@ async fn execute_add_columns(
     // A link needs its metadata row and its index, the same two things
     // PostTableDefinition gives it.
     let mut link_index_sql = Vec::new();
-    for (physical_name, linked_id) in &resolved_links {
+    for (physical_name, linked_id, _) in &resolved_links {
         let column_id = sqlx::query_scalar::<_, i64>(
             r#"SELECT id FROM table_definition_columns
                WHERE table_definition_id = $1 AND physical_name = $2"#,
@@ -449,14 +469,14 @@ async fn execute_add_columns(
         link_index_sql.push(format!(
             r#"CREATE INDEX "{}" ON "{}"."{}" ("{}")"#,
             foreign_key_index_name(&prepared.table_name, physical_name),
-            prepared.profile_name,
+            physical_schema,
             prepared.table_name,
             physical_name
         ));
     }
 
     let mut index_sql = generate_index_sql(
-        &prepared.profile_name,
+        &physical_schema,
         &prepared.table_name,
         &prepared.indexes,
         &additions,
@@ -480,6 +500,7 @@ fn generate_alter_table_sql(
     profile_name: &str,
     table_name: &str,
     additions: &[SqlColumnAddition],
+    global_link_columns: &HashSet<String>,
 ) -> String {
     let clauses = additions
         .iter()
@@ -487,6 +508,12 @@ fn generate_alter_table_sql(
             // A link brings its foreign key with it, exactly as it would had
             // the column been declared when the table was created.
             if let Some(linked_table) = link_target(&column.field_type) {
+                if global_link_columns.contains(&column.physical_name) {
+                    return format!(
+                        r#"ADD COLUMN "{}" {}"#,
+                        column.physical_name, column.sql_type
+                    );
+                }
                 return format!(
                     r#"ADD COLUMN "{}" {} CONSTRAINT "{}" REFERENCES "{}"."{}"(id)"#,
                     column.physical_name,

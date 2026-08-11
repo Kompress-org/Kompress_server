@@ -8,6 +8,7 @@ use crate::accounting::{
 use crate::quantity_ledger::{QUANTITY_LEDGER_TABLE_NAME, provision_quantity_ledger_system_table};
 use crate::column_types::money::normalize_currency_code;
 use crate::catalog::object_naming::{MAX_IDENTIFIER_LENGTH, MAX_TABLE_NAME_LENGTH};
+use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
 };
@@ -33,6 +34,7 @@ use tonic::Status;
 #[derive(Debug)]
 pub(crate) struct PreparedTableDefinition {
     profile_name: String,
+    global: bool,
     table_name: String,
     stored_columns: Vec<ColumnDefinition>,
     sql_columns: Vec<SqlColumnDefinition>,
@@ -214,9 +216,21 @@ pub(crate) fn validate_table_identifier(
 pub(crate) fn prepare_table_definition(
     request: PostTableDefinitionRequest,
 ) -> Result<PreparedTableDefinition, Status> {
+    let global = request.global;
+    prepare_table_definition_with_scope(request, global)
+}
+
+fn prepare_table_definition_with_scope(
+    request: PostTableDefinitionRequest,
+    global: bool,
+) -> Result<PreparedTableDefinition, Status> {
     let accounting_currency = request.accounting_currency.clone();
     let mut row_display_columns = request.row_display_columns.clone();
-    let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
+    let profile_name = if global {
+        GLOBAL_SCHEMA_NAME.to_string()
+    } else {
+        validate_exact_identifier(&request.profile_name, "Profile name")?
+    };
 
     if is_reserved_schema(&profile_name) {
         return Err(Status::invalid_argument(
@@ -228,6 +242,15 @@ pub(crate) fn prepare_table_definition(
 
     let accounting = has_accounting_column(&request.columns);
     let accounting_transfer = has_accounting_transfer_column(&request.columns);
+    if global
+        && (accounting
+            || accounting_transfer
+            || request.columns.iter().any(|column| column.quantity_ledger))
+    {
+        return Err(Status::invalid_argument(
+            "Global tables cannot use accounting or quantity-ledger columns",
+        ));
+    }
     if accounting {
         for column in &mut row_display_columns {
             if column == "accounting" {
@@ -452,6 +475,7 @@ pub(crate) fn prepare_table_definition(
 
     Ok(PreparedTableDefinition {
         profile_name,
+        global,
         table_name,
         stored_columns,
         sql_columns,
@@ -502,6 +526,7 @@ pub(crate) async fn execute_table_definition(
 ) -> Result<TableDefinitionResponse, Status> {
     let PreparedTableDefinition {
         profile_name,
+        global,
         table_name,
         stored_columns,
         sql_columns,
@@ -513,36 +538,59 @@ pub(crate) async fn execute_table_definition(
         accounting_transfer,
     } = prepared;
 
-    let existing_schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", &profile_name)
+    let existing_schema = sqlx::query_scalar::<_, i64>(
+        "SELECT id FROM schemas WHERE name = $1",
+    )
+        .bind(&profile_name)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Schema lookup failed: {}", e)))?;
 
-    let schema_id = existing_schema.map(|schema| schema.id);
+    let schema_id = existing_schema;
+
+    let conflicting_scope = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM table_definitions definition
+               JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
+               WHERE definition.table_name = $1
+                 AND definition.deleted = FALSE
+                 AND definition.is_global <> $2
+           )"#,
+    )
+    .bind(&table_name)
+    .bind(global)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Table-scope lookup failed: {error}")))?;
+    if conflicting_scope {
+        return Err(Status::already_exists(format!(
+            "Table '{table_name}' already exists in the other table scope"
+        )));
+    }
+
     let mut resolved_links = Vec::new();
     for (linked_table_name, link_name) in links {
-        let Some(schema_id) = schema_id else {
-            return Err(Status::not_found(format!(
-                "Linked table {} not found",
-                linked_table_name
-            )));
-        };
-
-        let linked_table = sqlx::query!(
-            "SELECT id FROM table_definitions
-             WHERE schema_id = $1 AND table_name = $2",
-            schema_id,
-            &linked_table_name
+        let linked_table = sqlx::query_scalar::<_, i64>(
+            r#"SELECT definition.id
+               FROM table_definitions definition
+               JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
+               WHERE definition.table_name = $2
+                 AND definition.deleted = FALSE
+                 AND (definition.schema_id = $1 OR (definition.is_global = TRUE AND $3 = FALSE))
+               ORDER BY definition.is_global ASC
+               LIMIT 1"#,
         )
+        .bind(schema_id)
+        .bind(&linked_table_name)
+        .bind(global)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Linked table lookup failed: {}", e)))?;
 
-        let linked_id = linked_table
-            .ok_or_else(|| {
+        let linked_id = linked_table.ok_or_else(|| {
                 Status::not_found(format!("Linked table {} not found", linked_table_name))
-            })?
-            .id;
+            })?;
 
         resolved_links.push((linked_id, link_name));
     }
@@ -557,7 +605,7 @@ pub(crate) async fn execute_table_definition(
                  RETURNING id",
             )
             .bind(&profile_name)
-            .bind(accounting_currency.as_deref())
+            .bind((!global).then_some(accounting_currency.as_deref()).flatten())
             .fetch_one(&mut **tx)
             .await
             .map_err(|e| crate::error::internal(format!("Schema error: {}", e)))?;
@@ -567,18 +615,21 @@ pub(crate) async fn execute_table_definition(
     // Opening a profile opens its books, so the call that creates the profile is the
     // one that must state the currency they are kept in. Later calls find the bundle
     // already provisioned and the currency is ignored.
-    if profile_is_new && accounting_currency.is_none() {
+    if !global && profile_is_new && accounting_currency.is_none() {
         return Err(Status::invalid_argument(format!(
             "Creating profile '{profile_name}' requires accounting_currency, the currency \
              its books are kept in"
         )));
     }
-    provision_journal_system_table(tx, schema_id, &profile_name, accounting_currency.as_deref())
-        .await?;
-    provision_quantity_ledger_system_table(tx, schema_id, &profile_name).await?;
-    provision_accounts_system_table(tx, schema_id, &profile_name).await?;
+    if !global {
+        provision_journal_system_table(tx, schema_id, &profile_name, accounting_currency.as_deref())
+            .await?;
+        provision_quantity_ledger_system_table(tx, schema_id, &profile_name).await?;
+        provision_accounts_system_table(tx, schema_id, &profile_name).await?;
+    }
     let managed_table = ManagedTableDefinition {
         schema_id,
+        global,
         profile_name,
         table_name,
         stored_columns,

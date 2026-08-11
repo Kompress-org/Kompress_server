@@ -25,6 +25,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
@@ -523,6 +524,7 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
@@ -700,6 +702,7 @@ async fn a_column_alias_may_end_in_id() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
@@ -739,6 +742,7 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
@@ -823,6 +827,7 @@ async fn a_table_name_may_end_in_id() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
@@ -924,6 +929,7 @@ use server::table_script::grpc::TableScriptService;
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),

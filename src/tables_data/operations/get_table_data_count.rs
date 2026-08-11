@@ -9,52 +9,13 @@ pub async fn get_table_data_count(
     db_pool: &PgPool,
     request: GetTableDataCountRequest,
 ) -> Result<CountResponse, Status> {
-    let schema = sqlx::query!(
-        "SELECT id FROM schemas WHERE name = $1",
-        request.profile_name
+    crate::catalog::table_resolution::require_profile(db_pool, &request.profile_name).await?;
+    crate::catalog::table_resolution::resolve_visible_table(
+        db_pool,
+        &request.profile_name,
+        &request.table_name,
     )
-    .fetch_optional(db_pool)
-    .await
-    .map_err(|e| {
-        crate::error::internal(format!(
-            "Profile lookup error for '{}': {}",
-            request.profile_name, e
-        ))
-    })?;
-
-    let schema_id = match schema {
-        Some(p) => p.id,
-        None => {
-            return Err(Status::not_found(format!(
-                "Profile '{}' not found",
-                request.profile_name
-            )));
-        }
-    };
-
-    let table_defined_for_profile = sqlx::query_scalar!(
-        r#"SELECT EXISTS(
-            SELECT 1 FROM table_definitions
-            WHERE schema_id = $1 AND table_name = $2
-        ) AS "exists!" "#,
-        schema_id,
-        request.table_name
-    )
-    .fetch_one(db_pool)
-    .await
-    .map_err(|e| {
-        crate::error::internal(format!(
-            "Table definition verification error for '{}.{}': {}",
-            request.profile_name, request.table_name, e
-        ))
-    })?;
-
-    if !table_defined_for_profile {
-        return Err(Status::not_found(format!(
-            "Table '{}' is not defined for profile '{}'",
-            request.table_name, request.profile_name
-        )));
-    }
+    .await?;
 
     let qualified_table =
         qualify_table_name_for_data(db_pool, &request.profile_name, &request.table_name).await?;

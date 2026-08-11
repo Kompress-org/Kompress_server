@@ -233,7 +233,7 @@ impl AnalyticsEngine {
             let provider = self
                 .table_factory
                 .table_provider(TableReference::partial(
-                    profile_name.to_string(),
+                    table.physical_schema.clone(),
                     table.table_name.clone(),
                 ))
                 .await
@@ -426,6 +426,7 @@ mod tests {
         let table = AnalyticsTableMetadata {
             id: 1,
             table_name: "invoices".to_string(),
+            physical_schema: "billing".to_string(),
             columns: vec![AnalyticsColumnMetadata {
                 physical_name: "1".to_string(),
                 display_name: "invoice_total".to_string(),

@@ -64,27 +64,18 @@ pub async fn get_table_structure(
     let profile_name = request.profile_name;
     let table_names = request.table_names;
     validate_table_names(&table_names)?;
-    let table_schema = &profile_name;
+    let table_schemas = vec![
+        profile_name.clone(),
+        crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME.to_string(),
+    ];
 
-    let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
-        .fetch_optional(db_pool)
-        .await
-        .map_err(|e| {
-            crate::error::internal(format!("Failed to query profile '{}': {}", profile_name, e))
-        })?;
-
-    let schema_id = match schema {
-        Some(s) => s.id,
-        None => {
-            return Err(Status::not_found(format!(
-                "Profile '{}' not found",
-                profile_name
-            )));
-        }
-    };
+    let schema_id = crate::catalog::table_resolution::require_profile(db_pool, &profile_name).await?;
 
     let found_table_names = sqlx::query_scalar::<_, String>(
-        "SELECT table_name FROM table_definitions WHERE schema_id = $1 AND table_name = ANY($2)",
+        r#"SELECT definition.table_name FROM table_definitions definition
+           JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
+           WHERE (definition.schema_id = $1 OR definition.is_global = TRUE)
+             AND definition.table_name = ANY($2)"#,
     )
     .bind(schema_id)
     .bind(&table_names)
@@ -110,9 +101,11 @@ pub async fn get_table_structure(
 
     let mapping_rows = sqlx::query(
         r#"
-        SELECT id, table_name, columns, table_kind
-        FROM table_definitions
-        WHERE schema_id = $1 AND table_name = ANY($2)
+        SELECT definition.id, definition.table_name, definition.columns, definition.table_kind
+        FROM table_definitions definition
+        JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
+        WHERE (definition.schema_id = $1 OR definition.is_global = TRUE)
+          AND definition.table_name = ANY($2)
         "#,
     )
     .bind(schema_id)
@@ -204,7 +197,7 @@ pub async fn get_table_structure(
         FROM
             information_schema.columns c
         WHERE
-            c.table_schema = $1
+            c.table_schema = ANY($1)
             AND c.table_name = ANY($2)
         ORDER BY
             c.table_name,
@@ -212,7 +205,7 @@ pub async fn get_table_structure(
     "#;
 
     let db_columns = sqlx::query_as::<_, DbColumnInfo>(query_str)
-        .bind(table_schema)
+        .bind(&table_schemas)
         .bind(&table_names)
         .fetch_all(db_pool)
         .await

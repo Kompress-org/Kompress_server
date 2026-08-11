@@ -100,20 +100,21 @@ async fn build_search_query(
     let qualified_table = qualify_table_name_for_data(db_pool, profile_name, &request.table_name)
         .await
         .map_err(|e| format!("Invalid table name: {}", e))?;
-    let schema_id: i64 = sqlx::query_scalar("SELECT id FROM schemas WHERE name = $1")
-        .bind(profile_name)
-        .fetch_one(db_pool)
-        .await
-        .map_err(|e| format!("Profile lookup error: {}", e))?;
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        db_pool,
+        profile_name,
+        &request.table_name,
+    )
+    .await
+    .map_err(|e| format!("Table lookup error: {}", e))?;
     let table_def = sqlx::query(
         r#"
         SELECT id, columns, row_display_columns
         FROM table_definitions
-        WHERE schema_id = $1 AND table_name = $2
+        WHERE id = $1
         "#,
     )
-    .bind(schema_id)
-    .bind(&request.table_name)
+    .bind(resolved.table_definition_id)
     .fetch_optional(db_pool)
     .await
     .map_err(|e| format!("Table lookup error: {}", e))?

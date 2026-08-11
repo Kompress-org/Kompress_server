@@ -425,6 +425,7 @@ fn managed_accounting_table(
 
     Ok(ManagedTableDefinition {
         schema_id,
+        global: false,
         profile_name: profile_name.to_string(),
         table_name: table_name.to_string(),
         stored_columns,

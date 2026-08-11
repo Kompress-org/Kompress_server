@@ -167,9 +167,10 @@ pub async fn list_grantable_objects(
         SELECT schema.name AS profile_name, definition.table_name AS table_name
         FROM schemas schema
         LEFT JOIN table_definitions definition
-          ON definition.schema_id = schema.id
+          ON (definition.schema_id = schema.id OR definition.is_global = TRUE)
          AND definition.deleted = FALSE
          AND definition.root_table_definition_id IS NULL
+        WHERE schema.name <> '__global'
         ORDER BY schema.name, definition.table_name
         "#,
     )

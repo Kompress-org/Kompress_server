@@ -142,6 +142,7 @@ async fn create_accounting_table(
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
@@ -445,6 +446,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".to_string(),
             profile_name: profile_name.clone(),
             table_name: "czk_bank_rows".to_string(),
@@ -583,6 +585,7 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
             table_name: "journal_rows".into(),

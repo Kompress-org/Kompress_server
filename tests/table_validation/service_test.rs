@@ -39,6 +39,7 @@ async fn setup_validation_table() -> ValidationTestContext {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),

@@ -22,6 +22,7 @@ async fn test_field_type_mapping_various_casing(#[future] pool: PgPool) {
     for (i, &(input, expected_sql, expected_db)) in cases.iter().enumerate() {
         let tbl = format!("ftm_{}", i);
         let req = PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
             table_name: tbl.clone(),
@@ -69,6 +70,7 @@ async fn test_fail_on_invalid_index_names(#[future] pool: PgPool) {
 
     for (idx, expected_error) in test_cases {
         let req = PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
             table_name: "idx_bad".into(),
@@ -107,6 +109,7 @@ async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
     ];
     for (name, expected_msg) in cases {
         let req = PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
             table_name: name.into(),
@@ -141,6 +144,7 @@ async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
 async fn test_name_sanitization(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
+        global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "My-Table!123".into(), // Invalid characters
@@ -172,6 +176,7 @@ async fn test_create_minimal_table(#[future] pool: PgPool) {
     let pool = pool.await;
     let profile_name = unique_profile_name();
     let req = PostTableDefinitionRequest {
+        global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone().into(),
         table_name: "minimal".into(),
@@ -214,6 +219,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
 
     // Create customers table
     let customers_req = PostTableDefinitionRequest {
+        global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: customers_table.clone(),
@@ -230,6 +236,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
 
     // Create suppliers table
     let suppliers_req = PostTableDefinitionRequest {
+        global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: suppliers_table.clone(),
@@ -246,6 +253,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
 
     // Create orders table that links to both
     let orders_req = PostTableDefinitionRequest {
+        global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: orders_table.clone(),
@@ -312,6 +320,7 @@ async fn test_multiple_links_to_the_same_table(#[future] pool: PgPool) {
 
     // Create the prerequisite table
     let prereq_req = PostTableDefinitionRequest {
+        global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: customers_table.clone(),
@@ -325,6 +334,7 @@ async fn test_multiple_links_to_the_same_table(#[future] pool: PgPool) {
 
     // Now, test the duplicate link scenario
     let req = PostTableDefinitionRequest {
+        global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: format!("dup_links_{}", unique_id),
@@ -361,6 +371,7 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
             table_name: "selfref".into(),
@@ -373,6 +384,7 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
     let resp = post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
             table_name: "selfref_child".into(),
@@ -412,6 +424,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_a.clone(),
             table_name: "foo".into(),
@@ -430,6 +443,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_b.clone(),
             table_name: "foo".into(),
@@ -447,6 +461,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_b,
             table_name: "bar".into(),
@@ -465,6 +480,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
     let err = post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_a,
             table_name: "linker".into(),
@@ -497,6 +513,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
 async fn test_sql_injection_sanitization(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
+        global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "users; DROP TABLE users;".into(), // SQL injection attempt
@@ -528,6 +545,7 @@ async fn test_reserved_column_shadowing(#[future] pool: PgPool) {
     let pool = pool.await;
     for col in &["id", "deleted", "created_at"] {
         let req = PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
             table_name: format!("tbl_{}", col),
@@ -551,6 +569,7 @@ async fn test_long_identifier_length(#[future] pool: PgPool) {
     let pool = pool.await;
     let long = "a".repeat(64);
     let req = PostTableDefinitionRequest {
+        global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: long.clone(),
@@ -586,6 +605,7 @@ async fn test_table_name_leaves_room_for_its_index_names(#[future] pool: PgPool)
         currency: String::new(),
     };
     let definition = |table_name: String| PostTableDefinitionRequest {
+        global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
         table_name,
@@ -627,6 +647,7 @@ async fn test_table_name_leaves_room_for_its_index_names(#[future] pool: PgPool)
 async fn test_decimal_precision_overflow(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
+        global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
         table_name: "dp_overflow".into(),
@@ -656,6 +677,7 @@ async fn test_repeated_profile_insertion(#[future] pool: PgPool) {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: prof.clone().into(),
             table_name: "t1".into(),
@@ -668,6 +690,7 @@ async fn test_repeated_profile_insertion(#[future] pool: PgPool) {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: prof.clone().into(),
             table_name: "t2".into(),

@@ -64,11 +64,12 @@ async fn execute_rename_column_alias(
     old_column_name: String,
     new_column_name: String,
 ) -> Result<RenameColumnAliasResponse, Status> {
-    let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", &profile_name)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|e| crate::error::internal(format!("Profile lookup failed: {}", e)))?
-        .ok_or_else(|| Status::not_found("Profile not found"))?;
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        &mut **tx,
+        &profile_name,
+        &table_name,
+    )
+    .await?;
 
     let table_def = sqlx::query_as::<_, RenameTableDefinition>(
         r#"
@@ -79,11 +80,10 @@ async fn execute_rename_column_alias(
                    WHERE accounting.table_definition_id = definition.id
                ) AS accounting
         FROM table_definitions definition
-        WHERE definition.schema_id = $1 AND definition.table_name = $2
+        WHERE definition.id = $1
         "#,
     )
-    .bind(schema.id)
-    .bind(&table_name)
+    .bind(resolved.table_definition_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup failed: {}", e)))?
@@ -260,7 +260,7 @@ async fn execute_rename_column_alias(
 
     record_column_alias_rename_history(
         tx,
-        &profile_name,
+        &resolved.schema_name,
         table_def.id,
         &table_name,
         &old_column_name,

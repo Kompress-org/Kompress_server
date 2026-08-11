@@ -68,6 +68,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: P
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile.to_string(),
             table_name: "item".to_string(),
@@ -87,6 +88,7 @@ async fn linked_changes_do_not_recompute_but_owner_put_still_runs_script(pool: P
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile.to_string(),
             table_name: "invoice_line".to_string(),

@@ -40,6 +40,7 @@ async fn linked_tables() -> LinkedTables {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             profile_name: profile_name.clone(),
             table_name: parent_table.to_string(),
             columns: vec![column("name", "text")],
@@ -54,6 +55,7 @@ async fn linked_tables() -> LinkedTables {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            global: false,
             profile_name: profile_name.clone(),
             table_name: child_table.to_string(),
             columns: vec![

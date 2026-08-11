@@ -25,30 +25,9 @@ pub async fn get_table_data_by_position_for_timezone(
         return Err(Status::invalid_argument("Position must be at least 1"));
     }
 
-    let schema = sqlx::query!("SELECT id FROM schemas WHERE name = $1", profile_name)
-        .fetch_optional(db_pool)
-        .await
-        .map_err(|e| crate::error::internal(format!("Profile lookup error: {}", e)))?;
-
-    let schema_id = schema
-        .ok_or_else(|| Status::not_found("Profile not found"))?
-        .id;
-
-    let table_exists = sqlx::query_scalar!(
-        r#"SELECT EXISTS(
-            SELECT 1 FROM table_definitions
-            WHERE schema_id = $1 AND table_name = $2
-        ) AS "exists!""#,
-        schema_id,
-        table_name
-    )
-    .fetch_one(db_pool)
-    .await
-    .map_err(|e| crate::error::internal(format!("Table verification error: {}", e)))?;
-
-    if !table_exists {
-        return Err(Status::not_found("Table not found"));
-    }
+    crate::catalog::table_resolution::require_profile(db_pool, &profile_name).await?;
+    crate::catalog::table_resolution::resolve_visible_table(db_pool, &profile_name, &table_name)
+        .await?;
 
     // Qualify table name with schema
     let qualified_table = qualify_table_name_for_data(db_pool, &profile_name, &table_name).await?;

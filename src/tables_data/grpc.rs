@@ -10,8 +10,9 @@ use crate::column_types::phone_number::validate_phone_country;
 use crate::column_types::temporal::validate_timezone;
 use crate::tables_data::operations::{
     delete_table_data, get_table_data_by_position_for_timezone, get_table_data_count,
-    get_table_data_for_timezone, post_table_data_bulk_for_timezone,
+    get_table_data_for_timezone, get_global_table_data_version_for_timezone, post_table_data_bulk_for_timezone,
     post_table_data_idempotent_for_timezone, put_table_data_for_timezone,
+    put_table_data_confirmed_for_timezone, archive_global_table_data, global_update_impact,
 };
 use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
@@ -19,7 +20,9 @@ use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, DeleteTableDataResponse, GetTableDataByPositionRequest,
     GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse, PostTableDataBulkRequest,
     PostTableDataBulkResponse, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
-    PutTableDataResponse,
+    PutTableDataResponse, ArchiveGlobalTableDataRequest, ArchiveGlobalTableDataResponse,
+    GlobalTableUpdateImpactRequest, GlobalTableUpdateImpactResponse,
+    GetGlobalTableDataVersionRequest,
 };
 use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
@@ -232,6 +235,63 @@ impl TablesData for TablesDataService {
         Ok(Response::new(response))
     }
 
+    async fn put_table_data_confirmed(
+        &self,
+        request: Request<PutTableDataRequest>,
+    ) -> Result<Response<PutTableDataResponse>, Status> {
+        authorize_table_action(
+            &self.db_pool,
+            &request,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+            action::UPDATE,
+        )
+        .await?;
+        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        let request = request.into_inner();
+        let response = put_table_data_confirmed_for_timezone(
+            &self.db_pool,
+            request,
+            &self.indexer_tx,
+            &preferences.timezone,
+            Some(&preferences.phone_country),
+        )
+        .await?;
+        Ok(Response::new(response))
+    }
+
+    async fn get_global_table_update_impact(
+        &self,
+        request: Request<GlobalTableUpdateImpactRequest>,
+    ) -> Result<Response<GlobalTableUpdateImpactResponse>, Status> {
+        authorize_table_action(
+            &self.db_pool,
+            &request,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+            action::UPDATE,
+        )
+        .await?;
+        Ok(Response::new(global_update_impact(&self.db_pool, request.into_inner()).await?))
+    }
+
+    async fn archive_global_table_data(
+        &self,
+        request: Request<ArchiveGlobalTableDataRequest>,
+    ) -> Result<Response<ArchiveGlobalTableDataResponse>, Status> {
+        let actor_id = authorize_table_action(
+            &self.db_pool,
+            &request,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+            action::UPDATE,
+        )
+        .await?;
+        Ok(Response::new(
+            archive_global_table_data(&self.db_pool, request.into_inner(), actor_id).await?,
+        ))
+    }
+
     async fn delete_table_data(
         &self,
         request: Request<DeleteTableDataRequest>,
@@ -265,6 +325,27 @@ impl TablesData for TablesDataService {
         let request = request.into_inner();
         let response =
             get_table_data_for_timezone(&self.db_pool, request, &preferences.timezone).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn get_global_table_data_version(
+        &self,
+        request: Request<GetGlobalTableDataVersionRequest>,
+    ) -> Result<Response<GetTableDataResponse>, Status> {
+        authorize_table_action(
+            &self.db_pool,
+            &request,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+            action::READ,
+        )
+        .await?;
+        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        let response = get_global_table_data_version_for_timezone(
+            &self.db_pool,
+            request.into_inner(),
+            &preferences.timezone,
+        ).await?;
         Ok(Response::new(response))
     }
 
