@@ -112,10 +112,13 @@ pub async fn affected_profiles_for_put(
     tx: &mut Transaction<'_, Postgres>,
     target: &ResolvedTable,
     row_id: i64,
-    _selected_profile: &str,
+    version: i64,
 ) -> Result<Vec<String>, Status> {
-    let version = current_version(tx, target, row_id).await?;
-    Ok(profiles_using_version(tx, target, row_id, version)
+    let links = load_incoming_links(tx, target.table_definition_id).await?;
+    if links.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(profiles_using_incoming_links(tx, links, row_id, version)
         .await?
         .into_iter()
         .collect())
@@ -244,6 +247,22 @@ async fn profiles_using_version(
     row_id: i64,
     version: i64,
 ) -> Result<BTreeSet<String>, Status> {
+    let links = load_incoming_links(tx, target.table_definition_id).await?;
+    profiles_using_incoming_links(tx, links, row_id, version).await
+}
+
+struct IncomingLink {
+    schema: String,
+    table: String,
+    source_is_global: bool,
+    link_column: String,
+    version_column: String,
+}
+
+async fn load_incoming_links(
+    tx: &mut Transaction<'_, Postgres>,
+    target_table_id: i64,
+) -> Result<Vec<IncomingLink>, Status> {
     let rows = sqlx::query(
         r#"SELECT source_schema.name AS schema_name, source.table_name,
                   source.is_global, source_column.physical_name, link.version_column_name
@@ -253,42 +272,57 @@ async fn profiles_using_version(
            JOIN table_definition_columns source_column ON source_column.id = link.column_id
            WHERE link.linked_table_id = $1"#,
     )
-    .bind(target.table_definition_id)
+    .bind(target_table_id)
     .fetch_all(&mut **tx)
     .await
     .map_err(internal("load incoming links"))?;
-    let mut profiles = BTreeSet::new();
-    for row in rows {
-        let schema: String = row.try_get("schema_name").map_err(row_error)?;
-        let table: String = row.try_get("table_name").map_err(row_error)?;
-        let link_column: String = row.try_get("physical_name").map_err(row_error)?;
-        let version_column: String = row.try_get("version_column_name").map_err(row_error)?;
-        let source_is_global: bool = row.try_get("is_global").map_err(row_error)?;
-        let sql = format!(
-            "SELECT EXISTS (SELECT 1 FROM {} WHERE {} = $1 AND {} = $2 AND deleted = FALSE)",
-            qualified(&schema, &table), quote(&link_column), quote(&version_column),
-        );
-        let used = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
-            .bind(row_id)
-            .bind(version)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(internal("check incoming link"))?;
-        if used {
-            if source_is_global {
-                let names = sqlx::query_scalar::<_, String>(
-                    "SELECT name FROM schemas WHERE name <> '__global' ORDER BY name",
-                )
-                .fetch_all(&mut **tx)
-                .await
-                .map_err(internal("list profiles"))?;
-                profiles.extend(names);
-            } else {
-                profiles.insert(schema);
-            }
-        }
+    rows.into_iter().map(|row| Ok(IncomingLink {
+        schema: row.try_get("schema_name").map_err(row_error)?,
+        table: row.try_get("table_name").map_err(row_error)?,
+        source_is_global: row.try_get("is_global").map_err(row_error)?,
+        link_column: row.try_get("physical_name").map_err(row_error)?,
+        version_column: row.try_get("version_column_name").map_err(row_error)?,
+    })).collect()
+}
+
+async fn profiles_using_incoming_links(
+    tx: &mut Transaction<'_, Postgres>,
+    links: Vec<IncomingLink>,
+    row_id: i64,
+    version: i64,
+) -> Result<BTreeSet<String>, Status> {
+    if links.is_empty() {
+        return Ok(BTreeSet::new());
     }
-    Ok(profiles)
+    let branches = links.into_iter().map(|link| {
+        let reference_exists = format!(
+            "EXISTS (SELECT 1 FROM {} WHERE {} = $1 AND {} = $2 AND deleted = FALSE)",
+            qualified(&link.schema, &link.table),
+            quote(&link.link_column),
+            quote(&link.version_column),
+        );
+        if link.source_is_global {
+            format!(
+                "SELECT name AS profile FROM schemas WHERE name <> '__global' AND {reference_exists}"
+            )
+        } else {
+            format!(
+                "SELECT {} AS profile WHERE {reference_exists}",
+                quote_literal(&link.schema),
+            )
+        }
+    }).collect::<Vec<_>>();
+    let sql = format!(
+        "SELECT DISTINCT profile FROM ({}) incoming_references ORDER BY profile",
+        branches.join(" UNION ALL "),
+    );
+    let profiles = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql))
+        .bind(row_id)
+        .bind(version)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(internal("check incoming links"))?;
+    Ok(profiles.into_iter().collect())
 }
 
 async fn current_version(
@@ -333,6 +367,10 @@ fn qualified(schema: &str, table: &str) -> String {
 
 fn quote(identifier: &str) -> String {
     format!(r#""{}""#, identifier.replace('"', "\"\""))
+}
+
+fn quote_literal(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
 }
 
 fn internal(context: &'static str) -> impl FnOnce(sqlx::Error) -> Status {

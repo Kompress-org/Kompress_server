@@ -379,7 +379,7 @@ async fn put_table_data_attempt(
         .join(", ");
 
     let select_sql = format!(
-        "SELECT {} FROM {} WHERE id = $1 FOR UPDATE",
+        "SELECT {}, version AS __row_version FROM {} WHERE id = $1 FOR UPDATE",
         columns_clause, qualified_table
     );
 
@@ -391,11 +391,14 @@ async fn put_table_data_attempt(
         .ok_or_else(|| Status::not_found("Record not found"))?;
 
     if !request.data.is_empty() {
+        let row_version: i64 = current_row.try_get("__row_version").map_err(|e| {
+            crate::error::internal(format!("Failed to read current row version: {}", e))
+        })?;
         let affected = super::global_archive::affected_profiles_for_put(
             &mut tx,
             &resolved,
             record_id,
-            &profile_name,
+            row_version,
         )
         .await?;
         let mut expected = expected_affected_profiles.to_vec();
