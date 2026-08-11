@@ -394,7 +394,7 @@ async fn put_table_data_attempt(
         let row_version: i64 = current_row.try_get("__row_version").map_err(|e| {
             crate::error::internal(format!("Failed to read current row version: {}", e))
         })?;
-        let affected = super::global_archive::affected_profiles_for_put(
+        let affected = super::row_versioning::affected_profiles_for_put(
             &mut tx,
             &resolved,
             record_id,
@@ -458,14 +458,14 @@ async fn put_table_data_attempt(
         };
         current_row_data.insert(col_name.clone(), value);
     }
-    super::global_archive::validate_global_link_values(
+    super::row_versioning::validate_link_values(
         &mut tx,
         table_def.id,
         &request.data,
         Some(&current_row_data),
     )
     .await?;
-    let link_version_writes = super::global_archive::link_version_writes(
+    let link_version_writes = super::row_versioning::link_version_writes(
         &mut tx,
         table_def.id,
         &request.data,

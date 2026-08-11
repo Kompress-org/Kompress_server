@@ -124,7 +124,7 @@ pub async fn affected_profiles_for_put(
         .collect())
 }
 
-pub async fn global_row_has_current_references(
+pub async fn row_has_current_references(
     tx: &mut Transaction<'_, Postgres>,
     target: &ResolvedTable,
     row_id: i64,
@@ -133,7 +133,7 @@ pub async fn global_row_has_current_references(
     Ok(!profiles_using_version(tx, target, row_id, version).await?.is_empty())
 }
 
-pub async fn validate_global_link_values(
+pub async fn validate_link_values(
     tx: &mut Transaction<'_, Postgres>,
     source_table_id: i64,
     data: &HashMap<String, ProtoValue>,

@@ -74,7 +74,7 @@ async fn delete_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to isolate delete transaction: {}", error))
         })?;
-    if super::global_archive::global_row_has_current_references(
+    if super::row_versioning::row_has_current_references(
         &mut tx,
         &resolved,
         request.record_id,

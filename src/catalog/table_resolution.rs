@@ -12,9 +12,8 @@ pub struct ResolvedTable {
     pub is_global: bool,
 }
 
-/// Resolves a table as the selected profile sees it. Local tables win only
-/// because creation rejects local/global name collisions; the ordering keeps
-/// corrupt legacy metadata deterministic rather than making requests random.
+/// Resolves a table as the selected profile sees it. Creation prevents a local
+/// table from sharing a visible name with a global table.
 pub async fn resolve_visible_table(
     executor: impl PgExecutor<'_>,
     profile_name: &str,
@@ -29,7 +28,6 @@ pub async fn resolve_visible_table(
            WHERE definition.table_name = $2
              AND definition.deleted = FALSE
              AND (schema_meta.name = $1 OR definition.is_global = TRUE)
-           ORDER BY definition.is_global ASC
            LIMIT 1"#,
     )
     .bind(profile_name)

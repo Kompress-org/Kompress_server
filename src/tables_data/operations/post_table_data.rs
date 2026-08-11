@@ -455,14 +455,14 @@ async fn post_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to isolate data transaction: {}", error))
         })?;
-    super::global_archive::validate_global_link_values(
+    super::row_versioning::validate_link_values(
         &mut tx,
         table_def.id,
         &request.data,
         None,
     )
     .await?;
-    let link_version_writes = super::global_archive::link_version_writes(
+    let link_version_writes = super::row_versioning::link_version_writes(
         &mut tx,
         table_def.id,
         &request.data,

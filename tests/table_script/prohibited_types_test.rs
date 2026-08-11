@@ -107,13 +107,15 @@ async fn create_table_link(
     .await
     .expect("Failed to insert link column");
 
-    sqlx::query!(
-        r#"INSERT INTO table_definition_links (column_id, source_table_id, linked_table_id)
-           VALUES ($1, $2, $3)"#,
-        column_id,
-        source_table_id,
-        linked_table_id
+    sqlx::query(
+        r#"INSERT INTO table_definition_links
+           (column_id, source_table_id, linked_table_id, version_column_name)
+           VALUES ($1, $2, $3, $4)"#,
     )
+    .bind(column_id)
+    .bind(source_table_id)
+    .bind(linked_table_id)
+    .bind(format!("{ordinal}_version"))
     .execute(pool)
     .await
     .expect("Failed to create table link");

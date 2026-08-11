@@ -4,7 +4,7 @@ pub mod get_ecb_conversion_evidence;
 pub mod get_table_data;
 pub mod get_table_data_by_position;
 pub mod get_table_data_count;
-pub mod global_archive;
+pub mod row_versioning;
 pub mod post_table_data;
 pub mod put_table_data;
 
@@ -25,7 +25,7 @@ pub use get_table_data_by_position::{
     get_table_data_by_position, get_table_data_by_position_for_timezone,
 };
 pub use get_table_data_count::get_table_data_count;
-pub use global_archive::{archive_table_data, table_update_impact};
+pub use row_versioning::{archive_table_data, table_update_impact};
 pub use post_table_data::{
     post_table_data, post_table_data_bulk, post_table_data_bulk_for_timezone,
     post_table_data_for_timezone, post_table_data_idempotent_for_timezone,

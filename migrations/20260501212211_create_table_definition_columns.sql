@@ -32,8 +32,25 @@ CREATE TABLE table_definition_links (
         REFERENCES table_definition_columns(id) ON DELETE CASCADE,
     source_table_id BIGINT NOT NULL REFERENCES table_definitions(id) ON DELETE CASCADE,
     linked_table_id BIGINT NOT NULL REFERENCES table_definitions(id),
+    version_column_name TEXT NOT NULL,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE INDEX idx_links_source ON table_definition_links (source_table_id);
 CREATE INDEX idx_links_target ON table_definition_links (linked_table_id);
+
+CREATE TABLE table_row_archives (
+    id BIGSERIAL PRIMARY KEY,
+    table_definition_id BIGINT NOT NULL
+        REFERENCES table_definitions(id) ON DELETE RESTRICT,
+    source_row_id BIGINT NOT NULL,
+    version_number BIGINT NOT NULL,
+    source_row_revision BIGINT NOT NULL,
+    snapshot JSONB NOT NULL,
+    archived_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    archived_by UUID NOT NULL,
+    UNIQUE (table_definition_id, source_row_id, version_number)
+);
+
+CREATE INDEX table_row_archives_source
+    ON table_row_archives (table_definition_id, source_row_id, archived_at DESC);
