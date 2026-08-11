@@ -28,6 +28,7 @@ pub async fn resolve_visible_table(
            WHERE definition.table_name = $2
              AND definition.deleted = FALSE
              AND (schema_meta.name = $1 OR definition.is_global = TRUE)
+           ORDER BY definition.is_global ASC
            LIMIT 1"#,
     )
     .bind(profile_name)

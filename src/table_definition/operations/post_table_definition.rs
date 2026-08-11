@@ -31,6 +31,8 @@ use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashSet;
 use tonic::Status;
 
+const TABLE_SCOPE_LOCK_NAMESPACE: i32 = 20_260_812;
+
 #[derive(Debug)]
 pub(crate) struct PreparedTableDefinition {
     profile_name: String,
@@ -537,6 +539,15 @@ pub(crate) async fn execute_table_definition(
         accounting,
         accounting_transfer,
     } = prepared;
+
+    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
+        .bind(TABLE_SCOPE_LOCK_NAMESPACE)
+        .bind(&table_name)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to lock table scope: {error}"))
+        })?;
 
     let existing_schema = sqlx::query_scalar::<_, i64>(
         "SELECT id FROM schemas WHERE name = $1",

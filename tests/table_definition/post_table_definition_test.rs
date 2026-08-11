@@ -800,6 +800,53 @@ async fn test_sql_injection_attempts_are_rejected(#[future] pool: PgPool) {
     }
 }
 
+#[rstest]
+#[tokio::test]
+#[parallel(db)]
+async fn concurrent_local_and_global_creation_cannot_claim_the_same_name(
+    #[future] pool: PgPool,
+) {
+    let pool = pool.await;
+    let profile_name = test_profile_name(&pool).await;
+    let table_name = format!(
+        "scope_lock_{}",
+        rand::rng()
+            .sample_iter(&Alphanumeric)
+            .take(8)
+            .map(char::from)
+            .collect::<String>()
+            .to_lowercase(),
+    );
+    let column = ColumnDefinition {
+        name: "name".to_string(),
+        field_type: "text".to_string(),
+        ..Default::default()
+    };
+    let local = PostTableDefinitionRequest {
+        profile_name: profile_name.clone(),
+        table_name: table_name.clone(),
+        columns: vec![column.clone()],
+        accounting_currency: "EUR".to_string(),
+        ..Default::default()
+    };
+    let global = PostTableDefinitionRequest {
+        profile_name,
+        table_name,
+        columns: vec![column],
+        global: true,
+        ..Default::default()
+    };
+
+    let (local_result, global_result) = tokio::join!(
+        post_table_definition(&pool, local),
+        post_table_definition(&pool, global),
+    );
+
+    assert_ne!(local_result.is_ok(), global_result.is_ok());
+    let rejected = local_result.err().or_else(|| global_result.err()).unwrap();
+    assert_eq!(rejected.code(), Code::AlreadyExists);
+}
+
 include!("post_table_definition_test2.rs");
 include!("post_table_definition_test3.rs");
 include!("post_table_definition_test4.rs");
