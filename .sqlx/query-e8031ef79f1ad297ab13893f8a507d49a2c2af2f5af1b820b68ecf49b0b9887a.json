@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        SELECT ts.id, ts.table_definitions_id,\n               target_column.display_name AS target_column,\n               ts.target_column_type, ts.script, ts.description\n        FROM table_scripts ts\n        JOIN table_definitions td ON ts.table_definitions_id = td.id\n        JOIN table_definition_columns target_column\n          ON target_column.table_definition_id = ts.table_definitions_id\n         AND target_column.physical_name = ts.target_column\n        WHERE td.id = ANY($1)\n        ORDER BY ts.table_definitions_id, target_column.display_name\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "table_definitions_id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "table_definitions_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "target_column",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_definition_columns",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "target_column_type",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "target_column_type"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "script",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "script"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "table_scripts",
+            "name": "description"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "e8031ef79f1ad297ab13893f8a507d49a2c2af2f5af1b820b68ecf49b0b9887a"
+}
