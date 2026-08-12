@@ -337,6 +337,9 @@ async fn resolve_source_column(
         column: ColumnDefinition {
             name: projection.name,
             field_type,
+            // FROM is a value snapshot, not a currency conversion. MONEY
+            // keeps the source column's denomination even when the owner
+            // profile keeps its accounting books in another currency.
             rounding: rounding.into(),
             quantity_ledger: false,
             currency: currency.unwrap_or_default(),

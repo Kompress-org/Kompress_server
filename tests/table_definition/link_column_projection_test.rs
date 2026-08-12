@@ -1,5 +1,7 @@
 use crate::common::{resolve_db_column_name, setup_test_db, test_profile_name};
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::komp_ac::table_definition::{
+    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
+};
 use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
 use prost_types::{Value, value::Kind};
 use rstest::{fixture, rstest};
@@ -35,11 +37,14 @@ fn row_id(id: i64) -> Value {
 async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: PgPool) {
     let pool = pool.await;
     let profile = test_profile_name(&pool).await;
+    let mut credit_limit = column("credit_limit", "money");
+    credit_limit.rounding = MoneyRounding::HalfUp.into();
+    credit_limit.currency = "USD".into();
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
             table_name: "customers".into(),
-            columns: vec![column("name", "text")],
+            columns: vec![column("name", "text"), credit_limit],
             indexes: Vec::new(),
             profile_name: profile.clone(),
             row_display_columns: vec!["name".into()],
@@ -51,12 +56,15 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: PgPool
     .unwrap();
 
     let customer_name = resolve_db_column_name(&pool, &profile, "customers", "name").await;
+    let customer_credit_limit =
+        resolve_db_column_name(&pool, &profile, "customers", "credit_limit").await;
     let insert_customer = format!(
-        "INSERT INTO \"{}\".customers (\"{}\") VALUES ($1) RETURNING id",
-        profile, customer_name
+        "INSERT INTO \"{}\".customers (\"{}\", \"{}\") VALUES ($1, $2::NUMERIC) RETURNING id",
+        profile, customer_name, customer_credit_limit
     );
     let customer_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(insert_customer))
         .bind("Acme")
+        .bind("123.45")
         .fetch_one(&pool)
         .await
         .unwrap();
@@ -68,6 +76,7 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: PgPool
             columns: vec![
                 column("customer", "link(customers)"),
                 column("customer_name", "from(customer.name)"),
+                column("customer_credit_limit", "from(customer.credit_limit)"),
             ],
             indexes: Vec::new(),
             profile_name: profile.clone(),
@@ -102,6 +111,26 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: PgPool
     .await
     .unwrap();
     assert_eq!(loaded.data.get("customer_name").map(String::as_str), Some("Acme"));
+    assert_eq!(
+        loaded.data.get("customer_credit_limit").map(String::as_str),
+        Some("123.45")
+    );
+    let money_metadata = sqlx::query_as::<_, (String, String, Option<String>)>(
+        r#"SELECT output.field_type, output.rounding, output.currency
+           FROM table_definition_link_projections projection
+           JOIN table_definition_columns output ON output.id = projection.output_column_id
+           JOIN table_definitions owner ON owner.id = output.table_definition_id
+           JOIN schemas profile ON profile.id = owner.schema_id
+           WHERE profile.name = $1 AND owner.table_name = 'orders'
+             AND output.display_name = 'customer_credit_limit'"#,
+    )
+    .bind(&profile)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(money_metadata.0.eq_ignore_ascii_case("money"));
+    assert_eq!(money_metadata.1, "half_up");
+    assert_eq!(money_metadata.2.as_deref(), Some("USD"));
 
     let error = post_table_data(
         &pool,
