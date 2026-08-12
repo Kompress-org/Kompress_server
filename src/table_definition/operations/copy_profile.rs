@@ -244,6 +244,8 @@ async fn execute_copy_profile(
         add_foreign_key(tx, target_profile_name, link).await?;
     }
 
+    copy_link_projections(tx, &table_id_map).await?;
+
     for table in &source_tables {
         let columns = load_column_mappings(tx, table.id).await?;
         let indexes = parse_indexes(&table.indexes, &table.table_name)?;
@@ -760,6 +762,61 @@ async fn add_link_version_column(
         .execute(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to add copied link version: {}", e)))?;
+    Ok(())
+}
+
+async fn copy_link_projections(
+    tx: &mut Transaction<'_, Postgres>,
+    table_id_map: &HashMap<i64, i64>,
+) -> Result<(), Status> {
+    for (source_table_id, target_table_id) in table_id_map {
+        let rows = sqlx::query(
+            r#"SELECT output.physical_name AS output_physical,
+                      link_column.physical_name AS link_physical,
+                      source_column.display_name AS source_name
+               FROM table_definition_link_projections projection
+               JOIN table_definition_columns output ON output.id = projection.output_column_id
+               JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
+               JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id
+               WHERE output.table_definition_id = $1"#,
+        )
+        .bind(*source_table_id)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to load copied projections: {error}")))?;
+        for row in rows {
+            let output_physical: String = row.try_get("output_physical")
+                .map_err(|error| crate::error::internal(format!("Invalid projection output: {error}")))?;
+            let link_physical: String = row.try_get("link_physical")
+                .map_err(|error| crate::error::internal(format!("Invalid projection link: {error}")))?;
+            let source_name: String = row.try_get("source_name")
+                .map_err(|error| crate::error::internal(format!("Invalid projection source: {error}")))?;
+            let result = sqlx::query(
+                r#"INSERT INTO table_definition_link_projections
+                       (output_column_id, link_column_id, source_column_id)
+                   SELECT output.id, copied_link.column_id, copied_source.id
+                   FROM table_definition_columns output
+                   JOIN table_definition_columns copied_link_column
+                     ON copied_link_column.table_definition_id = output.table_definition_id
+                    AND copied_link_column.physical_name = $3
+                   JOIN table_definition_links copied_link ON copied_link.column_id = copied_link_column.id
+                   JOIN table_definition_columns copied_source
+                     ON copied_source.table_definition_id = copied_link.linked_table_id
+                    AND copied_source.display_name = $4
+                   WHERE output.table_definition_id = $1 AND output.physical_name = $2"#,
+            )
+            .bind(*target_table_id)
+            .bind(output_physical)
+            .bind(link_physical)
+            .bind(source_name)
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| crate::error::internal(format!("Failed to copy link projection: {error}")))?;
+            if result.rows_affected() != 1 {
+                return Err(crate::error::internal("Copied projection could not resolve its columns"));
+            }
+        }
+    }
     Ok(())
 }
 

@@ -4,7 +4,7 @@ use common::proto::komp_ac::table_definition::{
     ColumnBehavior, ColumnDefinition, GetProfileDetailsRequest, GetProfileDetailsResponse,
     ScriptInfo, TableDetail,
 };
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use tonic::{Request, Response, Status};
 
@@ -141,6 +141,33 @@ pub async fn get_profile_details(
         .await
         .map_err(|e| crate::error::internal(format!("Failed to read column names: {}", e)))?;
 
+    let projection_rows = sqlx::query(
+        r#"SELECT output.table_definition_id, output.display_name,
+                  link_column.display_name AS link_name,
+                  source_column.display_name AS source_name
+           FROM table_definition_link_projections projection
+           JOIN table_definition_columns output ON output.id = projection.output_column_id
+           JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
+           JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id
+           WHERE output.table_definition_id = ANY($1)"#,
+    )
+    .bind(&visible_table_ids)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load projection behavior: {error}")))?;
+    let mut projections_by_table = HashMap::<i64, Vec<(String, String, String)>>::new();
+    for projection in projection_rows {
+        let table_id: i64 = projection.try_get("table_definition_id")
+            .map_err(|error| crate::error::internal(format!("Invalid projection table: {error}")))?;
+        let output: String = projection.try_get("display_name")
+            .map_err(|error| crate::error::internal(format!("Invalid projection output: {error}")))?;
+        let link: String = projection.try_get("link_name")
+            .map_err(|error| crate::error::internal(format!("Invalid projection link: {error}")))?;
+        let source: String = projection.try_get("source_name")
+            .map_err(|error| crate::error::internal(format!("Invalid projection source: {error}")))?;
+        projections_by_table.entry(table_id).or_default().push((output, link, source));
+    }
+
     let tables = table_records
         .into_iter()
         .map(|rec| -> Result<TableDetail, Status> {
@@ -161,6 +188,13 @@ pub async fn get_profile_details(
                     )
                 })
                 .collect();
+            for (output, link, source) in projections_by_table.remove(&rec.id).unwrap_or_default() {
+                if let Some(behavior) = column_behaviors.get_mut(&output) {
+                    behavior.generated = true;
+                    behavior.read_only = true;
+                    behavior.generated_from = format!("{link}.{source}");
+                }
+            }
             // A user-maintained system table is filled in by the profile itself, so its
             // columns stay writable even though its structure is backend-owned.
             if rec.table_kind == "system" && !is_user_maintained_system_table(&table_name) {

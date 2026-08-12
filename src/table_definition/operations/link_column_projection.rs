@@ -1,0 +1,485 @@
+use common::proto::komp_ac::table_definition::{
+    AddTableColumnsRequest, ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
+    TableDefinitionResponse,
+};
+use sqlx::{PgPool, Postgres, Row, Transaction};
+use tonic::Status;
+
+use crate::table_definition::models::{
+    is_accounting_transfer_generated_type, link_target, map_field_type,
+};
+
+use super::add_table_columns::{execute_add_columns, prepare_add_columns};
+use super::post_table_definition::{execute_table_definition, prepare_table_definition};
+
+struct ResolvedProjection {
+    definition: ProjectionDefinition,
+    source_table_id: i64,
+    source_table: String,
+    source_schema: String,
+    source_column_id: i64,
+    source_physical_name: String,
+    column: ColumnDefinition,
+}
+
+#[derive(Clone)]
+struct ProjectionDefinition {
+    name: String,
+    link_column: String,
+    source_column: String,
+}
+
+pub(crate) fn has_projection_type(field_type: &str) -> bool {
+    field_type.trim().to_ascii_lowercase().starts_with("from(")
+}
+
+fn projection_from_column(column: ColumnDefinition) -> Result<ProjectionDefinition, Status> {
+    let raw = column.field_type.trim();
+    if !raw
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("from("))
+        || !raw.ends_with(')')
+    {
+        return Err(Status::invalid_argument(format!(
+            "Projection column '{}' must use FROM(link_column.source_column)",
+            column.name
+        )));
+    }
+    let inner = &raw[5..raw.len() - 1];
+    let (link_column, source_column) = inner.split_once('.').ok_or_else(|| {
+        Status::invalid_argument(format!(
+            "Projection column '{}' must name one link and one source column",
+            column.name
+        ))
+    })?;
+    if source_column.contains('.') {
+        return Err(Status::invalid_argument(format!(
+            "Projection column '{}' must name exactly one link and one source column",
+            column.name
+        )));
+    }
+    Ok(ProjectionDefinition {
+        name: column.name,
+        link_column: link_column.to_string(),
+        source_column: source_column.to_string(),
+    })
+}
+
+pub(crate) async fn post_table_definition(
+    db_pool: &PgPool,
+    mut definition: PostTableDefinitionRequest,
+) -> Result<TableDefinitionResponse, Status> {
+    let projection_columns = definition
+        .columns
+        .extract_if(.., |column| has_projection_type(&column.field_type))
+        .collect::<Vec<_>>();
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+
+    let mut resolved = Vec::with_capacity(projection_columns.len());
+    for column in projection_columns {
+        let projection = projection_from_column(column)?;
+        if definition.columns.iter().any(|column| column.name == projection.name) {
+            return Err(Status::already_exists(format!(
+                "Projection column '{}' is already declared",
+                projection.name
+            )));
+        }
+        let item = resolve_for_new_table(&mut tx, &definition, projection).await?;
+        definition.columns.push(item.column.clone());
+        resolved.push(item);
+    }
+
+    let profile_name = if definition.global {
+        crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME.to_string()
+    } else {
+        definition.profile_name.clone()
+    };
+    let table_name = definition.table_name.clone();
+    let prepared = prepare_table_definition(definition)?;
+    let response = execute_table_definition(&mut tx, prepared).await?;
+    let source_table = crate::catalog::table_resolution::resolve_visible_table(
+        &mut *tx,
+        &profile_name,
+        &table_name,
+    )
+    .await?;
+    for projection in &resolved {
+        register_projection(&mut tx, source_table.table_definition_id, projection).await?;
+    }
+    tx.commit()
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to commit transaction: {error}")))?;
+    Ok(response)
+}
+
+pub(crate) async fn add_table_columns(
+    db_pool: &PgPool,
+    mut request: AddTableColumnsRequest,
+) -> Result<TableDefinitionResponse, Status> {
+    let projection_columns = request
+        .columns
+        .extract_if(.., |column| has_projection_type(&column.field_type))
+        .collect::<Vec<_>>();
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+    let source = crate::catalog::table_resolution::resolve_visible_table(
+        &mut *tx,
+        &request.profile_name,
+        &request.table_name,
+    )
+    .await?;
+    let mut resolved = Vec::with_capacity(projection_columns.len());
+    for column in projection_columns {
+        let item = resolve_for_existing_table(
+            &mut tx,
+            source.table_definition_id,
+            projection_from_column(column)?,
+        )
+        .await?;
+        request.columns.push(item.column.clone());
+        resolved.push(item);
+    }
+    let prepared = prepare_add_columns(request)?;
+    let response = execute_add_columns(&mut tx, prepared).await?;
+    for projection in &resolved {
+        register_projection(&mut tx, source.table_definition_id, projection).await?;
+        backfill_projection(
+            &mut tx,
+            &source.schema_name,
+            &source.table_name,
+            source.table_definition_id,
+            projection,
+        )
+        .await?;
+    }
+    tx.commit()
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to commit transaction: {error}")))?;
+    Ok(response)
+}
+
+async fn resolve_for_new_table(
+    tx: &mut Transaction<'_, Postgres>,
+    request: &common::proto::komp_ac::table_definition::PostTableDefinitionRequest,
+    projection: ProjectionDefinition,
+) -> Result<ResolvedProjection, Status> {
+    validate_projection_names(&projection)?;
+    let link = request
+        .columns
+        .iter()
+        .find(|column| column.name == projection.link_column)
+        .ok_or_else(|| Status::invalid_argument(format!(
+            "Projection '{}' names missing link '{}'",
+            projection.name, projection.link_column
+        )))?;
+    let target = link_target(&link.field_type).ok_or_else(|| Status::invalid_argument(format!(
+        "Projection '{}' source '{}' is not a LINK column",
+        projection.name, projection.link_column
+    )))?;
+    let profile_name = if request.global {
+        crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME
+    } else {
+        request.profile_name.as_str()
+    };
+    resolve_target_column(
+        tx,
+        profile_name,
+        request.global,
+        projection,
+        &target,
+    )
+    .await
+}
+
+async fn resolve_for_existing_table(
+    tx: &mut Transaction<'_, Postgres>,
+    source_table_id: i64,
+    projection: ProjectionDefinition,
+) -> Result<ResolvedProjection, Status> {
+    validate_projection_names(&projection)?;
+    let row = sqlx::query(
+        r#"SELECT target.id AS target_id, target.table_name, target_schema.name AS schema_name
+           FROM table_definition_links link
+           JOIN table_definition_columns link_column ON link_column.id = link.column_id
+           JOIN table_definitions target ON target.id = link.linked_table_id
+           JOIN schemas target_schema ON target_schema.id = target.schema_id
+           WHERE link.source_table_id = $1 AND link_column.display_name = $2"#,
+    )
+    .bind(source_table_id)
+    .bind(&projection.link_column)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to resolve projection link: {error}")))?
+    .ok_or_else(|| Status::invalid_argument(format!(
+        "Projection '{}' names missing link '{}'",
+        projection.name, projection.link_column
+    )))?;
+    resolve_source_column(
+        tx,
+        projection,
+        row.try_get("target_id").map_err(row_error)?,
+        row.try_get("table_name").map_err(row_error)?,
+        row.try_get("schema_name").map_err(row_error)?,
+    )
+    .await
+}
+
+async fn resolve_target_column(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    source_is_global: bool,
+    projection: ProjectionDefinition,
+    target_table: &str,
+) -> Result<ResolvedProjection, Status> {
+    let profile_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+        .bind(profile_name)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?;
+    let row = sqlx::query(
+        r#"SELECT target.id, target.table_name, target_schema.name AS schema_name
+           FROM table_definitions target
+           JOIN schemas target_schema ON target_schema.id = target.schema_id
+           WHERE target.table_name = $2 AND target.deleted = FALSE
+             AND (target.schema_id = $1 OR (target.is_global = TRUE AND $3 = FALSE))
+           ORDER BY target.is_global ASC LIMIT 1"#,
+    )
+    .bind(profile_id)
+    .bind(target_table)
+    .bind(source_is_global)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Projection target lookup failed: {error}")))?
+    .ok_or_else(|| Status::not_found(format!("Linked table {target_table} not found")))?;
+    resolve_source_column(
+        tx,
+        projection,
+        row.try_get("id").map_err(row_error)?,
+        row.try_get("table_name").map_err(row_error)?,
+        row.try_get("schema_name").map_err(row_error)?,
+    )
+    .await
+}
+
+async fn resolve_source_column(
+    tx: &mut Transaction<'_, Postgres>,
+    projection: ProjectionDefinition,
+    target_table_id: i64,
+    source_table: String,
+    source_schema: String,
+) -> Result<ResolvedProjection, Status> {
+    let stored_columns = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT columns FROM table_definitions WHERE id = $1",
+    )
+    .bind(target_table_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Projection source table lookup failed: {error}")))?;
+    let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(stored_columns)
+        .map_err(|error| crate::error::internal(format!("Invalid projection source columns: {error}")))?;
+    if stored_columns
+        .iter()
+        .find(|column| column.name == projection.source_column)
+        .is_some_and(|column| column.quantity_ledger)
+    {
+        return Err(Status::invalid_argument(format!(
+            "Quantity-ledger column '{}.{}' cannot be used as a linked projection source",
+            source_table, projection.source_column
+        )));
+    }
+    let row = sqlx::query(
+        r#"SELECT source.id, source.physical_name, source.field_type,
+                  source.rounding, source.currency,
+                  EXISTS (SELECT 1 FROM table_definition_links link WHERE link.column_id = source.id) AS is_link,
+                  EXISTS (SELECT 1 FROM table_definition_link_projections nested WHERE nested.output_column_id = source.id) AS is_projection
+           FROM table_definition_columns source
+           WHERE source.table_definition_id = $1 AND source.display_name = $2"#,
+    )
+    .bind(target_table_id)
+    .bind(&projection.source_column)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Projection source lookup failed: {error}")))?
+    .ok_or_else(|| Status::not_found(format!(
+        "Source column '{}.{}' not found",
+        source_table, projection.source_column
+    )))?;
+    let field_type: String = row.try_get("field_type").map_err(row_error)?;
+    if row.try_get::<bool, _>("is_link").map_err(row_error)?
+        || row.try_get::<bool, _>("is_projection").map_err(row_error)?
+        || is_unsupported_source_type(&field_type)
+    {
+        return Err(Status::invalid_argument(format!(
+            "Column '{}.{}' cannot be used as a linked projection source",
+            source_table, projection.source_column
+        )));
+    }
+    map_field_type(&field_type)?;
+    let rounding: String = row.try_get("rounding").map_err(row_error)?;
+    let rounding = match rounding.as_str() {
+        "none" => MoneyRounding::None,
+        "half_up" => MoneyRounding::HalfUp,
+        _ => return Err(crate::error::internal("Projection source has invalid rounding metadata")),
+    };
+    let currency: Option<String> = row.try_get("currency").map_err(row_error)?;
+    Ok(ResolvedProjection {
+        definition: projection.clone(),
+        source_table_id: target_table_id,
+        source_table,
+        source_schema,
+        source_column_id: row.try_get("id").map_err(row_error)?,
+        source_physical_name: row.try_get("physical_name").map_err(row_error)?,
+        column: ColumnDefinition {
+            name: projection.name,
+            field_type,
+            rounding: rounding.into(),
+            quantity_ledger: false,
+            currency: currency.unwrap_or_default(),
+            required: false,
+        },
+    })
+}
+
+fn validate_projection_names(projection: &ProjectionDefinition) -> Result<(), Status> {
+    super::post_table_definition::validate_column_identifier(&projection.name, "Projection column")?;
+    super::post_table_definition::validate_column_identifier(&projection.link_column, "Projection link")?;
+    super::post_table_definition::validate_column_identifier(&projection.source_column, "Projection source column")?;
+    Ok(())
+}
+
+fn is_unsupported_source_type(field_type: &str) -> bool {
+    let normalized = field_type.to_ascii_lowercase();
+    normalized == "accounting"
+        || normalized == "accounting_transfer"
+        || normalized == "phone"
+        || normalized == "iban"
+        || normalized.starts_with("phone_")
+        || normalized.starts_with("iban_")
+        || is_accounting_transfer_generated_type(&normalized)
+        || link_target(&normalized).is_some()
+}
+
+async fn register_projection(
+    tx: &mut Transaction<'_, Postgres>,
+    source_table_id: i64,
+    projection: &ResolvedProjection,
+) -> Result<(), Status> {
+    let result = sqlx::query(
+        r#"INSERT INTO table_definition_link_projections
+               (output_column_id, link_column_id, source_column_id)
+           SELECT output.id, link.column_id, $4
+           FROM table_definition_columns output
+           JOIN table_definition_columns link_column
+             ON link_column.table_definition_id = output.table_definition_id
+           JOIN table_definition_links link ON link.column_id = link_column.id
+           WHERE output.table_definition_id = $1 AND output.display_name = $2
+             AND link_column.display_name = $3 AND link.linked_table_id = $5"#,
+    )
+    .bind(source_table_id)
+    .bind(&projection.definition.name)
+    .bind(&projection.definition.link_column)
+    .bind(projection.source_column_id)
+    .bind(projection.source_table_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to register link projection: {error}")))?;
+    if result.rows_affected() != 1 {
+        return Err(crate::error::internal("Projection metadata did not match its output and link columns"));
+    }
+    Ok(())
+}
+
+async fn backfill_projection(
+    tx: &mut Transaction<'_, Postgres>,
+    source_schema: &str,
+    source_table: &str,
+    source_table_id: i64,
+    projection: &ResolvedProjection,
+) -> Result<(), Status> {
+    let metadata = sqlx::query(
+        r#"SELECT output.physical_name AS output_physical,
+                  link_column.physical_name AS link_physical,
+                  link.version_column_name
+           FROM table_definition_link_projections p
+           JOIN table_definition_columns output ON output.id = p.output_column_id
+           JOIN table_definition_links link ON link.column_id = p.link_column_id
+           JOIN table_definition_columns link_column ON link_column.id = link.column_id
+           WHERE output.table_definition_id = $1 AND output.display_name = $2"#,
+    )
+    .bind(source_table_id)
+    .bind(&projection.definition.name)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load projection metadata: {error}")))?;
+    let output: String = metadata.try_get("output_physical").map_err(row_error)?;
+    let link: String = metadata.try_get("link_physical").map_err(row_error)?;
+    let version: String = metadata.try_get("version_column_name").map_err(row_error)?;
+    let source_qualified = qualified(source_schema, source_table);
+    let target_qualified = qualified(&projection.source_schema, &projection.source_table);
+    let unresolved_sql = format!(
+        "SELECT COUNT(*) FROM {source_qualified} owner \
+         WHERE owner.{link} IS NOT NULL AND NOT EXISTS (\
+           SELECT 1 FROM {target_qualified} current_row \
+           LEFT JOIN table_row_archives archive_row \
+             ON archive_row.table_definition_id = {target_table_id} \
+            AND archive_row.source_row_id = current_row.id \
+            AND archive_row.version_number = owner.{version} \
+           WHERE current_row.id = owner.{link} \
+             AND (owner.{version} = current_row.version OR archive_row.id IS NOT NULL)\
+         )",
+        link = quote(&link),
+        version = quote(&version),
+        target_table_id = projection.source_table_id,
+    );
+    let unresolved = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(unresolved_sql))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to validate projection backfill: {error}")))?;
+    if unresolved != 0 {
+        return Err(Status::failed_precondition(format!(
+            "Cannot backfill projection '{}': {} linked rows have no available saved target version",
+            projection.definition.name, unresolved
+        )));
+    }
+    let sql = format!(
+        "UPDATE {source_qualified} owner SET {output} = (\
+           SELECT CASE WHEN owner.{version} = current_row.version \
+                       THEN current_row.{source_column} ELSE archived_row.{source_column} END \
+           FROM {target_qualified} current_row \
+           LEFT JOIN table_row_archives archive_row \
+             ON archive_row.table_definition_id = {target_table_id} \
+            AND archive_row.source_row_id = current_row.id \
+            AND archive_row.version_number = owner.{version} \
+           LEFT JOIN LATERAL jsonb_populate_record(NULL::{target_qualified}, archive_row.snapshot) archived_row \
+             ON archive_row.id IS NOT NULL \
+           WHERE current_row.id = owner.{link}\
+         ) WHERE owner.{link} IS NOT NULL",
+        output = quote(&output),
+        version = quote(&version),
+        source_column = quote(&projection.source_physical_name),
+        target_table_id = projection.source_table_id,
+        link = quote(&link),
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to backfill link projection: {error}")))?;
+    Ok(())
+}
+
+fn qualified(schema: &str, table: &str) -> String {
+    format!("{}.{}", quote(schema), quote(table))
+}
+
+fn quote(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
+fn row_error(error: sqlx::Error) -> Status {
+    crate::error::internal(format!("Invalid link projection metadata: {error}"))
+}

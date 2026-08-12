@@ -147,9 +147,7 @@ pub async fn get_table_structure(
                 .map(|column| (column.name.clone(), column.quantity_ledger))
                 .collect(),
         );
-        behavior_by_table.insert(
-            table_name.clone(),
-            stored_columns
+        let mut behaviors = stored_columns
                 .iter()
                 .map(|column| {
                     (
@@ -157,8 +155,34 @@ pub async fn get_table_structure(
                         column_behavior(&column.name, &column.field_type),
                     )
                 })
-                .collect::<HashMap<_, _>>(),
-        );
+                .collect::<HashMap<_, _>>();
+        let projection_rows = sqlx::query(
+            r#"SELECT output.display_name, link_column.display_name AS link_name,
+                      source_column.display_name AS source_name
+               FROM table_definition_link_projections projection
+               JOIN table_definition_columns output ON output.id = projection.output_column_id
+               JOIN table_definition_columns link_column ON link_column.id = projection.link_column_id
+               JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id
+               WHERE output.table_definition_id = $1"#,
+        )
+        .bind(table_definition_id)
+        .fetch_all(db_pool)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to load projection behavior: {error}")))?;
+        for projection in projection_rows {
+            let output: String = projection.try_get("display_name")
+                .map_err(|error| crate::error::internal(format!("Invalid projection output: {error}")))?;
+            let link: String = projection.try_get("link_name")
+                .map_err(|error| crate::error::internal(format!("Invalid projection link: {error}")))?;
+            let source: String = projection.try_get("source_name")
+                .map_err(|error| crate::error::internal(format!("Invalid projection source: {error}")))?;
+            if let Some(behavior) = behaviors.get_mut(&output) {
+                behavior.generated = true;
+                behavior.read_only = true;
+                behavior.generated_from = format!("{link}.{source}");
+            }
+        }
+        behavior_by_table.insert(table_name.clone(), behaviors);
         let mappings = load_table_column_mappings(db_pool, table_definition_id, &stored_columns)
             .await
             .map_err(|e| crate::error::internal(format!("Failed to load column mappings: {}", e)))?;

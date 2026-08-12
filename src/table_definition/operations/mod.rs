@@ -8,6 +8,7 @@ pub mod get_profile_details;
 pub mod get_profile_tree;
 pub mod get_table_catalog;
 pub mod list_column_types;
+pub mod link_column_projection;
 pub mod post_table_definition;
 pub mod rename_column_alias;
 

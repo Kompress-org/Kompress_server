@@ -505,6 +505,13 @@ pub async fn post_table_definition(
     db_pool: &PgPool,
     request: PostTableDefinitionRequest,
 ) -> Result<TableDefinitionResponse, Status> {
+    if request
+        .columns
+        .iter()
+        .any(|column| super::link_column_projection::has_projection_type(&column.field_type))
+    {
+        return super::link_column_projection::post_table_definition(db_pool, request).await;
+    }
     let prepared = prepare_table_definition(request)?;
 
     save_table_definition(db_pool, prepared).await

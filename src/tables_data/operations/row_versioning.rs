@@ -335,7 +335,7 @@ async fn current_version(
         .ok_or_else(|| Status::not_found("Row not found"))
 }
 
-fn proto_i64(value: &ProtoValue, column: &str) -> Result<Option<i64>, Status> {
+pub(crate) fn proto_i64(value: &ProtoValue, column: &str) -> Result<Option<i64>, Status> {
     match &value.kind {
         Some(Kind::NullValue(_)) | None => Ok(None),
         Some(Kind::NumberValue(value)) if value.fract() == 0.0 => Ok(Some(*value as i64)),

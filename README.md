@@ -34,6 +34,47 @@ nix develop
 # Then same DB + env + run steps as above
 ```
 
+## Without a Rust toolchain (prebuilt binaries)
+
+To run on a machine that has no Rust installed, build the binaries on a Rust
+machine and copy them over together with the migrations:
+
+```sh
+cargo build --release --package server --package client
+cargo install sqlx-cli --locked
+```
+
+Ship to the target machine:
+
+- `target/release/server`
+- `target/release/client`
+- the `sqlx` binary (from `~/.cargo/bin/sqlx`)
+- the `server/migrations/` directory
+- an `.env` with `RUST_DB_*` and `JWT_SECRET` set (see below)
+
+On the target machine, PostgreSQL is the only install step:
+
+```sh
+sudo apt install postgresql
+
+psql postgres -c "CREATE USER multi_psql_dev WITH PASSWORD '...';"
+psql postgres -c "CREATE DATABASE multi_rust_dev OWNER multi_psql_dev;"
+psql postgres -c "GRANT ALL PRIVILEGES ON DATABASE multi_rust_dev TO multi_psql_dev;"
+
+./sqlx migrate run --source migrations
+```
+
+Then run from the directory that contains `.env`:
+
+```sh
+./server server
+./client
+```
+
+> Build on the oldest Ubuntu you support, or use
+> `--target x86_64-unknown-linux-musl` for a static binary that runs on any
+> Linux x86_64 regardless of the glibc version.
+
 ## Environment variables
 
 | Variable | Required | Default | Description |

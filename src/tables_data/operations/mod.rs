@@ -4,6 +4,7 @@ pub mod get_ecb_conversion_evidence;
 pub mod get_table_data;
 pub mod get_table_data_by_position;
 pub mod get_table_data_count;
+pub(crate) mod link_projections;
 pub mod row_versioning;
 pub mod post_table_data;
 pub mod put_table_data;

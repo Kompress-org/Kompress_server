@@ -48,7 +48,7 @@ struct SqlColumnAddition {
     required: bool,
 }
 
-struct PreparedAddColumns {
+pub(crate) struct PreparedAddColumns {
     profile_name: String,
     table_name: String,
     columns: Vec<PreparedColumn>,
@@ -59,6 +59,13 @@ pub async fn add_table_columns(
     db_pool: &PgPool,
     request: AddTableColumnsRequest,
 ) -> Result<TableDefinitionResponse, Status> {
+    if request
+        .columns
+        .iter()
+        .any(|column| super::link_column_projection::has_projection_type(&column.field_type))
+    {
+        return super::link_column_projection::add_table_columns(db_pool, request).await;
+    }
     let prepared = prepare_add_columns(request)?;
 
     save_added_columns(db_pool, prepared).await
@@ -87,7 +94,7 @@ async fn save_added_columns(
     }
 }
 
-fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddColumns, Status> {
+pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddColumns, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
         return Err(Status::invalid_argument(
@@ -201,7 +208,7 @@ fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddCol
     })
 }
 
-async fn execute_add_columns(
+pub(crate) async fn execute_add_columns(
     tx: &mut Transaction<'_, Postgres>,
     prepared: PreparedAddColumns,
 ) -> Result<TableDefinitionResponse, Status> {

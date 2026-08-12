@@ -102,6 +102,26 @@ pub async fn post_table_script(
         ))
     })?;
 
+    let target_is_projection = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM table_definition_link_projections projection
+               JOIN table_definition_columns output ON output.id = projection.output_column_id
+               WHERE output.table_definition_id = $1 AND output.physical_name = $2
+           )"#,
+    )
+    .bind(table_def.id)
+    .bind(&target_physical_column)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to inspect projection target: {error}")))?;
+    if target_is_projection {
+        return Err(Status::invalid_argument(format!(
+            "Linked projection column '{}' cannot have a Steel script",
+            request.target_column
+        )));
+    }
+
     if table_column_has_data_in_tx(
         &mut tx,
         &table_def.schema_name,
