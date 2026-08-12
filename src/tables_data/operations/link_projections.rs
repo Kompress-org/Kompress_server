@@ -1,110 +1,216 @@
-use prost_types::Value as ProtoValue;
+use prost_types::{Value as ProtoValue, value::Kind};
 use sqlx::{Postgres, Row, Transaction};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use tonic::Status;
+
+use crate::table_definition::models::map_field_type;
 
 #[derive(Debug)]
 pub(crate) struct ProjectionWrite {
     pub(crate) output_physical_name: String,
-    pub(crate) target_schema: String,
-    pub(crate) target_table: String,
-    pub(crate) source_physical_name: String,
-    pub(crate) row_id: Option<i64>,
+    pub(crate) sql_type: String,
+    pub(crate) value: Option<String>,
 }
 
-pub(crate) struct ProjectionWriteGroup {
-    pub(crate) target_schema: String,
-    pub(crate) target_table: String,
-    pub(crate) row_id: Option<i64>,
-    pub(crate) writes: Vec<ProjectionWrite>,
+pub(crate) struct LinkWrites {
+    pub(crate) versions: Vec<(String, Option<i64>)>,
+    pub(crate) projections: Vec<ProjectionWrite>,
 }
 
-pub(crate) fn group_writes(writes: Vec<ProjectionWrite>) -> Vec<ProjectionWriteGroup> {
-    let mut groups: Vec<ProjectionWriteGroup> = Vec::new();
-    for write in writes {
-        if let Some(group) = groups.iter_mut().find(|group| {
-            group.target_schema == write.target_schema
-                && group.target_table == write.target_table
-                && group.row_id == write.row_id
-        }) {
-            group.writes.push(write);
-        } else {
-            groups.push(ProjectionWriteGroup {
-                target_schema: write.target_schema.clone(),
-                target_table: write.target_table.clone(),
-                row_id: write.row_id,
-                writes: vec![write],
-            });
-        }
-    }
-    groups
+struct ProjectionMetadata {
+    output_display_name: String,
+    output_physical_name: String,
+    source_physical_name: String,
+    sql_type: String,
 }
 
-pub(crate) async fn output_names<'e, E>(executor: E, table_definition_id: i64) -> Result<HashSet<String>, Status>
-where
-    E: sqlx::PgExecutor<'e>,
-{
-    sqlx::query_scalar::<_, String>(
-        r#"SELECT output.display_name
-           FROM table_definition_link_projections projection
-           JOIN table_definition_columns output ON output.id = projection.output_column_id
-           WHERE output.table_definition_id = $1"#,
-    )
-    .bind(table_definition_id)
-    .fetch_all(executor)
-    .await
-    .map(|names| names.into_iter().collect())
-    .map_err(|error| crate::error::internal(format!("Failed to load projection columns: {error}")))
+struct LinkMetadata {
+    display_name: String,
+    version_column: String,
+    target_schema: String,
+    target_table: String,
+    projections: Vec<ProjectionMetadata>,
 }
 
-pub(crate) async fn writes_for_input(
+pub(crate) async fn resolve_writes(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
     data: &HashMap<String, ProtoValue>,
     current_values: Option<&HashMap<String, String>>,
-) -> Result<Vec<ProjectionWrite>, Status> {
+) -> Result<LinkWrites, Status> {
+    let links = load_links(tx, table_definition_id).await?;
+    if links.is_empty() {
+        return Ok(LinkWrites {
+            versions: Vec::new(),
+            projections: Vec::new(),
+        });
+    }
+    if let Some(output) = links
+        .iter()
+        .flat_map(|link| link.projections.iter())
+        .find(|projection| data.contains_key(&projection.output_display_name))
+    {
+        return Err(Status::invalid_argument(format!(
+            "Linked projection column '{}' is read-only",
+            output.output_display_name
+        )));
+    }
+
+    let mut versions = Vec::new();
+    let mut projection_writes = Vec::new();
+    for link in links {
+        let Some(value) = data.get(&link.display_name) else { continue };
+        let target_row_id = proto_i64(value, &link.display_name)?;
+        let unchanged = target_row_id.is_some_and(|id| {
+            current_values
+                .and_then(|values| values.get(&link.display_name))
+                .and_then(|value| value.parse::<i64>().ok())
+                == Some(id)
+        });
+        if unchanged {
+            continue;
+        }
+
+        let target_version = match target_row_id {
+            Some(row_id) => {
+                let selections = link
+                    .projections
+                    .iter()
+                    .enumerate()
+                    .map(|(index, projection)| {
+                        format!(
+                            "{}::TEXT AS {}",
+                            quote(&projection.source_physical_name),
+                            quote(&format!("projection_{index}")),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let projection_clause = (!selections.is_empty())
+                    .then(|| format!(", {}", selections.join(", ")))
+                    .unwrap_or_default();
+                let sql = format!(
+                    "SELECT version{projection_clause} FROM {}.{} \
+                     WHERE id = $1 AND deleted = FALSE FOR KEY SHARE",
+                    quote(&link.target_schema),
+                    quote(&link.target_table),
+                );
+                let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .bind(row_id)
+                    .fetch_optional(&mut **tx)
+                    .await
+                    .map_err(|error| crate::error::internal(format!(
+                        "Failed to load linked row values: {error}"
+                    )))?
+                    .ok_or_else(|| Status::invalid_argument(format!(
+                        "Link '{}' points to a missing row",
+                        link.display_name
+                    )))?;
+                for (index, projection) in link.projections.into_iter().enumerate() {
+                    projection_writes.push(ProjectionWrite {
+                        output_physical_name: projection.output_physical_name,
+                        sql_type: projection.sql_type,
+                        value: row
+                            .try_get(format!("projection_{index}").as_str())
+                            .map_err(row_error)?,
+                    });
+                }
+                Some(row.try_get("version").map_err(row_error)?)
+            }
+            None => {
+                projection_writes.extend(link.projections.into_iter().map(|projection| {
+                    ProjectionWrite {
+                        output_physical_name: projection.output_physical_name,
+                        sql_type: projection.sql_type,
+                        value: None,
+                    }
+                }));
+                None
+            }
+        };
+        versions.push((link.version_column, target_version));
+    }
+
+    Ok(LinkWrites {
+        versions,
+        projections: projection_writes,
+    })
+}
+
+async fn load_links(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+) -> Result<Vec<LinkMetadata>, Status> {
     let rows = sqlx::query(
-        r#"SELECT output.physical_name AS output_physical,
+        r#"SELECT link.column_id, link.version_column_name,
                   link_column.display_name AS link_name,
                   target.table_name AS target_table,
                   target_schema.name AS target_schema,
+                  output.display_name AS output_display,
+                  output.physical_name AS output_physical,
+                  output.field_type AS output_field_type,
                   source_column.physical_name AS source_physical
-           FROM table_definition_link_projections projection
-           JOIN table_definition_columns output ON output.id = projection.output_column_id
-           JOIN table_definition_links link ON link.column_id = projection.link_column_id
+           FROM table_definition_links link
            JOIN table_definition_columns link_column ON link_column.id = link.column_id
            JOIN table_definitions target ON target.id = link.linked_table_id
            JOIN schemas target_schema ON target_schema.id = target.schema_id
-           JOIN table_definition_columns source_column ON source_column.id = projection.source_column_id
-           WHERE output.table_definition_id = $1
-           ORDER BY output.ordinal"#,
+           LEFT JOIN table_definition_link_projections projection
+             ON projection.link_column_id = link.column_id
+           LEFT JOIN table_definition_columns output
+             ON output.id = projection.output_column_id
+           LEFT JOIN table_definition_columns source_column
+             ON source_column.id = projection.source_column_id
+           WHERE link.source_table_id = $1
+           ORDER BY link.column_id, output.ordinal"#,
     )
     .bind(table_definition_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to load projection writes: {error}")))?;
-    let mut writes = Vec::new();
+    .map_err(|error| crate::error::internal(format!(
+        "Failed to load link and projection definitions: {error}"
+    )))?;
+
+    let mut links = Vec::<LinkMetadata>::new();
+    let mut current_link_id = None;
     for row in rows {
-        let link_name: String = row.try_get("link_name").map_err(row_error)?;
-        let Some(value) = data.get(&link_name) else { continue };
-        let row_id = super::row_versioning::proto_i64(value, &link_name)?;
-        if row_id.is_some_and(|id| {
-            current_values
-                .and_then(|values| values.get(&link_name))
-                .and_then(|value| value.parse::<i64>().ok())
-                == Some(id)
-        }) {
-            continue;
+        let link_id: i64 = row.try_get("column_id").map_err(row_error)?;
+        if current_link_id != Some(link_id) {
+            links.push(LinkMetadata {
+                display_name: row.try_get("link_name").map_err(row_error)?,
+                version_column: row.try_get("version_column_name").map_err(row_error)?,
+                target_schema: row.try_get("target_schema").map_err(row_error)?,
+                target_table: row.try_get("target_table").map_err(row_error)?,
+                projections: Vec::new(),
+            });
+            current_link_id = Some(link_id);
         }
-        writes.push(ProjectionWrite {
-            output_physical_name: row.try_get("output_physical").map_err(row_error)?,
-            target_schema: row.try_get("target_schema").map_err(row_error)?,
-            target_table: row.try_get("target_table").map_err(row_error)?,
-            source_physical_name: row.try_get("source_physical").map_err(row_error)?,
-            row_id,
-        });
+        let output_display: Option<String> = row.try_get("output_display").map_err(row_error)?;
+        if let Some(output_display_name) = output_display {
+            let field_type: String = row.try_get("output_field_type").map_err(row_error)?;
+            links.last_mut().expect("link was just inserted").projections.push(
+                ProjectionMetadata {
+                    output_display_name,
+                    output_physical_name: row.try_get("output_physical").map_err(row_error)?,
+                    source_physical_name: row.try_get("source_physical").map_err(row_error)?,
+                    sql_type: map_field_type(&field_type)?,
+                },
+            );
+        }
     }
-    Ok(writes)
+    Ok(links)
+}
+
+fn proto_i64(value: &ProtoValue, column: &str) -> Result<Option<i64>, Status> {
+    match &value.kind {
+        Some(Kind::NullValue(_)) | None => Ok(None),
+        Some(Kind::NumberValue(value)) if value.fract() == 0.0 => Ok(Some(*value as i64)),
+        Some(Kind::StringValue(value)) if value.trim().is_empty() => Ok(None),
+        Some(Kind::StringValue(value)) => value.parse::<i64>().map(Some).map_err(|_| {
+            Status::invalid_argument(format!("Link '{column}' must contain a row id"))
+        }),
+        _ => Err(Status::invalid_argument(format!(
+            "Link '{column}' must contain a row id"
+        ))),
+    }
 }
 
 pub(crate) fn quote(identifier: &str) -> String {
@@ -112,5 +218,5 @@ pub(crate) fn quote(identifier: &str) -> String {
 }
 
 fn row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("Invalid projection metadata: {error}"))
+    crate::error::internal(format!("Invalid link projection metadata: {error}"))
 }

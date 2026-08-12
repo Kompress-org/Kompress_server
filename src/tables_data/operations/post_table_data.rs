@@ -314,13 +314,6 @@ async fn post_table_data_attempt(
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| crate::error::internal(format!("Column parsing error: {}", e)))?;
-    let projection_outputs = super::link_projections::output_names(db_pool, table_def.id).await?;
-    if let Some(column) = request.data.keys().find(|column| projection_outputs.contains(*column)) {
-        return Err(Status::invalid_argument(format!(
-            "Linked projection column '{}' is read-only",
-            column
-        )));
-    }
     if let Some(column) = stored_columns
         .iter()
         .find(|column| column.quantity_ledger && request.data.contains_key(&column.name))
@@ -450,20 +443,15 @@ async fn post_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to isolate data transaction: {}", error))
         })?;
-    let link_version_writes = super::row_versioning::validated_link_version_writes(
+    let link_writes = super::link_projections::resolve_writes(
         &mut tx,
         table_def.id,
         &request.data,
         None,
     )
     .await?;
-    let projection_writes = super::link_projections::writes_for_input(
-        &mut tx,
-        table_def.id,
-        &request.data,
-        None,
-    )
-    .await?;
+    let link_version_writes = link_writes.versions;
+    let projection_writes = link_writes.projections;
     if let Some(idempotency) = &idempotency {
         let reserved = sqlx::query(
             r#"INSERT INTO table_data_post_idempotency
@@ -676,7 +664,6 @@ async fn post_table_data_attempt(
     let mut params = PgArguments::default();
     let mut columns_list = Vec::new();
     let mut placeholders = Vec::new();
-    let mut projection_ctes = Vec::new();
     let mut param_idx = 1;
 
     for (col, proto_value) in request.data {
@@ -933,37 +920,16 @@ async fn post_table_data_attempt(
         param_idx += 1;
     }
 
-    for (group_index, group) in super::link_projections::group_writes(projection_writes)
-        .into_iter()
-        .enumerate()
-    {
-        if let Some(row_id) = group.row_id {
-            params.add(row_id).map_err(|error| {
-                crate::error::internal(format!("Failed to bind projection row: {error}"))
-            })?;
-            let cte = format!("__link_projection_{group_index}");
-            projection_ctes.push(format!(
-                "{} AS (SELECT * FROM {}.{} WHERE id = ${} AND deleted = FALSE)",
-                super::link_projections::quote(&cte),
-                super::link_projections::quote(&group.target_schema),
-                super::link_projections::quote(&group.target_table),
-                param_idx,
-            ));
-            param_idx += 1;
-            for projection in group.writes {
-                columns_list.push(super::link_projections::quote(&projection.output_physical_name));
-                placeholders.push(format!(
-                    "(SELECT {} FROM {})",
-                    super::link_projections::quote(&projection.source_physical_name),
-                    super::link_projections::quote(&cte),
-                ));
-            }
-        } else {
-            for projection in group.writes {
-                columns_list.push(super::link_projections::quote(&projection.output_physical_name));
-                placeholders.push("NULL".to_string());
-            }
-        }
+    for projection in projection_writes {
+        params.add(projection.value).map_err(|error| {
+            crate::error::internal(format!("Failed to bind projection value: {error}"))
+        })?;
+        columns_list.push(super::link_projections::quote(&projection.output_physical_name));
+        placeholders.push(format!(
+            "(${}::TEXT)::{}",
+            param_idx, projection.sql_type,
+        ));
+        param_idx += 1;
     }
 
     for (version_column, version) in link_version_writes {
@@ -980,12 +946,8 @@ async fn post_table_data_attempt(
     }
 
     // SQL INJECTION chatgpt said its safe I didnt verify
-    let with_clause = (!projection_ctes.is_empty())
-        .then(|| format!("WITH {} ", projection_ctes.join(", ")))
-        .unwrap_or_default();
     let sql = format!(
-        "{}INSERT INTO {} ({}) VALUES ({}) RETURNING id",
-        with_clause,
+        "INSERT INTO {} ({}) VALUES ({}) RETURNING id",
         qualified_table,
         columns_list.join(", "),
         placeholders.join(", ")

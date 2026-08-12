@@ -1,11 +1,10 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use common::proto::komp_ac::tables_data::{
     ArchiveTableDataRequest, ArchiveTableDataResponse,
     TableUpdateImpactRequest, TableUpdateImpactResponse,
 };
 use jiff::Timestamp;
-use prost_types::{value::Kind, Value as ProtoValue};
 use serde_json::Value;
 use sqlx::{Arguments, PgPool, Postgres, Row, Transaction, postgres::PgArguments};
 use tonic::Status;
@@ -135,89 +134,6 @@ pub async fn row_version_has_references(
     Ok(!profiles_using_version(tx, target, row_id, version).await?.is_empty())
 }
 
-pub async fn validated_link_version_writes(
-    tx: &mut Transaction<'_, Postgres>,
-    source_table_id: i64,
-    data: &HashMap<String, ProtoValue>,
-    current_values: Option<&HashMap<String, String>>,
-) -> Result<Vec<(String, Option<i64>)>, Status> {
-    let mut writes = Vec::new();
-    for link in load_links(tx, source_table_id).await? {
-        let Some(value) = data.get(&link.display_name) else { continue };
-        let target_row_id = proto_i64(value, &link.display_name)?;
-        let unchanged = target_row_id.is_some_and(|id| {
-            current_values
-                .and_then(|values| values.get(&link.display_name))
-                .and_then(|value| value.parse::<i64>().ok())
-                == Some(id)
-        });
-        if unchanged {
-            continue;
-        }
-        let target_version = match target_row_id {
-            Some(id) => {
-                let sql = format!(
-                    "SELECT version FROM {} WHERE id = $1 AND deleted = FALSE FOR KEY SHARE",
-                    qualified(&link.target_schema, &link.target_table),
-                );
-                let version = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-                    .bind(id)
-                    .fetch_optional(&mut **tx)
-                    .await
-                    .map_err(internal("load linked row version"))?
-                    .ok_or_else(|| Status::invalid_argument(format!(
-                        "Link '{}' points to a missing row",
-                        link.display_name
-                    )))?;
-                Some(version)
-            }
-            None => None,
-        };
-        writes.push((link.version_column, target_version));
-    }
-    Ok(writes)
-}
-
-struct LinkMetadata {
-    display_name: String,
-    version_column: String,
-    target_schema: String,
-    target_table: String,
-}
-
-async fn load_links(
-    tx: &mut Transaction<'_, Postgres>,
-    source_table_id: i64,
-) -> Result<Vec<LinkMetadata>, Status> {
-    load_links_executor(&mut **tx, source_table_id).await
-}
-
-async fn load_links_executor<'e, E>(executor: E, source_table_id: i64) -> Result<Vec<LinkMetadata>, Status>
-where
-    E: sqlx::PgExecutor<'e>,
-{
-    let rows = sqlx::query(
-        r#"SELECT source_column.display_name, source_column.physical_name,
-                  link.version_column_name, target.table_name,
-                  target_schema.name AS schema_name
-           FROM table_definition_links link
-           JOIN table_definition_columns source_column ON source_column.id = link.column_id
-           JOIN table_definitions target ON target.id = link.linked_table_id
-           JOIN schemas target_schema ON target_schema.id = target.schema_id
-           WHERE link.source_table_id = $1"#,
-    )
-    .bind(source_table_id)
-    .fetch_all(executor)
-    .await
-    .map_err(internal("load link definitions"))?;
-    rows.into_iter().map(|row| Ok(LinkMetadata {
-        display_name: row.try_get("display_name").map_err(row_error)?,
-        version_column: row.try_get("version_column_name").map_err(row_error)?,
-        target_schema: row.try_get("schema_name").map_err(row_error)?,
-        target_table: row.try_get("table_name").map_err(row_error)?,
-    })).collect()
-}
-
 async fn profiles_using_version(
     tx: &mut Transaction<'_, Postgres>,
     target: &ResolvedTable,
@@ -333,18 +249,6 @@ async fn current_version(
         .await
         .map_err(internal("load row version"))?
         .ok_or_else(|| Status::not_found("Row not found"))
-}
-
-pub(crate) fn proto_i64(value: &ProtoValue, column: &str) -> Result<Option<i64>, Status> {
-    match &value.kind {
-        Some(Kind::NullValue(_)) | None => Ok(None),
-        Some(Kind::NumberValue(value)) if value.fract() == 0.0 => Ok(Some(*value as i64)),
-        Some(Kind::StringValue(value)) if value.trim().is_empty() => Ok(None),
-        Some(Kind::StringValue(value)) => value.parse::<i64>().map(Some).map_err(|_| {
-            Status::invalid_argument(format!("Link '{column}' must contain a row id"))
-        }),
-        _ => Err(Status::invalid_argument(format!("Link '{column}' must contain a row id"))),
-    }
 }
 
 fn qualified(schema: &str, table: &str) -> String {

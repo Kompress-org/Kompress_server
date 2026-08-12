@@ -34,6 +34,8 @@ pub struct ColumnTypeSpec {
     /// A definition row that expands into companion columns and leaves no
     /// column of its own name behind.
     pub compound: bool,
+    /// Safe to copy as one logical value into one projection column.
+    pub projection_atomic: bool,
     pub spelling: TypeSpelling,
     pub requires_currency: bool,
     pub creation_only: bool,
@@ -49,6 +51,7 @@ impl ColumnTypeSpec {
             name,
             declarable: true,
             compound: false,
+            projection_atomic: false,
             spelling: TypeSpelling::Bare,
             requires_currency: false,
             creation_only: false,
@@ -71,6 +74,13 @@ impl ColumnTypeSpec {
     const fn quantity_ledger(self) -> Self {
         Self {
             allows_quantity_ledger: true,
+            ..self
+        }
+    }
+
+    const fn projection_atomic(self) -> Self {
+        Self {
+            projection_atomic: true,
             ..self
         }
     }
@@ -120,36 +130,37 @@ impl ColumnTypeSpec {
 
 /// The complete vocabulary returned by `ListColumnTypes`.
 pub const COLUMN_TYPE_CATALOG: &[ColumnTypeSpec] = &[
-    ColumnTypeSpec::declarable("text"),
-    ColumnTypeSpec::declarable("boolean"),
+    ColumnTypeSpec::declarable("text").projection_atomic(),
+    ColumnTypeSpec::declarable("boolean").projection_atomic(),
     ColumnTypeSpec::declarable("phone"),
     ColumnTypeSpec::declarable("iban"),
-    ColumnTypeSpec::declarable("credit_card"),
-    ColumnTypeSpec::declarable("email_address"),
-    ColumnTypeSpec::declarable("duration"),
-    ColumnTypeSpec::declarable("period"),
-    ColumnTypeSpec::declarable("numeric"),
-    ColumnTypeSpec::declarable("int").quantity_ledger(),
-    ColumnTypeSpec::declarable("bigint").quantity_ledger(),
+    ColumnTypeSpec::declarable("credit_card").projection_atomic(),
+    ColumnTypeSpec::declarable("email_address").projection_atomic(),
+    ColumnTypeSpec::declarable("duration").projection_atomic(),
+    ColumnTypeSpec::declarable("period").projection_atomic(),
+    ColumnTypeSpec::declarable("numeric").projection_atomic(),
+    ColumnTypeSpec::declarable("int").projection_atomic().quantity_ledger(),
+    ColumnTypeSpec::declarable("bigint").projection_atomic().quantity_ledger(),
     ColumnTypeSpec::declarable("money")
+        .projection_atomic()
         .with_currency()
         .quantity_ledger(),
     ColumnTypeSpec {
         spelling: TypeSpelling::Decimal,
-        ..ColumnTypeSpec::declarable("decimal").quantity_ledger()
+        ..ColumnTypeSpec::declarable("decimal").projection_atomic().quantity_ledger()
     },
     ColumnTypeSpec {
         spelling: TypeSpelling::Link,
         ..ColumnTypeSpec::declarable(LINK_FIELD_TYPE)
     },
-    ColumnTypeSpec::declarable("date").in_group("temporal"),
-    ColumnTypeSpec::declarable("time").in_group("temporal"),
-    ColumnTypeSpec::declarable("instant").in_group("temporal"),
-    ColumnTypeSpec::declarable("raw_datetime").in_group("temporal"),
-    ColumnTypeSpec::declarable("gtin_8").in_group("gtin"),
-    ColumnTypeSpec::declarable("gtin_12").in_group("gtin"),
-    ColumnTypeSpec::declarable("gtin_13").in_group("gtin"),
-    ColumnTypeSpec::declarable("gtin_14").in_group("gtin"),
+    ColumnTypeSpec::declarable("date").projection_atomic().in_group("temporal"),
+    ColumnTypeSpec::declarable("time").projection_atomic().in_group("temporal"),
+    ColumnTypeSpec::declarable("instant").projection_atomic().in_group("temporal"),
+    ColumnTypeSpec::declarable("raw_datetime").projection_atomic().in_group("temporal"),
+    ColumnTypeSpec::declarable("gtin_8").projection_atomic().in_group("gtin"),
+    ColumnTypeSpec::declarable("gtin_12").projection_atomic().in_group("gtin"),
+    ColumnTypeSpec::declarable("gtin_13").projection_atomic().in_group("gtin"),
+    ColumnTypeSpec::declarable("gtin_14").projection_atomic().in_group("gtin"),
     ColumnTypeSpec::compound(ACCOUNTING_FIELD_TYPE).with_currency(),
     ColumnTypeSpec::compound(ACCOUNTING_TRANSFER_FIELD_TYPE),
     ColumnTypeSpec::generated("phone_extension"),

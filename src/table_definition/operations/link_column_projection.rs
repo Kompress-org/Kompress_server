@@ -5,9 +5,7 @@ use common::proto::komp_ac::table_definition::{
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 
-use crate::table_definition::models::{
-    is_accounting_transfer_generated_type, link_target, map_field_type,
-};
+use crate::table_definition::models::{link_target, map_field_type};
 
 use super::add_table_columns::{execute_add_columns, prepare_add_columns};
 use super::post_table_definition::{execute_table_definition, prepare_table_definition};
@@ -312,7 +310,7 @@ async fn resolve_source_column(
     let field_type: String = row.try_get("field_type").map_err(row_error)?;
     if row.try_get::<bool, _>("is_link").map_err(row_error)?
         || row.try_get::<bool, _>("is_projection").map_err(row_error)?
-        || is_unsupported_source_type(&field_type)
+        || !is_atomic_projection_source_type(&field_type)
     {
         return Err(Status::invalid_argument(format!(
             "Column '{}.{}' cannot be used as a linked projection source",
@@ -355,16 +353,11 @@ fn validate_projection_names(projection: &ProjectionDefinition) -> Result<(), St
     Ok(())
 }
 
-fn is_unsupported_source_type(field_type: &str) -> bool {
-    let normalized = field_type.to_ascii_lowercase();
-    normalized == "accounting"
-        || normalized == "accounting_transfer"
-        || normalized == "phone"
-        || normalized == "iban"
-        || normalized.starts_with("phone_")
-        || normalized.starts_with("iban_")
-        || is_accounting_transfer_generated_type(&normalized)
-        || link_target(&normalized).is_some()
+fn is_atomic_projection_source_type(field_type: &str) -> bool {
+    crate::column_types::registry::COLUMN_TYPE_CATALOG
+        .iter()
+        .find(|spec| spec.describes(field_type))
+        .is_some_and(|spec| spec.projection_atomic)
 }
 
 async fn register_projection(
@@ -485,4 +478,50 @@ fn quote(identifier: &str) -> String {
 
 fn row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Invalid link projection metadata: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_atomic_projection_source_type;
+
+    #[test]
+    fn only_explicitly_atomic_types_can_source_a_projection() {
+        for field_type in [
+            "text",
+            "boolean",
+            "int",
+            "bigint",
+            "numeric",
+            "decimal(12,3)",
+            "money",
+            "date",
+            "time",
+            "instant",
+            "raw_datetime",
+            "duration",
+            "period",
+            "credit_card",
+            "email_address",
+            "gtin_13",
+        ] {
+            assert!(
+                is_atomic_projection_source_type(field_type),
+                "{field_type} should be projectable"
+            );
+        }
+        for field_type in [
+            "phone",
+            "iban",
+            "accounting",
+            "accounting_transfer",
+            "link(customers)",
+            "phone_extension",
+            "unknown_future_type",
+        ] {
+            assert!(
+                !is_atomic_projection_source_type(field_type),
+                "{field_type} should not be projectable"
+            );
+        }
+    }
 }

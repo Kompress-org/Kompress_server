@@ -132,6 +132,20 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: PgPool
     assert_eq!(money_metadata.1, "half_up");
     assert_eq!(money_metadata.2.as_deref(), Some("USD"));
 
+    let missing_target = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: "orders".into(),
+            data: HashMap::from([("customer".into(), row_id(i64::MAX))]),
+        },
+        &indexer,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing_target.code(), tonic::Code::InvalidArgument);
+    assert!(missing_target.message().contains("points to a missing row"));
+
     let error = post_table_data(
         &pool,
         PostTableDataRequest {
