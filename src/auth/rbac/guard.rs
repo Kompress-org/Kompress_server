@@ -134,17 +134,33 @@ pub async fn authorize_table<T>(
     action: &str,
 ) -> Result<(), Status> {
     let role = role_of(pool, request).await?;
-    reject_structural_write(&role, action)?;
+    authorize_table_for_role(pool, &role, profile, table, action).await
+}
+
+/// Checks a table family root against an already-loaded role.
+pub async fn authorize_table_for_role(
+    pool: &PgPool,
+    role: &str,
+    profile: &str,
+    table: &str,
+    action: &str,
+) -> Result<(), Status> {
+    reject_structural_write(role, action)?;
 
     let Some(object) = resolve_table_object(pool, profile, table).await? else {
         return Err(unknown_table(profile, table));
     };
-
-    if enforce(&role, &object, action).map_err(|e| crate::error::internal(e.to_string()))? {
+    if enforce(role, &object, action).map_err(|e| crate::error::internal(e.to_string()))? {
         Ok(())
     } else {
-        Err(denied(&role, &object, action))
+        Err(denied(role, &object, action))
     }
+}
+
+/// Checks an already-resolved table family root without another catalog query.
+pub fn may_read_table_root(role: &str, profile: &str, root_table: &str) -> Result<bool, Status> {
+    enforce(role, &table_object(profile, root_table), action::READ)
+        .map_err(|e| crate::error::internal(e.to_string()))
 }
 
 /// Journal access for one profile. Journals are their own object namespace so

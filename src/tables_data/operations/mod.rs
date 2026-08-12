@@ -20,9 +20,13 @@ use super::status::{
 
 pub use delete_table_data::delete_table_data;
 pub use get_ecb_conversion_evidence::list_ecb_conversion_evidence;
-pub use get_table_data::{get_table_data_version_for_timezone, get_table_data, get_table_data_for_timezone};
+pub use get_table_data::{
+    get_table_data, get_table_data_for_timezone, get_table_data_for_timezone_with_link_access,
+    get_table_data_version_for_timezone, get_table_data_version_for_timezone_with_link_access,
+};
 pub use get_table_data_by_position::{
     get_table_data_by_position, get_table_data_by_position_for_timezone,
+    get_table_data_by_position_for_timezone_with_link_access,
 };
 pub use get_table_data_count::get_table_data_count;
 pub use row_versioning::{archive_table_data, table_update_impact};

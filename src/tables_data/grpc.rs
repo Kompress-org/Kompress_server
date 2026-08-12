@@ -9,8 +9,9 @@ use crate::auth::rbac::{self, action};
 use crate::column_types::phone_number::validate_phone_country;
 use crate::column_types::temporal::validate_timezone;
 use crate::tables_data::operations::{
-    delete_table_data, get_table_data_by_position_for_timezone, get_table_data_count,
-    get_table_data_for_timezone, get_table_data_version_for_timezone, post_table_data_bulk_for_timezone,
+    delete_table_data, get_table_data_by_position_for_timezone_with_link_access,
+    get_table_data_count, get_table_data_for_timezone_with_link_access,
+    get_table_data_version_for_timezone_with_link_access, post_table_data_bulk_for_timezone,
     post_table_data_idempotent_for_timezone, put_table_data_for_timezone,
     put_table_data_confirmed_for_timezone, archive_table_data, table_update_impact,
 };
@@ -25,7 +26,8 @@ use common::proto::komp_ac::tables_data::{
     GetTableDataVersionRequest,
 };
 use jiff::{SignedDuration, Timestamp};
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
@@ -57,32 +59,43 @@ async fn authorize_table_action<T>(
     Ok(claims.sub)
 }
 
-async fn authorize_link_targets<T>(
+async fn readable_link_targets(
     db_pool: &PgPool,
-    request: &Request<T>,
+    role: &str,
     profile_name: &str,
     table_name: &str,
-) -> Result<(), Status> {
+) -> Result<HashSet<i64>, Status> {
     let source = crate::catalog::table_resolution::resolve_visible_table(
         db_pool,
         profile_name,
         table_name,
     )
     .await?;
-    let targets = sqlx::query_scalar::<_, String>(
-        r#"SELECT DISTINCT target.table_name
+    let targets = sqlx::query(
+        r#"SELECT DISTINCT target.id AS target_table_id,
+                  COALESCE(root.table_name, target.table_name) AS permission_table
            FROM table_definition_links link
            JOIN table_definitions target ON target.id = link.linked_table_id
+           LEFT JOIN table_definitions root ON root.id = target.root_table_definition_id
            WHERE link.source_table_id = $1"#,
     )
     .bind(source.table_definition_id)
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Linked table lookup failed: {error}")))?;
+    let mut readable = HashSet::new();
     for target in targets {
-        rbac::authorize_table(db_pool, request, profile_name, &target, action::READ).await?;
+        let target_table_id: i64 = target
+            .try_get("target_table_id")
+            .map_err(|error| crate::error::internal(format!("Linked table id invalid: {error}")))?;
+        let permission_table: String = target
+            .try_get("permission_table")
+            .map_err(|error| crate::error::internal(format!("Linked table root invalid: {error}")))?;
+        if rbac::may_read_table_root(role, profile_name, &permission_table)? {
+            readable.insert(target_table_id);
+        }
     }
-    Ok(())
+    Ok(readable)
 }
 
 /// Validates the client operation timestamp to bound the accepted replay window.
@@ -346,25 +359,30 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<GetTableDataRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
-        authorize_table_action(
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        rbac::authorize_table_for_role(
             &self.db_pool,
-            &request,
+            &role,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
             action::READ,
         )
         .await?;
-        authorize_link_targets(
+        let readable_link_targets = readable_link_targets(
             &self.db_pool,
-            &request,
+            &role,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
-        )
-        .await?;
+        ).await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
         let response =
-            get_table_data_for_timezone(&self.db_pool, request, &preferences.timezone).await?;
+            get_table_data_for_timezone_with_link_access(
+                &self.db_pool,
+                request,
+                &preferences.timezone,
+                Some(&readable_link_targets),
+            ).await?;
         Ok(Response::new(response))
     }
 
@@ -372,26 +390,27 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<GetTableDataVersionRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
-        authorize_table_action(
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        rbac::authorize_table_for_role(
             &self.db_pool,
-            &request,
+            &role,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
             action::READ,
         )
         .await?;
-        authorize_link_targets(
+        let readable_link_targets = readable_link_targets(
             &self.db_pool,
-            &request,
+            &role,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
-        )
-        .await?;
+        ).await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
-        let response = get_table_data_version_for_timezone(
+        let response = get_table_data_version_for_timezone_with_link_access(
             &self.db_pool,
             request.into_inner(),
             &preferences.timezone,
+            Some(&readable_link_targets),
         ).await?;
         Ok(Response::new(response))
     }
@@ -417,26 +436,30 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<GetTableDataByPositionRequest>,
     ) -> Result<Response<GetTableDataResponse>, Status> {
-        authorize_table_action(
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        rbac::authorize_table_for_role(
             &self.db_pool,
-            &request,
+            &role,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
             action::READ,
         )
         .await?;
-        authorize_link_targets(
+        let readable_link_targets = readable_link_targets(
             &self.db_pool,
-            &request,
+            &role,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
-        )
-        .await?;
+        ).await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
         let response =
-            get_table_data_by_position_for_timezone(&self.db_pool, request, &preferences.timezone)
-                .await?;
+            get_table_data_by_position_for_timezone_with_link_access(
+                &self.db_pool,
+                request,
+                &preferences.timezone,
+                Some(&readable_link_targets),
+            ).await?;
         Ok(Response::new(response))
     }
 }

@@ -4,6 +4,7 @@ use common::proto::komp_ac::tables_data::{
     GetTableDataByPositionRequest, GetTableDataRequest, GetTableDataResponse,
 };
 use sqlx::PgPool;
+use std::collections::HashSet;
 use tonic::Status;
 
 pub async fn get_table_data_by_position(
@@ -17,6 +18,16 @@ pub async fn get_table_data_by_position_for_timezone(
     db_pool: &PgPool,
     request: GetTableDataByPositionRequest,
     user_timezone: &str,
+) -> Result<GetTableDataResponse, Status> {
+    get_table_data_by_position_for_timezone_with_link_access(db_pool, request, user_timezone, None)
+        .await
+}
+
+pub async fn get_table_data_by_position_for_timezone_with_link_access(
+    db_pool: &PgPool,
+    request: GetTableDataByPositionRequest,
+    user_timezone: &str,
+    readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
@@ -61,7 +72,7 @@ pub async fn get_table_data_by_position_for_timezone(
         }
     };
 
-    super::get_table_data::get_table_data_for_timezone(
+    super::get_table_data::get_table_data_for_timezone_with_link_access(
         db_pool,
         GetTableDataRequest {
             profile_name,
@@ -69,6 +80,7 @@ pub async fn get_table_data_by_position_for_timezone(
             id,
         },
         user_timezone,
+        readable_link_targets,
     )
     .await
 }

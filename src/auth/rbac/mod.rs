@@ -46,8 +46,9 @@ pub mod roles;
 
 pub use grants::validate_grant_rules;
 pub use guard::{
-    authorize, authorize_area, authorize_ecb, authorize_journal, authorize_table, claims,
-    may_read_any_in_profile, may_read_table, resolve_table_object, role_of,
+    authorize, authorize_area, authorize_ecb, authorize_journal, authorize_table,
+    authorize_table_for_role, claims, may_read_any_in_profile, may_read_table,
+    may_read_table_root, resolve_table_object, role_of,
 };
 pub use objects::{
     ALL_DATA, ALL_ECB, ALL_JOURNALS, DATA_ACTIONS, ECB_ACTIONS, MANAGE, WRITE_ACTIONS, action,

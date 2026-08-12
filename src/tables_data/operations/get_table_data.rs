@@ -19,7 +19,7 @@ use jiff_sqlx::{
 };
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use tonic::Status;
 
 use crate::column_types::money::money_from_decimal;
@@ -37,6 +37,15 @@ pub async fn get_table_data_for_timezone(
     request: GetTableDataRequest,
     user_timezone: &str,
 ) -> Result<GetTableDataResponse, Status> {
+    get_table_data_for_timezone_with_link_access(db_pool, request, user_timezone, None).await
+}
+
+pub async fn get_table_data_for_timezone_with_link_access(
+    db_pool: &PgPool,
+    request: GetTableDataRequest,
+    user_timezone: &str,
+    readable_link_targets: Option<&HashSet<i64>>,
+) -> Result<GetTableDataResponse, Status> {
     load_table_data_version_for_timezone(
         db_pool,
         request.profile_name,
@@ -44,6 +53,7 @@ pub async fn get_table_data_for_timezone(
         request.id,
         0,
         user_timezone,
+        readable_link_targets,
     ).await
 }
 
@@ -52,6 +62,15 @@ pub async fn get_table_data_version_for_timezone(
     request: GetTableDataVersionRequest,
     user_timezone: &str,
 ) -> Result<GetTableDataResponse, Status> {
+    get_table_data_version_for_timezone_with_link_access(db_pool, request, user_timezone, None).await
+}
+
+pub async fn get_table_data_version_for_timezone_with_link_access(
+    db_pool: &PgPool,
+    request: GetTableDataVersionRequest,
+    user_timezone: &str,
+    readable_link_targets: Option<&HashSet<i64>>,
+) -> Result<GetTableDataResponse, Status> {
     load_table_data_version_for_timezone(
         db_pool,
         request.profile_name,
@@ -59,6 +78,7 @@ pub async fn get_table_data_version_for_timezone(
         request.id,
         request.version,
         user_timezone,
+        readable_link_targets,
     ).await
 }
 
@@ -69,6 +89,7 @@ async fn load_table_data_version_for_timezone(
     record_id: i64,
     requested_version: i64,
     user_timezone: &str,
+    readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetTableDataResponse, Status> {
     let mut loaded = load_table_data_payload_for_timezone(
         db_pool,
@@ -98,6 +119,20 @@ async fn load_table_data_version_for_timezone(
             user_timezone,
         )
         .await?;
+        if readable_link_targets
+            .is_some_and(|targets| !targets.contains(&link.target_table_id))
+        {
+            loaded.response.resolved_links.insert(
+                link.display_name,
+                ResolvedTableLink {
+                    id,
+                    saved: Some(restricted_link_version(link.saved_version, saved.response)),
+                    status: ResolvedTableLinkStatus::Restricted as i32,
+                    newer: None,
+                },
+            );
+            continue;
+        }
         let (status, newer) = if saved.current_deleted {
             (ResolvedTableLinkStatus::Deleted, None)
         } else if saved.current_version == link.saved_version {
@@ -155,6 +190,7 @@ async fn load_table_data_version_for_timezone(
 #[derive(Debug)]
 struct StoredLink {
     display_name: String,
+    target_table_id: i64,
     target_table: String,
     saved_version: i64,
 }
@@ -298,7 +334,8 @@ async fn load_table_data_payload_for_timezone(
         })
         .collect::<Vec<_>>();
     let link_version_rows = sqlx::query(
-        r#"SELECT source_column.display_name, link.version_column_name, target.table_name
+        r#"SELECT source_column.display_name, link.version_column_name,
+                  target.id AS target_table_id, target.table_name
            FROM table_definition_links link
            JOIN table_definition_columns source_column ON source_column.id = link.column_id
            JOIN table_definitions target ON target.id = link.linked_table_id
@@ -317,12 +354,14 @@ async fn load_table_data_payload_for_timezone(
             .map_err(|e| crate::error::internal(format!("Link version column read error: {e}")))?;
         let target_table: String = link.try_get("table_name")
             .map_err(|e| crate::error::internal(format!("Link target read error: {e}")))?;
+        let target_table_id: i64 = link.try_get("target_table_id")
+            .map_err(|e| crate::error::internal(format!("Link target id read error: {e}")))?;
         let alias = format!("__link_version_{index}");
         select_columns.push(format!(
             "{qualifier}\"{}\" AS \"{}\"",
             version_column.replace('"', "\"\""), alias,
         ));
-        link_version_aliases.push((display_name, target_table, alias));
+        link_version_aliases.push((display_name, target_table_id, target_table, alias));
     }
     let columns_clause = select_columns.join(", ");
 
@@ -465,12 +504,13 @@ async fn load_table_data_payload_for_timezone(
         .map(|column| data.get(column).cloned().unwrap_or_default())
         .collect();
     let mut links = Vec::new();
-    for (display_name, target_table, alias) in link_version_aliases {
+    for (display_name, target_table_id, target_table, alias) in link_version_aliases {
         if let Some(version) = row.try_get::<Option<i64>, _>(alias.as_str())
             .map_err(|e| crate::error::internal(format!("Link version read error: {e}")))?
         {
             links.push(StoredLink {
                 display_name,
+                target_table_id,
                 target_table,
                 saved_version: version,
             });
@@ -491,6 +531,25 @@ async fn load_table_data_payload_for_timezone(
     })
 }
 
+fn restricted_link_version(
+    version: i64,
+    response: GetTableDataResponse,
+) -> ResolvedTableLinkVersion {
+    let row_display_columns = response.row_display_columns;
+    let display_columns = row_display_columns.iter().cloned().collect::<HashSet<_>>();
+    let data = response
+        .data
+        .into_iter()
+        .filter(|(column, _)| display_columns.contains(column))
+        .collect();
+    ResolvedTableLinkVersion {
+        version,
+        data,
+        row_display_values: response.row_display_values,
+        row_display_columns,
+    }
+}
+
 fn changed_link_fields(
     saved: &HashMap<String, String>,
     current: &HashMap<String, String>,
@@ -504,4 +563,40 @@ fn changed_link_fields(
         .filter(|column| saved.get(*column) != current.get(*column))
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::restricted_link_version;
+    use common::proto::komp_ac::tables_data::GetTableDataResponse;
+    use std::collections::HashMap;
+
+    #[test]
+    fn restricted_link_contains_only_configured_display_columns() {
+        let response = GetTableDataResponse {
+            data: HashMap::from([
+                ("id".to_string(), "7".to_string()),
+                ("name".to_string(), "ACME".to_string()),
+                ("ico".to_string(), "12345678".to_string()),
+                ("iban".to_string(), "SK00 SECRET".to_string()),
+                ("phone".to_string(), "+421900000000".to_string()),
+            ]),
+            row_display_values: vec!["ACME".to_string(), "12345678".to_string()],
+            row_display_columns: vec!["name".to_string(), "ico".to_string()],
+            resolved_links: HashMap::new(),
+            row_version: 3,
+        };
+
+        let restricted = restricted_link_version(2, response);
+
+        assert_eq!(restricted.version, 2);
+        assert_eq!(restricted.row_display_columns, ["name", "ico"]);
+        assert_eq!(restricted.row_display_values, ["ACME", "12345678"]);
+        assert_eq!(restricted.data.len(), 2);
+        assert_eq!(restricted.data["name"], "ACME");
+        assert_eq!(restricted.data["ico"], "12345678");
+        assert!(!restricted.data.contains_key("iban"));
+        assert!(!restricted.data.contains_key("phone"));
+        assert!(!restricted.data.contains_key("id"));
+    }
 }
