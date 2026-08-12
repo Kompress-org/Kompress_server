@@ -74,19 +74,8 @@ async fn delete_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to isolate delete transaction: {}", error))
         })?;
-    if super::row_versioning::row_has_current_references(
-        &mut tx,
-        &resolved,
-        request.record_id,
-    )
-    .await?
-    {
-        return Err(Status::failed_precondition(
-            "Archive this row before deleting it because current records still use its version",
-        ));
-    }
     let context_query = format!(
-        "SELECT id, deleted, row_revision FROM {} WHERE id = $1 FOR UPDATE",
+        "SELECT id, deleted, row_revision, version FROM {} WHERE id = $1 FOR UPDATE",
         qualified_table,
     );
     let previous_row = sqlx::query(sqlx::AssertSqlSafe(context_query))
@@ -117,6 +106,9 @@ async fn delete_table_data_attempt(
     let deleted: bool = previous_row
         .try_get("deleted")
         .map_err(|error| crate::error::internal(format!("Failed to decode deletion state: {}", error)))?;
+    let current_version: i64 = previous_row
+        .try_get("version")
+        .map_err(|error| crate::error::internal(format!("Failed to decode row version: {}", error)))?;
 
     if deleted {
         return Err(row_stale_status(format!(
@@ -130,6 +122,18 @@ async fn delete_table_data_attempt(
             "Row {} changed after it was loaded (loaded revision {}, current revision {}). No data was deleted.",
             request.record_id, expected_revision, current_revision
         )));
+    }
+    if super::row_versioning::row_version_has_references(
+        &mut tx,
+        &resolved,
+        request.record_id,
+        current_version,
+    )
+    .await?
+    {
+        return Err(Status::failed_precondition(
+            "Archive this row before deleting it because current records still use its version",
+        ));
     }
     crate::quantity_ledger::reverse_row_quantity_effects(
         &mut tx,

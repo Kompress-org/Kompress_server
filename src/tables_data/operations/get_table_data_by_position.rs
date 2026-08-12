@@ -1,7 +1,7 @@
 // src/tables_data/operations/get_table_data_by_position.rs
-use crate::catalog::schema_qualifier::qualify_table_name_for_data;
+use crate::catalog::schema_qualifier::qualified_table_name;
 use common::proto::komp_ac::tables_data::{
-    GetTableDataByPositionRequest, GetTableDataRequest, GetTableDataResponse,
+    GetTableDataByPositionRequest, GetTableDataResponse,
 };
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -37,11 +37,13 @@ pub async fn get_table_data_by_position_for_timezone_with_link_access(
     }
 
     crate::catalog::table_resolution::require_profile(db_pool, &profile_name).await?;
-    crate::catalog::table_resolution::resolve_visible_table(db_pool, &profile_name, &table_name)
-        .await?;
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        db_pool,
+        &profile_name,
+        &table_name,
+    ).await?;
 
-    // Qualify table name with schema
-    let qualified_table = qualify_table_name_for_data(db_pool, &profile_name, &table_name).await?;
+    let qualified_table = qualified_table_name(&resolved.schema_name, &resolved.table_name);
 
     let id_result = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT id FROM {}
@@ -72,13 +74,12 @@ pub async fn get_table_data_by_position_for_timezone_with_link_access(
         }
     };
 
-    super::get_table_data::get_table_data_for_timezone_with_link_access(
+    super::get_table_data::load_table_data_version_with_resolved(
         db_pool,
-        GetTableDataRequest {
-            profile_name,
-            table_name,
-            id,
-        },
+        profile_name,
+        resolved,
+        id,
+        0,
         user_timezone,
         readable_link_targets,
     )

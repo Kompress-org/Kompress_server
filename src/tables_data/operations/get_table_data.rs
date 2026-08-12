@@ -1,7 +1,9 @@
 // src/tables_data/operations/get_table_data.rs
 
 use crate::catalog::column_mapping::{load_table_column_mappings, ordered_display_names};
-use crate::catalog::schema_qualifier::qualify_table_name_for_data;
+use crate::catalog::schema_qualifier::qualified_table_name;
+use crate::catalog::table_resolution::ResolvedTable;
+use crate::catalog::column_mapping::TableColumnMapping;
 use crate::column_types::temporal::{
     TemporalKind, TemporalType, format_interval_for_kind, format_timestamp_for_user,
 };
@@ -91,16 +93,45 @@ async fn load_table_data_version_for_timezone(
     user_timezone: &str,
     readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetTableDataResponse, Status> {
-    let mut loaded = load_table_data_payload_for_timezone(
+    crate::catalog::table_resolution::require_profile(db_pool, &profile_name).await?;
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
         db_pool,
-        profile_name.clone(),
-        table_name,
+        &profile_name,
+        &table_name,
+    ).await?;
+    load_table_data_version_with_resolved(
+        db_pool,
+        profile_name,
+        resolved,
         record_id,
         requested_version,
         user_timezone,
-    )
-    .await?;
+        readable_link_targets,
+    ).await
+}
 
+pub(super) async fn load_table_data_version_with_resolved(
+    db_pool: &PgPool,
+    profile_name: String,
+    resolved: ResolvedTable,
+    record_id: i64,
+    requested_version: i64,
+    user_timezone: &str,
+    readable_link_targets: Option<&HashSet<i64>>,
+) -> Result<GetTableDataResponse, Status> {
+    let source_plan = load_table_read_plan(db_pool, resolved).await?;
+    let mut plans = HashMap::from([(source_plan.resolved.table_definition_id, source_plan.clone())]);
+    let mut loaded = load_table_data_payload_with_plan(
+        db_pool,
+        &profile_name,
+        &source_plan,
+        record_id,
+        requested_version,
+        user_timezone,
+    ).await?;
+
+    let mut pending_by_target =
+        HashMap::<i64, (ResolvedTable, Vec<(StoredLink, i64)>)>::new();
     for link in loaded.links {
         let Some(id) = loaded
             .response
@@ -110,143 +141,155 @@ async fn load_table_data_version_for_timezone(
         else {
             continue;
         };
-        let saved = load_table_data_payload_for_timezone(
+        pending_by_target
+            .entry(link.target.table_definition_id)
+            .or_insert_with(|| (link.target.clone(), Vec::new()))
+            .1
+            .push((link, id));
+    }
+
+    for (target_table_id, (target, pending_links)) in pending_by_target {
+        let target_plan = match plans.get(&target_table_id) {
+            Some(plan) => plan.clone(),
+            None => {
+                let plan = load_table_read_plan(db_pool, target).await?;
+                plans.insert(target_table_id, plan.clone());
+                plan
+            }
+        };
+        let requested_rows = pending_links
+            .iter()
+            .map(|(link, id)| (*id, link.saved_version))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        let target_readable = readable_link_targets
+            .is_none_or(|targets| targets.contains(&target_table_id));
+        let batched_rows = load_link_rows_batch(
             db_pool,
-            profile_name.clone(),
-            link.target_table.clone(),
-            id,
-            link.saved_version,
+            &profile_name,
+            &target_plan,
+            &requested_rows,
             user_timezone,
-        )
-        .await?;
-        if readable_link_targets
-            .is_some_and(|targets| !targets.contains(&link.target_table_id))
-        {
+            target_readable,
+        ).await?;
+
+        for (link, id) in pending_links {
+            let saved = batched_rows
+                .get(&(id, link.saved_version))
+                .ok_or_else(|| Status::not_found("Linked record version not found"))?;
+            if !target_readable {
+                loaded.response.resolved_links.insert(
+                    link.display_name,
+                    ResolvedTableLink {
+                        id,
+                        saved: Some(restricted_link_version(
+                            link.saved_version,
+                            saved.saved.clone(),
+                        )),
+                        status: ResolvedTableLinkStatus::Restricted as i32,
+                        newer: None,
+                    },
+                );
+                continue;
+            }
+            let (status, newer) = if saved.current_deleted {
+                (ResolvedTableLinkStatus::Deleted, None)
+            } else if saved.current_version == link.saved_version {
+                (ResolvedTableLinkStatus::Current, None)
+            } else {
+                let current = saved.current.as_ref().ok_or_else(|| {
+                    crate::error::internal("Current linked row data was not loaded")
+                })?;
+                let changed_fields = changed_link_fields(&saved.saved.data, &current.data);
+                (
+                    ResolvedTableLinkStatus::Superseded,
+                    Some(ResolvedTableLinkUpdate {
+                        version: saved.current_version,
+                        data: current.data.clone(),
+                        row_display_values: current.row_display_values.clone(),
+                        changed_fields,
+                    }),
+                )
+            };
             loaded.response.resolved_links.insert(
                 link.display_name,
                 ResolvedTableLink {
                     id,
-                    saved: Some(restricted_link_version(link.saved_version, saved.response)),
-                    status: ResolvedTableLinkStatus::Restricted as i32,
-                    newer: None,
+                    saved: Some(ResolvedTableLinkVersion {
+                        version: link.saved_version,
+                        data: saved.saved.data.clone(),
+                        row_display_values: saved.saved.row_display_values.clone(),
+                        row_display_columns: saved.saved.row_display_columns.clone(),
+                    }),
+                    status: status as i32,
+                    newer,
                 },
             );
-            continue;
         }
-        let (status, newer) = if saved.current_deleted {
-            (ResolvedTableLinkStatus::Deleted, None)
-        } else if saved.current_version == link.saved_version {
-            (ResolvedTableLinkStatus::Current, None)
-        } else {
-            match load_table_data_payload_for_timezone(
-                db_pool,
-                profile_name.clone(),
-                link.target_table,
-                id,
-                0,
-                user_timezone,
-            )
-            .await
-            {
-                Ok(current) => {
-                    let changed_fields =
-                        changed_link_fields(&saved.response.data, &current.response.data);
-                    (
-                        ResolvedTableLinkStatus::Superseded,
-                        Some(ResolvedTableLinkUpdate {
-                            version: current.response.row_version,
-                            data: current.response.data,
-                            row_display_values: current.response.row_display_values,
-                            changed_fields,
-                        }),
-                    )
-                }
-                Err(status) if status.code() == tonic::Code::NotFound => {
-                    (ResolvedTableLinkStatus::Unavailable, None)
-                }
-                Err(status) => return Err(status),
-            }
-        };
-
-        loaded.response.resolved_links.insert(
-            link.display_name,
-            ResolvedTableLink {
-                id,
-                saved: Some(ResolvedTableLinkVersion {
-                    version: link.saved_version,
-                    data: saved.response.data,
-                    row_display_values: saved.response.row_display_values,
-                    row_display_columns: saved.response.row_display_columns,
-                }),
-                status: status as i32,
-                newer,
-            },
-        );
     }
 
     Ok(loaded.response)
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct StoredLink {
     display_name: String,
-    target_table_id: i64,
-    target_table: String,
+    target: ResolvedTable,
     saved_version: i64,
+}
+
+#[derive(Clone)]
+struct LinkColumnPlan {
+    display_name: String,
+    target: ResolvedTable,
+    version_column: String,
+    alias: String,
+}
+
+#[derive(Clone)]
+struct TableReadPlan {
+    resolved: ResolvedTable,
+    qualified_table: String,
+    column_mappings: Vec<TableColumnMapping>,
+    temporal_types: HashMap<String, TemporalType>,
+    all_column_names: Vec<String>,
+    row_display_columns: Vec<String>,
+    link_columns: Vec<LinkColumnPlan>,
 }
 
 struct LoadedRowPayload {
     response: GetTableDataResponse,
-    current_version: i64,
-    current_deleted: bool,
     links: Vec<StoredLink>,
 }
 
-async fn load_table_data_payload_for_timezone(
+async fn load_table_read_plan(
     db_pool: &PgPool,
-    profile_name: String,
-    table_name: String,
-    record_id: i64,
-    requested_version: i64,
-    user_timezone: &str,
-) -> Result<LoadedRowPayload, Status> {
-
-    crate::catalog::table_resolution::require_profile(db_pool, &profile_name).await?;
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
-        db_pool,
-        &profile_name,
-        &table_name,
-    )
-    .await?;
-
-    // Lookup table_definition
-    let table_def = sqlx::query(
-        r#"SELECT id, columns, row_display_columns FROM table_definitions
-        WHERE id = $1"#,
+    resolved: ResolvedTable,
+) -> Result<TableReadPlan, Status> {
+    let definition = sqlx::query(
+        r#"SELECT columns, row_display_columns FROM table_definitions WHERE id = $1"#,
     )
     .bind(resolved.table_definition_id)
     .fetch_optional(db_pool)
     .await
-    .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?;
-
-    let table_def = table_def.ok_or_else(|| Status::not_found("Table not found"))?;
-    let table_def_id: i64 = table_def
-        .try_get("id")
-        .map_err(|e| crate::error::internal(format!("Table id read error: {}", e)))?;
-    let stored_columns_json: serde_json::Value = table_def
+    .map_err(|error| crate::error::internal(format!("Table lookup error: {error}")))?
+    .ok_or_else(|| Status::not_found("Table not found"))?;
+    let stored_columns_json: serde_json::Value = definition
         .try_get("columns")
-        .map_err(|e| crate::error::internal(format!("Column metadata read error: {}", e)))?;
-    let mut row_display_columns: Vec<String> = table_def
+        .map_err(plan_row_error)?;
+    let row_display_columns = definition
         .try_get("row_display_columns")
-        .map_err(|e| crate::error::internal(format!("Row display columns read error: {}", e)))?;
-    // Parse user-defined columns from JSON
+        .map_err(plan_row_error)?;
     let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(stored_columns_json)
-        .map_err(|e| crate::error::internal(format!("Column parsing error: {}", e)))?;
-    let column_mappings = load_table_column_mappings(db_pool, table_def_id, &stored_columns)
-        .await
-        .map_err(|e| crate::error::internal(format!("Column mapping lookup error: {}", e)))?;
-
-    let user_columns = ordered_display_names(&column_mappings);
+        .map_err(|error| crate::error::internal(format!("Column parsing error: {error}")))?;
+    let column_mappings = load_table_column_mappings(
+        db_pool,
+        resolved.table_definition_id,
+        &stored_columns,
+    )
+    .await
+    .map_err(|error| crate::error::internal(format!("Column mapping lookup error: {error}")))?;
     let temporal_types = column_mappings
         .iter()
         .filter_map(|mapping| {
@@ -255,40 +298,363 @@ async fn load_table_data_payload_for_timezone(
                 .map(|temporal_type| (mapping.display_name.clone(), temporal_type))
         })
         .collect::<HashMap<_, _>>();
-
-    // Links are ordinary columns and already listed among the user columns by
-    // their alias; only the built-in account reference is a system column.
-    let mut foreign_key_columns: Vec<String> = Vec::new();
     let has_account_reference = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1 FROM table_accounting_definitions
                WHERE table_definition_id = $1
            )"#,
     )
-    .bind(table_def_id)
+    .bind(resolved.table_definition_id)
     .fetch_one(db_pool)
     .await
-    .map_err(|e| crate::error::internal(format!("Accounting reference lookup error: {e}")))?;
-    if has_account_reference {
-        foreign_key_columns.push(ACCOUNT_REFERENCE_COLUMN.to_string());
-    }
-
-    // The system columns that precede the user columns. `created_at` follows
-    // them in the table but is not part of a data response.
+    .map_err(|error| crate::error::internal(format!("Accounting reference lookup error: {error}")))?;
     let mut all_column_names = LEADING_SYSTEM_COLUMNS
         .iter()
         .map(|column| column.name.to_string())
         .collect::<Vec<_>>();
-    all_column_names.extend(user_columns.clone());
-    all_column_names.extend(foreign_key_columns);
+    all_column_names.extend(ordered_display_names(&column_mappings));
+    if has_account_reference {
+        all_column_names.push(ACCOUNT_REFERENCE_COLUMN.to_string());
+    }
 
+    let link_rows = sqlx::query(
+        r#"SELECT source_column.display_name, link.version_column_name,
+                  target.id AS target_table_id, target.table_name AS target_table_name,
+                  target.is_global AS target_is_global,
+                  target_schema.id AS target_schema_id,
+                  target_schema.name AS target_schema_name
+           FROM table_definition_links link
+           JOIN table_definition_columns source_column ON source_column.id = link.column_id
+           JOIN table_definitions target ON target.id = link.linked_table_id
+           JOIN schemas target_schema ON target_schema.id = target.schema_id
+           WHERE link.source_table_id = $1
+           ORDER BY source_column.ordinal"#,
+    )
+    .bind(resolved.table_definition_id)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Link version lookup error: {error}")))?;
+    let link_columns = link_rows
+        .into_iter()
+        .enumerate()
+        .map(|(index, row)| {
+            Ok(LinkColumnPlan {
+                display_name: row.try_get("display_name").map_err(plan_row_error)?,
+                target: ResolvedTable {
+                    schema_id: row.try_get("target_schema_id").map_err(plan_row_error)?,
+                    schema_name: row.try_get("target_schema_name").map_err(plan_row_error)?,
+                    table_definition_id: row.try_get("target_table_id").map_err(plan_row_error)?,
+                    table_name: row.try_get("target_table_name").map_err(plan_row_error)?,
+                    is_global: row.try_get("target_is_global").map_err(plan_row_error)?,
+                },
+                version_column: row.try_get("version_column_name").map_err(plan_row_error)?,
+                alias: format!("__link_version_{index}"),
+            })
+        })
+        .collect::<Result<Vec<_>, Status>>()?;
+    let qualified_table = qualified_table_name(&resolved.schema_name, &resolved.table_name);
+
+    Ok(TableReadPlan {
+        resolved,
+        qualified_table,
+        column_mappings,
+        temporal_types,
+        all_column_names,
+        row_display_columns,
+        link_columns,
+    })
+}
+
+fn plan_row_error(error: sqlx::Error) -> Status {
+    crate::error::internal(format!("Invalid table read metadata: {error}"))
+}
+
+#[derive(Clone)]
+struct BatchedLinkRow {
+    saved: GetTableDataResponse,
+    current: Option<GetTableDataResponse>,
+    current_version: i64,
+    current_deleted: bool,
+}
+
+async fn load_link_rows_batch(
+    db_pool: &PgPool,
+    profile_name: &str,
+    plan: &TableReadPlan,
+    requested_rows: &[(i64, i64)],
+    user_timezone: &str,
+    include_full_data: bool,
+) -> Result<HashMap<(i64, i64), BatchedLinkRow>, Status> {
+    if requested_rows.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let ids = requested_rows.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    let versions = requested_rows
+        .iter()
+        .map(|(_, version)| *version)
+        .collect::<Vec<_>>();
+    let mut selected_columns = vec![
+        "requested.id AS __requested_id".to_string(),
+        "requested.saved_version AS __saved_version".to_string(),
+        "current_row.version AS __current_version".to_string(),
+        "current_row.deleted AS __current_deleted".to_string(),
+    ];
+    let selected_public_columns = if include_full_data {
+        plan.all_column_names.clone()
+    } else {
+        plan.row_display_columns.clone()
+    };
+    for (index, column_name) in selected_public_columns.iter().enumerate() {
+        let mapping = plan
+            .column_mappings
+            .iter()
+            .find(|mapping| mapping.display_name == *column_name);
+        let physical_name = mapping
+            .map(|mapping| mapping.physical_name.as_str())
+            .unwrap_or(column_name);
+        let physical_name = physical_name.replace('"', "\"\"");
+        let saved_value = format!(
+            "CASE WHEN requested.saved_version = current_row.version \
+             THEN current_row.\"{physical_name}\" ELSE archived_row.\"{physical_name}\" END"
+        );
+        let current_value = format!("current_row.\"{physical_name}\"");
+        let native_value = mapping.is_some_and(|mapping| {
+            plan.temporal_types.contains_key(&mapping.display_name)
+                || mapping.field_type.eq_ignore_ascii_case("money")
+        });
+        if native_value {
+            selected_columns.push(format!("{saved_value} AS \"__saved_{index}\""));
+            if include_full_data {
+                selected_columns.push(format!("{current_value} AS \"__current_{index}\""));
+            }
+        } else {
+            selected_columns.push(format!(
+                "COALESCE(({saved_value})::TEXT, '') AS \"__saved_{index}\""
+            ));
+            if include_full_data {
+                selected_columns.push(format!(
+                    "COALESCE(({current_value})::TEXT, '') AS \"__current_{index}\""
+                ));
+            }
+        }
+    }
+    let sql = format!(
+        "WITH requested AS (\
+             SELECT * FROM UNNEST($1::BIGINT[], $2::BIGINT[]) AS input(id, saved_version)\
+         ) \
+         SELECT {} \
+         FROM requested \
+         JOIN {} current_row ON current_row.id = requested.id \
+         LEFT JOIN table_row_archives archive_row \
+           ON archive_row.table_definition_id = {} \
+          AND archive_row.source_row_id = requested.id \
+          AND archive_row.version_number = requested.saved_version \
+         LEFT JOIN LATERAL jsonb_populate_record(NULL::{}, archive_row.snapshot) archived_row \
+           ON archive_row.id IS NOT NULL \
+         WHERE requested.saved_version = current_row.version OR archive_row.id IS NOT NULL",
+        selected_columns.join(", "),
+        plan.qualified_table,
+        plan.resolved.table_definition_id,
+        plan.qualified_table,
+    );
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(ids)
+        .bind(versions)
+        .fetch_all(db_pool)
+        .await
+        .map_err(|error| crate::error::internal(format!("Batch linked-row lookup failed: {error}")))?;
+    let mut loaded = HashMap::new();
+    for row in rows {
+        let id: i64 = row.try_get("__requested_id").map_err(plan_row_error)?;
+        let saved_version: i64 = row.try_get("__saved_version").map_err(plan_row_error)?;
+        let current_version: i64 = row.try_get("__current_version").map_err(plan_row_error)?;
+        let current_deleted: bool = row.try_get("__current_deleted").map_err(plan_row_error)?;
+        if current_deleted && saved_version == current_version {
+            continue;
+        }
+        let mut saved_data = decode_batched_row(
+            &row,
+            plan,
+            &selected_public_columns,
+            "__saved_",
+            user_timezone,
+        )?;
+        expose_account_output(db_pool, profile_name, &mut saved_data).await?;
+        let row_display_columns = public_row_display_columns(plan);
+        let saved_display_values = display_values(&saved_data, &row_display_columns);
+        let saved = GetTableDataResponse {
+            data: saved_data,
+            row_display_values: saved_display_values,
+            row_display_columns: row_display_columns.clone(),
+            resolved_links: HashMap::new(),
+            row_version: saved_version,
+        };
+        let current = if !include_full_data || current_deleted || current_version == saved_version {
+            None
+        } else {
+            let mut current_data = decode_batched_row(
+                &row,
+                plan,
+                &selected_public_columns,
+                "__current_",
+                user_timezone,
+            )?;
+            expose_account_output(db_pool, profile_name, &mut current_data).await?;
+            Some(GetTableDataResponse {
+                row_display_values: display_values(&current_data, &row_display_columns),
+                data: current_data,
+                row_display_columns,
+                resolved_links: HashMap::new(),
+                row_version: current_version,
+            })
+        };
+        loaded.insert(
+            (id, saved_version),
+            BatchedLinkRow { saved, current, current_version, current_deleted },
+        );
+    }
+    Ok(loaded)
+}
+
+fn decode_batched_row(
+    row: &sqlx::postgres::PgRow,
+    plan: &TableReadPlan,
+    selected_public_columns: &[String],
+    alias_prefix: &str,
+    user_timezone: &str,
+) -> Result<HashMap<String, String>, Status> {
+    let mut data = HashMap::new();
+    for (index, column_name) in selected_public_columns.iter().enumerate() {
+        let alias = format!("{alias_prefix}{index}");
+        let mapping = plan
+            .column_mappings
+            .iter()
+            .find(|mapping| mapping.display_name == *column_name);
+        let value = decode_column_value(
+            row,
+            &alias,
+            column_name,
+            mapping,
+            plan.temporal_types.get(column_name),
+            user_timezone,
+        )?;
+        data.insert(column_name.clone(), value);
+    }
+    Ok(data)
+}
+
+fn public_row_display_columns(plan: &TableReadPlan) -> Vec<String> {
+    plan.row_display_columns
+        .iter()
+        .map(|column| {
+            if column == ACCOUNT_REFERENCE_COLUMN {
+                ACCOUNT_API_COLUMN.to_string()
+            } else {
+                column.clone()
+            }
+        })
+        .collect()
+}
+
+fn display_values(data: &HashMap<String, String>, columns: &[String]) -> Vec<String> {
+    columns
+        .iter()
+        .map(|column| data.get(column).cloned().unwrap_or_default())
+        .collect()
+}
+
+fn decode_column_value(
+    row: &sqlx::postgres::PgRow,
+    sql_alias: &str,
+    public_name: &str,
+    mapping: Option<&TableColumnMapping>,
+    temporal_type: Option<&TemporalType>,
+    user_timezone: &str,
+) -> Result<String, Status> {
+    if mapping.is_some_and(|mapping| mapping.field_type.eq_ignore_ascii_case("money")) {
+        let currency = mapping
+            .and_then(|mapping| mapping.currency.as_deref())
+            .ok_or_else(|| {
+                crate::error::internal(format!(
+                    "MONEY column '{}' is missing its currency",
+                    public_name
+                ))
+            })?;
+        return row
+            .try_get::<Option<Decimal>, _>(sql_alias)
+            .map_err(|error| {
+                crate::error::internal(format!(
+                    "Failed to get money column {}: {}",
+                    public_name, error
+                ))
+            })?
+            .map(|amount| {
+                money_from_decimal(amount, currency)
+                    .map(|money| money.amount().to_string())
+                    .map_err(crate::error::internal)
+            })
+            .transpose()
+            .map(|value| value.unwrap_or_default());
+    }
+    let Some(temporal_type) = temporal_type else {
+        return row.try_get::<String, _>(sql_alias).map_err(|error| {
+            crate::error::internal(format!(
+                "Failed to get column {}: {}",
+                public_name, error
+            ))
+        });
+    };
+    let decode_error = |error| {
+        crate::error::internal(format!("Failed to get column {}: {}", public_name, error))
+    };
+    match temporal_type.kind() {
+        TemporalKind::Instant | TemporalKind::UserDateTime => {
+            let stored = row
+                .try_get::<Option<SqlxTimestamp>, _>(sql_alias)
+                .map_err(decode_error)?;
+            match stored {
+                Some(value) => format_timestamp_for_user(value.to_jiff(), user_timezone),
+                None => Ok(String::new()),
+            }
+        }
+        TemporalKind::RawDateTime => row
+            .try_get::<Option<SqlxDateTime>, _>(sql_alias)
+            .map_err(decode_error)
+            .map(|value| value.map(|value| value.to_jiff().to_string()).unwrap_or_default()),
+        TemporalKind::Date => row
+            .try_get::<Option<SqlxDate>, _>(sql_alias)
+            .map_err(decode_error)
+            .map(|value| value.map(|value| value.to_jiff().to_string()).unwrap_or_default()),
+        TemporalKind::Time => row
+            .try_get::<Option<SqlxTime>, _>(sql_alias)
+            .map_err(decode_error)
+            .map(|value| value.map(|value| value.to_jiff().to_string()).unwrap_or_default()),
+        TemporalKind::Duration | TemporalKind::Period => {
+            let stored = row
+                .try_get::<Option<SqlxSpan>, _>(sql_alias)
+                .map_err(decode_error)?;
+            match stored {
+                Some(value) => format_interval_for_kind(value, temporal_type.kind()),
+                None => Ok(String::new()),
+            }
+        }
+    }
+}
+
+async fn load_table_data_payload_with_plan(
+    db_pool: &PgPool,
+    profile_name: &str,
+    plan: &TableReadPlan,
+    record_id: i64,
+    requested_version: i64,
+    user_timezone: &str,
+) -> Result<LoadedRowPayload, Status> {
     if requested_version < 0 {
         return Err(Status::not_found("Record not found"));
     }
-    let qualified_table = qualify_table_name_for_data(db_pool, &profile_name, &table_name).await?;
     let version_sql = format!(
         "SELECT version, deleted FROM {} WHERE id = $1",
-        qualified_table,
+        plan.qualified_table,
     );
     let current_row = sqlx::query(sqlx::AssertSqlSafe(version_sql))
         .bind(record_id)
@@ -308,14 +674,14 @@ async fn load_table_data_payload_for_timezone(
         return Err(Status::not_found("Record not found"));
     }
     let qualifier = if archived { "restored." } else { "" };
-    let mut select_columns = all_column_names
+    let mut select_columns = plan.all_column_names
         .iter()
         .map(|name| {
-            if let Some(mapping) = column_mappings
+            if let Some(mapping) = plan.column_mappings
                 .iter()
                 .find(|mapping| mapping.display_name == *name)
             {
-                if temporal_types.contains_key(&mapping.display_name)
+                if plan.temporal_types.contains_key(&mapping.display_name)
                     || mapping.field_type.eq_ignore_ascii_case("money")
                 {
                     format!(
@@ -333,35 +699,11 @@ async fn load_table_data_payload_for_timezone(
             }
         })
         .collect::<Vec<_>>();
-    let link_version_rows = sqlx::query(
-        r#"SELECT source_column.display_name, link.version_column_name,
-                  target.id AS target_table_id, target.table_name
-           FROM table_definition_links link
-           JOIN table_definition_columns source_column ON source_column.id = link.column_id
-           JOIN table_definitions target ON target.id = link.linked_table_id
-           WHERE link.source_table_id = $1
-           ORDER BY source_column.ordinal"#,
-    )
-    .bind(table_def_id)
-    .fetch_all(db_pool)
-    .await
-    .map_err(|e| crate::error::internal(format!("Link version lookup error: {e}")))?;
-    let mut link_version_aliases = Vec::with_capacity(link_version_rows.len());
-    for (index, link) in link_version_rows.into_iter().enumerate() {
-        let display_name: String = link.try_get("display_name")
-            .map_err(|e| crate::error::internal(format!("Link name read error: {e}")))?;
-        let version_column: String = link.try_get("version_column_name")
-            .map_err(|e| crate::error::internal(format!("Link version column read error: {e}")))?;
-        let target_table: String = link.try_get("table_name")
-            .map_err(|e| crate::error::internal(format!("Link target read error: {e}")))?;
-        let target_table_id: i64 = link.try_get("target_table_id")
-            .map_err(|e| crate::error::internal(format!("Link target id read error: {e}")))?;
-        let alias = format!("__link_version_{index}");
+    for link in &plan.link_columns {
         select_columns.push(format!(
             "{qualifier}\"{}\" AS \"{}\"",
-            version_column.replace('"', "\"\""), alias,
+            link.version_column.replace('"', "\"\""), link.alias,
         ));
-        link_version_aliases.push((display_name, target_table_id, target_table, alias));
     }
     let columns_clause = select_columns.join(", ");
 
@@ -371,18 +713,18 @@ async fn load_table_data_payload_for_timezone(
              CROSS JOIN LATERAL jsonb_populate_record(NULL::{}, archive_row.snapshot) restored \
              WHERE archive_row.source_row_id = $1 AND archive_row.table_definition_id = $2 \
                AND archive_row.version_number = $3",
-            columns_clause, qualified_table,
+            columns_clause, plan.qualified_table,
         )
     } else {
         format!(
             "SELECT {} FROM {} WHERE id = $1 AND deleted = false",
-            columns_clause, qualified_table,
+            columns_clause, plan.qualified_table,
         )
     };
 
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     if archived {
-        query = query.bind(record_id).bind(table_def_id).bind(selected_version);
+        query = query.bind(record_id).bind(plan.resolved.table_definition_id).bind(selected_version);
     } else {
         query = query.bind(record_id);
     }
@@ -396,7 +738,7 @@ async fn load_table_data_payload_for_timezone(
                 if db_err.code() == Some(std::borrow::Cow::Borrowed("42P01")) {
                     return Err(crate::error::internal(format!(
                         "Table '{}' is defined but does not physically exist in the database as {}",
-                        table_name, qualified_table
+                        plan.resolved.table_name, plan.qualified_table
                     )));
                 }
             }
@@ -405,8 +747,8 @@ async fn load_table_data_payload_for_timezone(
     };
 
     let mut data = HashMap::new();
-    for column_name in &all_column_names {
-        let mapping = column_mappings
+    for column_name in &plan.all_column_names {
+        let mapping = plan.column_mappings
             .iter()
             .find(|mapping| mapping.display_name == *column_name);
         let value = if mapping
@@ -431,8 +773,8 @@ async fn load_table_data_payload_for_timezone(
                 })
                 .transpose()?
                 .unwrap_or_default()
-        } else if let Some(temporal_type) = temporal_types.get(column_name) {
-            let mapping = column_mappings
+        } else if let Some(temporal_type) = plan.temporal_types.get(column_name) {
+            let mapping = plan.column_mappings
                 .iter()
                 .find(|mapping| mapping.display_name == *column_name)
                 .ok_or_else(|| crate::error::internal(format!("Missing mapping for {}", column_name)))?;
@@ -490,7 +832,8 @@ async fn load_table_data_payload_for_timezone(
         };
         data.insert(column_name.clone(), value);
     }
-    expose_account_output(db_pool, &profile_name, &mut data).await?;
+    expose_account_output(db_pool, profile_name, &mut data).await?;
+    let mut row_display_columns = plan.row_display_columns.clone();
     for column in &mut row_display_columns {
         if column == ACCOUNT_REFERENCE_COLUMN {
             *column = ACCOUNT_API_COLUMN.to_string();
@@ -504,14 +847,13 @@ async fn load_table_data_payload_for_timezone(
         .map(|column| data.get(column).cloned().unwrap_or_default())
         .collect();
     let mut links = Vec::new();
-    for (display_name, target_table_id, target_table, alias) in link_version_aliases {
-        if let Some(version) = row.try_get::<Option<i64>, _>(alias.as_str())
+    for link in &plan.link_columns {
+        if let Some(version) = row.try_get::<Option<i64>, _>(link.alias.as_str())
             .map_err(|e| crate::error::internal(format!("Link version read error: {e}")))?
         {
             links.push(StoredLink {
-                display_name,
-                target_table_id,
-                target_table,
+                display_name: link.display_name.clone(),
+                target: link.target.clone(),
                 saved_version: version,
             });
         }
@@ -525,8 +867,6 @@ async fn load_table_data_payload_for_timezone(
             resolved_links: HashMap::new(),
             row_version: selected_version,
         },
-        current_version,
-        current_deleted,
         links,
     })
 }

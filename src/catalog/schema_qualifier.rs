@@ -56,6 +56,14 @@ where
     qualify_table_name(executor, profile_name, table_name).await
 }
 
+pub(crate) fn qualified_table_name(schema_name: &str, table_name: &str) -> String {
+    format!(
+        "{}.{}",
+        quote_identifier(schema_name),
+        quote_identifier(table_name)
+    )
+}
+
 fn quote_identifier(identifier: &str) -> String {
     format!(r#""{}""#, identifier.replace('"', "\"\""))
 }

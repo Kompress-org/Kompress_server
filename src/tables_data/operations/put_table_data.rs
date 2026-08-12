@@ -458,14 +458,7 @@ async fn put_table_data_attempt(
         };
         current_row_data.insert(col_name.clone(), value);
     }
-    super::row_versioning::validate_link_values(
-        &mut tx,
-        table_def.id,
-        &request.data,
-        Some(&current_row_data),
-    )
-    .await?;
-    let link_version_writes = super::row_versioning::link_version_writes(
+    let link_version_writes = super::row_versioning::validated_link_version_writes(
         &mut tx,
         table_def.id,
         &request.data,

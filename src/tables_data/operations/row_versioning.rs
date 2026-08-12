@@ -126,46 +126,16 @@ pub async fn affected_profiles_for_put(
         .collect())
 }
 
-pub async fn row_has_current_references(
+pub async fn row_version_has_references(
     tx: &mut Transaction<'_, Postgres>,
     target: &ResolvedTable,
     row_id: i64,
+    version: i64,
 ) -> Result<bool, Status> {
-    let version = current_version(tx, target, row_id).await?;
     Ok(!profiles_using_version(tx, target, row_id, version).await?.is_empty())
 }
 
-pub async fn validate_link_values(
-    tx: &mut Transaction<'_, Postgres>,
-    source_table_id: i64,
-    data: &HashMap<String, ProtoValue>,
-    _current_values: Option<&HashMap<String, String>>,
-) -> Result<(), Status> {
-    let links = load_links(tx, source_table_id).await?;
-    for link in links {
-        let Some(value) = data.get(&link.display_name) else { continue };
-        let Some(row_id) = proto_i64(value, &link.display_name)? else { continue };
-        let sql = format!(
-            "SELECT id FROM {} WHERE id = $1 AND deleted = FALSE FOR KEY SHARE",
-            qualified(&link.target_schema, &link.target_table),
-        );
-        if sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
-            .bind(row_id)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(internal("validate link"))?
-            .is_none()
-        {
-            return Err(Status::failed_precondition(format!(
-                "Link '{}' points to a missing row",
-                link.display_name
-            )));
-        }
-    }
-    Ok(())
-}
-
-pub async fn link_version_writes(
+pub async fn validated_link_version_writes(
     tx: &mut Transaction<'_, Postgres>,
     source_table_id: i64,
     data: &HashMap<String, ProtoValue>,
@@ -190,11 +160,16 @@ pub async fn link_version_writes(
                     "SELECT version FROM {} WHERE id = $1 AND deleted = FALSE FOR KEY SHARE",
                     qualified(&link.target_schema, &link.target_table),
                 );
-                Some(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+                let version = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
                     .bind(id)
-                    .fetch_one(&mut **tx)
+                    .fetch_optional(&mut **tx)
                     .await
-                    .map_err(internal("load linked row version"))?)
+                    .map_err(internal("load linked row version"))?
+                    .ok_or_else(|| Status::failed_precondition(format!(
+                        "Link '{}' points to a missing row",
+                        link.display_name
+                    )))?;
+                Some(version)
             }
             None => None,
         };
