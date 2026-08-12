@@ -224,6 +224,31 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
         .expect("accounting companion aliases must be renameable");
     }
 
+    let account_identity = sqlx::query_as::<_, (String, String, String)>(
+        r#"SELECT accounting.account_physical_column,
+                  account_column.physical_name,
+                  account_column.display_name
+           FROM table_accounting_definitions accounting
+           JOIN table_definition_columns account_column
+             ON account_column.table_definition_id = accounting.table_definition_id
+            AND account_column.physical_name = accounting.account_physical_column
+           JOIN table_definitions definition ON definition.id = accounting.table_definition_id
+           JOIN schemas schema_definition ON schema_definition.id = definition.schema_id
+           WHERE schema_definition.name = $1 AND definition.table_name = 'renamed_journal_rows'"#,
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .expect("accounting account identity must remain registered after an alias rename");
+    assert_eq!(
+        account_identity,
+        (
+            "account_id".to_string(),
+            "account_id".to_string(),
+            "ledger_account".to_string(),
+        )
+    );
+
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
     let inserted = post_table_data(
         &pool,
@@ -259,6 +284,21 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
     .await
     .expect("renamed debit currency must still resolve while reposting");
     assert!(updated.row_revision > inserted.row_revision);
+
+    let loaded = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "renamed_journal_rows".to_string(),
+            id: inserted.inserted_id,
+        },
+    )
+    .await
+    .expect("renamed accounting aliases must be exposed through the generic data API");
+    assert_eq!(loaded.data["ledger_account"], "311");
+    assert_eq!(loaded.data["charge"], "15.75");
+    assert!(!loaded.data.contains_key("account"));
+    assert!(!loaded.data.contains_key("account_id"));
 
     let posted = sqlx::query_as::<_, (String, String, Decimal)>(sqlx::AssertSqlSafe(format!(
         r#"SELECT account.segment, line.side, line.amount
@@ -1061,6 +1101,22 @@ async fn journals_are_registered_read_only_system_tables() {
     .expect("journal line must be readable through the generic table API");
     assert_eq!(line.row_display_columns, ["account"]);
     assert_eq!(line.data["account"], "311");
+    assert!(!line.data.contains_key("account_id"));
+
+    let stored_account = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT line.account_id, account.segment
+           FROM "{}".journal_lines line
+           JOIN "{}".accounts account ON account.id = line.account_id
+           WHERE line.id = $1"#,
+        test_profile_name(&pool).await,
+        test_profile_name(&pool).await,
+    )))
+    .bind(journal.lines[0].id)
+    .fetch_one(&pool)
+    .await
+    .expect("journal account must remain a physical foreign key");
+    assert!(stored_account.0 > 0);
+    assert_eq!(stored_account.1, "311");
 
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(1);
     for table_name in ["general_ledger", "journal_lines"] {
