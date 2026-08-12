@@ -23,8 +23,6 @@ struct TableRecord {
     table_kind: String,
     schema_id: i64,
     is_global: bool,
-    /// Family root name; equals `table_name` when the table is its own root.
-    permission_table: String,
 }
 
 pub async fn get_profile_details(
@@ -54,11 +52,9 @@ pub async fn get_profile_details(
         r#"
         SELECT definition.id, definition.table_name, definition.columns,
                definition.row_display_columns, definition.table_kind,
-               definition.schema_id, definition.is_global,
-               COALESCE(root.table_name, definition.table_name) AS permission_table
+               definition.schema_id, definition.is_global
         FROM table_definitions definition
         JOIN schemas owner_schema ON owner_schema.id = definition.schema_id
-        LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
         WHERE definition.schema_id = $1
            OR ($2 <> $3 AND definition.is_global = TRUE)
         ORDER BY definition.table_name
@@ -74,14 +70,8 @@ pub async fn get_profile_details(
     // Same rule as the profile tree: a data role sees only what it may read.
     let mut visible_records = Vec::with_capacity(table_records.len());
     for record in table_records {
-        let object = crate::auth::rbac::table_object(&profile_name, &record.permission_table);
         if sees_every_table
-            || crate::auth::rbac::enforce(
-                &role,
-                &object,
-                crate::auth::rbac::action::READ,
-            )
-            .map_err(|e| crate::error::internal(e.to_string()))?
+            || crate::auth::rbac::may_read_table_definition(db_pool, &role, record.id).await?
         {
             visible_records.push(record);
         }

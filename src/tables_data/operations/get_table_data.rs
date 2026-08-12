@@ -93,7 +93,7 @@ async fn load_table_data_version_for_timezone(
     user_timezone: &str,
     readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetTableDataResponse, Status> {
-    crate::catalog::table_resolution::require_profile(db_pool, &profile_name).await?;
+    crate::catalog::table_resolution::require_data_scope(db_pool, &profile_name).await?;
     let resolved = crate::catalog::table_resolution::resolve_visible_table(
         db_pool,
         &profile_name,

@@ -276,7 +276,7 @@ async fn post_table_data_attempt(
 
     // Fetch schema and table metadata
     let phase_start = Instant::now();
-    crate::catalog::table_resolution::require_profile(db_pool, &profile_name).await?;
+    crate::catalog::table_resolution::require_data_scope(db_pool, &profile_name).await?;
     let resolved = crate::catalog::table_resolution::resolve_visible_table(
         db_pool,
         &profile_name,

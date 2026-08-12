@@ -13,27 +13,14 @@ pub async fn get_table_scripts(
     db_pool: &PgPool,
     request: GetTableScriptsRequest,
 ) -> Result<GetTableScriptsResponse, Status> {
-    let schema = sqlx::query!(
-        "SELECT id FROM schemas WHERE name = $1",
-        request.profile_name
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        db_pool,
+        &request.profile_name,
+        &request.table_name,
     )
-    .fetch_optional(db_pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Profile lookup error: {error}")))?;
-
-    let schema_id = schema
-        .ok_or_else(|| Status::not_found("Profile not found"))?
-        .id;
-
-    let table_definition_id = sqlx::query_scalar!(
-        "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
-        schema_id,
-        request.table_name
-    )
-    .fetch_optional(db_pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Table lookup error: {error}")))?
-    .ok_or_else(|| Status::not_found("Table not found"))?;
+    .await?;
+    let schema_id = resolved.schema_id;
+    let table_definition_id = resolved.table_definition_id;
 
     // Scripts are kept in real column names. Nothing outside the server has
     // ever heard of those, so every one of them is named back here.

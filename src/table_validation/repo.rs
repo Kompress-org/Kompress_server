@@ -51,20 +51,10 @@ pub struct ValidationSetRow {
 }
 
 pub async fn get_table_def_id(db: &PgPool, profile_name: &str, table_name: &str) -> Result<i64> {
-    let rec = sqlx::query!(
-        r#"
-        SELECT td.id
-        FROM table_definitions td
-        JOIN schemas s ON td.schema_id = s.id
-        WHERE s.name = $1 AND td.table_name = $2
-        "#,
-        profile_name,
-        table_name
-    )
-    .fetch_one(db)
-    .await?;
-
-    Ok(rec.id)
+    Ok(crate::catalog::table_resolution::resolve_visible_table(db, profile_name, table_name)
+        .await
+        .map_err(anyhow::Error::new)?
+        .table_definition_id)
 }
 
 pub async fn get_schema_id(db: &PgPool, profile_name: &str) -> Result<i64> {

@@ -1,7 +1,7 @@
 // src/table_definition/grpc.rs
 use crate::table_definition::operations::{
     add_table_columns, copy_profile, create_invoice_template_table, delete_table,
-    get_column_alias_rename_history, get_profile_details, get_profile_tree, list_column_types,
+    get_column_alias_rename_history, get_profile_details, get_profile_tree, get_table_catalog, list_column_types,
     post_table_definition, rename_column_alias,
 };
 use common::proto::komp_ac::{
@@ -11,6 +11,7 @@ use common::proto::komp_ac::{
         CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse, DeleteTableRequest,
         DeleteTableResponse, GetColumnAliasRenameHistoryRequest,
         GetColumnAliasRenameHistoryResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
+        GetTableCatalogRequest, GetTableCatalogResponse,
         ListColumnTypesResponse, PostTableDefinitionRequest, ProfileTreeResponse,
         RenameColumnAliasRequest, RenameColumnAliasResponse, TableDefinitionResponse,
         table_definition_server::TableDefinition,
@@ -65,6 +66,13 @@ impl TableDefinition for TableDefinitionService {
         request: Request<Empty>,
     ) -> Result<Response<ProfileTreeResponse>, Status> {
         get_profile_tree::get_profile_tree(&self.db_pool, request).await
+    }
+
+    async fn get_table_catalog(
+        &self,
+        request: Request<GetTableCatalogRequest>,
+    ) -> Result<Response<GetTableCatalogResponse>, Status> {
+        get_table_catalog(&self.db_pool, request).await
     }
 
     async fn list_column_types(

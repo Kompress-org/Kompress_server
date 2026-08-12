@@ -12,7 +12,7 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::catalog::table_resolution::{
-    GLOBAL_SCHEMA_NAME, ResolvedTable, require_profile, resolve_visible_table,
+    GLOBAL_SCHEMA_NAME, ResolvedTable, require_data_scope, resolve_visible_table,
 };
 
 pub async fn table_update_impact(
@@ -20,7 +20,7 @@ pub async fn table_update_impact(
     request: TableUpdateImpactRequest,
 ) -> Result<TableUpdateImpactResponse, Status> {
     let mut tx = db_pool.begin().await.map_err(internal("start impact transaction"))?;
-    require_profile(&mut *tx, &request.profile_name).await?;
+    require_data_scope(&mut *tx, &request.profile_name).await?;
     let target = resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
     let version = current_version(&mut tx, &target, request.id).await?;
     let profiles = profiles_using_version(&mut tx, &target, request.id, version).await?;
@@ -42,7 +42,7 @@ pub async fn archive_table_data(
         .execute(&mut *tx)
         .await
         .map_err(internal("isolate archive transaction"))?;
-    require_profile(&mut *tx, &request.profile_name).await?;
+    require_data_scope(&mut *tx, &request.profile_name).await?;
     let target = resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
     let qualified_table = qualified(&target.schema_name, &request.table_name);
     let snapshot_sql = format!(

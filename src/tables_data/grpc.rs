@@ -72,11 +72,9 @@ async fn readable_link_targets(
     )
     .await?;
     let targets = sqlx::query(
-        r#"SELECT DISTINCT target.id AS target_table_id,
-                  COALESCE(root.table_name, target.table_name) AS permission_table
+        r#"SELECT DISTINCT target.id AS target_table_id
            FROM table_definition_links link
            JOIN table_definitions target ON target.id = link.linked_table_id
-           LEFT JOIN table_definitions root ON root.id = target.root_table_definition_id
            WHERE link.source_table_id = $1"#,
     )
     .bind(source.table_definition_id)
@@ -88,10 +86,7 @@ async fn readable_link_targets(
         let target_table_id: i64 = target
             .try_get("target_table_id")
             .map_err(|error| crate::error::internal(format!("Linked table id invalid: {error}")))?;
-        let permission_table: String = target
-            .try_get("permission_table")
-            .map_err(|error| crate::error::internal(format!("Linked table root invalid: {error}")))?;
-        if rbac::may_read_table_root(role, profile_name, &permission_table)? {
+        if rbac::may_read_table_definition(db_pool, role, target_table_id).await? {
             readable.insert(target_table_id);
         }
     }

@@ -69,7 +69,7 @@ pub async fn get_table_structure(
         crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME.to_string(),
     ];
 
-    let schema_id = crate::catalog::table_resolution::require_profile(db_pool, &profile_name).await?;
+    let schema_id = crate::catalog::table_resolution::require_data_scope(db_pool, &profile_name).await?;
 
     let found_table_names = sqlx::query_scalar::<_, String>(
         r#"SELECT definition.table_name FROM table_definitions definition

@@ -134,6 +134,8 @@ mod tests {
         assert!(is_grantable_object(ALL_DATA));
         assert!(is_grantable_object("data:acme/*"));
         assert!(is_grantable_object("data:acme/invoices"));
+        assert!(is_grantable_object("data:__global/*"));
+        assert!(is_grantable_object("data:__global/currencies"));
         assert!(is_grantable_object("journal:acme"));
         assert!(!is_grantable_object(area::BACKUP));
         assert!(!is_grantable_object("struct:table"));

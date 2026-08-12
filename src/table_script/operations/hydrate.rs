@@ -38,7 +38,7 @@ struct RequestedColumnDependency {
 
 pub async fn hydrate_script_dependencies(
     db_pool: &PgPool,
-    request: HydrateScriptDependenciesRequest,
+    mut request: HydrateScriptDependenciesRequest,
 ) -> Result<HydrateScriptDependenciesResponse, Status> {
     let mut transaction = db_pool
         .begin()
@@ -50,23 +50,14 @@ pub async fn hydrate_script_dependencies(
         .map_err(|error| {
             crate::error::internal(format!("Failed to configure hydration snapshot: {}", error))
         })?;
-    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
-        .bind(&request.profile_name)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(|error| crate::error::internal(format!("Profile lookup failed: {}", error)))?
-        .ok_or_else(|| Status::not_found("Profile not found"))?;
-    let owner_exists = sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT 1 FROM table_definitions WHERE schema_id = $1 AND table_name = $2 AND deleted = FALSE)",
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        &mut *transaction,
+        &request.profile_name,
+        &request.table_name,
     )
-    .bind(schema_id)
-    .bind(&request.table_name)
-    .fetch_one(&mut *transaction)
-    .await
-    .map_err(|error| crate::error::internal(format!("Table lookup failed: {}", error)))?;
-    if !owner_exists {
-        return Err(Status::not_found("Table not found"));
-    }
+    .await?;
+    let schema_id = resolved.schema_id;
+    request.profile_name = resolved.schema_name;
 
     let dependency_rows = sqlx::query(
         r#"SELECT target.table_name AS target_table, dependency.dependency_type,

@@ -91,6 +91,40 @@ fn unknown_table(profile: &str, table: &str) -> Status {
     ))
 }
 
+async fn table_definition_object(
+    pool: &PgPool,
+    table_definition_id: i64,
+) -> Result<Option<String>, Status> {
+    let resolved = sqlx::query_as::<_, (String, String)>(
+        r#"
+        SELECT schema.name, COALESCE(root.table_name, definition.table_name)
+        FROM table_definitions definition
+        JOIN schemas schema ON schema.id = definition.schema_id
+        LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
+        WHERE definition.id = $1 AND definition.deleted = FALSE
+        "#,
+    )
+    .bind(table_definition_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to resolve table permission object: {error}"))
+    })?;
+
+    Ok(resolved.map(|(profile, root)| table_object(&profile, &root)))
+}
+
+pub async fn may_read_table_definition(
+    pool: &PgPool,
+    role: &str,
+    table_definition_id: i64,
+) -> Result<bool, Status> {
+    let Some(object) = table_definition_object(pool, table_definition_id).await? else {
+        return Ok(false);
+    };
+    enforce(role, &object, action::READ).map_err(|error| crate::error::internal(error.to_string()))
+}
+
 /// Resolves an arbitrary table to the permission object of its family root, or
 /// `None` when no such table exists. A child of a template family answers with
 /// its root, so one grant covers the header and every line-item table beneath
@@ -100,12 +134,11 @@ pub async fn resolve_table_object(
     profile: &str,
     table: &str,
 ) -> Result<Option<String>, Status> {
-    let root = sqlx::query_scalar::<_, String>(
+    let table_definition_id = sqlx::query_scalar::<_, i64>(
         r#"
-        SELECT COALESCE(root.table_name, definition.table_name)
+        SELECT definition.id
         FROM table_definitions definition
         JOIN schemas schema ON schema.id = definition.schema_id
-        LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
         WHERE (schema.name = $1 OR definition.is_global = TRUE)
           AND definition.table_name = $2 AND definition.deleted = FALSE
         ORDER BY definition.is_global ASC
@@ -118,7 +151,10 @@ pub async fn resolve_table_object(
     .await
     .map_err(|e| crate::error::internal(format!("Failed to resolve table permission object: {e}")))?;
 
-    Ok(root.map(|root| table_object(profile, &root)))
+    let Some(table_definition_id) = table_definition_id else {
+        return Ok(None);
+    };
+    table_definition_object(pool, table_definition_id).await
 }
 
 /// The check every data-plane handler makes: resolve the table to its family
@@ -155,12 +191,6 @@ pub async fn authorize_table_for_role(
     } else {
         Err(denied(role, &object, action))
     }
-}
-
-/// Checks an already-resolved table family root without another catalog query.
-pub fn may_read_table_root(role: &str, profile: &str, root_table: &str) -> Result<bool, Status> {
-    enforce(role, &table_object(profile, root_table), action::READ)
-        .map_err(|e| crate::error::internal(e.to_string()))
 }
 
 /// Journal access for one profile. Journals are their own object namespace so

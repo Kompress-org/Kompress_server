@@ -36,7 +36,7 @@ pub async fn get_table_data_by_position_for_timezone_with_link_access(
         return Err(Status::invalid_argument("Position must be at least 1"));
     }
 
-    crate::catalog::table_resolution::require_profile(db_pool, &profile_name).await?;
+    crate::catalog::table_resolution::require_data_scope(db_pool, &profile_name).await?;
     let resolved = crate::catalog::table_resolution::resolve_visible_table(
         db_pool,
         &profile_name,

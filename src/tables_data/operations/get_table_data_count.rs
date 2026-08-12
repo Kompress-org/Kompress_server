@@ -9,7 +9,7 @@ pub async fn get_table_data_count(
     db_pool: &PgPool,
     request: GetTableDataCountRequest,
 ) -> Result<CountResponse, Status> {
-    crate::catalog::table_resolution::require_profile(db_pool, &request.profile_name).await?;
+    crate::catalog::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
     crate::catalog::table_resolution::resolve_visible_table(
         db_pool,
         &request.profile_name,

@@ -40,7 +40,6 @@ pub async fn get_profile_tree(
                 td.row_display_columns,
                 td.table_kind,
                 td.is_global,
-                COALESCE(root.table_name, td.table_name) AS permission_table,
                 COALESCE(
                     json_agg(
                         json_build_object(
@@ -55,10 +54,9 @@ pub async fn get_profile_tree(
             LEFT JOIN table_definition_links tdl ON td.id = tdl.source_table_id
             LEFT JOIN table_definitions ltd ON tdl.linked_table_id = ltd.id
             LEFT JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
-            LEFT JOIN table_definitions root ON root.id = td.root_table_definition_id
             WHERE td.schema_id = $1 OR td.is_global = TRUE
             GROUP BY td.id, td.table_name, td.row_display_columns, td.table_kind,
-                     td.is_global, root.table_name
+                     td.is_global
             ORDER BY td.table_name
             "#,
         )
@@ -73,13 +71,10 @@ pub async fn get_profile_tree(
                 visible_tables.push(record);
                 continue;
             }
-            let permission_table: String = record.try_get("permission_table").map_err(|e| {
-                crate::error::internal(format!("Failed to read permission table: {}", e))
+            let table_id: i64 = record.try_get("table_id").map_err(|e| {
+                crate::error::internal(format!("Failed to read table id: {}", e))
             })?;
-            let object = rbac::table_object(&schema.1, &permission_table);
-            if rbac::enforce(&role, &object, rbac::action::READ)
-                .map_err(|e| crate::error::internal(e.to_string()))?
-            {
+            if rbac::may_read_table_definition(db_pool, &role, table_id).await? {
                 visible_tables.push(record);
             }
         }

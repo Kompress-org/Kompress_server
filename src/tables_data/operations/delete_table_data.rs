@@ -51,7 +51,7 @@ async fn delete_table_data_attempt(
             "Expected row revision must be positive",
         ));
     }
-    crate::catalog::table_resolution::require_profile(db_pool, &request.profile_name).await?;
+    crate::catalog::table_resolution::require_data_scope(db_pool, &request.profile_name).await?;
     let resolved = crate::catalog::table_resolution::resolve_visible_table(
         db_pool,
         &request.profile_name,
