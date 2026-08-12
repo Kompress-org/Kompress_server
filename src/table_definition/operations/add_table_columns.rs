@@ -2,7 +2,7 @@ use crate::accounting::ACCOUNTS_TABLE_NAME;
 use crate::column_types::money::normalize_currency_code;
 use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::operations::post_table_definition::{
-    is_reserved_schema, reject_account_alias_on_accounting_table, validate_column_identifier,
+    is_reserved_schema, validate_column_identifier,
     validate_exact_identifier, validate_profile_scope, validate_table_identifier,
 };
 use crate::table_definition::models::{
@@ -23,7 +23,6 @@ struct ExistingTableDefinition {
     columns: serde_json::Value,
     indexes: serde_json::Value,
     table_kind: String,
-    accounting: bool,
 }
 
 struct PreparedColumn {
@@ -227,12 +226,7 @@ pub(crate) async fn execute_add_columns(
 
     let table_def = sqlx::query_as::<_, ExistingTableDefinition>(
         r#"
-        SELECT definition.id, definition.columns, definition.indexes, definition.table_kind,
-               EXISTS (
-                   SELECT 1
-                   FROM table_accounting_definitions accounting
-                   WHERE accounting.table_definition_id = definition.id
-               ) AS accounting
+        SELECT definition.id, definition.columns, definition.indexes, definition.table_kind
         FROM table_definitions definition
         WHERE definition.id = $1
         "#,
@@ -248,13 +242,6 @@ pub(crate) async fn execute_add_columns(
             "System tables can only be modified through their dedicated backend APIs",
         ));
     }
-    for column in &prepared.columns {
-        reject_account_alias_on_accounting_table(
-            table_def.accounting,
-            &column.display_name,
-        )?;
-    }
-
     let mut stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| crate::error::internal(format!("Failed to parse table columns: {}", e)))?;

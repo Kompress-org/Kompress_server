@@ -171,18 +171,6 @@ pub(crate) fn validate_column_identifier(
     Ok(column_name)
 }
 
-pub(crate) fn reject_account_alias_on_accounting_table(
-    accounting: bool,
-    column_name: &str,
-) -> Result<(), Status> {
-    if accounting && column_name == ACCOUNT_API_COLUMN {
-        return Err(Status::invalid_argument(
-            "Column name 'account' conflicts with the ACCOUNTING system field",
-        ));
-    }
-    Ok(())
-}
-
 pub(crate) fn validate_table_identifier(
     table_name: &str,
     identifier_type: &str,
@@ -326,6 +314,7 @@ fn prepare_table_definition_with_scope(
                 ACCOUNTING_TAX_POINT_DATE_COLUMN,
                 ACCOUNTING_DEBIT_COLUMN,
                 ACCOUNTING_CREDIT_COLUMN,
+                ACCOUNT_API_COLUMN,
             ]
             .into_iter()
             .map(str::to_string),
@@ -353,7 +342,7 @@ fn prepare_table_definition_with_scope(
         } else {
             validate_column_identifier(&col_def.name, "Column name")?
         };
-        reject_account_alias_on_accounting_table(accounting, &col_name)?;
+        let accounting_account = accounting && col_name == ACCOUNT_API_COLUMN;
 
         if !seen_columns.insert(col_name.clone()) {
             return Err(Status::invalid_argument(format!(
@@ -371,7 +360,7 @@ fn prepare_table_definition_with_scope(
                     col_name
                 )));
             }
-            if linked_table_name == ACCOUNTS_TABLE_NAME {
+            if linked_table_name == ACCOUNTS_TABLE_NAME && !accounting_account {
                 return Err(Status::invalid_argument(
                     "The account relationship is built into ACCOUNTING and cannot be declared as a link",
                 ));
@@ -406,11 +395,19 @@ fn prepare_table_definition_with_scope(
             None
         };
         let required = col_def.required
-            || (accounting && col_name == ACCOUNTING_TAX_POINT_DATE_COLUMN);
+            || (accounting
+                && matches!(
+                    col_name.as_str(),
+                    ACCOUNTING_TAX_POINT_DATE_COLUMN | ACCOUNT_API_COLUMN
+                ));
         sql_columns.push(SqlColumnDefinition {
             ordinal: (idx + 1) as i32,
             display_name: col_name.clone(),
-            physical_name: (idx + 1).to_string(),
+            physical_name: if accounting_account {
+                "account_id".to_string()
+            } else {
+                (idx + 1).to_string()
+            },
             field_type: col_def.field_type.clone(),
             rounding,
             currency,
@@ -598,32 +595,6 @@ pub(crate) async fn execute_table_definition(
         )));
     }
 
-    let mut resolved_links = Vec::new();
-    for (linked_table_name, link_name) in links {
-        let linked_table = sqlx::query_scalar::<_, i64>(
-            r#"SELECT definition.id
-               FROM table_definitions definition
-               JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
-               WHERE definition.table_name = $2
-                 AND definition.deleted = FALSE
-                 AND (definition.schema_id = $1 OR (definition.is_global = TRUE AND $3 = FALSE))
-               ORDER BY definition.is_global ASC
-               LIMIT 1"#,
-        )
-        .bind(schema_id)
-        .bind(&linked_table_name)
-        .bind(global)
-        .fetch_optional(&mut **tx)
-        .await
-        .map_err(|e| crate::error::internal(format!("Linked table lookup failed: {}", e)))?;
-
-        let linked_id = linked_table.ok_or_else(|| {
-                Status::not_found(format!("Linked table {} not found", linked_table_name))
-            })?;
-
-        resolved_links.push((linked_id, link_name));
-    }
-
     let profile_is_new = schema_id.is_none();
     let schema_id = match schema_id {
         Some(schema_id) => schema_id,
@@ -655,6 +626,30 @@ pub(crate) async fn execute_table_definition(
             .await?;
         provision_quantity_ledger_system_table(tx, schema_id, &profile_name).await?;
         provision_accounts_system_table(tx, schema_id, &profile_name).await?;
+    }
+    // ACCOUNTING's account link targets the managed accounts table provisioned
+    // just above, so links are resolved only after profile capabilities exist.
+    let mut resolved_links = Vec::new();
+    for (linked_table_name, link_name) in links {
+        let linked_table = sqlx::query_scalar::<_, i64>(
+            r#"SELECT definition.id
+               FROM table_definitions definition
+               WHERE definition.table_name = $2
+                 AND definition.deleted = FALSE
+                 AND (definition.schema_id = $1 OR (definition.is_global = TRUE AND $3 = FALSE))
+               ORDER BY definition.is_global ASC
+               LIMIT 1"#,
+        )
+        .bind(schema_id)
+        .bind(&linked_table_name)
+        .bind(global)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| crate::error::internal(format!("Linked table lookup failed: {}", e)))?;
+        let linked_id = linked_table.ok_or_else(|| {
+            Status::not_found(format!("Linked table {} not found", linked_table_name))
+        })?;
+        resolved_links.push((linked_id, link_name));
     }
     let managed_table = ManagedTableDefinition {
         schema_id,
@@ -690,7 +685,7 @@ pub(crate) async fn execute_table_definition(
             tx,
             created_table.table_definition_id,
             physical_column(ACCOUNTING_NAME_COLUMN)?,
-            "account_id",
+            physical_column(ACCOUNT_API_COLUMN)?,
             physical_column(ACCOUNTING_TAX_POINT_DATE_COLUMN)?,
             physical_column(ACCOUNTING_DEBIT_COLUMN)?,
             physical_column(ACCOUNTING_CREDIT_COLUMN)?,
@@ -913,7 +908,18 @@ mod tests {
         .unwrap();
 
         assert!(prepared.accounting);
-        assert!(prepared.links.is_empty());
+        assert_eq!(
+            prepared.links,
+            vec![(ACCOUNTS_TABLE_NAME.to_string(), ACCOUNT_API_COLUMN.to_string())]
+        );
+        let account = prepared
+            .sql_columns
+            .iter()
+            .find(|column| column.display_name == ACCOUNT_API_COLUMN)
+            .expect("ACCOUNTING must generate an account link");
+        assert_eq!(account.physical_name, "account_id");
+        assert_eq!(account.field_type, "link(accounts)");
+        assert!(account.required);
         let tax_point_date = prepared
             .sql_columns
             .iter()

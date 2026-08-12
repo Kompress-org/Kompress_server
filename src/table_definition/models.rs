@@ -5,6 +5,7 @@ use tonic::Status;
 use crate::column_types::temporal::{TemporalKind, TemporalType};
 use crate::table_definition::operations::post_table_definition::validate_identifier_format;
 use common::proto::komp_ac::table_definition::{ColumnBehavior, ColumnDefinition, MoneyRounding};
+use common::system_column::ACCOUNT_API_COLUMN;
 
 /// Predefined static field mappings
 pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
@@ -269,9 +270,6 @@ pub fn expand_generated_columns(
                     "The ACCOUNTING definition row must be named 'accounting'",
                 ));
             }
-            // ACCOUNTING deliberately does not generate a user column named
-            // `account`. The managed table adds `account_id`, which the data
-            // API exposes as the virtual `account` field.
             for (name, companion_type, rounding) in [
                 (ACCOUNTING_NAME_COLUMN, "text", MoneyRounding::None.into()),
                 (
@@ -281,6 +279,7 @@ pub fn expand_generated_columns(
                 ),
                 (ACCOUNTING_DEBIT_COLUMN, "money", column.rounding),
                 (ACCOUNTING_CREDIT_COLUMN, "money", column.rounding),
+                (ACCOUNT_API_COLUMN, "link(accounts)", MoneyRounding::None.into()),
             ] {
                 if requested_names.contains(name) || !generated_names.insert(name.to_string()) {
                     return Err(Status::invalid_argument(format!(
@@ -298,7 +297,7 @@ pub fn expand_generated_columns(
                     } else {
                         String::new()
                     },
-                    required: false,
+                    required: name == ACCOUNT_API_COLUMN,
                 });
             }
             continue;
@@ -552,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn accounting_expands_to_name_tax_point_date_debit_and_credit() {
+    fn accounting_expands_to_posting_columns_and_an_account_link() {
         let expanded = expand_generated_columns(vec![column("accounting", "accounting")]).unwrap();
         let fields = expanded
             .iter()
@@ -566,6 +565,7 @@ mod tests {
                 ("tax_point_date", "date"),
                 ("debit", "money"),
                 ("credit", "money"),
+                ("account", "link(accounts)"),
             ]
         );
     }

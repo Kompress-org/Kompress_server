@@ -183,6 +183,9 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
 #[parallel(db)]
 async fn accounting_companions_report_provenance_without_losing_renameability() {
     let pool = setup_isolated_db().await;
+    server::auth::rbac::init_rbac(&pool)
+        .await
+        .expect("RBAC must initialize for profile details");
     let profile_name = unique_profile_name("accounting_column_behavior");
     post_table_definition(
         &pool,
@@ -229,7 +232,7 @@ async fn accounting_companions_report_provenance_without_losing_renameability() 
         .iter()
         .find(|table| table.name == "entries")
         .expect("accounting table must be present");
-    for name in ["name", "tax_point_date", "charge", "credit"] {
+    for name in ["name", "tax_point_date", "charge", "credit", "account"] {
         let behavior = &table.column_behaviors[name];
         assert!(behavior.generated);
         assert!(!behavior.read_only);

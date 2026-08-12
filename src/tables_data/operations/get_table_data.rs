@@ -12,9 +12,7 @@ use common::proto::komp_ac::tables_data::{
     GetTableDataVersionRequest, GetTableDataRequest, GetTableDataResponse, ResolvedTableLink,
     ResolvedTableLinkStatus, ResolvedTableLinkUpdate, ResolvedTableLinkVersion,
 };
-use common::system_column::{
-    ACCOUNT_API_COLUMN, ACCOUNT_REFERENCE_COLUMN, LEADING_SYSTEM_COLUMNS,
-};
+use common::system_column::LEADING_SYSTEM_COLUMNS;
 use jiff_sqlx::{
     Date as SqlxDate, DateTime as SqlxDateTime, Span as SqlxSpan, Time as SqlxTime,
     Timestamp as SqlxTimestamp,
@@ -299,24 +297,11 @@ async fn load_table_read_plan(
                 .map(|temporal_type| (mapping.display_name.clone(), temporal_type))
         })
         .collect::<HashMap<_, _>>();
-    let has_account_reference = sqlx::query_scalar::<_, bool>(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM table_accounting_definitions
-               WHERE table_definition_id = $1
-           )"#,
-    )
-    .bind(resolved.table_definition_id)
-    .fetch_one(db_pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Accounting reference lookup error: {error}")))?;
     let mut all_column_names = LEADING_SYSTEM_COLUMNS
         .iter()
         .map(|column| column.name.to_string())
         .collect::<Vec<_>>();
     all_column_names.extend(ordered_display_names(&column_mappings));
-    if has_account_reference {
-        all_column_names.push(ACCOUNT_REFERENCE_COLUMN.to_string());
-    }
 
     let link_rows = sqlx::query(
         r#"SELECT source_column.display_name, link.version_column_name,
@@ -483,7 +468,7 @@ async fn load_link_rows_batch(
             "__saved_",
             user_timezone,
         )?;
-        expose_account_output(db_pool, profile_name, &mut saved_data).await?;
+        expose_account_output(db_pool, profile_name, plan.resolved.table_definition_id, &mut saved_data).await?;
         let row_display_columns = public_row_display_columns(plan);
         let saved_display_values = display_values(&saved_data, &row_display_columns);
         let saved = GetTableDataResponse {
@@ -503,7 +488,7 @@ async fn load_link_rows_batch(
                 "__current_",
                 user_timezone,
             )?;
-            expose_account_output(db_pool, profile_name, &mut current_data).await?;
+            expose_account_output(db_pool, profile_name, plan.resolved.table_definition_id, &mut current_data).await?;
             Some(GetTableDataResponse {
                 row_display_values: display_values(&current_data, &row_display_columns),
                 data: current_data,
@@ -548,16 +533,7 @@ fn decode_batched_row(
 }
 
 fn public_row_display_columns(plan: &TableReadPlan) -> Vec<String> {
-    plan.row_display_columns
-        .iter()
-        .map(|column| {
-            if column == ACCOUNT_REFERENCE_COLUMN {
-                ACCOUNT_API_COLUMN.to_string()
-            } else {
-                column.clone()
-            }
-        })
-        .collect()
+    plan.row_display_columns.clone()
 }
 
 fn display_values(data: &HashMap<String, String>, columns: &[String]) -> Vec<String> {
@@ -765,7 +741,7 @@ async fn load_table_data_payload_with_plan(
         )?;
         data.insert(column_name.clone(), value);
     }
-    expose_account_output(db_pool, profile_name, &mut data).await?;
+    expose_account_output(db_pool, profile_name, plan.resolved.table_definition_id, &mut data).await?;
     let row_display_columns = public_row_display_columns(plan);
     let row_display_values = display_values(&data, &row_display_columns);
     let mut links = Vec::new();

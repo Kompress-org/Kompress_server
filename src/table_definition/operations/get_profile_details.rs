@@ -178,6 +178,7 @@ pub async fn get_profile_details(
              ON column_definition.table_definition_id = accounting.table_definition_id
             AND column_definition.physical_name IN (
                 accounting.name_physical_column,
+                accounting.account_physical_column,
                 accounting.tax_point_date_physical_column,
                 accounting.debit_physical_column,
                 accounting.credit_physical_column

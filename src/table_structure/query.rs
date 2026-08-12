@@ -1,9 +1,7 @@
 // src/table_structure/handlers/table_structure.rs
 use crate::accounting::ACCOUNTS_TABLE_NAME;
 use crate::catalog::column_mapping::{load_table_column_mappings, physical_to_display_map};
-use common::system_column::{
-    ACCOUNT_API_COLUMN, ACCOUNT_REFERENCE_COLUMN, is_internal_column, is_system_column,
-};
+use common::system_column::{ACCOUNT_REFERENCE_COLUMN, is_internal_column, is_system_column};
 use crate::catalog::system_table::is_user_maintained_system_table;
 use crate::table_definition::models::column_behavior;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
@@ -180,6 +178,33 @@ pub async fn get_table_structure(
                 behavior.generated = true;
                 behavior.read_only = true;
                 behavior.generated_from = format!("{link}.{source}");
+                behavior.renameable = false;
+            }
+        }
+        let accounting_columns = sqlx::query_scalar::<_, String>(
+            r#"SELECT column_definition.display_name
+               FROM table_accounting_definitions accounting
+               JOIN table_definition_columns column_definition
+                 ON column_definition.table_definition_id = accounting.table_definition_id
+                AND column_definition.physical_name IN (
+                    accounting.name_physical_column,
+                    accounting.account_physical_column,
+                    accounting.tax_point_date_physical_column,
+                    accounting.debit_physical_column,
+                    accounting.credit_physical_column
+                )
+               WHERE accounting.table_definition_id = $1"#,
+        )
+        .bind(table_definition_id)
+        .fetch_all(db_pool)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to load accounting column behavior: {error}")))?;
+        for column_name in accounting_columns {
+            if let Some(behavior) = behaviors.get_mut(&column_name) {
+                behavior.generated = true;
+                behavior.read_only = false;
+                behavior.generated_from = "accounting".to_string();
+                behavior.renameable = true;
             }
         }
         behavior_by_table.insert(table_name.clone(), behaviors);
@@ -265,18 +290,14 @@ pub async fn get_table_structure(
             .get(&table_name)
             .and_then(|mappings| mappings.get(&db_col.column_name))
             .cloned();
-        let display_name = if db_col.column_name == ACCOUNT_REFERENCE_COLUMN {
-            ACCOUNT_API_COLUMN.to_string()
-        } else {
-            match mapped_display_name {
-                Some(display_name) => display_name,
-                None if is_system_column(&db_col.column_name) => db_col.column_name.clone(),
-                None => {
-                    return Err(Status::failed_precondition(format!(
-                        "Table '{}' contains a column with no public alias mapping",
-                        table_name
-                    )));
-                }
+        let display_name = match mapped_display_name {
+            Some(display_name) => display_name,
+            None if is_system_column(&db_col.column_name) => db_col.column_name.clone(),
+            None => {
+                return Err(Status::failed_precondition(format!(
+                    "Table '{}' contains a column with no public alias mapping",
+                    table_name
+                )));
             }
         };
         let behavior = behavior_by_table
@@ -309,6 +330,7 @@ pub async fn get_table_structure(
                 generated_from: behavior
                     .map(|behavior| behavior.generated_from.clone())
                     .unwrap_or_default(),
+                renameable: behavior.is_some_and(|behavior| behavior.renameable),
             });
     }
 

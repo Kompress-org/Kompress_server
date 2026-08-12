@@ -1,7 +1,5 @@
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
-use common::system_column::{
-    ACCOUNT_REFERENCE_COLUMN, LEADING_SYSTEM_COLUMNS, ROW_VERSION_COLUMN, TRAILING_SYSTEM_COLUMNS,
-};
+use common::system_column::{LEADING_SYSTEM_COLUMNS, ROW_VERSION_COLUMN, TRAILING_SYSTEM_COLUMNS};
 use sqlx::{Postgres, Transaction};
 use std::collections::HashMap;
 use tonic::Status;
@@ -75,13 +73,10 @@ pub(crate) fn link_version_column_name(link_physical_name: &str) -> String {
     format!("{link_physical_name}_version")
 }
 
-// TODO: If another conditional system column is introduced, replace the
-// `account_reference` flag with a generic system-capability model in which each
-// capability contributes its columns, constraints, indexes, and triggers.
 pub(crate) fn managed_system_ddl(
     profile_name: &str,
     table_name: &str,
-    account_reference: bool,
+    _account_reference: bool,
 ) -> ManagedSystemDdl {
     let qualified_table = format!(
         "{}.{}",
@@ -96,23 +91,6 @@ pub(crate) fn managed_system_ddl(
         "{} BIGINT NOT NULL DEFAULT 1",
         quote_identifier(ROW_VERSION_COLUMN),
     ));
-    let mut index_statements = Vec::new();
-
-    if account_reference {
-        leading_columns.push(format!(
-            "{} BIGINT NOT NULL CONSTRAINT {} REFERENCES {}.{}(id)",
-            quote_identifier(ACCOUNT_REFERENCE_COLUMN),
-            quote_identifier(&foreign_key_name(ACCOUNT_REFERENCE_COLUMN)),
-            quote_identifier(profile_name),
-            quote_identifier("accounts")
-        ));
-        index_statements.push(format!(
-            "CREATE INDEX {} ON {} ({})",
-            quote_identifier(&column_index_name(table_name, ACCOUNT_REFERENCE_COLUMN)),
-            qualified_table,
-            quote_identifier(ACCOUNT_REFERENCE_COLUMN)
-        ));
-    }
 
     ManagedSystemDdl {
         leading_columns,
@@ -124,7 +102,7 @@ pub(crate) fn managed_system_ddl(
             "CREATE TRIGGER bump_row_revision BEFORE UPDATE ON {} FOR EACH ROW EXECUTE FUNCTION public.bump_row_revision()",
             qualified_table
         )],
-        index_statements,
+        index_statements: Vec::new(),
     }
 }
 

@@ -110,7 +110,7 @@ async fn accounting_transfer_connectors_remain_non_renameable() {
 
 #[tokio::test]
 #[parallel(db)]
-async fn account_alias_remains_reserved_on_accounting_tables() {
+async fn accounting_account_link_alias_is_renameable() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("account_alias");
     post_table_definition(
@@ -135,18 +135,32 @@ async fn account_alias_remains_reserved_on_accounting_tables() {
     .await
     .expect("accounting table must be created");
 
-    let error = rename_column_alias(
+    rename_column_alias(
         &pool,
         RenameColumnAliasRequest {
-            profile_name,
+            profile_name: profile_name.clone(),
             table_name: "entries".to_string(),
-            old_column_name: "name".to_string(),
-            new_column_name: "account".to_string(),
+            old_column_name: "account".to_string(),
+            new_column_name: "ledger_account".to_string(),
         },
     )
     .await
-    .expect_err("account must remain reserved for the virtual accounting field");
-    assert_eq!(error.code(), Code::InvalidArgument);
+    .expect("the accounting account link must rename by alias");
+
+    let link = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT column_definition.display_name, target.table_name
+           FROM table_definition_links link
+           JOIN table_definition_columns column_definition ON column_definition.id = link.column_id
+           JOIN table_definitions source ON source.id = link.source_table_id
+           JOIN table_definitions target ON target.id = link.linked_table_id
+           JOIN schemas schema_definition ON schema_definition.id = source.schema_id
+           WHERE schema_definition.name = $1 AND source.table_name = 'entries'"#,
+    )
+    .bind(profile_name)
+    .fetch_one(&pool)
+    .await
+    .expect("renamed accounting link metadata must remain readable");
+    assert_eq!(link, ("ledger_account".to_string(), "accounts".to_string()));
 }
 
 #[tokio::test]

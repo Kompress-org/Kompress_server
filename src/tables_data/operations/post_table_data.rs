@@ -4,7 +4,6 @@ use crate::table_definition::models::{
     is_accounting_transfer_source_type, map_field_type,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::system_column::ACCOUNT_REFERENCE_COLUMN;
 use common::proto::komp_ac::tables_data::{
     PostTableDataBulkRequest, PostTableDataBulkResponse, PostTableDataRequest,
     PostTableDataResponse,
@@ -375,25 +374,11 @@ async fn post_table_data_attempt(
 
     // A link is a user column, named by its alias like any other, so the only
     // system columns a request may name are these.
-    let mut system_columns = vec!["deleted".to_string()];
-    let has_account_reference = sqlx::query_scalar::<_, bool>(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM table_accounting_definitions
-               WHERE table_definition_id = $1
-           )"#,
-    )
-    .bind(table_def.id)
-    .fetch_one(db_pool)
-    .await
-    .map_err(|e| crate::error::internal(format!("Accounting reference lookup error: {e}")))?;
-    if has_account_reference {
-        system_columns.push(ACCOUNT_REFERENCE_COLUMN.to_string());
-    }
+    let system_columns = ["deleted".to_string()];
     resolve_account_input(
         db_pool,
         &profile_name,
         table_def.id,
-        has_account_reference,
         true,
         &mut request.data,
     )

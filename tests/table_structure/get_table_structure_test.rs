@@ -1,7 +1,9 @@
 use crate::common::{provision_accounting, setup_isolated_db};
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::komp_ac::table_definition::{
+    ColumnDefinition, PostTableDefinitionRequest, RenameColumnAliasRequest,
+};
 use common::proto::komp_ac::table_structure::GetTableStructureRequest;
-use server::table_definition::post_table_definition;
+use server::table_definition::{post_table_definition, rename_column_alias};
 use server::table_structure::get_table_structure;
 use server::accounting::GENERAL_LEDGER_TABLE_NAME;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -45,6 +47,65 @@ async fn create_table(
     )
     .await
     .expect("failed to create test table");
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn accounting_account_link_keeps_its_behavior_after_alias_rename() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("structure_accounting_link");
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            global: false,
+            accounting_currency: "EUR".to_string(),
+            profile_name: profile_name.clone(),
+            table_name: "entries".to_string(),
+            columns: vec![ColumnDefinition {
+                required: false,
+                quantity_ledger: false,
+                rounding: 0,
+                name: "accounting".to_string(),
+                field_type: "accounting".to_string(),
+                currency: "EUR".to_string(),
+            }],
+            indexes: Vec::new(),
+            row_display_columns: Vec::new(),
+        },
+    )
+    .await
+    .expect("accounting table must be created");
+    rename_column_alias(
+        &pool,
+        RenameColumnAliasRequest {
+            profile_name: profile_name.clone(),
+            table_name: "entries".to_string(),
+            old_column_name: "account".to_string(),
+            new_column_name: "ledger_account".to_string(),
+        },
+    )
+    .await
+    .expect("account link alias must rename");
+
+    let response = get_table_structure(
+        &pool,
+        GetTableStructureRequest {
+            profile_name,
+            table_names: vec!["entries".to_string()],
+        },
+    )
+    .await
+    .expect("renamed accounting link structure must be readable");
+    let account = response.table_structures["entries"]
+        .columns
+        .iter()
+        .find(|column| column.name == "ledger_account")
+        .expect("account link must use its current alias");
+    assert_eq!(account.data_type, "TEXT");
+    assert!(account.generated);
+    assert!(!account.read_only);
+    assert!(account.renameable);
+    assert_eq!(account.generated_from, "accounting");
 }
 
 #[tokio::test]

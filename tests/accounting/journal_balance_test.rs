@@ -172,7 +172,7 @@ async fn create_accounting_table(
     .fetch_one(pool)
     .await
     .expect("generic link metadata must be readable");
-    assert_eq!(generic_link_count, 0);
+    assert_eq!(generic_link_count, 1);
 
     let account_target = sqlx::query_scalar::<_, String>(
         r#"SELECT constraint_usage.table_name
@@ -209,6 +209,7 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
         ("tax_point_date", "posted_on"),
         ("debit", "charge"),
         ("credit", "payment"),
+        ("account", "ledger_account"),
     ] {
         rename_column_alias(
             &pool,
@@ -232,7 +233,7 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
             data: std::collections::HashMap::from([
                 ("document".to_string(), text_value("RENAMED-1")),
                 ("posted_on".to_string(), text_value("2026-08-12")),
-                ("account".to_string(), text_value("311")),
+                ("ledger_account".to_string(), text_value("311")),
                 ("charge".to_string(), text_value("12.50")),
             ]),
         },
@@ -712,7 +713,7 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
     .fetch_one(&pool)
     .await
     .expect("generic links must be readable");
-    assert_eq!(generic_link_count, 0);
+    assert_eq!(generic_link_count, 1);
 
     let account_target = sqlx::query_scalar::<_, String>(
         r#"SELECT constraint_usage.table_name
