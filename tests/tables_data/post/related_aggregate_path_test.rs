@@ -21,7 +21,7 @@ use server::table_definition::post_table_definition;
 use server::table_script::post_table_script;
 use server::tables_data::get_table_data;
 use server::tables_data::post_table_data;
-use server::tables_data::put_table_data;
+use server::tables_data::put_table_data_confirmed_for_timezone;
 use sqlx::PgPool;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -204,7 +204,7 @@ async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: PgPool
 
     // The owner's script runs when the owner is written, so the invoice is
     // touched once the lines exist.
-    put_table_data(
+    put_table_data_confirmed_for_timezone(
         &pool,
         PutTableDataRequest {
             profile_name: PROFILE.to_string(),
@@ -214,6 +214,9 @@ async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: PgPool
             expected_revision: invoice.row_revision,
         },
         &indexer_tx,
+        "UTC",
+        None,
+        vec![PROFILE.to_string()],
     )
     .await
     .unwrap();
@@ -259,7 +262,7 @@ async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: PgPool) 
 
     add_line_named(&pool, &indexer_tx, "faktura", invoice.inserted_id, 42.0).await;
 
-    put_table_data(
+    put_table_data_confirmed_for_timezone(
         &pool,
         PutTableDataRequest {
             profile_name: PROFILE.to_string(),
@@ -269,6 +272,9 @@ async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: PgPool) 
             expected_revision: invoice.row_revision,
         },
         &indexer_tx,
+        "UTC",
+        None,
+        vec![PROFILE.to_string()],
     )
     .await
     .unwrap();
@@ -326,7 +332,7 @@ async fn a_column_is_renamed_while_the_table_holds_data(pool: PgPool) {
         });
     }
 
-    put_table_data(
+    put_table_data_confirmed_for_timezone(
         &pool,
         PutTableDataRequest {
             profile_name: PROFILE.to_string(),
@@ -336,6 +342,9 @@ async fn a_column_is_renamed_while_the_table_holds_data(pool: PgPool) {
             expected_revision: invoice.row_revision,
         },
         &indexer_tx,
+        "UTC",
+        None,
+        vec![PROFILE.to_string()],
     )
     .await
     .expect("the script still reads the same columns");
