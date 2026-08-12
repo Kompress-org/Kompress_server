@@ -73,7 +73,6 @@ pub async fn get_table_catalog(
           )
         GROUP BY definition.id, definition.table_name, definition.row_display_columns,
                  definition.table_kind, definition.is_global
-        ORDER BY definition.table_name
         "#,
     )
     .bind(profile_id)
@@ -128,5 +127,70 @@ pub async fn get_table_catalog(
         });
     }
 
+    order_tables(&mut tables);
+
     Ok(Response::new(GetTableCatalogResponse { tables }))
+}
+
+pub(super) fn order_tables(tables: &mut [Table]) {
+    tables.sort_by(|left, right| {
+        table_order(left)
+            .cmp(&table_order(right))
+            .then_with(|| left.name.cmp(&right.name))
+    });
+}
+
+fn table_order(table: &Table) -> u8 {
+    if table.global {
+        return 0;
+    }
+
+    match table.table_kind.as_str() {
+        "dynamic" => 1,
+        "system" => 2,
+        _ => 3,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table(name: &str, table_kind: &str, global: bool) -> Table {
+        Table {
+            name: name.to_string(),
+            table_kind: table_kind.to_string(),
+            global,
+            ..Table::default()
+        }
+    }
+
+    #[test]
+    fn orders_global_then_user_then_system_tables() {
+        let mut tables = vec![
+            table("system_b", "system", false),
+            table("user_b", "dynamic", false),
+            table("global_b", "dynamic", true),
+            table("global_a", "system", true),
+            table("system_a", "system", false),
+            table("user_a", "dynamic", false),
+        ];
+
+        order_tables(&mut tables);
+
+        assert_eq!(
+            tables
+                .iter()
+                .map(|table| table.name.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "global_a",
+                "global_b",
+                "user_a",
+                "user_b",
+                "system_a",
+                "system_b",
+            ]
+        );
+    }
 }

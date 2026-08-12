@@ -8,6 +8,7 @@ use common::proto::komp_ac::{
 };
 use crate::auth::rbac;
 use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::table_definition::operations::get_table_catalog::order_tables;
 use sqlx::{PgPool, Row};
 use tonic::{Request, Response, Status};
 
@@ -57,7 +58,6 @@ pub async fn get_profile_tree(
             WHERE td.schema_id = $1 OR td.is_global = TRUE
             GROUP BY td.id, td.table_name, td.row_display_columns, td.table_kind,
                      td.is_global
-            ORDER BY td.table_name
             "#,
         )
         .bind(schema.0)
@@ -84,7 +84,7 @@ pub async fn get_profile_tree(
             continue;
         }
 
-        let proto_tables = visible_tables
+        let mut proto_tables = visible_tables
             .into_iter()
             .map(|record| -> Result<Table, Status> {
                 let table_name: String = record
@@ -128,6 +128,7 @@ pub async fn get_profile_tree(
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        order_tables(&mut proto_tables);
 
         profiles.push(Profile {
             name: schema.1,
