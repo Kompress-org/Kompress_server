@@ -3,7 +3,7 @@ use crate::column_types::money::normalize_currency_code;
 use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, reject_account_alias_on_accounting_table, validate_column_identifier,
-    validate_exact_identifier, validate_table_identifier,
+    validate_exact_identifier, validate_profile_scope, validate_table_identifier,
 };
 use crate::table_definition::models::{
     expand_generated_columns, link_target, map_field_type, validate_quantity_ledger_column,
@@ -88,7 +88,7 @@ async fn save_added_columns(
 }
 
 fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<PreparedAddColumns, Status> {
-    let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
+    let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
         return Err(Status::invalid_argument(
             "Profile name is reserved and cannot be used",

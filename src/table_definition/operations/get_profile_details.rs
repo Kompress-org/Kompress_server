@@ -11,7 +11,7 @@ use tonic::{Request, Response, Status};
 use crate::accounting::ACCOUNTS_TABLE_NAME;
 use crate::catalog::system_table::is_user_maintained_system_table;
 use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
-use crate::table_definition::operations::post_table_definition::validate_exact_identifier;
+use crate::table_definition::operations::post_table_definition::validate_profile_scope;
 use crate::table_definition::models::column_behavior;
 
 #[derive(sqlx::FromRow)]
@@ -39,13 +39,10 @@ pub async fn get_profile_details(
     )
     .map_err(|e| crate::error::internal(e.to_string()))?;
     let request = request.into_inner();
-    let profile_name = validate_exact_identifier(&request.profile_name, "profile_name")?;
+    let profile_name = validate_profile_scope(&request.profile_name)?;
 
-    let schema = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM schemas WHERE name = $1 AND name <> $2",
-    )
+    let schema = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
         .bind(&profile_name)
-        .bind(GLOBAL_SCHEMA_NAME)
         .fetch_optional(db_pool)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to fetch profile: {}", e)))?;
@@ -62,11 +59,14 @@ pub async fn get_profile_details(
         FROM table_definitions definition
         JOIN schemas owner_schema ON owner_schema.id = definition.schema_id
         LEFT JOIN table_definitions root ON root.id = definition.root_table_definition_id
-        WHERE definition.schema_id = $1 OR definition.is_global = TRUE
+        WHERE definition.schema_id = $1
+           OR ($2 <> $3 AND definition.is_global = TRUE)
         ORDER BY definition.table_name
         "#,
     )
     .bind(schema_id)
+    .bind(&profile_name)
+    .bind(GLOBAL_SCHEMA_NAME)
     .fetch_all(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch tables: {}", e)))?;

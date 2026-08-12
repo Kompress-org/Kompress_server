@@ -1,7 +1,7 @@
 // src/table_definition/operations/delete_table.rs
 use crate::catalog::table_data_state::{reject_if_table_has_rows, table_has_rows_in_tx};
 use crate::table_definition::operations::post_table_definition::{
-    is_reserved_schema, validate_exact_identifier, validate_table_identifier,
+    is_reserved_schema, validate_profile_scope, validate_table_identifier,
 };
 use common::proto::komp_ac::table_definition::{DeleteTableRequest, DeleteTableResponse};
 use sqlx::{PgPool, Row};
@@ -11,7 +11,7 @@ pub async fn delete_table(
     db_pool: &PgPool,
     request: DeleteTableRequest,
 ) -> Result<DeleteTableResponse, Status> {
-    let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
+    let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
         return Err(Status::invalid_argument(
             "Profile name is reserved and cannot be used",

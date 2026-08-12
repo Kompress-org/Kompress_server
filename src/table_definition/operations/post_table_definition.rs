@@ -132,6 +132,17 @@ pub(crate) fn validate_exact_identifier(s: &str, identifier_type: &str) -> Resul
     Ok(s.to_string())
 }
 
+/// Validates a profile used to resolve an existing table. The internal global
+/// scope is selectable by structural tools even though it is intentionally not
+/// a valid user-created profile name.
+pub(crate) fn validate_profile_scope(s: &str) -> Result<String, Status> {
+    if s == GLOBAL_SCHEMA_NAME {
+        Ok(s.to_string())
+    } else {
+        validate_exact_identifier(s, "Profile name")
+    }
+}
+
 /// Validates a column alias.
 ///
 /// Unlike a table name, an alias may end in `_id`. Nothing generates a column
@@ -718,6 +729,13 @@ pub(crate) async fn execute_table_definition(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn existing_table_scope_accepts_only_the_internal_global_profile() {
+        assert_eq!(validate_profile_scope(GLOBAL_SCHEMA_NAME).unwrap(), GLOBAL_SCHEMA_NAME);
+        assert_eq!(validate_profile_scope("billing").unwrap(), "billing");
+        assert!(validate_profile_scope("_private").is_err());
+    }
 
     fn money_request() -> PostTableDefinitionRequest {
         PostTableDefinitionRequest {

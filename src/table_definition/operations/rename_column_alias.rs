@@ -1,6 +1,6 @@
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, reject_account_alias_on_accounting_table, validate_column_identifier,
-    validate_exact_identifier, validate_table_identifier,
+    validate_profile_scope, validate_table_identifier,
 };
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, RenameColumnAliasRequest, RenameColumnAliasResponse,
@@ -20,7 +20,7 @@ pub async fn rename_column_alias(
     db_pool: &PgPool,
     request: RenameColumnAliasRequest,
 ) -> Result<RenameColumnAliasResponse, Status> {
-    let profile_name = validate_exact_identifier(&request.profile_name, "Profile name")?;
+    let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
         return Err(Status::invalid_argument(
             "Profile name is reserved and cannot be used",
