@@ -1,8 +1,9 @@
-use crate::common::setup_isolated_db;
+use crate::common::{provision_accounting, setup_isolated_db};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::table_structure::GetTableStructureRequest;
 use server::table_definition::post_table_definition;
 use server::table_structure::get_table_structure;
+use server::accounting::GENERAL_LEDGER_TABLE_NAME;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::Code;
 
@@ -279,4 +280,27 @@ async fn get_table_structure_fails_closed_for_an_unmapped_real_column() {
 
     assert_eq!(error.code(), Code::FailedPrecondition);
     assert!(!error.message().contains("hidden_physical"));
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn get_table_structure_hides_internal_accounting_columns() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("table_structure_ledger");
+    provision_accounting(&pool, &profile_name).await;
+
+    let response = get_table_structure(
+        &pool,
+        GetTableStructureRequest {
+            profile_name,
+            table_names: vec![GENERAL_LEDGER_TABLE_NAME.to_string()],
+        },
+    )
+    .await
+    .expect("expected general ledger structure response");
+
+    let columns = &response.table_structures[GENERAL_LEDGER_TABLE_NAME].columns;
+    assert!(columns.iter().any(|column| column.name == "closed"));
+    assert!(!columns.iter().any(|column| column.name == "closed_by_user_id"));
+    assert!(!columns.iter().any(|column| column.name == "version"));
 }

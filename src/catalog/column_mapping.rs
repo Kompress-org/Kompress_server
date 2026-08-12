@@ -1,6 +1,6 @@
 use crate::catalog::object_naming::foreign_key_physical_column;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::system_column::{ROW_VERSION_COLUMN, is_system_column};
+use common::system_column::{internal_column_names, is_internal_column, is_system_column};
 use sqlx::{PgExecutor, PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
@@ -65,7 +65,7 @@ where
     .bind(table_definition_id)
     .fetch_all(executor)
     .await?;
-    let mut internal = HashSet::from([ROW_VERSION_COLUMN.to_string()]);
+    let mut internal = internal_column_names().map(str::to_string).collect::<HashSet<_>>();
     internal.extend(columns);
     Ok(internal)
 }
@@ -103,6 +103,9 @@ pub fn remap_row_json_to_display_names(
         serde_json::Value::Object(object) => {
             let mut remapped = serde_json::Map::with_capacity(object.len());
             for (key, value) in object {
+                if is_internal_column(&key) {
+                    continue;
+                }
                 let final_key = match physical_to_display.get(&key) {
                     Some(display_name) => display_name.clone(),
                     None if is_system_column(&key) => key,
@@ -170,7 +173,12 @@ mod tests {
 
     #[test]
     fn row_mapping_exposes_aliases_and_public_system_columns_only() {
-        let row = serde_json::json!({"1": "value", "id": 7});
+        let row = serde_json::json!({
+            "1": "value",
+            "id": 7,
+            "version": 3,
+            "closed_by_user_id": "550e8400-e29b-41d4-a716-446655440000"
+        });
         let mapped = remap_row_json_to_display_names(row, &[mapping("1", "code")]).unwrap();
 
         assert_eq!(mapped, serde_json::json!({"code": "value", "id": 7}));

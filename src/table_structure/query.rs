@@ -1,7 +1,9 @@
 // src/table_structure/handlers/table_structure.rs
 use crate::accounting::ACCOUNTS_TABLE_NAME;
 use crate::catalog::column_mapping::{load_table_column_mappings, physical_to_display_map};
-use common::system_column::{ACCOUNT_API_COLUMN, ACCOUNT_REFERENCE_COLUMN, is_system_column};
+use common::system_column::{
+    ACCOUNT_API_COLUMN, ACCOUNT_REFERENCE_COLUMN, is_internal_column, is_system_column,
+};
 use crate::catalog::system_table::is_user_maintained_system_table;
 use crate::table_definition::models::column_behavior;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
@@ -199,7 +201,6 @@ pub async fn get_table_structure(
         WHERE
             c.table_schema = ANY($1)
             AND c.table_name = ANY($2)
-            AND c.column_name <> 'version'
             AND NOT EXISTS (
                 SELECT 1
                 FROM table_definition_links internal_link
@@ -232,6 +233,9 @@ pub async fn get_table_structure(
 
     let mut columns_by_table = HashMap::<String, Vec<TableColumn>>::new();
     for db_col in db_columns {
+        if is_internal_column(&db_col.column_name) {
+            continue;
+        }
         let table_name = db_col.table_name.clone();
         let mapped_display_name = display_names_by_table
             .get(&table_name)
