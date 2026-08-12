@@ -17,13 +17,16 @@ use common::proto::komp_ac::table_definition::{
     ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::{
-    DeleteTableDataRequest, DeleteTableDataResponse, PostTableDataRequest, PutTableDataRequest,
+    ArchiveTableDataRequest, DeleteTableDataRequest, DeleteTableDataResponse, PostTableDataRequest,
+    PutTableDataRequest,
 };
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
 use server::tables_data::{
-    delete_table_data as delete_table_data_handler, post_table_data, put_table_data,
+    archive_table_data, delete_table_data as delete_table_data_handler, post_table_data,
+    put_table_data,
 };
+use uuid::Uuid;
 
 lazy_static::lazy_static! {
     static ref TEST_MUTEX: Arc<Mutex<()>> = Arc::new(Mutex::new(()));

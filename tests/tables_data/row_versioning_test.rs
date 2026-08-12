@@ -400,11 +400,31 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     assert_eq!(current_link.saved.as_ref().unwrap().version, 2);
     assert!(current_link.newer.is_none());
 
-    delete_table_data(&pool, DeleteTableDataRequest {
+    let delete_request = DeleteTableDataRequest {
         profile_name: profile.clone(),
         table_name: companies.clone(),
         record_id: company.inserted_id,
         expected_revision: updated_company.row_revision,
+    };
+    let delete_error = delete_table_data(&pool, delete_request, &indexer_tx)
+        .await
+        .unwrap_err();
+    assert_eq!(delete_error.code(), tonic::Code::FailedPrecondition);
+
+    let archived_current = archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: companies.clone(),
+        id: company.inserted_id,
+        expected_revision: updated_company.row_revision,
+    }, Uuid::nil()).await.unwrap();
+    assert_eq!(archived_current.archived_version, 2);
+    assert_eq!(archived_current.current_version, 3);
+
+    delete_table_data(&pool, DeleteTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: companies.clone(),
+        record_id: company.inserted_id,
+        expected_revision: archived_current.row_revision,
     }, &indexer_tx).await.unwrap();
 
     let historical_document = get_table_data(&pool, GetTableDataRequest {
@@ -432,9 +452,11 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     let deleted_current_link = &current_version_document.resolved_links["customer"];
     assert_eq!(
         deleted_current_link.status,
-        common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Unavailable as i32,
+        common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Deleted as i32,
     );
-    assert!(deleted_current_link.saved.is_none());
+    let deleted_current_version = deleted_current_link.saved.as_ref().unwrap();
+    assert_eq!(deleted_current_version.version, 2);
+    assert_eq!(deleted_current_version.data["name"], "New name");
     assert!(deleted_current_link.newer.is_none());
 
     sqlx::query(

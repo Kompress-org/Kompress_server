@@ -370,7 +370,7 @@ async fn process_outbox_jobs(
         .first()
         .ok_or_else(|| anyhow::anyhow!("Cannot process an empty search-index batch"))?;
     let row_ids = jobs.iter().map(|job| job.row_id).collect::<Vec<_>>();
-    match first.operation.as_str() {
+    let result = match first.operation.as_str() {
         "upsert" if row_ids.len() == 1 => {
             handle_add_or_update(
                 connection,
@@ -397,7 +397,14 @@ async fn process_outbox_jobs(
         operation => Err(anyhow::anyhow!(
             "Unknown search-index operation '{operation}'"
         )),
-    }
+    };
+    result.map_err(|error| {
+        anyhow::anyhow!(
+            "Search-index job for profile '{}' and table '{}' failed: {error}",
+            first.profile_name,
+            first.table_name,
+        )
+    })
 }
 
 async fn delete_outbox_jobs(

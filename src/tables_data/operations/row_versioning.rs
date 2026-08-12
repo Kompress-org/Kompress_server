@@ -165,7 +165,7 @@ pub async fn validated_link_version_writes(
                     .fetch_optional(&mut **tx)
                     .await
                     .map_err(internal("load linked row version"))?
-                    .ok_or_else(|| Status::failed_precondition(format!(
+                    .ok_or_else(|| Status::invalid_argument(format!(
                         "Link '{}' points to a missing row",
                         link.display_name
                     )))?;

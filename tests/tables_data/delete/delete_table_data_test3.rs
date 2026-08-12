@@ -539,7 +539,7 @@ async fn test_table_not_found_error_message(
     assert!(result.is_err());
     let error = result.unwrap_err();
     assert_eq!(error.code(), tonic::Code::NotFound);
-    assert_eq!(error.message(), "Table not found in profile");
+    assert_eq!(error.message(), "Table not found");
 }
 
 // ========================================================================
@@ -580,14 +580,38 @@ async fn test_delete_maintains_foreign_key_constraints(
     };
     let product_res = post_table_data(&context.pool, product_req, &context.indexer_tx).await.unwrap();
     
-    // Soft delete the category
+    // A referenced version must be archived before its live row can be deleted.
     let delete_req = DeleteTableDataRequest {
         profile_name: context.profile_name.clone(),
         table_name: context.category_table.clone(),
         record_id: category_id,
-        expected_revision: 1,
+        expected_revision: category_res.row_revision,
     };
-    let delete_res = delete_table_data(&context.pool, delete_req).await.unwrap();
+    let delete_error = delete_table_data(&context.pool, delete_req.clone()).await.unwrap_err();
+    assert_eq!(delete_error.code(), tonic::Code::FailedPrecondition);
+
+    let archived = archive_table_data(
+        &context.pool,
+        ArchiveTableDataRequest {
+            profile_name: context.profile_name.clone(),
+            table_name: context.category_table.clone(),
+            id: category_id,
+            expected_revision: category_res.row_revision,
+        },
+        Uuid::nil(),
+    )
+    .await
+    .unwrap();
+
+    let delete_res = delete_table_data(
+        &context.pool,
+        DeleteTableDataRequest {
+            expected_revision: archived.row_revision,
+            ..delete_req
+        },
+    )
+    .await
+    .unwrap();
     assert!(delete_res.success);
     
     // The product should still exist and reference the soft-deleted category
