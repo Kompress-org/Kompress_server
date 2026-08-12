@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::{
@@ -8,8 +8,9 @@ use common::proto::komp_ac::tables_data::{
 use prost_types::{Value, value::Kind};
 use server::table_definition::post_table_definition;
 use server::tables_data::{
-    archive_table_data, delete_table_data, get_table_data_version_for_timezone, get_table_data,
-    table_update_impact, post_table_data, put_table_data, put_table_data_confirmed_for_timezone,
+    archive_table_data, delete_table_data, get_table_data_for_timezone_with_link_access,
+    get_table_data_version_for_timezone, get_table_data, table_update_impact, post_table_data,
+    put_table_data, put_table_data_confirmed_for_timezone,
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -205,7 +206,8 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     post_table_definition(&pool, PostTableDefinitionRequest {
         profile_name: profile.clone(),
         table_name: companies.clone(),
-        columns: vec![column("name", "text")],
+        columns: vec![column("name", "text"), column("secret", "text")],
+        row_display_columns: vec!["name".to_string()],
         accounting_currency: "EUR".to_string(),
         ..Default::default()
     }).await.unwrap();
@@ -223,7 +225,10 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     let company = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(),
         table_name: companies.clone(),
-        data: HashMap::from([("name".to_string(), text("Old name"))]),
+        data: HashMap::from([
+            ("name".to_string(), text("Old name")),
+            ("secret".to_string(), text("Hidden value")),
+        ]),
     }, &indexer_tx).await.unwrap();
     let document = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(),
@@ -278,6 +283,10 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     }).await.unwrap();
     for link_name in ["customer", "supplier"] {
         let link = &stored_document.resolved_links[link_name];
+        assert_eq!(
+            link.status,
+            common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Superseded as i32,
+        );
         let saved = link.saved.as_ref().unwrap();
         let newer = link.newer.as_ref().unwrap();
         assert_eq!(saved.version, 1);
@@ -286,6 +295,31 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
         assert_eq!(newer.data["name"], "New name");
         assert_eq!(newer.changed_fields, ["name"]);
     }
+
+    let restricted_document = get_table_data_for_timezone_with_link_access(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: documents.clone(),
+            id: document.inserted_id,
+        },
+        "UTC",
+        Some(&HashSet::new()),
+    ).await.unwrap();
+    let restricted_link = &restricted_document.resolved_links["customer"];
+    assert_eq!(
+        restricted_link.status,
+        common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Restricted as i32,
+    );
+    let restricted_saved = restricted_link.saved.as_ref().unwrap();
+    assert_eq!(restricted_saved.row_display_columns, ["name"]);
+    assert_eq!(restricted_saved.row_display_values, ["Old name"]);
+    assert_eq!(restricted_saved.data, HashMap::from([(
+        "name".to_string(),
+        "Old name".to_string(),
+    )]));
+    assert!(!restricted_saved.data.contains_key("secret"));
+    assert!(restricted_link.newer.is_none());
 
     let new_document = post_table_data(&pool, PostTableDataRequest {
         profile_name: profile.clone(),
@@ -321,14 +355,14 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     }, &indexer_tx).await.unwrap();
     delete_table_data(&pool, DeleteTableDataRequest {
         profile_name: profile.clone(),
-        table_name: companies,
+        table_name: companies.clone(),
         record_id: company.inserted_id,
         expected_revision: updated_company.row_revision,
     }, &indexer_tx).await.unwrap();
 
     let historical_document = get_table_data(&pool, GetTableDataRequest {
-        profile_name: profile,
-        table_name: documents,
+        profile_name: profile.clone(),
+        table_name: documents.clone(),
         id: document.inserted_id,
     }).await.unwrap();
     let historical_link = &historical_document.resolved_links["customer"];
@@ -338,4 +372,34 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
         common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Deleted as i32,
     );
     assert!(historical_link.newer.is_none());
+
+    sqlx::query(
+        "DELETE FROM table_row_archives WHERE table_definition_id = (\
+             SELECT definition.id FROM table_definitions definition \
+             JOIN schemas schema_meta ON schema_meta.id = definition.schema_id \
+             WHERE schema_meta.name = $1 AND definition.table_name = $2\
+         ) AND source_row_id = $3 AND version_number = 1",
+    )
+    .bind(&profile)
+    .bind(&companies)
+    .bind(company.inserted_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let unavailable_document = get_table_data(&pool, GetTableDataRequest {
+        profile_name: profile,
+        table_name: documents,
+        id: document.inserted_id,
+    }).await.unwrap();
+    assert_eq!(
+        unavailable_document.data["customer"],
+        company.inserted_id.to_string(),
+    );
+    let unavailable_link = &unavailable_document.resolved_links["customer"];
+    assert_eq!(
+        unavailable_link.status,
+        common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Unavailable as i32,
+    );
+    assert!(unavailable_link.saved.is_none());
+    assert!(unavailable_link.newer.is_none());
 }

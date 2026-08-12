@@ -120,7 +120,7 @@ pub(super) async fn load_table_data_version_with_resolved(
     readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetTableDataResponse, Status> {
     let source_plan = load_table_read_plan(db_pool, resolved).await?;
-    let mut plans = HashMap::from([(source_plan.resolved.table_definition_id, source_plan.clone())]);
+    let source_table_id = source_plan.resolved.table_definition_id;
     let mut loaded = load_table_data_payload_with_plan(
         db_pool,
         &profile_name,
@@ -149,13 +149,10 @@ pub(super) async fn load_table_data_version_with_resolved(
     }
 
     for (target_table_id, (target, pending_links)) in pending_by_target {
-        let target_plan = match plans.get(&target_table_id) {
-            Some(plan) => plan.clone(),
-            None => {
-                let plan = load_table_read_plan(db_pool, target).await?;
-                plans.insert(target_table_id, plan.clone());
-                plan
-            }
+        let target_plan = if target_table_id == source_table_id {
+            source_plan.clone()
+        } else {
+            load_table_read_plan(db_pool, target).await?
         };
         let requested_rows = pending_links
             .iter()
@@ -175,9 +172,13 @@ pub(super) async fn load_table_data_version_with_resolved(
         ).await?;
 
         for (link, id) in pending_links {
-            let saved = batched_rows
-                .get(&(id, link.saved_version))
-                .ok_or_else(|| Status::not_found("Linked record version not found"))?;
+            let Some(saved) = batched_rows.get(&(id, link.saved_version)) else {
+                loaded.response.resolved_links.insert(
+                    link.display_name,
+                    unavailable_link(id),
+                );
+                continue;
+            };
             if !target_readable {
                 loaded.response.resolved_links.insert(
                     link.display_name,
@@ -369,12 +370,19 @@ fn plan_row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Invalid table read metadata: {error}"))
 }
 
-#[derive(Clone)]
 struct BatchedLinkRow {
     saved: GetTableDataResponse,
     current: Option<GetTableDataResponse>,
     current_version: i64,
     current_deleted: bool,
+}
+
+fn selected_link_columns(plan: &TableReadPlan, include_full_data: bool) -> Vec<String> {
+    if include_full_data {
+        plan.all_column_names.clone()
+    } else {
+        plan.row_display_columns.clone()
+    }
 }
 
 async fn load_link_rows_batch(
@@ -399,11 +407,7 @@ async fn load_link_rows_batch(
         "current_row.version AS __current_version".to_string(),
         "current_row.deleted AS __current_deleted".to_string(),
     ];
-    let selected_public_columns = if include_full_data {
-        plan.all_column_names.clone()
-    } else {
-        plan.row_display_columns.clone()
-    };
+    let selected_public_columns = selected_link_columns(plan, include_full_data);
     for (index, column_name) in selected_public_columns.iter().enumerate() {
         let mapping = plan
             .column_mappings
@@ -751,101 +755,19 @@ async fn load_table_data_payload_with_plan(
         let mapping = plan.column_mappings
             .iter()
             .find(|mapping| mapping.display_name == *column_name);
-        let value = if mapping
-            .is_some_and(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
-        {
-            let currency = mapping
-                .and_then(|mapping| mapping.currency.as_deref())
-                .ok_or_else(|| {
-                    crate::error::internal(format!(
-                        "MONEY column '{}' is missing its currency",
-                        column_name
-                    ))
-                })?;
-            row.try_get::<Option<Decimal>, _>(column_name.as_str())
-                .map_err(|e| {
-                    crate::error::internal(format!("Failed to get money column {}: {}", column_name, e))
-                })?
-                .map(|amount| {
-                    money_from_decimal(amount, currency)
-                        .map(|money| money.amount().to_string())
-                        .map_err(crate::error::internal)
-                })
-                .transpose()?
-                .unwrap_or_default()
-        } else if let Some(temporal_type) = plan.temporal_types.get(column_name) {
-            let mapping = plan.column_mappings
-                .iter()
-                .find(|mapping| mapping.display_name == *column_name)
-                .ok_or_else(|| crate::error::internal(format!("Missing mapping for {}", column_name)))?;
-            let kind = temporal_type.kind();
-            match kind {
-                TemporalKind::Instant | TemporalKind::UserDateTime => {
-                    let stored = row
-                        .try_get::<Option<SqlxTimestamp>, _>(mapping.display_name.as_str())
-                        .map_err(|e| {
-                            crate::error::internal(format!("Failed to get column {}: {}", column_name, e))
-                        })?;
-                    match stored {
-                        Some(value) => format_timestamp_for_user(value.to_jiff(), user_timezone)?,
-                        None => String::new(),
-                    }
-                }
-                TemporalKind::RawDateTime => row
-                    .try_get::<Option<SqlxDateTime>, _>(mapping.display_name.as_str())
-                    .map_err(|e| {
-                        crate::error::internal(format!("Failed to get column {}: {}", column_name, e))
-                    })?
-                    .map(|value| value.to_jiff().to_string())
-                    .unwrap_or_default(),
-                TemporalKind::Date => row
-                    .try_get::<Option<SqlxDate>, _>(mapping.display_name.as_str())
-                    .map_err(|e| {
-                        crate::error::internal(format!("Failed to get column {}: {}", column_name, e))
-                    })?
-                    .map(|value| value.to_jiff().to_string())
-                    .unwrap_or_default(),
-                TemporalKind::Time => row
-                    .try_get::<Option<SqlxTime>, _>(mapping.display_name.as_str())
-                    .map_err(|e| {
-                        crate::error::internal(format!("Failed to get column {}: {}", column_name, e))
-                    })?
-                    .map(|value| value.to_jiff().to_string())
-                    .unwrap_or_default(),
-                TemporalKind::Duration | TemporalKind::Period => {
-                    let stored = row
-                        .try_get::<Option<SqlxSpan>, _>(mapping.display_name.as_str())
-                        .map_err(|e| {
-                            crate::error::internal(format!("Failed to get column {}: {}", column_name, e))
-                        })?;
-                    match stored {
-                        Some(value) => format_interval_for_kind(value, kind)?,
-                        None => String::new(),
-                    }
-                }
-            }
-        } else {
-            row.try_get::<String, _>(column_name.as_str())
-                .map_err(|e| {
-                    crate::error::internal(format!("Failed to get column {}: {}", column_name, e))
-                })?
-        };
+        let value = decode_column_value(
+            &row,
+            column_name,
+            column_name,
+            mapping,
+            plan.temporal_types.get(column_name),
+            user_timezone,
+        )?;
         data.insert(column_name.clone(), value);
     }
     expose_account_output(db_pool, profile_name, &mut data).await?;
-    let mut row_display_columns = plan.row_display_columns.clone();
-    for column in &mut row_display_columns {
-        if column == ACCOUNT_REFERENCE_COLUMN {
-            *column = ACCOUNT_API_COLUMN.to_string();
-        }
-    }
-
-    // One value per display column, positionally aligned with them, so a column
-    // that is NULL for this row stays visible as an empty slot.
-    let row_display_values = row_display_columns
-        .iter()
-        .map(|column| data.get(column).cloned().unwrap_or_default())
-        .collect();
+    let row_display_columns = public_row_display_columns(plan);
+    let row_display_values = display_values(&data, &row_display_columns);
     let mut links = Vec::new();
     for link in &plan.link_columns {
         if let Some(version) = row.try_get::<Option<i64>, _>(link.alias.as_str())
@@ -869,6 +791,15 @@ async fn load_table_data_payload_with_plan(
         },
         links,
     })
+}
+
+fn unavailable_link(id: i64) -> ResolvedTableLink {
+    ResolvedTableLink {
+        id,
+        saved: None,
+        status: ResolvedTableLinkStatus::Unavailable as i32,
+        newer: None,
+    }
 }
 
 fn restricted_link_version(
@@ -907,8 +838,10 @@ fn changed_link_fields(
 
 #[cfg(test)]
 mod tests {
-    use super::restricted_link_version;
-    use common::proto::komp_ac::tables_data::GetTableDataResponse;
+    use super::{restricted_link_version, unavailable_link};
+    use common::proto::komp_ac::tables_data::{
+        GetTableDataResponse, ResolvedTableLinkStatus,
+    };
     use std::collections::HashMap;
 
     #[test]
@@ -938,5 +871,15 @@ mod tests {
         assert!(!restricted.data.contains_key("iban"));
         assert!(!restricted.data.contains_key("phone"));
         assert!(!restricted.data.contains_key("id"));
+    }
+
+    #[test]
+    fn unavailable_link_keeps_its_foreign_key_without_row_data() {
+        let link = unavailable_link(7);
+
+        assert_eq!(link.id, 7);
+        assert_eq!(link.status, ResolvedTableLinkStatus::Unavailable as i32);
+        assert!(link.saved.is_none());
+        assert!(link.newer.is_none());
     }
 }
