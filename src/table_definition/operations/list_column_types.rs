@@ -2,13 +2,17 @@
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
-        ColumnTypeSpelling, ListColumnTypesResponse, list_column_types_response::ColumnType,
+        ColumnDefinition, ColumnTypeSpelling, ListColumnTypesResponse, MoneyRounding,
+        list_column_types_response::{ColumnType, column_type::GeneratedColumn},
     },
 };
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
-use crate::column_types::registry::{COLUMN_TYPE_CATALOG, ColumnTypeSpec, TypeSpelling};
+use crate::{
+    column_types::registry::{COLUMN_TYPE_CATALOG, ColumnTypeSpec, TypeSpelling},
+    table_definition::models::expand_generated_columns,
+};
 
 /// Renders the column-type catalog. The vocabulary itself lives in
 /// `column_types::COLUMN_TYPE_CATALOG`; this handler only translates it onto
@@ -54,12 +58,55 @@ fn column_type(spec: &ColumnTypeSpec) -> Result<ColumnType, Status> {
         creation_only: spec.creation_only,
         allows_quantity_ledger: spec.allows_quantity_ledger,
         group: spec.group.to_string(),
+        generated_columns: generated_columns(spec)?,
     })
+}
+
+/// What a compound type expands into, asked of the expansion itself rather than
+/// written down again here: a companion added there appears in the catalog with
+/// no change to this handler, and the two cannot describe different schemas.
+///
+/// A compound definition row is required to be named after its own type, so the
+/// names this reports are the names a table will really get.
+fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Status> {
+    if !spec.compound {
+        return Ok(Vec::new());
+    }
+
+    // The currency is what the declaring client chooses, so this asks with none
+    // and reports which companions would have carried it.
+    let definition_row = ColumnDefinition {
+        name: spec.name.to_string(),
+        field_type: spec.name.to_string(),
+        rounding: MoneyRounding::None.into(),
+        quantity_ledger: false,
+        currency: String::new(),
+        required: false,
+    };
+    let expanded = expand_generated_columns(vec![definition_row]).map_err(|error| {
+        crate::error::internal(format!(
+            "Compound type '{}' does not expand: {error}",
+            spec.name
+        ))
+    })?;
+
+    Ok(expanded
+        .into_iter()
+        .map(|column| GeneratedColumn {
+            inherits_currency: COLUMN_TYPE_CATALOG
+                .iter()
+                .find(|candidate| candidate.name == column.field_type)
+                .is_some_and(|candidate| candidate.requires_currency),
+            name: column.name,
+            field_type: column.field_type,
+        })
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::list_column_types;
+    use crate::table_definition::models::ACCOUNTING_TRANSFER_COLUMNS;
     use common::proto::komp_ac::{
         common::Empty,
         table_definition::{ColumnTypeSpelling, list_column_types_response::ColumnType},
@@ -156,6 +203,78 @@ mod tests {
                 !entry.sql_type.is_empty(),
                 "`{name}` still needs its SQL mapping, for describing existing columns"
             );
+        }
+    }
+
+    /// A compound type says what it expands into, so a client can show the
+    /// columns a table will really get before the table exists.
+    #[tokio::test]
+    async fn a_compound_type_names_the_columns_it_generates() {
+        let types = column_types().await;
+
+        let accounting = find(&types, "accounting")
+            .generated_columns
+            .iter()
+            .map(|column| {
+                (
+                    column.name.as_str(),
+                    column.field_type.as_str(),
+                    column.inherits_currency,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            accounting,
+            vec![
+                ("name", "text", false),
+                ("tax_point_date", "date", false),
+                // DEBIT and CREDIT are kept in the currency of the definition
+                // row, which is the only reason ACCOUNTING declares one.
+                ("debit", "money", true),
+                ("credit", "money", true),
+            ]
+        );
+
+        assert_eq!(
+            find(&types, "accounting_transfer")
+                .generated_columns
+                .iter()
+                .map(|column| column.name.as_str())
+                .collect::<Vec<_>>(),
+            ACCOUNTING_TRANSFER_COLUMNS
+        );
+    }
+
+    /// Only a compound type expands into fixed names. The phone and IBAN
+    /// companions are named after the column that was declared, so there is no
+    /// name to report before that column has one.
+    #[tokio::test]
+    async fn only_compound_types_report_generated_columns() {
+        for entry in column_types().await {
+            assert_eq!(
+                !entry.generated_columns.is_empty(),
+                entry.compound,
+                "`{}` reports generated columns exactly when it is compound",
+                entry.name
+            );
+        }
+    }
+
+    /// Every generated column's own type is one this same response explains, so
+    /// a client can render it without a table of its own.
+    #[tokio::test]
+    async fn every_generated_column_has_a_catalogued_type() {
+        let types = column_types().await;
+        for entry in &types {
+            for generated in &entry.generated_columns {
+                assert!(
+                    types.iter().any(|known| known.name == generated.field_type),
+                    "`{}` generates `{}`, whose type `{}` is not catalogued",
+                    entry.name,
+                    generated.name,
+                    generated.field_type
+                );
+            }
         }
     }
 
