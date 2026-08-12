@@ -139,7 +139,7 @@ pub(crate) fn validate_profile_scope(s: &str) -> Result<String, Status> {
     if s == GLOBAL_SCHEMA_NAME {
         Ok(s.to_string())
     } else {
-        validate_exact_identifier(s, "Profile name")
+        validate_exact_identifier(s, "profile_name")
     }
 }
 
