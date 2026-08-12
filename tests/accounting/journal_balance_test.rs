@@ -5,7 +5,7 @@ use common::proto::komp_ac::accounting::{
     SearchJournalsRequest, SoftDeleteJournalLineRequest,
 };
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
+    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest, RenameColumnAliasRequest,
 };
 use common::proto::komp_ac::tables_data::{
     GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
@@ -24,7 +24,7 @@ use server::accounting::{
 };
 use server::search::IndexCommand;
 use server::quantity_ledger::provision_quantity_ledger_system_table;
-use server::table_definition::post_table_definition;
+use server::table_definition::{post_table_definition, rename_column_alias};
 use server::tables_data::{get_table_data, post_table_data, put_table_data};
 use sqlx::{PgPool, Row};
 use tonic::Code;
@@ -195,6 +195,81 @@ async fn create_accounting_table(
     .expect("dedicated account reference must exist");
     assert_eq!(account_target, "accounts");
 
+}
+
+#[tokio::test]
+#[serial]
+async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity() {
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    create_accounting_table(&pool, &profile_name, "renamed_journal_rows").await;
+
+    for (old_column_name, new_column_name) in [
+        ("name", "document"),
+        ("tax_point_date", "posted_on"),
+        ("debit", "charge"),
+        ("credit", "payment"),
+    ] {
+        rename_column_alias(
+            &pool,
+            RenameColumnAliasRequest {
+                profile_name: profile_name.clone(),
+                table_name: "renamed_journal_rows".to_string(),
+                old_column_name: old_column_name.to_string(),
+                new_column_name: new_column_name.to_string(),
+            },
+        )
+        .await
+        .expect("accounting companion aliases must be renameable");
+    }
+
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    let inserted = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "renamed_journal_rows".to_string(),
+            data: std::collections::HashMap::from([
+                ("document".to_string(), text_value("RENAMED-1")),
+                ("posted_on".to_string(), text_value("2026-08-12")),
+                ("account".to_string(), text_value("311")),
+                ("charge".to_string(), text_value("12.50")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("renamed accounting columns must still post");
+
+    let updated = put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "renamed_journal_rows".to_string(),
+            id: inserted.inserted_id,
+            data: std::collections::HashMap::from([(
+                "charge".to_string(),
+                text_value("15.75"),
+            )]),
+            expected_revision: inserted.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("renamed debit currency must still resolve while reposting");
+    assert!(updated.row_revision > inserted.row_revision);
+
+    let posted = sqlx::query_as::<_, (String, String, Decimal)>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT account.segment, line.side, line.amount
+           FROM "{profile_name}".journal_lines line
+           JOIN "{profile_name}".accounts account ON account.id = line.account_id
+           JOIN "{profile_name}".general_ledger journal ON journal.id = line.journal_entry_id
+           WHERE journal.journal_name = 'RENAMED-1' AND line.deleted = FALSE"#
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("reposted journal line must exist");
+    assert_eq!(posted, ("311".to_string(), "debit".to_string(), dec!(15.75)));
 }
 
 #[tokio::test]

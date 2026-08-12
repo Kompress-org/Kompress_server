@@ -201,6 +201,7 @@ pub fn column_behavior(column_name: &str, field_type: &str) -> ColumnBehavior {
     ColumnBehavior {
         generated,
         read_only,
+        renameable: !generated,
         generated_from: if transfer_generated {
             ACCOUNTING_TRANSFER_FIELD_TYPE.to_string()
         } else {
@@ -598,6 +599,7 @@ mod tests {
             let behavior = column_behavior(&column.name, &column.field_type);
             assert!(behavior.generated);
             assert!(behavior.read_only);
+            assert!(!behavior.renameable);
             assert_eq!(behavior.generated_from, "accounting_transfer");
         }
 
@@ -605,6 +607,7 @@ mod tests {
             let behavior = column_behavior(&column.name, &column.field_type);
             assert!(behavior.generated);
             assert!(!behavior.read_only);
+            assert!(!behavior.renameable);
             assert_eq!(behavior.generated_from, "accounting_transfer");
         }
     }
@@ -692,11 +695,13 @@ mod tests {
         let phone = column_behavior("work_phone", "phone");
         assert!(!phone.generated);
         assert!(!phone.read_only);
+        assert!(phone.renameable);
         assert_eq!(phone.generated_from, "");
 
         let extension = column_behavior("work_phone_ext", "phone_extension");
         assert!(extension.generated);
         assert!(!extension.read_only);
+        assert!(!extension.renameable);
         assert_eq!(extension.generated_from, "work_phone");
 
         for (name, field_type) in [

@@ -1,10 +1,11 @@
 use crate::common::{setup_isolated_db, superadmin_request};
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
+    ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest, RenameColumnAliasRequest,
 };
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use server::table_definition::get_profile_details;
 use server::table_definition::post_table_definition;
+use server::table_definition::rename_column_alias;
 use server::table_script::post_table_script;
 use sqlx::PgPool;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -176,6 +177,65 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
             ("quantity_ledger".to_string(), "r".to_string()),
         ]
     );
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn accounting_companions_report_provenance_without_losing_renameability() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("accounting_column_behavior");
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            global: false,
+            accounting_currency: "EUR".to_string(),
+            profile_name: profile_name.clone(),
+            table_name: "entries".to_string(),
+            columns: vec![ColumnDefinition {
+                required: false,
+                quantity_ledger: false,
+                rounding: 0,
+                name: "accounting".to_string(),
+                field_type: "accounting".to_string(),
+                currency: "EUR".to_string(),
+            }],
+            indexes: Vec::new(),
+            row_display_columns: vec!["name".to_string()],
+        },
+    )
+    .await
+    .expect("accounting table must be created");
+    rename_column_alias(
+        &pool,
+        RenameColumnAliasRequest {
+            profile_name: profile_name.clone(),
+            table_name: "entries".to_string(),
+            old_column_name: "debit".to_string(),
+            new_column_name: "charge".to_string(),
+        },
+    )
+    .await
+    .expect("accounting debit alias must be renameable");
+
+    let response = get_profile_details(
+        &pool,
+        superadmin_request(GetProfileDetailsRequest { profile_name }),
+    )
+    .await
+    .expect("accounting column behavior must be readable")
+    .into_inner();
+    let table = response
+        .tables
+        .iter()
+        .find(|table| table.name == "entries")
+        .expect("accounting table must be present");
+    for name in ["name", "tax_point_date", "charge", "credit"] {
+        let behavior = &table.column_behaviors[name];
+        assert!(behavior.generated);
+        assert!(!behavior.read_only);
+        assert!(behavior.renameable);
+        assert_eq!(behavior.generated_from, "accounting");
+    }
 }
 
 #[tokio::test]

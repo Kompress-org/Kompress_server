@@ -96,32 +96,6 @@ async fn execute_rename_column_alias(
     }
     reject_account_alias_on_accounting_table(table_def.accounting, &new_column_name)?;
 
-    let generated_accounting_column = sqlx::query_scalar::<_, bool>(
-        r#"SELECT EXISTS (
-               SELECT 1
-               FROM table_accounting_definitions accounting
-               JOIN table_definition_columns column_definition
-                 ON column_definition.table_definition_id = accounting.table_definition_id
-               WHERE accounting.table_definition_id = $1
-                 AND column_definition.display_name = $2
-                 AND column_definition.physical_name IN (
-                     accounting.name_physical_column,
-                     accounting.tax_point_date_physical_column,
-                     accounting.debit_physical_column,
-                     accounting.credit_physical_column
-                 )
-           )"#,
-    )
-    .bind(table_def.id)
-    .bind(&old_column_name)
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to inspect accounting columns: {error}")))?;
-    if generated_accounting_column {
-        return Err(Status::failed_precondition(
-            "Generated accounting columns cannot be renamed",
-        ));
-    }
     let generated_transfer_column = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1

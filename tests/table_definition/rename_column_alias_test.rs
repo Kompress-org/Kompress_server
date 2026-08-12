@@ -69,6 +69,88 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
 
 #[tokio::test]
 #[parallel(db)]
+async fn accounting_transfer_connectors_remain_non_renameable() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("transfer_rename");
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            global: false,
+            accounting_currency: "EUR".to_string(),
+            profile_name: profile_name.clone(),
+            table_name: "transfers".to_string(),
+            columns: vec![ColumnDefinition {
+                required: false,
+                quantity_ledger: false,
+                rounding: 0,
+                name: "accounting_transfer".to_string(),
+                field_type: "accounting_transfer".to_string(),
+                currency: String::new(),
+            }],
+            indexes: Vec::new(),
+            row_display_columns: Vec::new(),
+        },
+    )
+    .await
+    .expect("accounting transfer table must be created");
+
+    let error = rename_column_alias(
+        &pool,
+        RenameColumnAliasRequest {
+            profile_name,
+            table_name: "transfers".to_string(),
+            old_column_name: "source_period_id".to_string(),
+            new_column_name: "origin_period".to_string(),
+        },
+    )
+    .await
+    .expect_err("accounting transfer connectors must remain protected");
+    assert_eq!(error.code(), Code::FailedPrecondition);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn account_alias_remains_reserved_on_accounting_tables() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("account_alias");
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            global: false,
+            accounting_currency: "EUR".to_string(),
+            profile_name: profile_name.clone(),
+            table_name: "entries".to_string(),
+            columns: vec![ColumnDefinition {
+                required: false,
+                quantity_ledger: false,
+                rounding: 0,
+                name: "accounting".to_string(),
+                field_type: "accounting".to_string(),
+                currency: "EUR".to_string(),
+            }],
+            indexes: Vec::new(),
+            row_display_columns: Vec::new(),
+        },
+    )
+    .await
+    .expect("accounting table must be created");
+
+    let error = rename_column_alias(
+        &pool,
+        RenameColumnAliasRequest {
+            profile_name,
+            table_name: "entries".to_string(),
+            old_column_name: "name".to_string(),
+            new_column_name: "account".to_string(),
+        },
+    )
+    .await
+    .expect_err("account must remain reserved for the virtual accounting field");
+    assert_eq!(error.code(), Code::InvalidArgument);
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn rename_column_alias_records_history_and_keeps_it_after_table_delete() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("rename_history");

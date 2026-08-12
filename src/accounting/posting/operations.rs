@@ -29,6 +29,7 @@ struct AccountingDefinition {
     tax_point_date_physical_column: String,
     debit_physical_column: String,
     credit_physical_column: String,
+    debit_currency: Option<String>,
 }
 
 pub async fn post_after_insert(
@@ -40,15 +41,18 @@ pub async fn post_after_insert(
     qualified_table: &str,
     source_record_id: i64,
     source_row_revision: i64,
-    source_currency: Option<&str>,
 ) -> Result<Option<i64>, Status> {
     let definition = sqlx::query_as::<_, AccountingDefinition>(
         r#"SELECT accounting.name_physical_column,
                   accounting.account_physical_column,
                   accounting.tax_point_date_physical_column,
                   accounting.debit_physical_column,
-                  accounting.credit_physical_column
+                  accounting.credit_physical_column,
+                  debit_column.currency AS debit_currency
            FROM table_accounting_definitions accounting
+           LEFT JOIN table_definition_columns debit_column
+             ON debit_column.table_definition_id = accounting.table_definition_id
+            AND debit_column.physical_name = accounting.debit_physical_column
            WHERE accounting.table_definition_id = $1"#,
     )
     .bind(table_definition_id)
@@ -71,7 +75,7 @@ pub async fn post_after_insert(
         &definition.credit_physical_column,
     )
     .map_err(|error| crate::error::internal(format!("Invalid table accounting definition: {error}")))?;
-    let currency = source_currency.ok_or_else(|| {
+    let currency = definition.debit_currency.as_deref().ok_or_else(|| {
         Status::failed_precondition(format!(
             "Accounting-enabled table '{}' has no currency on its debit column",
             table_name
@@ -123,7 +127,6 @@ pub async fn repost_after_update(
     qualified_table: &str,
     source_record_id: i64,
     source_row_revision: i64,
-    source_currency: Option<&str>,
 ) -> Result<Option<i64>, Status> {
     let accounting_enabled = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
@@ -153,7 +156,6 @@ pub async fn repost_after_update(
         qualified_table,
         source_record_id,
         source_row_revision,
-        source_currency,
     )
     .await
 }

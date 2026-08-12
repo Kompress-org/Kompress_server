@@ -168,6 +168,35 @@ pub async fn get_profile_details(
         projections_by_table.entry(table_id).or_default().push((output, link, source));
     }
 
+    // Accounting provenance depends on stable physical-column metadata, so it
+    // is resolved here in one profile-wide query instead of giving the pure
+    // field-type behavior helper a database dependency.
+    let accounting_column_rows = sqlx::query(
+        r#"SELECT column_definition.table_definition_id, column_definition.display_name
+           FROM table_accounting_definitions accounting
+           JOIN table_definition_columns column_definition
+             ON column_definition.table_definition_id = accounting.table_definition_id
+            AND column_definition.physical_name IN (
+                accounting.name_physical_column,
+                accounting.tax_point_date_physical_column,
+                accounting.debit_physical_column,
+                accounting.credit_physical_column
+            )
+           WHERE accounting.table_definition_id = ANY($1)"#,
+    )
+    .bind(&visible_table_ids)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load accounting column behavior: {error}")))?;
+    let mut accounting_columns_by_table = HashMap::<i64, Vec<String>>::new();
+    for column in accounting_column_rows {
+        let table_id: i64 = column.try_get("table_definition_id")
+            .map_err(|error| crate::error::internal(format!("Invalid accounting column table: {error}")))?;
+        let display_name: String = column.try_get("display_name")
+            .map_err(|error| crate::error::internal(format!("Invalid accounting column name: {error}")))?;
+        accounting_columns_by_table.entry(table_id).or_default().push(display_name);
+    }
+
     let tables = table_records
         .into_iter()
         .map(|rec| -> Result<TableDetail, Status> {
@@ -188,11 +217,20 @@ pub async fn get_profile_details(
                     )
                 })
                 .collect();
+            for column_name in accounting_columns_by_table.remove(&rec.id).unwrap_or_default() {
+                if let Some(behavior) = column_behaviors.get_mut(&column_name) {
+                    behavior.generated = true;
+                    behavior.read_only = false;
+                    behavior.generated_from = "accounting".to_string();
+                    behavior.renameable = true;
+                }
+            }
             for (output, link, source) in projections_by_table.remove(&rec.id).unwrap_or_default() {
                 if let Some(behavior) = column_behaviors.get_mut(&output) {
                     behavior.generated = true;
                     behavior.read_only = true;
                     behavior.generated_from = format!("{link}.{source}");
+                    behavior.renameable = false;
                 }
             }
             // A user-maintained system table is filled in by the profile itself, so its

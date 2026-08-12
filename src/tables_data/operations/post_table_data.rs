@@ -1107,10 +1107,6 @@ async fn post_table_data_attempt(
         &qualified_table,
         inserted_id,
         row_revision,
-        column_mappings
-            .iter()
-            .find(|mapping| mapping.display_name == "debit")
-            .and_then(|mapping| mapping.currency.as_deref()),
     )
     .await?;
     enqueue_search_index_job(
