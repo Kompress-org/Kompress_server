@@ -49,7 +49,6 @@ pub(crate) struct ManagedTableDefinition {
     /// Linked table id and the column naming the link. The name matches the
     /// LINK column in `columns` that carries it.
     pub(crate) links: Vec<(i64, String)>,
-    pub(crate) account_reference: bool,
     pub(crate) accounting_transfer: bool,
     pub(crate) row_display_columns: Vec<String>,
     pub(crate) table_kind: ManagedTableKind,
@@ -76,7 +75,6 @@ pub(crate) fn link_version_column_name(link_physical_name: &str) -> String {
 pub(crate) fn managed_system_ddl(
     profile_name: &str,
     table_name: &str,
-    _account_reference: bool,
 ) -> ManagedSystemDdl {
     let qualified_table = format!(
         "{}.{}",
@@ -254,11 +252,7 @@ async fn generate_table_sql(
         quote_identifier(&definition.profile_name),
         quote_identifier(&definition.table_name)
     );
-    let system_ddl = managed_system_ddl(
-        &definition.profile_name,
-        &definition.table_name,
-        definition.account_reference,
-    );
+    let system_ddl = managed_system_ddl(&definition.profile_name, &definition.table_name);
 
     // A link renders as the column it is -- named by its ordinal like every
     // other -- so its target is resolved here and applied in the column loop.
@@ -446,20 +440,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn managed_system_ddl_includes_conditional_account_infrastructure() {
-        let ordinary = managed_system_ddl("profile", "rows", false);
-        assert!(!ordinary.leading_columns.iter().any(|column| column.contains("account_id")));
-        assert!(ordinary.index_statements.is_empty());
-
-        let accounting = managed_system_ddl("profile", "rows", true);
-        assert!(accounting.leading_columns.iter().any(|column| {
-            column.contains("account_id") && column.contains("\"profile\".\"accounts\"")
-        }));
-        assert_eq!(
-            accounting.index_statements,
-            vec![r#"CREATE INDEX "idx_rows_account_id" ON "profile"."rows" ("account_id")"#]
-        );
-        assert_eq!(accounting.post_create_statements.len(), 1);
+    fn managed_system_ddl_contains_only_shared_infrastructure() {
+        let ddl = managed_system_ddl("profile", "rows");
+        assert!(!ddl.leading_columns.iter().any(|column| column.contains("account_id")));
+        assert!(ddl.index_statements.is_empty());
+        assert_eq!(ddl.post_create_statements.len(), 1);
     }
 
     #[test]

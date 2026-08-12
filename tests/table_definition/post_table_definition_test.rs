@@ -695,7 +695,7 @@ async fn accounting_table_rejects_user_account_column(#[future] pool: PgPool) {
     assert_eq!(error.code(), Code::InvalidArgument);
     assert_eq!(
         error.message(),
-        "Column name 'account' conflicts with the ACCOUNTING system field"
+        "Column 'account' conflicts with a column generated for ACCOUNTING"
     );
 }
 

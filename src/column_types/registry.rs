@@ -101,6 +101,21 @@ impl ColumnTypeSpec {
             TypeSpelling::Bare => map_field_type(self.name),
         }
     }
+
+    /// Whether this catalogue entry explains a concrete field-type spelling.
+    /// Parameterised types are catalogued by their head, while table schemas
+    /// retain the arguments that make the concrete type useful.
+    pub fn describes(&self, field_type: &str) -> bool {
+        let normalized = field_type.trim().to_ascii_lowercase();
+        match self.spelling {
+            TypeSpelling::Bare => normalized == self.name,
+            TypeSpelling::Decimal | TypeSpelling::Link => normalized
+                .strip_prefix(self.name)
+                .is_some_and(|arguments| {
+                    arguments.starts_with('(') && arguments.ends_with(')')
+                }),
+        }
+    }
 }
 
 /// The complete vocabulary returned by `ListColumnTypes`.

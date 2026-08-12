@@ -27,7 +27,6 @@ struct SourceTable {
     indexes: Value,
     deleted: bool,
     row_display_columns: Vec<String>,
-    account_reference: bool,
     accounting_transfer: bool,
 }
 
@@ -199,7 +198,6 @@ async fn execute_copy_profile(
             target_profile_name,
             &table.table_name,
             &columns,
-            table.account_reference,
         )
         .await?;
     }
@@ -533,11 +531,6 @@ async fn load_source_tables(
                definition.root_table_definition_id,
                EXISTS (
                    SELECT 1
-                   FROM table_accounting_definitions accounting
-                   WHERE accounting.table_definition_id = definition.id
-               ) AS account_reference,
-               EXISTS (
-                   SELECT 1
                    FROM table_accounting_transfer_definitions transfer
                    WHERE transfer.table_definition_id = definition.id
                ) AS accounting_transfer
@@ -561,7 +554,6 @@ async fn load_source_tables(
             indexes: row.get("indexes"),
             deleted: row.get("deleted"),
             row_display_columns: row.get("row_display_columns"),
-            account_reference: row.get("account_reference"),
             accounting_transfer: row.get("accounting_transfer"),
         })
         .collect())
@@ -675,9 +667,8 @@ async fn create_physical_table(
     profile_name: &str,
     table_name: &str,
     columns: &[ColumnMapping],
-    account_reference: bool,
 ) -> Result<(), Status> {
-    let system_ddl = managed_system_ddl(profile_name, table_name, account_reference);
+    let system_ddl = managed_system_ddl(profile_name, table_name);
     let mut sql_columns = system_ddl.leading_columns;
 
     sql_columns.extend(

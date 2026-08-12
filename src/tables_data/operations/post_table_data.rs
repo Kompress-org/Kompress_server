@@ -46,7 +46,8 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 use super::{
-    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, resolve_account_input,
+    TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, load_account_binding,
+    resolve_account_input,
     wait_before_transaction_retry,
 };
 use super::{computed_value_mismatch_status, row_id_conflict_status};
@@ -375,10 +376,12 @@ async fn post_table_data_attempt(
     // A link is a user column, named by its alias like any other, so the only
     // system columns a request may name are these.
     let system_columns = ["deleted".to_string()];
+    let account_binding = load_account_binding(db_pool, table_def.id).await?;
     resolve_account_input(
         db_pool,
         &profile_name,
         table_def.id,
+        account_binding.as_ref(),
         true,
         &mut request.data,
     )

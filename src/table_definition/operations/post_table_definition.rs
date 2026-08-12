@@ -660,7 +660,6 @@ pub(crate) async fn execute_table_definition(
         columns: sql_columns,
         indexes,
         links: resolved_links,
-        account_reference: accounting,
         accounting_transfer,
         row_display_columns,
         table_kind: ManagedTableKind::Dynamic,

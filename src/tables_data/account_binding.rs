@@ -4,21 +4,75 @@ use prost_types::{Value, value::Kind};
 use sqlx::PgPool;
 use tonic::Status;
 
+use crate::accounting::JOURNAL_LINES_TABLE_NAME;
+
+#[derive(Clone, Debug)]
+pub(super) struct AccountBinding {
+    public_name: String,
+    mapped_name: String,
+}
+
+impl AccountBinding {
+    pub(super) fn expose_name<'a>(&'a self, mapped_name: &'a str) -> &'a str {
+        if mapped_name == self.mapped_name {
+            &self.public_name
+        } else {
+            mapped_name
+        }
+    }
+}
+
+pub(super) async fn load_account_binding(
+    db_pool: &PgPool,
+    table_definition_id: i64,
+) -> Result<Option<AccountBinding>, Status> {
+    sqlx::query_as::<_, (String, String)>(
+        r#"SELECT column_definition.display_name, column_definition.display_name
+           FROM table_accounting_definitions accounting
+           JOIN table_definition_columns column_definition
+             ON column_definition.table_definition_id = accounting.table_definition_id
+            AND column_definition.physical_name = accounting.account_physical_column
+           WHERE accounting.table_definition_id = $1
+           UNION ALL
+           SELECT 'account', column_definition.display_name
+           FROM table_definitions definition
+           JOIN table_definition_columns column_definition
+             ON column_definition.table_definition_id = definition.id
+            AND column_definition.physical_name = 'account_id'
+           WHERE definition.id = $1
+             AND definition.table_kind = 'system'
+             AND definition.table_name = $2
+           LIMIT 1"#,
+    )
+    .bind(table_definition_id)
+    .bind(JOURNAL_LINES_TABLE_NAME)
+    .fetch_optional(db_pool)
+    .await
+    .map(|binding| {
+        binding.map(|(public_name, mapped_name)| AccountBinding {
+            public_name,
+            mapped_name,
+        })
+    })
+    .map_err(|error| crate::error::internal(format!("Failed to load account binding: {error}")))
+}
+
 pub(crate) async fn resolve_account_input(
     db_pool: &PgPool,
     profile_name: &str,
     table_definition_id: i64,
+    binding: Option<&AccountBinding>,
     account_required: bool,
     data: &mut HashMap<String, Value>,
 ) -> Result<(), Status> {
-    let Some(account_alias) = account_alias(db_pool, table_definition_id).await? else {
+    let Some(binding) = binding else {
         return Ok(());
     };
-    let Some(value) = data.remove(&account_alias) else {
+    let Some(value) = data.remove(&binding.public_name) else {
         if account_required {
             return Err(Status::invalid_argument(format!(
                 "'{}' is required for an accounting-enabled table",
-                account_alias
+                binding.public_name
             )));
         }
         return Ok(());
@@ -27,7 +81,7 @@ pub(crate) async fn resolve_account_input(
         None | Some(Kind::NullValue(_)) => {
             return Err(Status::invalid_argument(format!(
                 "'{}' cannot be null",
-                account_alias
+                binding.public_name
             )));
         }
         Some(Kind::StringValue(account)) => {
@@ -51,24 +105,24 @@ pub(crate) async fn resolve_account_input(
         _ => {
             return Err(Status::invalid_argument(format!(
                 "'{}' must be a slash-delimited string",
-                account_alias
+                binding.public_name
             )));
         }
     };
-    data.insert(account_alias, resolved);
+    data.insert(binding.mapped_name.clone(), resolved);
     Ok(())
 }
 
 pub(crate) async fn expose_account_output(
     db_pool: &PgPool,
     profile_name: &str,
-    table_definition_id: i64,
+    binding: Option<&AccountBinding>,
     data: &mut HashMap<String, String>,
 ) -> Result<(), Status> {
-    let Some(account_alias) = account_alias(db_pool, table_definition_id).await? else {
+    let Some(binding) = binding else {
         return Ok(());
     };
-    let Some(stored) = data.remove(&account_alias) else {
+    let Some(stored) = data.remove(&binding.mapped_name) else {
         return Ok(());
     };
     let account = if stored.is_empty() {
@@ -79,24 +133,6 @@ pub(crate) async fn expose_account_output(
         })?;
         crate::accounting::external_account_for_id(db_pool, profile_name, account_id).await?
     };
-    data.insert(account_alias, account);
+    data.insert(binding.public_name.clone(), account);
     Ok(())
-}
-
-async fn account_alias(
-    db_pool: &PgPool,
-    table_definition_id: i64,
-) -> Result<Option<String>, Status> {
-    sqlx::query_scalar(
-        r#"SELECT column_definition.display_name
-           FROM table_accounting_definitions accounting
-           JOIN table_definition_columns column_definition
-             ON column_definition.table_definition_id = accounting.table_definition_id
-            AND column_definition.physical_name = accounting.account_physical_column
-           WHERE accounting.table_definition_id = $1"#,
-    )
-    .bind(table_definition_id)
-    .fetch_optional(db_pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to load accounting account alias: {error}")))
 }

@@ -432,7 +432,6 @@ fn managed_accounting_table(
         columns,
         indexes: Vec::new(),
         links: Vec::new(),
-        account_reference: false,
         accounting_transfer: false,
         row_display_columns: row_display_columns.to_vec(),
         table_kind: ManagedTableKind::System,

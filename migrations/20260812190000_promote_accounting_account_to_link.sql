@@ -18,12 +18,27 @@ BEGIN
         JOIN table_definitions accounts_definition
           ON accounts_definition.schema_id = definition.schema_id
          AND accounts_definition.table_name = 'accounts'
+         AND accounts_definition.deleted = FALSE
     LOOP
         EXECUTE format(
             'ALTER TABLE %I.%I ADD COLUMN IF NOT EXISTS %I BIGINT',
             accounting_table.schema_name,
             accounting_table.table_name,
             accounting_table.account_physical_column || '_version'
+        );
+        -- Requiredness is enforced by the same Rust validation used for newly
+        -- created link columns, so old and new accounting tables keep one shape.
+        EXECUTE format(
+            'ALTER TABLE %I.%I ALTER COLUMN %I DROP NOT NULL',
+            accounting_table.schema_name,
+            accounting_table.table_name,
+            accounting_table.account_physical_column
+        );
+        EXECUTE format(
+            'ALTER INDEX IF EXISTS %I.%I RENAME TO %I',
+            accounting_table.schema_name,
+            'idx_' || accounting_table.table_name || '_' || accounting_table.account_physical_column,
+            'idx_' || accounting_table.table_name || '_' || accounting_table.account_physical_column || '_fk'
         );
         EXECUTE format(
             'UPDATE %I.%I source SET %I = account.version FROM %I.accounts account WHERE source.%I = account.id AND source.%I IS NULL',

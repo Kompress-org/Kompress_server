@@ -9,7 +9,7 @@ pub mod row_versioning;
 pub mod post_table_data;
 pub mod put_table_data;
 
-use super::account_binding::{expose_account_output, resolve_account_input};
+use super::account_binding::{expose_account_output, load_account_binding, resolve_account_input};
 use super::retry::{
     TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, wait_before_transaction_retry,
 };

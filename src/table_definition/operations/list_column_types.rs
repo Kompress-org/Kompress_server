@@ -95,7 +95,7 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
         .map(|column| GeneratedColumn {
             inherits_currency: COLUMN_TYPE_CATALOG
                 .iter()
-                .find(|candidate| candidate.name == column.field_type)
+                .find(|candidate| candidate.describes(&column.field_type))
                 .is_some_and(|candidate| candidate.requires_currency),
             name: column.name,
             field_type: column.field_type,
@@ -106,6 +106,7 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
 #[cfg(test)]
 mod tests {
     use super::list_column_types;
+    use crate::column_types::registry::COLUMN_TYPE_CATALOG;
     use crate::table_definition::models::ACCOUNTING_TRANSFER_COLUMNS;
     use common::proto::komp_ac::{
         common::Empty,
@@ -268,7 +269,9 @@ mod tests {
         for entry in &types {
             for generated in &entry.generated_columns {
                 assert!(
-                    types.iter().any(|known| known.name == generated.field_type),
+                    COLUMN_TYPE_CATALOG
+                        .iter()
+                        .any(|known| known.describes(&generated.field_type)),
                     "`{}` generates `{}`, whose type `{}` is not catalogued",
                     entry.name,
                     generated.name,

@@ -23,7 +23,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use tonic::Status;
 
 use crate::column_types::money::money_from_decimal;
-use super::expose_account_output;
+use super::{expose_account_output, load_account_binding};
+use crate::tables_data::account_binding::AccountBinding;
 
 pub async fn get_table_data(
     db_pool: &PgPool,
@@ -255,6 +256,7 @@ struct TableReadPlan {
     all_column_names: Vec<String>,
     row_display_columns: Vec<String>,
     link_columns: Vec<LinkColumnPlan>,
+    account_binding: Option<AccountBinding>,
 }
 
 struct LoadedRowPayload {
@@ -339,6 +341,9 @@ async fn load_table_read_plan(
         })
         .collect::<Result<Vec<_>, Status>>()?;
     let qualified_table = qualified_table_name(&resolved.schema_name, &resolved.table_name);
+    // The binding is table metadata, not row data. Resolving it with the rest of
+    // the plan keeps account-path exposure from adding a metadata query per row.
+    let account_binding = load_account_binding(db_pool, resolved.table_definition_id).await?;
 
     Ok(TableReadPlan {
         resolved,
@@ -348,6 +353,7 @@ async fn load_table_read_plan(
         all_column_names,
         row_display_columns,
         link_columns,
+        account_binding,
     })
 }
 
@@ -468,7 +474,7 @@ async fn load_link_rows_batch(
             "__saved_",
             user_timezone,
         )?;
-        expose_account_output(db_pool, profile_name, plan.resolved.table_definition_id, &mut saved_data).await?;
+        expose_account_output(db_pool, profile_name, plan.account_binding.as_ref(), &mut saved_data).await?;
         let row_display_columns = public_row_display_columns(plan);
         let saved_display_values = display_values(&saved_data, &row_display_columns);
         let saved = GetTableDataResponse {
@@ -488,7 +494,7 @@ async fn load_link_rows_batch(
                 "__current_",
                 user_timezone,
             )?;
-            expose_account_output(db_pool, profile_name, plan.resolved.table_definition_id, &mut current_data).await?;
+            expose_account_output(db_pool, profile_name, plan.account_binding.as_ref(), &mut current_data).await?;
             Some(GetTableDataResponse {
                 row_display_values: display_values(&current_data, &row_display_columns),
                 data: current_data,
@@ -533,7 +539,15 @@ fn decode_batched_row(
 }
 
 fn public_row_display_columns(plan: &TableReadPlan) -> Vec<String> {
-    plan.row_display_columns.clone()
+    plan.row_display_columns
+        .iter()
+        .map(|column| {
+            plan.account_binding
+                .as_ref()
+                .map_or(column.as_str(), |binding| binding.expose_name(column))
+                .to_string()
+        })
+        .collect()
 }
 
 fn display_values(data: &HashMap<String, String>, columns: &[String]) -> Vec<String> {
@@ -741,7 +755,7 @@ async fn load_table_data_payload_with_plan(
         )?;
         data.insert(column_name.clone(), value);
     }
-    expose_account_output(db_pool, profile_name, plan.resolved.table_definition_id, &mut data).await?;
+    expose_account_output(db_pool, profile_name, plan.account_binding.as_ref(), &mut data).await?;
     let row_display_columns = public_row_display_columns(plan);
     let row_display_values = display_values(&data, &row_display_columns);
     let mut links = Vec::new();

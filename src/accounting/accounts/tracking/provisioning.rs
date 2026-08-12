@@ -210,7 +210,6 @@ fn managed_accounts_table(
             "denomination_currency".to_string(),
         ],
         links: Vec::new(),
-        account_reference: false,
         accounting_transfer: false,
         row_display_columns: vec!["segment".to_string()],
         table_kind: ManagedTableKind::System,
