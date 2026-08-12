@@ -40,6 +40,12 @@ fn text(value: &str) -> Value {
     Value { kind: Some(Kind::StringValue(value.to_string())) }
 }
 
+fn boolean(value: bool) -> Value {
+    Value {
+        kind: Some(Kind::BoolValue(value)),
+    }
+}
+
 fn number(value: i64) -> Value {
     Value { kind: Some(Kind::NumberValue(value as f64)) }
 }
@@ -541,8 +547,8 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
             ("name".to_string(), text("Old company")),
             ("credit_limit".to_string(), text("1234.5000")),
             ("balance".to_string(), text("25.50")),
-            ("active".to_string(), text("true")),
-            ("registered_at".to_string(), text("2024-01-15T10:30:00Z")),
+            ("active".to_string(), boolean(true)),
+            ("registered_at".to_string(), text("2024-01-15T10:30:00")),
             ("registered_on".to_string(), text("2024-01-15")),
         ]),
     }, &indexer_tx).await.unwrap();
@@ -574,8 +580,8 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
             ("name".to_string(), text("New company")),
             ("credit_limit".to_string(), text("9876.2500")),
             ("balance".to_string(), text("30.75")),
-            ("active".to_string(), text("false")),
-            ("registered_at".to_string(), text("2025-02-16T11:45:00Z")),
+            ("active".to_string(), boolean(false)),
+            ("registered_at".to_string(), text("2025-02-16T11:45:00")),
             ("registered_on".to_string(), text("2025-02-16")),
         ]),
         expected_revision: archived.row_revision,
