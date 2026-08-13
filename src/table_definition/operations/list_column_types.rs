@@ -95,6 +95,7 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
 
     Ok(expanded
         .into_iter()
+        .map(|expanded| expanded.definition)
         .map(|column| GeneratedColumn {
             inherits_currency: COLUMN_TYPE_CATALOG
                 .iter()

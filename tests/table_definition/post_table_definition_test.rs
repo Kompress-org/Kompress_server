@@ -94,6 +94,7 @@ async fn closed_pool(#[future] pool: PgPool) -> PgPool {
 async fn pool_with_preexisting_table(#[future] pool: PgPool) -> PgPool {
     let pool = pool.await;
     let create_customers_req = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -206,6 +207,7 @@ async fn test_create_table_success(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -317,6 +319,7 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPo
     // Arrange
     let pool = pool_with_preexisting_table.await;
     let request = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -666,6 +669,7 @@ async fn test_fail_on_system_column_name(#[future] pool: PgPool) {
 async fn accounting_table_rejects_user_account_column(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,

@@ -419,6 +419,9 @@ fn managed_accounting_table(
                 currency: None,
                 required: table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME && *name != "note",
                 quantity_ledger: false,
+                            // A system table's columns are declared, not generated.
+                generated_from_display_name: None,
+                generated_role: None,
             })
         })
         .collect::<Result<Vec<_>, Status>>()?;

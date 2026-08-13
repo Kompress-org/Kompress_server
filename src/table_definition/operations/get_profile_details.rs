@@ -189,6 +189,15 @@ pub async fn get_profile_details(
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load accounting column behavior: {error}")))?;
+    // Which column was generated from which, as recorded when they were
+    // created -- the only thing that still knows, now that a companion need not
+    // be named after its parent.
+    let generated_from_by_table =
+        crate::catalog::column_mapping::load_generated_from_by_table(db_pool, &visible_table_ids)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to load generated column provenance: {error}"))
+            })?;
     let mut accounting_columns_by_table = HashMap::<i64, Vec<String>>::new();
     for column in accounting_column_rows {
         let table_id: i64 = column.try_get("table_definition_id")
@@ -209,12 +218,19 @@ pub async fn get_profile_details(
                         table_name, e
                     ))
                 })?;
+            let generated_from = generated_from_by_table.get(&rec.id);
             let mut column_behaviors: HashMap<String, ColumnBehavior> = columns
                 .iter()
                 .map(|column| {
                     (
                         column.name.clone(),
-                        column_behavior(&column.name, &column.field_type),
+                        column_behavior(
+                            &column.name,
+                            &column.field_type,
+                            generated_from
+                                .and_then(|parents| parents.get(&column.name))
+                                .map(String::as_str),
+                        ),
                     )
                 })
                 .collect();

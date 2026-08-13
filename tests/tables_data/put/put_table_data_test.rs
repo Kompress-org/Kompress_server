@@ -61,6 +61,7 @@ async fn create_adresar_table(
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.into(),

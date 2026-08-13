@@ -122,6 +122,7 @@ async fn existing_table(
 
     // Use post_table_definition instead of manual table creation
     let table_def_request = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
@@ -222,6 +223,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
     let product_table = format!("products_adv_del_{}", unique_id);
 
     let category_def = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
@@ -239,6 +241,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
     post_table_definition(&pool, category_def).await.unwrap();
 
     let product_def = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),

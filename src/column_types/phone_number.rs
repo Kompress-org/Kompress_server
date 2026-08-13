@@ -3,6 +3,9 @@ use prost_types::{Value, value::Kind};
 use std::collections::HashMap;
 use tonic::Status;
 
+use crate::catalog::column_mapping::CompanionColumns;
+use crate::table_definition::models::companion_role;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormalizedPhoneNumber {
     pub e164: String,
@@ -108,9 +111,16 @@ pub fn normalize_phone_extension(value: &str) -> Result<String, Status> {
     Ok(extension.to_string())
 }
 
+/// Fills in a phone number's companion columns from the number itself.
+///
+/// The companions are found through `companions`, which is what the table
+/// recorded when the columns were created -- not by rebuilding their names from
+/// the parent's. That is what lets a phone column, or any of its companions, be
+/// called whatever its table calls it.
 pub fn enrich_phone_values(
     data: &mut HashMap<String, Value>,
     logical_types: &HashMap<String, String>,
+    companions: &CompanionColumns,
     default_country: Option<&str>,
     require_phone_with_extension: bool,
 ) -> Result<(), Status> {
@@ -146,7 +156,19 @@ pub fn enrich_phone_values(
         if !field_type.eq_ignore_ascii_case("phone") {
             continue;
         }
-        let extension_name = format!("{}_ext", phone_name);
+        // Every companion the expansion creates is recorded, so a missing one
+        // is a broken table rather than a table without that column.
+        let companion = |role: &str| -> Result<String, Status> {
+            companions
+                .of(phone_name, role)
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    crate::error::internal(format!(
+                        "Phone column '{phone_name}' has no recorded '{role}' column"
+                    ))
+                })
+        };
+        let extension_name = companion(companion_role::EXTENSION)?;
         let Some(phone_value) = data.get(phone_name).cloned() else {
             if require_phone_with_extension
                 && data.get(&extension_name).is_some_and(nonempty_string_value)
@@ -169,16 +191,10 @@ pub fn enrich_phone_values(
                     ))
                 })?;
                 data.insert(phone_name.clone(), string_value(phone.e164));
+                data.insert(companion(companion_role::TYPE)?, string_value(phone.number_type));
+                data.insert(companion(companion_role::COUNTRY)?, string_value(phone.country));
                 data.insert(
-                    format!("{}_type", phone_name),
-                    string_value(phone.number_type),
-                );
-                data.insert(
-                    format!("{}_country", phone_name),
-                    string_value(phone.country),
-                );
-                data.insert(
-                    format!("{}_calling_code", phone_name),
+                    companion(companion_role::CALLING_CODE)?,
                     Value {
                         kind: Some(Kind::NumberValue(f64::from(phone.calling_code))),
                     },
@@ -193,9 +209,9 @@ pub fn enrich_phone_values(
                 }
                 data.insert(phone_name.clone(), null_value());
                 data.insert(extension_name, null_value());
-                data.insert(format!("{}_type", phone_name), null_value());
-                data.insert(format!("{}_country", phone_name), null_value());
-                data.insert(format!("{}_calling_code", phone_name), null_value());
+                data.insert(companion(companion_role::TYPE)?, null_value());
+                data.insert(companion(companion_role::COUNTRY)?, null_value());
+                data.insert(companion(companion_role::CALLING_CODE)?, null_value());
             }
             _ => {
                 return Err(Status::invalid_argument(format!(
@@ -266,6 +282,36 @@ mod tests {
     };
     use prost_types::{Value, value::Kind};
     use std::collections::HashMap;
+    use crate::catalog::column_mapping::{CompanionColumns, TableColumnMapping};
+
+    /// Builds the recorded companion relationships a table would carry, so the
+    /// enrichment can be tested under names of the caller's choosing.
+    fn companions(parent: &str, roles: &[(&str, &str)]) -> CompanionColumns {
+        let mut mappings = vec![TableColumnMapping {
+            ordinal: 1,
+            physical_name: "1".to_string(),
+            display_name: parent.to_string(),
+            field_type: "text".to_string(),
+            rounding: "none".to_string(),
+            currency: None,
+            generated_from_physical_column: None,
+            generated_role: None,
+        }];
+        for (index, (role, name)) in roles.iter().enumerate() {
+            mappings.push(TableColumnMapping {
+                ordinal: index as i32 + 2,
+                physical_name: (index + 2).to_string(),
+                display_name: (*name).to_string(),
+                field_type: "text".to_string(),
+                rounding: "none".to_string(),
+                currency: None,
+                generated_from_physical_column: Some("1".to_string()),
+                generated_role: Some((*role).to_string()),
+            });
+        }
+        CompanionColumns::from_mappings(&mappings)
+    }
+
 
     #[test]
     fn normalizes_international_phone_number_to_e164() {
@@ -329,7 +375,17 @@ mod tests {
             ),
         ]);
 
-        enrich_phone_values(&mut data, &logical_types, Some("SK"), true).unwrap();
+        let companions = companions(
+            "work_phone",
+            &[
+                ("extension", "work_phone_ext"),
+                ("type", "work_phone_type"),
+                ("country", "work_phone_country"),
+                ("calling_code", "work_phone_calling_code"),
+            ],
+        );
+
+        enrich_phone_values(&mut data, &logical_types, &companions, Some("SK"), true).unwrap();
 
         assert_eq!(
             data["work_phone"].kind,

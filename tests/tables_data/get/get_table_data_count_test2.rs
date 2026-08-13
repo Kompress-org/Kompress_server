@@ -10,6 +10,7 @@ async fn test_schema_with_special_characters(#[future] pool: PgPool) {
 
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.to_string(),
@@ -68,6 +69,7 @@ async fn test_large_dataset_count(#[future] pool: PgPool) {
 
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
@@ -137,6 +139,7 @@ async fn test_mixed_deleted_states(#[future] pool: PgPool) {
 
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
@@ -219,6 +222,7 @@ async fn test_case_sensitivity_in_names(#[future] pool: PgPool) {
 
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.to_string(),
@@ -285,6 +289,7 @@ async fn test_concurrent_count_requests(#[future] pool: PgPool) {
 
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
@@ -360,6 +365,7 @@ async fn test_table_without_physical_existence(#[future] pool: PgPool) {
 
     // Create table definition but then manually drop the physical table
     let request = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
@@ -418,6 +424,7 @@ async fn test_numeric_column_types_count(#[future] pool: PgPool) {
 
     // Use table definition handler to create the table with various numeric types
     let request = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
@@ -513,6 +520,7 @@ async fn test_indexed_columns_count(#[future] pool: PgPool) {
 
     // Use table definition handler to create the table with indexes
     let request = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),

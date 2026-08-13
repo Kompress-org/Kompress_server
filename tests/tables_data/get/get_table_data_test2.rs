@@ -76,6 +76,7 @@ struct LargeDataContext {
 // Create a table with comprehensive data types for retrieval testing
 async fn create_comprehensive_data_table(pool: &PgPool, table_name: &str, schema_name: &str) -> Result<i64, tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: schema_name.into(),
@@ -177,6 +178,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
 
     // Create category table
     let category_def = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: schema_name.into(),
@@ -192,6 +194,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
 
     // Create product table with FK to category
     let product_def = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: schema_name.into(),
@@ -214,6 +217,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
 
     // Create order table with FKs to both category and product
     let order_def = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: schema_name.into(),
@@ -305,6 +309,7 @@ async fn create_large_data_context(pool: &PgPool, schema_name: &str) -> Result<L
 
     // Create table with text fields
     let table_def = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: schema_name.into(),
@@ -906,6 +911,7 @@ async fn test_retrieve_deleted_record() {
 
     // Create a simple table
     let table_def = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: schema_name.clone(),

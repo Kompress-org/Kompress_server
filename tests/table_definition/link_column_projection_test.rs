@@ -43,6 +43,7 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: PgPool
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            generated_aliases: Vec::new(),
             table_name: "customers".into(),
             columns: vec![column("name", "text"), credit_limit],
             indexes: Vec::new(),
@@ -72,6 +73,7 @@ async fn link_projection_is_inferred_stored_and_read_only(#[future] pool: PgPool
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            generated_aliases: Vec::new(),
             table_name: "orders".into(),
             columns: vec![
                 column("customer", "link(customers)"),

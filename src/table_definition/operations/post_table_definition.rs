@@ -373,7 +373,10 @@ fn prepare_table_definition_with_scope(
     let mut seen_columns = HashSet::new();
     let mut stored_columns = Vec::new();
     let mut sql_columns = Vec::new();
-    for (idx, col_def) in columns.into_iter().enumerate() {
+    for (idx, expanded) in columns.into_iter().enumerate() {
+        let generated_from = expanded.generated_from.clone();
+        let generated_role = expanded.generated_role;
+        let col_def = expanded.definition;
         let col_name = if is_accounting_transfer_generated_type(&col_def.field_type) {
             validate_exact_identifier(&col_def.name, "Column name")?
         } else {
@@ -441,6 +444,10 @@ fn prepare_table_definition_with_scope(
         sql_columns.push(SqlColumnDefinition {
             ordinal: (idx + 1) as i32,
             display_name: col_name.clone(),
+            // Resolved from a display name to the parent's physical column
+            // below, once every column has one.
+            generated_from_display_name: generated_from,
+            generated_role,
             physical_name: if accounting_account {
                 "account_id".to_string()
             } else {

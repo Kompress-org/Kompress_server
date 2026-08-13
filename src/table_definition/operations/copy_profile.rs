@@ -38,6 +38,10 @@ struct ColumnMapping {
     sql_type: String,
     rounding: String,
     currency: Option<String>,
+    /// Copied as it stands: the copy keeps the physical names of the table it
+    /// came from, so a companion's parent is the same column in both.
+    generated_from_physical_column: Option<String>,
+    generated_role: Option<String>,
 }
 
 struct Link {
@@ -565,7 +569,8 @@ async fn load_column_mappings(
 ) -> Result<Vec<ColumnMapping>, Status> {
     let rows = sqlx::query(
         r#"
-        SELECT ordinal, physical_name, display_name, field_type, rounding, currency
+        SELECT ordinal, physical_name, display_name, field_type, rounding, currency,
+               generated_from_physical_column, generated_role
         FROM table_definition_columns
         WHERE table_definition_id = $1
         ORDER BY ordinal
@@ -587,6 +592,8 @@ async fn load_column_mappings(
                 field_type,
                 rounding: row.get("rounding"),
                 currency: row.get("currency"),
+                generated_from_physical_column: row.get("generated_from_physical_column"),
+                generated_role: row.get("generated_role"),
             })
         })
         .collect()
@@ -602,9 +609,9 @@ async fn copy_column_mappings(
             r#"
             INSERT INTO table_definition_columns (
                 table_definition_id, ordinal, physical_name, display_name, field_type,
-                rounding, currency
+                rounding, currency, generated_from_physical_column, generated_role
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             "#,
         )
         .bind(target_table_id)
@@ -614,6 +621,8 @@ async fn copy_column_mappings(
         .bind(&column.field_type)
         .bind(&column.rounding)
         .bind(&column.currency)
+        .bind(&column.generated_from_physical_column)
+        .bind(&column.generated_role)
         .execute(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to copy column mapping: {}", e)))?;

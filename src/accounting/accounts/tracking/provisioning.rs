@@ -193,6 +193,9 @@ fn managed_accounts_table(
                 currency: None,
                 required: false,
                 quantity_ledger: false,
+                            // A system table's columns are declared, not generated.
+                generated_from_display_name: None,
+                generated_role: None,
             })
         })
         .collect::<Result<Vec<_>, Status>>()?;

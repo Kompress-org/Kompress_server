@@ -34,6 +34,10 @@ struct PreparedColumn {
     currency: Option<String>,
     quantity_ledger: bool,
     required: bool,
+    /// Display name of the column this was generated from, and what it is to
+    /// that column. Resolved to a physical column when the rows are written.
+    generated_from: Option<String>,
+    generated_role: Option<&'static str>,
 }
 
 struct SqlColumnAddition {
@@ -45,6 +49,8 @@ struct SqlColumnAddition {
     rounding: MoneyRounding,
     currency: Option<String>,
     quantity_ledger: bool,
+    generated_from: Option<String>,
+    generated_role: Option<&'static str>,
     required: bool,
 }
 
@@ -131,13 +137,17 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
         .iter()
         .map(|column| column.name.clone())
         .collect::<HashSet<_>>();
-    // ACCOUNTING and ACCOUNTING_TRANSFER are refused above, so the only
-    // generated columns an append can name are the phone and IBAN companions.
+    // ACCOUNTING is refused above, so the generated columns an append can
+    // produce are the PHONE and IBAN companions -- which carry their own
+    // provenance, and so may be named by the request like any other column.
     let aliases = GeneratedAliases::new(&request.generated_aliases)?;
     let requested_columns = expand_generated_columns(request.columns, &aliases)?;
     let mut seen_columns = HashSet::new();
     let mut columns = Vec::with_capacity(requested_columns.len());
-    for column in requested_columns {
+    for expanded in requested_columns {
+        let generated_from = expanded.generated_from.clone();
+        let generated_role = expanded.generated_role;
+        let column = expanded.definition;
         let display_name = validate_column_identifier(&column.name, "Column name")?;
         if !seen_columns.insert(display_name.clone()) {
             return Err(Status::invalid_argument(format!(
@@ -180,6 +190,8 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
             currency,
             quantity_ledger: column.quantity_ledger,
             required: column.required,
+            generated_from,
+            generated_role,
         });
     }
 
@@ -291,6 +303,8 @@ pub(crate) async fn execute_add_columns(
                 currency: column.currency,
                 quantity_ledger: column.quantity_ledger,
                 required: column.required,
+                generated_from: column.generated_from,
+                generated_role: column.generated_role,
             }
         })
         .collect::<Vec<_>>();
@@ -391,14 +405,32 @@ pub(crate) async fn execute_add_columns(
     .await
     .map_err(|e| crate::error::internal(format!("Failed to update table definition: {}", e)))?;
 
+    // A companion is only ever generated from a column in the same request, so
+    // its parent's physical name is among the ones just assigned.
+    let physical_by_display = additions
+        .iter()
+        .map(|column| (column.display_name.as_str(), column.physical_name.as_str()))
+        .collect::<std::collections::HashMap<_, _>>();
+
     for column in &additions {
+        let generated_from_physical_column = match &column.generated_from {
+            Some(parent) => Some(physical_by_display.get(parent.as_str()).copied().ok_or_else(
+                || {
+                    crate::error::internal(format!(
+                        "Column '{}' is generated from '{parent}', which this request does not add",
+                        column.display_name
+                    ))
+                },
+            )?),
+            None => None,
+        };
         sqlx::query(
             r#"
             INSERT INTO table_definition_columns (
                 table_definition_id, ordinal, physical_name, display_name, field_type,
-                rounding, currency
+                rounding, currency, generated_from_physical_column, generated_role
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             "#,
         )
         .bind(table_def.id)
@@ -411,6 +443,8 @@ pub(crate) async fn execute_add_columns(
             MoneyRounding::HalfUp => "half_up",
         })
         .bind(&column.currency)
+        .bind(generated_from_physical_column)
+        .bind(column.generated_role)
         .execute(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to save column mapping: {}", e)))?;

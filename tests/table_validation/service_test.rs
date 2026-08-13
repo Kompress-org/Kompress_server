@@ -39,6 +39,7 @@ async fn setup_validation_table() -> ValidationTestContext {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),

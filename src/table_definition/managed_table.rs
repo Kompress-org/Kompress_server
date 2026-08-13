@@ -35,6 +35,15 @@ pub(crate) struct ManagedColumnDefinition {
     pub(crate) currency: Option<String>,
     pub(crate) required: bool,
     pub(crate) quantity_ledger: bool,
+    /// Where a generated column came from: the display name of the column that
+    /// generated it, and what it is to that column.
+    ///
+    /// The display name is what the caller knows; it is stored as the parent's
+    /// *physical* column, which is the only name that never changes. Resolving
+    /// one to the other is [`create_managed_table`]'s job, since it is what
+    /// assigns the physical names.
+    pub(crate) generated_from_display_name: Option<String>,
+    pub(crate) generated_role: Option<&'static str>,
 }
 
 #[derive(Debug)]
@@ -138,13 +147,34 @@ pub(crate) async fn create_managed_table(
         crate::error::internal(format!("Database error: {error}"))
     })?;
 
+    // A generated column stores its parent by physical column, so the parent's
+    // physical name has to be known before any row is written. Every column in
+    // this table has one already -- they are assigned before this runs.
+    let physical_by_display = definition
+        .columns
+        .iter()
+        .map(|column| (column.display_name.as_str(), column.physical_name.as_str()))
+        .collect::<HashMap<_, _>>();
+
     let mut column_ids = HashMap::new();
     for column in &definition.columns {
+        let generated_from_physical_column = match &column.generated_from_display_name {
+            Some(parent) => Some(physical_by_display.get(parent.as_str()).copied().ok_or_else(
+                || {
+                    crate::error::internal(format!(
+                        "Column '{}' is generated from '{parent}', which this table does not have",
+                        column.display_name
+                    ))
+                },
+            )?),
+            None => None,
+        };
         let column_id = sqlx::query_scalar::<_, i64>(
             r#"INSERT INTO table_definition_columns (
                    table_definition_id, ordinal, physical_name, display_name,
-                   field_type, rounding, currency
-               ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+                   field_type, rounding, currency,
+                   generated_from_physical_column, generated_role
+               ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
                RETURNING id"#,
         )
         .bind(table_definition_id)
@@ -157,6 +187,8 @@ pub(crate) async fn create_managed_table(
             MoneyRounding::HalfUp => "half_up",
         })
         .bind(&column.currency)
+        .bind(generated_from_physical_column)
+        .bind(column.generated_role)
         .fetch_one(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to save column mapping: {error}")))?;

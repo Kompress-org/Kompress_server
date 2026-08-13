@@ -66,6 +66,7 @@ async fn table_definition(
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: schema_name.clone(),

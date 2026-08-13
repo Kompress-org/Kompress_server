@@ -406,6 +406,7 @@ async fn create_runtime_table(pool: &PgPool, profile_name: &str, table_name: &st
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
             table_name: table_name.to_string(),

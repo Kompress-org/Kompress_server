@@ -26,6 +26,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.to_string(),

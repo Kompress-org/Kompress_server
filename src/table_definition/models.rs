@@ -174,7 +174,17 @@ pub fn is_generated_iban_field_type(field_type: &str) -> bool {
     )
 }
 
-pub fn column_behavior(column_name: &str, field_type: &str) -> ColumnBehavior {
+/// How a client should treat one column.
+///
+/// `generated_from` is the column this one was generated from, which the caller
+/// reads from what the table recorded. It is passed in rather than worked out
+/// here: a companion's name no longer has to contain its parent's, so there is
+/// nothing in the name to work it out from.
+pub fn column_behavior(
+    column_name: &str,
+    field_type: &str,
+    generated_from: Option<&str>,
+) -> ColumnBehavior {
     let normalized = field_type.to_ascii_lowercase();
     let transfer_generated = is_accounting_transfer_generated_type(&normalized);
     let generated = is_generated_phone_field_type(&normalized)
@@ -206,42 +216,94 @@ pub fn column_behavior(column_name: &str, field_type: &str) -> ColumnBehavior {
     ColumnBehavior {
         generated,
         read_only,
-        renameable: !generated,
+        // A generated column is renameable once something other than its name
+        // records what it is. The PHONE and IBAN companions carry that now, so
+        // they may be renamed like any other column; the ACCOUNTING_TRANSFER
+        // connectors still may not, and `rename_column_alias` agrees.
+        renameable: !transfer_generated,
         generated_from: if transfer_generated {
             ACCOUNTING_TRANSFER_FIELD_TYPE.to_string()
+        } else if let Some(parent) = generated_from {
+            parent.to_string()
         } else {
+            // Nothing recorded: fall back to the naming convention, which is
+            // still true of every companion that has never been renamed.
             generated
-                .then(|| {
-                column_name
-                    .strip_suffix(suffix)
-                    .unwrap_or_default()
-                    .to_string()
-            })
+                .then(|| column_name.strip_suffix(suffix).unwrap_or_default().to_string())
                 .unwrap_or_default()
         },
     }
 }
 
-pub fn phone_companion_fields(phone_name: &str) -> [(String, &'static str); 4] {
+/// What a companion *is* to the column that generated it.
+///
+/// This is the part that used to be missing. A companion's name is the user's
+/// to choose, so the name cannot say which companion it is; the role does, and
+/// it is stored next to the column. Everything that has to find a companion --
+/// the write path enriching a phone number, a client asking what a column is --
+/// asks for a role, never for a name.
+pub mod companion_role {
+    pub const EXTENSION: &str = "extension";
+    pub const TYPE: &str = "type";
+    pub const COUNTRY: &str = "country";
+    pub const CALLING_CODE: &str = "calling_code";
+    pub const BBAN: &str = "bban";
+    pub const BANK_IDENTIFIER: &str = "bank_identifier";
+    pub const BRANCH_IDENTIFIER: &str = "branch_identifier";
+}
+
+/// The companions a PHONE column brings: the name each one takes by default,
+/// its type, and the role it plays for its parent.
+///
+/// The default name is still built from the parent's, because a default has to
+/// be called something and that is the name these columns have always had. It
+/// is only a default now: the role is what identifies the column afterwards.
+pub fn phone_companion_fields(phone_name: &str) -> [(String, &'static str, &'static str); 4] {
     [
-        (format!("{}_ext", phone_name), "phone_extension"),
-        (format!("{}_type", phone_name), "phone_type"),
-        (format!("{}_country", phone_name), "phone_country"),
-        (format!("{}_calling_code", phone_name), "phone_calling_code"),
+        (
+            format!("{}_ext", phone_name),
+            "phone_extension",
+            companion_role::EXTENSION,
+        ),
+        (
+            format!("{}_type", phone_name),
+            "phone_type",
+            companion_role::TYPE,
+        ),
+        (
+            format!("{}_country", phone_name),
+            "phone_country",
+            companion_role::COUNTRY,
+        ),
+        (
+            format!("{}_calling_code", phone_name),
+            "phone_calling_code",
+            companion_role::CALLING_CODE,
+        ),
     ]
 }
 
-pub fn iban_companion_fields(iban_name: &str) -> [(String, &'static str); 4] {
+pub fn iban_companion_fields(iban_name: &str) -> [(String, &'static str, &'static str); 4] {
     [
-        (format!("{}_country", iban_name), "iban_country"),
-        (format!("{}_bban", iban_name), "iban_bban"),
+        (
+            format!("{}_country", iban_name),
+            "iban_country",
+            companion_role::COUNTRY,
+        ),
+        (
+            format!("{}_bban", iban_name),
+            "iban_bban",
+            companion_role::BBAN,
+        ),
         (
             format!("{}_bank_identifier", iban_name),
             "iban_bank_identifier",
+            companion_role::BANK_IDENTIFIER,
         ),
         (
             format!("{}_branch_identifier", iban_name),
             "iban_branch_identifier",
+            companion_role::BRANCH_IDENTIFIER,
         ),
     ]
 }
@@ -257,6 +319,18 @@ pub fn iban_companion_fields(iban_name: &str) -> [(String, &'static str); 4] {
 ///
 /// Every alias is resolved through here, so nothing downstream has to know
 /// whether a generated column kept its default name.
+///
+/// # Which generated columns may be renamed
+///
+/// Every one whose relationship to what generated it is recorded, which is now
+/// all of them but the ACCOUNTING_TRANSFER connectors. ACCOUNTING has always
+/// had `table_accounting_definitions`, naming its columns by physical column;
+/// the PHONE and IBAN companions now carry `generated_from_physical_column` and
+/// `generated_role` on the column itself, so the write path asks for "this
+/// phone's country" rather than for a name it assembled.
+///
+/// The ACCOUNTING_TRANSFER connectors are still refused: nothing records them
+/// per column, and `rename_column_alias` refuses them for the same reason.
 #[derive(Debug, Default)]
 pub struct GeneratedAliases {
     by_generated_name: HashMap<String, String>,
@@ -319,10 +393,35 @@ impl GeneratedAliases {
     }
 }
 
+/// One column the expansion produces, and where it came from.
+///
+/// A column the user declared carries no provenance. A generated one carries
+/// the name of the column that generated it and the role it plays for it --
+/// the relationship that used to be recoverable only by taking the name apart,
+/// and is now recorded.
+#[derive(Debug, Clone)]
+pub struct ExpandedColumn {
+    pub definition: ColumnDefinition,
+    /// Display name of the column this was generated from.
+    pub generated_from: Option<String>,
+    /// Which companion of that column this is. See [`companion_role`].
+    pub generated_role: Option<&'static str>,
+}
+
+impl ExpandedColumn {
+    fn declared(definition: ColumnDefinition) -> Self {
+        Self {
+            definition,
+            generated_from: None,
+            generated_role: None,
+        }
+    }
+}
+
 pub fn expand_generated_columns(
     columns: Vec<ColumnDefinition>,
     aliases: &GeneratedAliases,
-) -> Result<Vec<ColumnDefinition>, Status> {
+) -> Result<Vec<ExpandedColumn>, Status> {
     let requested_names = columns
         .iter()
         .map(|column| column.name.clone())
@@ -374,7 +473,10 @@ pub fn expand_generated_columns(
                         name
                     )));
                 }
-                expanded.push(ColumnDefinition {
+                // ACCOUNTING records its own relationships in
+                // `table_accounting_definitions`, by physical column, so its
+                // columns need no provenance here.
+                expanded.push(ExpandedColumn::declared(ColumnDefinition {
                     name: name.to_string(),
                     field_type: companion_type.to_string(),
                     rounding,
@@ -385,7 +487,7 @@ pub fn expand_generated_columns(
                         String::new()
                     },
                     required: generated_name == ACCOUNT_API_COLUMN,
-                });
+                }));
             }
             continue;
         }
@@ -447,18 +549,18 @@ pub fn expand_generated_columns(
                         name
                     )));
                 }
-                expanded.push(ColumnDefinition {
+                expanded.push(ExpandedColumn::declared(ColumnDefinition {
                     name: name.to_string(),
                     field_type: companion_type.to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: String::new(),
                     required: false,
-                });
+                }));
             }
             continue;
         }
-        expanded.push(column);
+        expanded.push(ExpandedColumn::declared(column));
         let companions = match field_type.as_str() {
             "phone" => Some(phone_companion_fields(&source_name)),
             "iban" => Some(iban_companion_fields(&source_name)),
@@ -468,8 +570,10 @@ pub fn expand_generated_columns(
             continue;
         };
 
-        for (generated_name, companion_type) in companions {
+        for (generated_name, companion_type, role) in companions {
             claimed.insert(generated_name.clone());
+            // The default name is only a default: what this column is to its
+            // parent is the role, which travels with it into storage.
             let name = aliases.of(&generated_name).to_string();
             if requested_names.contains(name.as_str()) || !generated_names.insert(name.clone()) {
                 return Err(Status::invalid_argument(format!(
@@ -479,13 +583,17 @@ pub fn expand_generated_columns(
                     source_name
                 )));
             }
-            expanded.push(ColumnDefinition {
-                name,
-                field_type: companion_type.to_string(),
-                rounding: MoneyRounding::None.into(),
-                quantity_ledger: false,
-                currency: String::new(),
-                required: false,
+            expanded.push(ExpandedColumn {
+                definition: ColumnDefinition {
+                    name,
+                    field_type: companion_type.to_string(),
+                    rounding: MoneyRounding::None.into(),
+                    quantity_ledger: false,
+                    currency: String::new(),
+                    required: false,
+                },
+                generated_from: Some(source_name.clone()),
+                generated_role: Some(role),
             });
         }
     }
@@ -620,9 +728,9 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
 mod tests {
     use super::{
         ACCOUNT_API_COLUMN, ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN,
-        ACCOUNTING_TRANSFER_COLUMNS, GeneratedAliases, TRANSFER_SOURCE_PERIOD_COLUMN,
-        column_behavior, expand_generated_columns, map_field_type,
-        validate_quantity_ledger_column,
+        ACCOUNTING_TRANSFER_COLUMNS, ExpandedColumn, GeneratedAliases,
+        TRANSFER_SOURCE_PERIOD_COLUMN, column_behavior, companion_role, expand_generated_columns,
+        map_field_type, validate_quantity_ledger_column,
     };
     use common::proto::komp_ac::table_definition::{
         ColumnDefinition, GeneratedColumnAlias, MoneyRounding,
@@ -650,8 +758,11 @@ mod tests {
         GeneratedAliases::new(list).expect("aliases should be valid")
     }
 
-    fn names(columns: &[ColumnDefinition]) -> Vec<&str> {
-        columns.iter().map(|column| column.name.as_str()).collect()
+    fn names(columns: &[ExpandedColumn]) -> Vec<&str> {
+        columns
+            .iter()
+            .map(|column| column.definition.name.as_str())
+            .collect()
     }
 
     /// A generated column is created under the name the request asked for. The
@@ -674,11 +785,11 @@ mod tests {
         );
         // What a column *is* does not move with its name: the account link is
         // still the link, and is still the one companion a row must have.
-        let account = expanded.last().unwrap();
+        let account = &expanded.last().unwrap().definition;
         assert_eq!(account.field_type, "link(accounts)");
         assert!(account.required, "the account link stays required");
         assert!(
-            !expanded[0].required,
+            !expanded[0].definition.required,
             "renaming nothing here should not make a column required"
         );
     }
@@ -697,24 +808,90 @@ mod tests {
         )
         .unwrap();
 
-        let debit = expanded
+        let debit = &expanded
             .iter()
-            .find(|column| column.name == "md")
-            .expect("the debit column is created under its alias");
+            .find(|column| column.definition.name == "md")
+            .expect("the debit column is created under its alias")
+            .definition;
         assert_eq!(debit.currency, "EUR");
         assert_eq!(debit.rounding, i32::from(MoneyRounding::HalfUp));
     }
 
+    /// A companion may be named by the request, and carries the role it plays
+    /// for its parent -- which is how the write path finds it afterwards,
+    /// whatever it ended up being called.
     #[test]
-    fn a_phone_companion_can_be_aliased_too() {
+    fn a_companion_can_be_named_and_remembers_what_it_is() {
         let expanded = expand_generated_columns(
             vec![column("work_phone", "phone")],
-            &aliases(&[alias("work_phone_ext", "klapka")]),
+            &aliases(&[
+                alias("work_phone_country", "krajina"),
+                alias("work_phone_ext", "klapka"),
+            ]),
         )
         .unwrap();
 
-        assert!(names(&expanded).contains(&"klapka"));
-        assert!(!names(&expanded).contains(&"work_phone_ext"));
+        assert_eq!(
+            names(&expanded),
+            [
+                "work_phone",
+                "klapka",
+                "work_phone_type",
+                "krajina",
+                "work_phone_calling_code",
+            ]
+        );
+
+        let country = expanded
+            .iter()
+            .find(|column| column.definition.name == "krajina")
+            .expect("the country companion is created under its alias");
+        assert_eq!(country.generated_from.as_deref(), Some("work_phone"));
+        assert_eq!(country.generated_role, Some(companion_role::COUNTRY));
+
+        // The parent is nobody's companion.
+        let parent = &expanded[0];
+        assert!(parent.generated_from.is_none());
+        assert!(parent.generated_role.is_none());
+    }
+
+    /// IBAN records the same way.
+    #[test]
+    fn an_iban_companion_records_its_role_too() {
+        let expanded = expand_generated_columns(
+            vec![column("bank_account", "iban")],
+            &aliases(&[alias("bank_account_bban", "cislo_uctu")]),
+        )
+        .unwrap();
+
+        let bban = expanded
+            .iter()
+            .find(|column| column.definition.name == "cislo_uctu")
+            .expect("the BBAN companion is created under its alias");
+        assert_eq!(bban.generated_from.as_deref(), Some("bank_account"));
+        assert_eq!(bban.generated_role, Some(companion_role::BBAN));
+    }
+
+    /// The companions are still created, under the names the write path
+    /// expects. Refusing the alias must not disturb the expansion itself.
+    #[test]
+    fn refusing_a_companion_alias_leaves_the_expansion_alone() {
+        let expanded = expand_generated_columns(
+            vec![column("work_phone", "phone")],
+            &GeneratedAliases::default(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            names(&expanded),
+            [
+                "work_phone",
+                "work_phone_ext",
+                "work_phone_type",
+                "work_phone_country",
+                "work_phone_calling_code",
+            ]
+        );
     }
 
     /// The transfer connectors are resolved by name by the posting engine, so
@@ -822,7 +999,12 @@ mod tests {
         let expanded = expand_generated_columns(vec![column("accounting", "accounting")], &GeneratedAliases::default()).unwrap();
         let fields = expanded
             .iter()
-            .map(|column| (column.name.as_str(), column.field_type.as_str()))
+            .map(|column| {
+                (
+                    column.definition.name.as_str(),
+                    column.definition.field_type.as_str(),
+                )
+            })
             .collect::<Vec<_>>();
 
         assert_eq!(
@@ -857,13 +1039,14 @@ mod tests {
         assert_eq!(
             expanded
                 .iter()
-                .map(|column| column.name.as_str())
+                .map(|column| column.definition.name.as_str())
                 .collect::<Vec<_>>(),
             ACCOUNTING_TRANSFER_COLUMNS
         );
 
         for column in &expanded[..6] {
-            let behavior = column_behavior(&column.name, &column.field_type);
+            let behavior =
+                column_behavior(&column.definition.name, &column.definition.field_type, None);
             assert!(behavior.generated);
             assert!(behavior.read_only);
             assert!(!behavior.renameable);
@@ -871,7 +1054,8 @@ mod tests {
         }
 
         for column in &expanded[6..] {
-            let behavior = column_behavior(&column.name, &column.field_type);
+            let behavior =
+                column_behavior(&column.definition.name, &column.definition.field_type, None);
             assert!(behavior.generated);
             assert!(!behavior.read_only);
             assert!(!behavior.renameable);
@@ -915,7 +1099,12 @@ mod tests {
         let columns = expand_generated_columns(vec![column("work_phone", "phone")], &GeneratedAliases::default()).unwrap();
         let fields = columns
             .iter()
-            .map(|column| (column.name.as_str(), column.field_type.as_str()))
+            .map(|column| {
+                (
+                    column.definition.name.as_str(),
+                    column.definition.field_type.as_str(),
+                )
+            })
             .collect::<Vec<_>>();
 
         assert_eq!(
@@ -935,7 +1124,12 @@ mod tests {
         let columns = expand_generated_columns(vec![column("bank_account", "iban")], &GeneratedAliases::default()).unwrap();
         let fields = columns
             .iter()
-            .map(|column| (column.name.as_str(), column.field_type.as_str()))
+            .map(|column| {
+                (
+                    column.definition.name.as_str(),
+                    column.definition.field_type.as_str(),
+                )
+            })
             .collect::<Vec<_>>();
 
         assert_eq!(
@@ -950,25 +1144,26 @@ mod tests {
         );
 
         for (name, field_type) in fields.into_iter().skip(1) {
-            let behavior = column_behavior(name, field_type);
+            let behavior = column_behavior(name, field_type, Some("bank_account"));
             assert!(behavior.generated);
             assert!(behavior.read_only);
+            assert!(behavior.renameable, "a companion may be renamed");
             assert_eq!(behavior.generated_from, "bank_account");
         }
     }
 
     #[test]
     fn phone_column_behaviors_identify_editable_and_detected_values() {
-        let phone = column_behavior("work_phone", "phone");
+        let phone = column_behavior("work_phone", "phone", None);
         assert!(!phone.generated);
         assert!(!phone.read_only);
         assert!(phone.renameable);
         assert_eq!(phone.generated_from, "");
 
-        let extension = column_behavior("work_phone_ext", "phone_extension");
+        let extension = column_behavior("work_phone_ext", "phone_extension", Some("work_phone"));
         assert!(extension.generated);
         assert!(!extension.read_only);
-        assert!(!extension.renameable);
+        assert!(extension.renameable);
         assert_eq!(extension.generated_from, "work_phone");
 
         for (name, field_type) in [
@@ -976,11 +1171,22 @@ mod tests {
             ("work_phone_country", "phone_country"),
             ("work_phone_calling_code", "phone_calling_code"),
         ] {
-            let behavior = column_behavior(name, field_type);
+            let behavior = column_behavior(name, field_type, Some("work_phone"));
             assert!(behavior.generated);
             assert!(behavior.read_only);
             assert_eq!(behavior.generated_from, "work_phone");
         }
+    }
+
+    /// The recorded parent is the answer, even when the column's name says
+    /// nothing about it -- which is the whole point of recording it.
+    #[test]
+    fn a_renamed_companion_still_reports_what_it_came_from() {
+        let behavior = column_behavior("krajina", "phone_country", Some("mobil"));
+
+        assert!(behavior.generated);
+        assert!(behavior.renameable);
+        assert_eq!(behavior.generated_from, "mobil");
     }
 
     #[test]

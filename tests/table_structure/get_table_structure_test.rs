@@ -30,6 +30,7 @@ async fn create_table(
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.to_string(),
@@ -57,6 +58,7 @@ async fn accounting_account_link_keeps_its_behavior_after_alias_rename() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".to_string(),
             profile_name: profile_name.clone(),

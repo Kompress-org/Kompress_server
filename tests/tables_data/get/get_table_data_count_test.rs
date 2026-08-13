@@ -28,6 +28,7 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
 
     // Use the table definition handler to create the table properly
     let request = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
@@ -227,6 +228,7 @@ async fn test_empty_table_count(#[future] pool: PgPool) {
 
     // Use table definition handler to create the table
     let request = PostTableDefinitionRequest {
+        generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),

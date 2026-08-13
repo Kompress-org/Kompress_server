@@ -3,6 +3,9 @@ use prost_types::{Value, value::Kind};
 use std::collections::HashMap;
 use tonic::Status;
 
+use crate::catalog::column_mapping::CompanionColumns;
+use crate::table_definition::models::companion_role;
+
 pub struct NormalizedIban {
     pub electronic: String,
     pub country: String,
@@ -30,9 +33,15 @@ pub fn normalize_iban(value: &str) -> Result<NormalizedIban, Status> {
     })
 }
 
+/// Fills in an IBAN's companion columns from the IBAN itself.
+///
+/// The companions are found through `companions` -- what the table recorded
+/// when the columns were created -- so neither the IBAN column nor any of its
+/// companions has to keep the name it was given by default.
 pub fn enrich_iban_values(
     data: &mut HashMap<String, Value>,
     logical_types: &HashMap<String, String>,
+    companions: &CompanionColumns,
 ) -> Result<(), Status> {
     for (column_name, field_type) in logical_types {
         if matches!(
@@ -50,6 +59,18 @@ pub fn enrich_iban_values(
         let Some(value) = data.get(column_name).cloned() else {
             continue;
         };
+        // Every companion the expansion creates is recorded, so a missing one
+        // is a broken table rather than a table without that column.
+        let companion = |role: &str| -> Result<String, Status> {
+            companions
+                .of(column_name, role)
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    crate::error::internal(format!(
+                        "IBAN column '{column_name}' has no recorded '{role}' column"
+                    ))
+                })
+        };
 
         match value.kind {
             Some(Kind::StringValue(iban)) if !iban.trim().is_empty() => {
@@ -62,28 +83,25 @@ pub fn enrich_iban_values(
                 })?;
                 data.insert(column_name.clone(), string_value(normalized.electronic));
                 data.insert(
-                    format!("{}_country", column_name),
+                    companion(companion_role::COUNTRY)?,
                     string_value(normalized.country),
                 );
+                data.insert(companion(companion_role::BBAN)?, string_value(normalized.bban));
                 data.insert(
-                    format!("{}_bban", column_name),
-                    string_value(normalized.bban),
-                );
-                data.insert(
-                    format!("{}_bank_identifier", column_name),
+                    companion(companion_role::BANK_IDENTIFIER)?,
                     optional_string_value(normalized.bank_identifier),
                 );
                 data.insert(
-                    format!("{}_branch_identifier", column_name),
+                    companion(companion_role::BRANCH_IDENTIFIER)?,
                     optional_string_value(normalized.branch_identifier),
                 );
             }
             Some(Kind::StringValue(_)) => {
                 data.insert(column_name.clone(), null_value());
-                clear_companion_values(data, column_name);
+                clear_companion_values(data, companions, column_name);
             }
             Some(Kind::NullValue(_)) | None => {
-                clear_companion_values(data, column_name);
+                clear_companion_values(data, companions, column_name);
             }
             _ => {
                 return Err(Status::invalid_argument(format!(
@@ -97,9 +115,14 @@ pub fn enrich_iban_values(
     Ok(())
 }
 
-fn clear_companion_values(data: &mut HashMap<String, Value>, column_name: &str) {
-    for suffix in ["country", "bban", "bank_identifier", "branch_identifier"] {
-        data.insert(format!("{}_{}", column_name, suffix), null_value());
+/// Clears every companion of `column_name`, whatever each one is called.
+fn clear_companion_values(
+    data: &mut HashMap<String, Value>,
+    companions: &CompanionColumns,
+    column_name: &str,
+) {
+    for companion in companions.all_of(column_name).map(str::to_string).collect::<Vec<_>>() {
+        data.insert(companion, null_value());
     }
 }
 
@@ -124,6 +147,36 @@ mod tests {
     use super::{enrich_iban_values, normalize_iban};
     use prost_types::{Value, value::Kind};
     use std::collections::HashMap;
+    use crate::catalog::column_mapping::{CompanionColumns, TableColumnMapping};
+
+    /// Builds the recorded companion relationships a table would carry, so the
+    /// enrichment can be tested under names of the caller's choosing.
+    fn companions(parent: &str, roles: &[(&str, &str)]) -> CompanionColumns {
+        let mut mappings = vec![TableColumnMapping {
+            ordinal: 1,
+            physical_name: "1".to_string(),
+            display_name: parent.to_string(),
+            field_type: "text".to_string(),
+            rounding: "none".to_string(),
+            currency: None,
+            generated_from_physical_column: None,
+            generated_role: None,
+        }];
+        for (index, (role, name)) in roles.iter().enumerate() {
+            mappings.push(TableColumnMapping {
+                ordinal: index as i32 + 2,
+                physical_name: (index + 2).to_string(),
+                display_name: (*name).to_string(),
+                field_type: "text".to_string(),
+                rounding: "none".to_string(),
+                currency: None,
+                generated_from_physical_column: Some("1".to_string()),
+                generated_role: Some((*role).to_string()),
+            });
+        }
+        CompanionColumns::from_mappings(&mappings)
+    }
+
 
     #[test]
     fn normalizes_paper_iban_to_electronic_format() {
@@ -175,7 +228,17 @@ mod tests {
             ),
         ]);
 
-        enrich_iban_values(&mut data, &logical_types).unwrap();
+        let companions = companions(
+            "bank_account",
+            &[
+                ("country", "bank_account_country"),
+                ("bban", "bank_account_bban"),
+                ("bank_identifier", "bank_account_bank_identifier"),
+                ("branch_identifier", "bank_account_branch_identifier"),
+            ],
+        );
+
+        enrich_iban_values(&mut data, &logical_types, &companions).unwrap();
 
         assert_eq!(
             data["bank_account"].kind,

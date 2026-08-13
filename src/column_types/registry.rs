@@ -231,7 +231,8 @@ mod tests {
     fn declarable_is_the_negation_of_what_expansion_refuses() {
         for spec in COLUMN_TYPE_CATALOG {
             let field_type = spelled(spec);
-            let expanded = expand_generated_columns(vec![column(&field_type, &field_type)], &GeneratedAliases::default());
+            let expanded =
+                expand_generated_columns(vec![column(&field_type, &field_type)], &GeneratedAliases::default());
             assert_eq!(
                 expanded.is_ok(),
                 spec.declarable,
@@ -259,7 +260,7 @@ mod tests {
     fn compound_types_leave_no_column_of_their_own_name() {
         for spec in COLUMN_TYPE_CATALOG.iter().filter(|spec| spec.compound) {
             let expanded = expand_generated_columns(vec![column(spec.name, spec.name)], &GeneratedAliases::default()).unwrap();
-            assert!(!expanded.iter().any(|column| column.name == spec.name));
+            assert!(!expanded.iter().any(|column| column.definition.name == spec.name));
             assert!(expanded.len() > 1);
         }
     }

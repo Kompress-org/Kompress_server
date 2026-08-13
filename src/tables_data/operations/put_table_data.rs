@@ -18,7 +18,7 @@ use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
 use crate::catalog::column_mapping::{
-    dangling_link_status, display_to_physical_map, load_table_column_mappings,
+    CompanionColumns, dangling_link_status, display_to_physical_map, load_table_column_mappings,
 };
 use crate::column_types::credit_card::validate_credit_card_values;
 use crate::column_types::email_address::validate_email_address_values;
@@ -270,8 +270,18 @@ async fn put_table_data_attempt(
     }
     let column_types: HashMap<String, String> = columns.iter().cloned().collect();
     let mut raw_temporal_updates: Vec<(String, Option<String>, Option<String>)> = Vec::new();
-    enrich_phone_values(&mut request.data, &logical_types, phone_country, false)?;
-    enrich_iban_values(&mut request.data, &logical_types)?;
+    // Which column is a phone's country, or an IBAN's BBAN, is what the table
+    // recorded when the columns were created -- so a renamed companion, or a
+    // renamed parent, is still found.
+    let companions = CompanionColumns::from_mappings(&column_mappings);
+    enrich_phone_values(
+        &mut request.data,
+        &logical_types,
+        &companions,
+        phone_country,
+        false,
+    )?;
+    enrich_iban_values(&mut request.data, &logical_types, &companions)?;
     validate_credit_card_values(&mut request.data, &logical_types)?;
     validate_email_address_values(&mut request.data, &logical_types)?;
     validate_gtin_values(&mut request.data, &logical_types)?;

@@ -25,6 +25,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.to_string(),
@@ -75,6 +76,7 @@ async fn accounting_transfer_connectors_remain_non_renameable() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".to_string(),
             profile_name: profile_name.clone(),
@@ -116,6 +118,7 @@ async fn accounting_account_link_alias_is_renameable() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".to_string(),
             profile_name: profile_name.clone(),
@@ -315,6 +318,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
     add_table_columns(
         &pool,
         AddTableColumnsRequest {
+            generated_aliases: Vec::new(),
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             columns: vec![ColumnDefinition { required: false,
@@ -620,6 +624,7 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
@@ -731,6 +736,7 @@ async fn a_link_added_to_an_existing_table_creates_its_foreign_key() {
     add_table_columns(
         &pool,
         AddTableColumnsRequest {
+            generated_aliases: Vec::new(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             columns: vec![ColumnDefinition { required: false,
@@ -810,6 +816,7 @@ async fn a_column_alias_may_end_in_id() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
@@ -850,6 +857,7 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
@@ -935,6 +943,7 @@ async fn a_table_name_may_end_in_id() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
@@ -969,6 +978,7 @@ async fn a_late_link_is_validated_before_the_table_is_altered() {
     create_table(&pool, &profile_name, "faktura").await;
 
     let add = |name: &str, field_type: &str| AddTableColumnsRequest {
+        generated_aliases: Vec::new(),
         profile_name: profile_name.clone(),
         table_name: "faktura".into(),
         columns: vec![ColumnDefinition { required: false,
@@ -1037,6 +1047,7 @@ use server::table_script::grpc::TableScriptService;
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),

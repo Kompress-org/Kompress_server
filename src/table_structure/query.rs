@@ -114,6 +114,20 @@ pub async fn get_table_structure(
     .await
     .map_err(|e| crate::error::internal(format!("Failed to load table mappings: {}", e)))?;
 
+    // Which column was generated from which, as recorded when they were
+    // created. A companion's name need not contain its parent's any more, so
+    // this is the only thing that knows.
+    let table_definition_ids = mapping_rows
+        .iter()
+        .filter_map(|row| row.try_get::<i64, _>("id").ok())
+        .collect::<Vec<_>>();
+    let generated_from_by_table = crate::catalog::column_mapping::load_generated_from_by_table(
+        db_pool,
+        &table_definition_ids,
+    )
+    .await
+    .map_err(|e| crate::error::internal(format!("Failed to load generated column provenance: {e}")))?;
+
     let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
     let mut quantity_ledger_by_table = HashMap::<String, HashMap<String, bool>>::new();
     let mut behavior_by_table = HashMap::new();
@@ -145,12 +159,19 @@ pub async fn get_table_structure(
                 .map(|column| (column.name.clone(), column.quantity_ledger))
                 .collect(),
         );
+        let generated_from = generated_from_by_table.get(&table_definition_id);
         let mut behaviors = stored_columns
                 .iter()
                 .map(|column| {
                     (
                         column.name.clone(),
-                        column_behavior(&column.name, &column.field_type),
+                        column_behavior(
+                            &column.name,
+                            &column.field_type,
+                            generated_from
+                                .and_then(|parents| parents.get(&column.name))
+                                .map(String::as_str),
+                        ),
                     )
                 })
                 .collect::<HashMap<_, _>>();
