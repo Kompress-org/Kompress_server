@@ -11,9 +11,12 @@ use crate::column_types::temporal::validate_timezone;
 use crate::tables_data::operations::{
     delete_table_data, get_table_data_by_position_for_timezone_with_link_access,
     get_table_data_count, get_table_data_for_timezone_with_link_access,
-    get_table_data_version_for_timezone_with_link_access, post_table_data_bulk_for_timezone,
-    post_table_data_idempotent_for_timezone, put_table_data_for_timezone,
-    put_table_data_confirmed_for_timezone, archive_table_data, table_update_impact,
+    get_table_data_version_for_timezone_with_link_access,
+    post_table_data_bulk_for_actor_timezone,
+    post_accounting_table_data_idempotent_for_timezone,
+    post_table_data_idempotent_for_timezone, put_accounting_table_data_for_actor_timezone,
+    put_table_data_for_actor_timezone,
+    put_table_data_confirmed_for_actor_timezone, archive_table_data, table_update_impact,
 };
 use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
@@ -21,7 +24,8 @@ use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, DeleteTableDataResponse, GetTableDataByPositionRequest,
     GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse, PostTableDataBulkRequest,
     PostTableDataBulkResponse, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
-    PutTableDataResponse, PutTableDataConfirmedRequest, ArchiveTableDataRequest, ArchiveTableDataResponse,
+    PutTableDataResponse, PutTableDataConfirmedRequest, PostAccountingTableDataRequest,
+    PutAccountingTableDataRequest, ArchiveTableDataRequest, ArchiveTableDataResponse,
     TableUpdateImpactRequest, TableUpdateImpactResponse,
     GetTableDataVersionRequest,
 };
@@ -219,13 +223,53 @@ impl TablesData for TablesDataService {
         Ok(Response::new(response))
     }
 
+    async fn post_accounting_table_data(
+        &self,
+        request: Request<PostAccountingTableDataRequest>,
+    ) -> Result<Response<PostTableDataResponse>, Status> {
+        let row = request
+            .get_ref()
+            .row
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("Accounting source row is required"))?;
+        let actor_id = authorize_table_action(
+            &self.db_pool,
+            &request,
+            &row.profile_name,
+            &row.table_name,
+            action::INSERT,
+        )
+        .await?;
+        let idempotency_key = require_post_operation(&request, Timestamp::now())?;
+        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        let request = request.into_inner();
+        let row = request
+            .row
+            .ok_or_else(|| Status::invalid_argument("Accounting source row is required"))?;
+        let selection = request.exchange_rate_selection.ok_or_else(|| {
+            Status::invalid_argument("exchange_rate_selection is required")
+        })?;
+        let response = post_accounting_table_data_idempotent_for_timezone(
+            &self.db_pool,
+            row,
+            selection,
+            actor_id,
+            idempotency_key,
+            &self.indexer_tx,
+            &preferences.timezone,
+            Some(&preferences.phone_country),
+        )
+        .await?;
+        Ok(Response::new(response))
+    }
+
     // Bulk import is the same act as posting rows, just many at once, so it
     // takes the same grant rather than a privilege of its own.
     async fn post_table_data_bulk(
         &self,
         request: Request<PostTableDataBulkRequest>,
     ) -> Result<Response<PostTableDataBulkResponse>, Status> {
-        authorize_table_action(
+        let actor_id = authorize_table_action(
             &self.db_pool,
             &request,
             &request.get_ref().profile_name,
@@ -235,9 +279,10 @@ impl TablesData for TablesDataService {
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let response = post_table_data_bulk_for_timezone(
+        let response = post_table_data_bulk_for_actor_timezone(
             &self.db_pool,
             request,
+            actor_id,
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),
@@ -250,7 +295,7 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<PutTableDataRequest>,
     ) -> Result<Response<PutTableDataResponse>, Status> {
-        authorize_table_action(
+        let actor_id = authorize_table_action(
             &self.db_pool,
             &request,
             &request.get_ref().profile_name,
@@ -260,12 +305,53 @@ impl TablesData for TablesDataService {
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let response = put_table_data_for_timezone(
+        let response = put_table_data_for_actor_timezone(
             &self.db_pool,
             request,
+            actor_id,
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),
+        )
+        .await?;
+        Ok(Response::new(response))
+    }
+
+    async fn put_accounting_table_data(
+        &self,
+        request: Request<PutAccountingTableDataRequest>,
+    ) -> Result<Response<PutTableDataResponse>, Status> {
+        let update = request
+            .get_ref()
+            .update
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("Accounting source update is required"))?;
+        let actor_id = authorize_table_action(
+            &self.db_pool,
+            &request,
+            &update.profile_name,
+            &update.table_name,
+            action::UPDATE,
+        )
+        .await?;
+        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        let request = request.into_inner();
+        let update = request
+            .update
+            .ok_or_else(|| Status::invalid_argument("Accounting source update is required"))?;
+        let selection = request.exchange_rate_selection.ok_or_else(|| {
+            Status::invalid_argument("exchange_rate_selection is required")
+        })?;
+        let response = put_accounting_table_data_for_actor_timezone(
+            &self.db_pool,
+            update,
+            selection,
+            actor_id,
+            &self.indexer_tx,
+            &preferences.timezone,
+            Some(&preferences.phone_country),
+            request.confirmed,
+            request.expected_affected_profiles,
         )
         .await?;
         Ok(Response::new(response))
@@ -277,7 +363,7 @@ impl TablesData for TablesDataService {
     ) -> Result<Response<PutTableDataResponse>, Status> {
         let update = request.get_ref().update.as_ref()
             .ok_or_else(|| Status::invalid_argument("Confirmed update is required"))?;
-        authorize_table_action(
+        let actor_id = authorize_table_action(
             &self.db_pool,
             &request,
             &update.profile_name,
@@ -289,9 +375,10 @@ impl TablesData for TablesDataService {
         let request = request.into_inner();
         let update = request.update
             .ok_or_else(|| Status::invalid_argument("Confirmed update is required"))?;
-        let response = put_table_data_confirmed_for_timezone(
+        let response = put_table_data_confirmed_for_actor_timezone(
             &self.db_pool,
             update,
+            actor_id,
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),

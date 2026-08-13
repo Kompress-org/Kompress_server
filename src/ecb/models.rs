@@ -52,6 +52,14 @@ pub enum EcbConversionContext {
     OrdinaryTransaction { transaction_date: Date },
     FinancialStatement { statement_date: Date },
     DecisiveDate { decisive_date: Date },
+    SpecificPublicationDate {
+        basis_date: Date,
+        publication_date: Date,
+    },
+    ManualRate {
+        basis_date: Date,
+        rate_date: Date,
+    },
 }
 
 impl EcbConversionContext {
@@ -60,6 +68,8 @@ impl EcbConversionContext {
             Self::OrdinaryTransaction { transaction_date } => transaction_date,
             Self::FinancialStatement { statement_date } => statement_date,
             Self::DecisiveDate { decisive_date } => decisive_date,
+            Self::SpecificPublicationDate { basis_date, .. } => basis_date,
+            Self::ManualRate { basis_date, .. } => basis_date,
         }
     }
 
@@ -68,8 +78,16 @@ impl EcbConversionContext {
             Self::OrdinaryTransaction { .. } => "ordinary_transaction",
             Self::FinancialStatement { .. } => "financial_statement",
             Self::DecisiveDate { .. } => "decisive_date",
+            Self::SpecificPublicationDate { .. } => "specific_publication_date",
+            Self::ManualRate { .. } => "manual_rate",
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManualRateObservation {
+    pub rate_date: Date,
+    pub units_per_eur: Decimal,
 }
 
 /// Where the rate that produced a euro figure came from. Euro input needs no rate; a
@@ -79,6 +97,7 @@ pub enum ConversionRate {
     AlreadyEur,
     Ecb(EcbRateObservation),
     Custom(CustomRateObservation),
+    Manual(ManualRateObservation),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +106,7 @@ pub struct EurConversion {
     pub(super) eur_money: IsoMoney,
     pub(super) context: EcbConversionContext,
     pub(super) rate: ConversionRate,
+    pub(super) selection_reason: String,
 }
 
 impl EurConversion {
@@ -124,12 +144,24 @@ impl EurConversion {
         }
     }
 
+    pub fn manual_rate(&self) -> Option<&ManualRateObservation> {
+        match &self.rate {
+            ConversionRate::Manual(manual) => Some(manual),
+            _ => None,
+        }
+    }
+
+    pub fn selection_reason(&self) -> &str {
+        &self.selection_reason
+    }
+
     /// Publication date of the rate that was applied, whoever supplied it.
     pub fn rate_date(&self) -> Option<Date> {
         match &self.rate {
             ConversionRate::AlreadyEur => None,
             ConversionRate::Ecb(observation) => Some(observation.rate_date),
             ConversionRate::Custom(custom) => Some(custom.rate_date),
+            ConversionRate::Manual(manual) => Some(manual.rate_date),
         }
     }
 
@@ -139,6 +171,7 @@ impl EurConversion {
             ConversionRate::AlreadyEur => None,
             ConversionRate::Ecb(observation) => Some(observation.units_per_eur),
             ConversionRate::Custom(custom) => Some(custom.units_per_eur),
+            ConversionRate::Manual(manual) => Some(manual.units_per_eur),
         }
     }
 
@@ -147,6 +180,7 @@ impl EurConversion {
             ConversionRate::AlreadyEur => super::EUR_DETERMINATION_METHOD,
             ConversionRate::Ecb(_) => super::ECB_DETERMINATION_METHOD,
             ConversionRate::Custom(_) => super::CUSTOM_DETERMINATION_METHOD,
+            ConversionRate::Manual(_) => super::MANUAL_DETERMINATION_METHOD,
         }
     }
 
@@ -218,6 +252,8 @@ pub enum EcbError {
     CustomRateTableMissing { profile: String },
     #[error("Invalid currency code: {0}")]
     InvalidCurrency(String),
+    #[error("Invalid exchange-rate selection: {0}")]
+    InvalidRateSelection(String),
     #[error("ECB conversion arithmetic overflowed")]
     ArithmeticOverflow,
     #[error("Observation count does not fit the database representation")]

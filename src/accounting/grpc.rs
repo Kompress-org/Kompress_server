@@ -2,6 +2,7 @@ use common::proto::komp_ac::accounting::accounting_server::Accounting;
 use common::proto::komp_ac::accounting::{
     Account, AccountingPeriod, AccountingStatus, ApproveProfileRequest,
     CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
+    CorrectJournalRequest,
     EnsureAccountRequest, GetAccountingPeriodRequest, GetAccountingStatusRequest,
     GenerateAccountingTransferRequest, GenerateAccountingTransferResponse, GetJournalRequest,
     GetProfileApprovalRequest, Journal, ListAccountingPeriodsRequest,
@@ -19,11 +20,13 @@ use tonic::{Request, Response, Status};
 
 use crate::accounting::{
     approve_profile, close_accounting_period, close_journal, configure_accounting_period,
+    correct_journal,
     ensure_account, generate_accounting_transfer, get_accounting_period, get_accounting_status,
     get_journal,
     get_profile_approval, list_accounting_periods, list_opening_balance_accounts,
-    list_period_balances, list_unbalanced_journals, map_opening_balance_account, post_journal,
-    reopen_accounting_period, reopen_journal, search_journals, soft_delete_journal_line,
+    list_period_balances, list_unbalanced_journals, map_opening_balance_account,
+    post_journal_for_actor, reopen_accounting_period, reopen_journal, search_journals,
+    soft_delete_journal_line,
     unmap_opening_balance_account,
 };
 use crate::auth::jwt::Claims;
@@ -110,26 +113,6 @@ async fn authorize_period<T>(
     Ok(profile_name)
 }
 
-/// Soft-deleted journal lines are a superadmin-only view: they are the audit
-/// trail behind a correction, not part of anyone's day-to-day ledger.
-async fn authorize_deleted_journal_read<T>(
-    db_pool: &PgPool,
-    request: &Request<T>,
-) -> Result<(), Status> {
-    let role = rbac::role_of(db_pool, request).await?;
-    authorize_deleted_journal_role(&role)
-}
-
-fn authorize_deleted_journal_role(role: &str) -> Result<(), Status> {
-    if role == rbac::SUPERADMIN {
-        Ok(())
-    } else {
-        Err(Status::permission_denied(
-            "Reading soft-deleted journal lines is reserved for superadmin",
-        ))
-    }
-}
-
 fn notify_journal_indexer(indexer_tx: &mpsc::Sender<IndexCommand>, journal: &Journal) {
     notify_indexer(
         indexer_tx,
@@ -162,13 +145,13 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<PostJournalRequest>,
     ) -> Result<Response<Journal>, Status> {
-        authorize_journal(
+        let actor = authorize_journal(
             &self.db_pool,
             &request,
             &request.get_ref().profile_name,
             rbac::action::INSERT,
         ).await?;
-        let journal = post_journal(&self.db_pool, request.into_inner()).await?;
+        let journal = post_journal_for_actor(&self.db_pool, request.into_inner(), actor).await?;
         notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
     }
@@ -207,9 +190,6 @@ impl Accounting for AccountingServiceImpl {
         &self,
         request: Request<GetJournalRequest>,
     ) -> Result<Response<Journal>, Status> {
-        if request.get_ref().include_deleted {
-            authorize_deleted_journal_read(&self.db_pool, &request).await?;
-        }
         authorize_journal(
             &self.db_pool,
             &request,
@@ -273,6 +253,22 @@ impl Accounting for AccountingServiceImpl {
             rbac::action::DELETE,
         ).await?;
         let journal = soft_delete_journal_line(&self.db_pool, request.into_inner()).await?;
+        notify_journal_indexer(&self.indexer_tx, &journal);
+        Ok(Response::new(journal))
+    }
+
+    async fn correct_journal(
+        &self,
+        request: Request<CorrectJournalRequest>,
+    ) -> Result<Response<Journal>, Status> {
+        let actor = authorize_journal(
+            &self.db_pool,
+            &request,
+            &request.get_ref().profile_name,
+            rbac::action::UPDATE,
+        )
+        .await?;
+        let journal = correct_journal(&self.db_pool, request.into_inner(), actor).await?;
         notify_journal_indexer(&self.indexer_tx, &journal);
         Ok(Response::new(journal))
     }
@@ -425,23 +421,10 @@ impl Accounting for AccountingServiceImpl {
 
 #[cfg(test)]
 mod tests {
-    use super::authorize_deleted_journal_role;
     use common::proto::komp_ac::accounting::GetJournalRequest;
-    use tonic::Code;
 
     #[test]
     fn deleted_journal_lines_are_hidden_by_default() {
         assert!(!GetJournalRequest::default().include_deleted);
-    }
-
-    #[test]
-    fn only_superadmin_reads_deleted_journal_lines() {
-        assert!(authorize_deleted_journal_role("superadmin").is_ok());
-
-        for role in ["admin", "accountant", "guest"] {
-            let error = authorize_deleted_journal_role(role)
-                .expect_err("deleted journal reads are superadmin-only");
-            assert_eq!(error.code(), Code::PermissionDenied, "{role}");
-        }
     }
 }

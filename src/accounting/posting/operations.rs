@@ -5,6 +5,9 @@ use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
+use uuid::Uuid;
+
+use common::proto::komp_ac::ecb::ExchangeRateSelection;
 
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::column_types::money::money_from_decimal;
@@ -41,6 +44,8 @@ pub async fn post_after_insert(
     qualified_table: &str,
     source_record_id: i64,
     source_row_revision: i64,
+    exchange_rate_selection: Option<ExchangeRateSelection>,
+    selected_by_user_id: Option<Uuid>,
 ) -> Result<Option<i64>, Status> {
     let definition = sqlx::query_as::<_, AccountingDefinition>(
         r#"SELECT accounting.name_physical_column,
@@ -65,6 +70,11 @@ pub async fn post_after_insert(
     })?;
 
     let Some(definition) = definition else {
+        if exchange_rate_selection.is_some() {
+            return Err(Status::invalid_argument(
+                "exchange_rate_selection is allowed only for an ACCOUNTING-enabled table",
+            ));
+        }
         return Ok(None);
     };
     validate_accounting_columns(
@@ -113,6 +123,8 @@ pub async fn post_after_insert(
         &accounting_currency,
         tax_point_date,
         &posting,
+        exchange_rate_selection,
+        selected_by_user_id,
     )
     .await?;
     Ok(Some(journal_id))
@@ -127,6 +139,8 @@ pub async fn repost_after_update(
     qualified_table: &str,
     source_record_id: i64,
     source_row_revision: i64,
+    exchange_rate_selection: Option<ExchangeRateSelection>,
+    selected_by_user_id: Option<Uuid>,
 ) -> Result<Option<i64>, Status> {
     let accounting_enabled = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
@@ -143,11 +157,22 @@ pub async fn repost_after_update(
         ))
     })?;
     if !accounting_enabled {
+        if exchange_rate_selection.is_some() {
+            return Err(Status::invalid_argument(
+                "exchange_rate_selection is allowed only for an ACCOUNTING-enabled table",
+            ));
+        }
         return Ok(None);
     }
 
-    super::journal::soft_delete_source_lines(tx, table_definition_id, source_record_id).await?;
-    post_after_insert(
+    let affected_journals = super::journal::soft_delete_source_lines(
+        tx,
+        table_definition_id,
+        source_record_id,
+        true,
+    )
+    .await?;
+    let posted_journal_id = post_after_insert(
         db_pool,
         tx,
         schema_id,
@@ -156,8 +181,49 @@ pub async fn repost_after_update(
         qualified_table,
         source_record_id,
         source_row_revision,
+        exchange_rate_selection,
+        selected_by_user_id,
     )
-    .await
+    .await?;
+    let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
+    for state in affected_journals.into_iter().filter(|state| state.was_closed) {
+        if posted_journal_id != Some(state.journal_id) {
+            return Err(Status::failed_precondition(
+                "A closed source journal cannot be moved to another name or accounting date during correction",
+            ));
+        }
+        let balanced = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+            "SELECT balance = 0 FROM {} WHERE id = $1",
+            relations.general_ledger()
+        )))
+        .bind(state.journal_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to verify corrected journal balance: {error}")))?;
+        if balanced {
+            let closer = selected_by_user_id.or(state.closed_by_user_id).ok_or_else(|| {
+                crate::error::internal("Closed journal has no user to attribute its corrected close to")
+            })?;
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE {}
+                   SET closed_at = CURRENT_TIMESTAMP, closed_by_user_id = $2
+                   WHERE id = $1"#,
+                relations.general_ledger()
+            )))
+            .bind(state.journal_id)
+            .bind(closer)
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| journal_mutation_error("close corrected source journal", error))?;
+            crate::accounting::accounts::tracking::record_journal_closed(
+                tx,
+                &relations,
+                state.journal_id,
+            )
+            .await?;
+        }
+    }
+    Ok(posted_journal_id)
 }
 
 /// Rebuild a posted account's path from the id the source row references.
@@ -381,6 +447,8 @@ async fn persist_posting(
     accounting_currency: &str,
     conversion_basis_date: Date,
     posting: &ValidatedPosting,
+    exchange_rate_selection: Option<ExchangeRateSelection>,
+    selected_by_user_id: Option<Uuid>,
 ) -> Result<(), Status> {
     let line = posting
         .lines()
@@ -408,7 +476,8 @@ async fn persist_posting(
         &line.money(),
         accounting_currency,
         conversion_basis_date,
-        false,
+        exchange_rate_selection,
+        selected_by_user_id,
     )
     .await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(

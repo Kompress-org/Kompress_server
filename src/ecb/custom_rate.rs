@@ -139,6 +139,7 @@ pub async fn convert_to_eur_with_custom_rate(
             eur_money: original_money,
             context,
             rate: ConversionRate::AlreadyEur,
+            selection_reason: String::new(),
         });
     }
 
@@ -156,6 +157,7 @@ pub async fn convert_to_eur_with_custom_rate(
         eur_money,
         context,
         rate: ConversionRate::Custom(custom),
+        selection_reason: String::new(),
     })
 }
 

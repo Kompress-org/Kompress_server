@@ -4,11 +4,13 @@ use crate::table_definition::models::{
     is_accounting_transfer_source_type, map_field_type,
 };
 use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::komp_ac::ecb::ExchangeRateSelection;
 use common::proto::komp_ac::tables_data::{
     PostTableDataBulkRequest, PostTableDataBulkResponse, PostTableDataRequest,
     PostTableDataResponse,
 };
 use prost_types::value::Kind;
+use prost::Message;
 use rust_decimal::Decimal;
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgArguments;
@@ -142,6 +144,8 @@ pub async fn post_table_data_for_timezone(
         user_timezone,
         phone_country,
         None,
+        None,
+        None,
     )
     .await
 }
@@ -155,7 +159,41 @@ pub async fn post_table_data_idempotent_for_timezone(
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
-    let request_hash = post_request_hash(&request)?;
+    post_table_data_idempotent_with_selection_for_timezone(
+        db_pool, request, None, actor_id, idempotency_key, indexer_tx, user_timezone,
+        phone_country,
+    )
+    .await
+}
+
+pub async fn post_accounting_table_data_idempotent_for_timezone(
+    db_pool: &PgPool,
+    request: PostTableDataRequest,
+    exchange_rate_selection: ExchangeRateSelection,
+    actor_id: Uuid,
+    idempotency_key: Uuid,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+) -> Result<PostTableDataResponse, Status> {
+    post_table_data_idempotent_with_selection_for_timezone(
+        db_pool, request, Some(exchange_rate_selection), actor_id, idempotency_key, indexer_tx,
+        user_timezone, phone_country,
+    )
+    .await
+}
+
+async fn post_table_data_idempotent_with_selection_for_timezone(
+    db_pool: &PgPool,
+    request: PostTableDataRequest,
+    exchange_rate_selection: Option<ExchangeRateSelection>,
+    actor_id: Uuid,
+    idempotency_key: Uuid,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+) -> Result<PostTableDataResponse, Status> {
+    let request_hash = post_request_hash(&request, exchange_rate_selection.as_ref())?;
     post_table_data_with_script_engine(
         db_pool,
         request,
@@ -165,6 +203,8 @@ pub async fn post_table_data_idempotent_for_timezone(
         true,
         user_timezone,
         phone_country,
+        exchange_rate_selection,
+        Some(actor_id),
         Some(PostIdempotency {
             actor_id,
             key: idempotency_key,
@@ -181,7 +221,10 @@ struct PostIdempotency {
     request_hash: Vec<u8>,
 }
 
-fn post_request_hash(request: &PostTableDataRequest) -> Result<Vec<u8>, Status> {
+fn post_request_hash(
+    request: &PostTableDataRequest,
+    exchange_rate_selection: Option<&ExchangeRateSelection>,
+) -> Result<Vec<u8>, Status> {
     fn hash_bytes(hasher: &mut Sha256, value: &[u8]) {
         hasher.update((value.len() as u64).to_be_bytes());
         hasher.update(value);
@@ -190,6 +233,13 @@ fn post_request_hash(request: &PostTableDataRequest) -> Result<Vec<u8>, Status> 
     let mut hasher = Sha256::new();
     hash_bytes(&mut hasher, request.profile_name.as_bytes());
     hash_bytes(&mut hasher, request.table_name.as_bytes());
+    match exchange_rate_selection {
+        Some(selection) => {
+            hasher.update([1]);
+            hash_bytes(&mut hasher, &selection.encode_to_vec());
+        }
+        None => hasher.update([0]),
+    }
 
     let mut fields = request.data.iter().collect::<Vec<_>>();
     fields.sort_unstable_by(|left, right| left.0.cmp(right.0));
@@ -230,6 +280,8 @@ async fn post_table_data_with_script_engine(
     queue_index_update: bool,
     user_timezone: &str,
     phone_country: Option<&str>,
+    exchange_rate_selection: Option<ExchangeRateSelection>,
+    selected_by_user_id: Option<Uuid>,
     idempotency: Option<PostIdempotency>,
 ) -> Result<PostTableDataResponse, Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
@@ -242,6 +294,8 @@ async fn post_table_data_with_script_engine(
             queue_index_update,
             user_timezone,
             phone_country,
+            exchange_rate_selection.clone(),
+            selected_by_user_id,
             idempotency.clone(),
         )
         .await;
@@ -268,6 +322,8 @@ async fn post_table_data_attempt(
     queue_index_update: bool,
     user_timezone: &str,
     phone_country: Option<&str>,
+    exchange_rate_selection: Option<ExchangeRateSelection>,
+    selected_by_user_id: Option<Uuid>,
     idempotency: Option<PostIdempotency>,
 ) -> Result<PostTableDataResponse, Status> {
     let request_started = Instant::now();
@@ -1057,6 +1113,8 @@ async fn post_table_data_attempt(
         &qualified_table,
         inserted_id,
         row_revision,
+        exchange_rate_selection,
+        selected_by_user_id,
     )
     .await?;
     enqueue_search_index_job(
@@ -1143,6 +1201,44 @@ pub async fn post_table_data_bulk_for_timezone(
     user_timezone: &str,
     phone_country: Option<&str>,
 ) -> Result<PostTableDataBulkResponse, Status> {
+    post_table_data_bulk_with_actor_for_timezone(
+        db_pool,
+        request,
+        indexer_tx,
+        user_timezone,
+        phone_country,
+        None,
+    )
+    .await
+}
+
+pub async fn post_table_data_bulk_for_actor_timezone(
+    db_pool: &PgPool,
+    request: PostTableDataBulkRequest,
+    actor_id: Uuid,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+) -> Result<PostTableDataBulkResponse, Status> {
+    post_table_data_bulk_with_actor_for_timezone(
+        db_pool,
+        request,
+        indexer_tx,
+        user_timezone,
+        phone_country,
+        Some(actor_id),
+    )
+    .await
+}
+
+async fn post_table_data_bulk_with_actor_for_timezone(
+    db_pool: &PgPool,
+    request: PostTableDataBulkRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+    selected_by_user_id: Option<Uuid>,
+) -> Result<PostTableDataBulkResponse, Status> {
     let row_count = request.rows.len();
     let bulk_start = Instant::now();
 
@@ -1193,6 +1289,8 @@ pub async fn post_table_data_bulk_for_timezone(
             false,
             user_timezone,
             phone_country,
+            None,
+            selected_by_user_id,
             None,
         )
         .await

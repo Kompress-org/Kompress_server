@@ -1,12 +1,9 @@
-use common::proto::komp_ac::ecb::{
-    EcbConversionContext as ProtoConversionContext, PreviewEcbConversionRequest,
-    PreviewEcbConversionResponse,
-};
+use common::proto::komp_ac::ecb::{PreviewEcbConversionRequest, PreviewEcbConversionResponse};
 use jiff::civil::Date;
 use sqlx::PgPool;
 use tonic::Status;
 
-use super::{EcbConversionContext, EcbError, convert_to_eur, convert_to_eur_with_custom_rate};
+use super::{EcbError, convert_to_eur_with_selection, resolve_exchange_rate_selection};
 use crate::column_types::money::{money_from_decimal, parse_decimal_exact};
 
 pub async fn preview_ecb_conversion(
@@ -30,35 +27,32 @@ pub async fn preview_ecb_conversion(
         .ok()
         .filter(|date| date.to_string() == conversion_basis_date_text)
         .ok_or_else(|| Status::invalid_argument("conversion_basis_date must use YYYY-MM-DD"))?;
-    let proto_context = ProtoConversionContext::try_from(request.conversion_context)
-        .map_err(|_| Status::invalid_argument("conversion_context is invalid"))?;
-    let context = match proto_context {
-        ProtoConversionContext::OrdinaryTransaction => EcbConversionContext::OrdinaryTransaction {
-            transaction_date: conversion_basis_date,
-        },
-        ProtoConversionContext::FinancialStatement => EcbConversionContext::FinancialStatement {
-            statement_date: conversion_basis_date,
-        },
-        ProtoConversionContext::DecisiveDate => EcbConversionContext::DecisiveDate {
-            decisive_date: conversion_basis_date,
-        },
-        ProtoConversionContext::Unspecified => {
-            return Err(Status::invalid_argument("conversion_context is required"));
-        }
-    };
-
-    if request.use_custom_rate && request.profile_name.trim().is_empty() {
-        return Err(Status::invalid_argument(
-            "profile_name is required so the profile's custom rates are consulted",
-        ));
+    if request.profile_name.trim().is_empty() {
+        return Err(Status::invalid_argument("profile_name is required"));
     }
     let original_money =
         money_from_decimal(amount, &request.original_currency).map_err(Status::invalid_argument)?;
-    let conversion = if request.use_custom_rate {
-        convert_to_eur_with_custom_rate(pool, &request.profile_name, original_money, context).await
-    } else {
-        convert_to_eur(pool, original_money, context).await
+    if request.exchange_rate_selection.is_some()
+        && original_money.currency().iso_alpha_code == "EUR"
+    {
+        return Err(Status::invalid_argument(
+            "exchange_rate_selection is allowed only when the amount requires currency conversion",
+        ));
     }
+    let selection = resolve_exchange_rate_selection(
+        request.exchange_rate_selection,
+        conversion_basis_date,
+    )
+    .map_err(conversion_error_to_status)?;
+    let applied_date_rule = selection.date_rule() as i32;
+    let applied_source = selection.source() as i32;
+    let conversion = convert_to_eur_with_selection(
+        pool,
+        &request.profile_name,
+        original_money,
+        selection,
+    )
+    .await
     .map_err(conversion_error_to_status)?;
     // rate_date and units_per_eur describe whichever rate was applied. The blocks below
     // add only the provenance particular to one source or the other.
@@ -94,7 +88,6 @@ pub async fn preview_ecb_conversion(
         original_amount: conversion.original_money().amount().to_string(),
         original_currency: conversion.original_currency().code().to_string(),
         eur_amount: conversion.eur_money().amount().to_string(),
-        conversion_context: proto_context as i32,
         conversion_basis_date: conversion_basis_date.to_string(),
         determination_method: conversion.determination_method().to_string(),
         rounding_method: conversion.rounding_method().to_string(),
@@ -110,12 +103,17 @@ pub async fn preview_ecb_conversion(
         custom_rate_record_id: custom.map(|custom| custom.record_id),
         custom_rate_row_revision: custom.map(|custom| custom.row_revision),
         custom_rate_note: custom.map(|custom| custom.note.clone()),
+        applied_date_rule,
+        applied_source,
+        selection_reason: conversion.selection_reason().to_string(),
     })
 }
 
 fn conversion_error_to_status(error: EcbError) -> Status {
     match error {
-        EcbError::InvalidCurrency(_) | EcbError::InvalidDateRange { .. } => {
+        EcbError::InvalidCurrency(_)
+        | EcbError::InvalidDateRange { .. }
+        | EcbError::InvalidRateSelection(_) => {
             Status::invalid_argument(error.to_string())
         }
         EcbError::UnknownProfile { .. } => Status::not_found(error.to_string()),

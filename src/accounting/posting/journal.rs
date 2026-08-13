@@ -1,24 +1,27 @@
 //! Journal lifecycle and operations.
 
 use common::proto::komp_ac::accounting::{
-    AccountingStatus, CloseJournalRequest, GetAccountingStatusRequest, GetJournalRequest, Journal,
-    JournalLine, JournalLineInput, JournalSide, JournalSummary, ListUnbalancedJournalsRequest,
-    ListUnbalancedJournalsResponse, PostJournalRequest, ReopenJournalRequest,
-    SearchJournalsRequest, SearchJournalsResponse, SoftDeleteJournalLineRequest,
-    UnbalancedJournalSummary,
+    AccountingStatus, CloseJournalRequest, CorrectJournalRequest, GetAccountingStatusRequest,
+    GetJournalRequest, Journal, JournalLine, JournalLineInput, JournalSide, JournalSummary,
+    ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse, PostJournalRequest,
+    ReopenJournalRequest, SearchJournalsRequest, SearchJournalsResponse,
+    SoftDeleteJournalLineRequest, UnbalancedJournalSummary,
 };
+use common::proto::komp_ac::ecb::ExchangeRateSelection;
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use common::search::JOURNAL_TABLE_NAME;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Postgres, Row, Transaction};
+use std::collections::HashSet;
 use tonic::Status;
 use uuid::Uuid;
 
 use crate::ecb::{
-    EcbConversionContext, EcbError, EurConversion, PostedValueReference, convert_to_eur,
-    convert_to_eur_with_custom_rate, save_conversion_evidence_in_transaction,
+    EcbError, EurConversion, PostedValueReference, convert_to_eur_with_selection,
+    resolve_exchange_rate_selection, save_conversion_evidence_for_actor_in_transaction,
+    save_conversion_evidence_in_transaction,
 };
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::column_types::money::{
@@ -26,7 +29,9 @@ use crate::column_types::money::{
     round_money,
 };
 
-use crate::accounting::accounts::tracking::{load_account_paths, resolve_account_tracking_relation};
+use crate::accounting::accounts::tracking::{
+    ensure_account_path, load_account_paths, resolve_account_tracking_relation,
+};
 use crate::accounting::periods::lifecycle::{
     ensure_accounting_date_mutable, ensure_journal_period_mutable, resolve_create_accounting_date,
     utc_accounting_date,
@@ -41,6 +46,8 @@ use super::{AccountPath, PostingLine, PostingPlan, ValidatedPosting};
 /// Physical column the ECB conversion evidence of a journal line points at.
 const JOURNAL_LINE_AMOUNT_COLUMN: &str = "amount";
 const MAX_JOURNAL_DESCRIPTION_LENGTH: usize = 1_000;
+const MAX_CORRECTION_REASON_LENGTH: usize = 1_000;
+const MAX_JOURNAL_CORRECTIONS: usize = 1_000;
 pub(super) const MAX_JOURNAL_NAME_LENGTH: usize = 10;
 const DEFAULT_JOURNAL_PAGE_SIZE: i32 = 50;
 const MAX_JOURNAL_PAGE_SIZE: i32 = 500;
@@ -52,9 +59,31 @@ pub(super) struct PreparedJournalAmount {
     pub(super) conversion_evidence_id: Option<i64>,
 }
 
+pub struct SourceJournalState {
+    pub(crate) journal_id: i64,
+    pub(crate) was_closed: bool,
+    pub(crate) closed_by_user_id: Option<Uuid>,
+}
+
 pub async fn post_journal(
     db_pool: &PgPool,
     request: PostJournalRequest,
+) -> Result<Journal, Status> {
+    post_journal_with_actor(db_pool, request, None).await
+}
+
+pub async fn post_journal_for_actor(
+    db_pool: &PgPool,
+    request: PostJournalRequest,
+    actor: Uuid,
+) -> Result<Journal, Status> {
+    post_journal_with_actor(db_pool, request, Some(actor)).await
+}
+
+async fn post_journal_with_actor(
+    db_pool: &PgPool,
+    request: PostJournalRequest,
+    actor: Option<Uuid>,
 ) -> Result<Journal, Status> {
     let PostJournalRequest {
         profile_name,
@@ -64,7 +93,6 @@ pub async fn post_journal(
         lines,
         journal_name,
         accounting_date,
-        use_custom_rate,
     } = request;
     let relations = resolve_accounting_relations(db_pool, &profile_name).await?;
     let (journal_name, create_accounting_date) = match journal_id {
@@ -141,11 +169,20 @@ pub async fn post_journal(
             (journal_id, posting_currency, accounting_date)
         }
     };
+    let exchange_rate_selections = lines
+        .iter()
+        .map(|line| line.exchange_rate_selection.clone())
+        .collect::<Vec<_>>();
     let posting = validate_manual_posting(&posting_currency, lines)?;
     let first_line_number = next_line_number(&mut tx, &relations, journal_id).await?;
     let lines_definition_id = journal_lines_definition_id(&mut tx, &relations).await?;
     let mut inserted_line_ids = Vec::with_capacity(posting.lines().len());
-    for (index, line) in posting.lines().iter().enumerate() {
+    for (index, (line, exchange_rate_selection)) in posting
+        .lines()
+        .iter()
+        .zip(exchange_rate_selections)
+        .enumerate()
+    {
         let line_offset =
             i32::try_from(index).map_err(|_| Status::out_of_range("Journal has too many lines"))?;
         let line_number = first_line_number
@@ -165,7 +202,8 @@ pub async fn post_journal(
             &line.money(),
             &accounting_currency,
             transaction_date,
-            use_custom_rate,
+            exchange_rate_selection,
+            actor,
         )
         .await?;
         let account_id = crate::accounting::accounts::tracking::ensure_account_path(
@@ -608,11 +646,303 @@ pub async fn soft_delete_journal_line(
     load_journal(db_pool, &request.profile_name, request.journal_id, false).await
 }
 
+pub async fn correct_journal(
+    db_pool: &PgPool,
+    request: CorrectJournalRequest,
+    corrected_by_user_id: Uuid,
+) -> Result<Journal, Status> {
+    let CorrectJournalRequest {
+        profile_name,
+        journal_id,
+        corrections,
+    } = request;
+    validate_journal_id(journal_id)?;
+    if corrections.is_empty() {
+        return Err(Status::invalid_argument(
+            "At least one journal line correction is required",
+        ));
+    }
+    if corrections.len() > MAX_JOURNAL_CORRECTIONS {
+        return Err(Status::invalid_argument(format!(
+            "A correction may replace at most {MAX_JOURNAL_CORRECTIONS} lines"
+        )));
+    }
+
+    let mut original_line_ids = HashSet::with_capacity(corrections.len());
+    let mut validated = Vec::with_capacity(corrections.len());
+    for (index, correction) in corrections.into_iter().enumerate() {
+        if correction.journal_line_id <= 0 {
+            return Err(Status::invalid_argument(format!(
+                "Correction {} has an invalid journal line ID",
+                index + 1
+            )));
+        }
+        if !original_line_ids.insert(correction.journal_line_id) {
+            return Err(Status::invalid_argument(format!(
+                "Journal line {} is corrected more than once",
+                correction.journal_line_id
+            )));
+        }
+        let correction_reason = correction.correction_reason.trim().to_string();
+        if correction_reason.is_empty() {
+            return Err(Status::invalid_argument(format!(
+                "Correction {} requires a reason",
+                index + 1
+            )));
+        }
+        if correction_reason.chars().count() > MAX_CORRECTION_REASON_LENGTH {
+            return Err(Status::invalid_argument(format!(
+                "Correction {} reason cannot exceed {MAX_CORRECTION_REASON_LENGTH} characters",
+                index + 1
+            )));
+        }
+        require_iso_currency_code(&correction.currency).map_err(Status::invalid_argument)?;
+        let replacement_input = correction.replacement.ok_or_else(|| {
+            Status::invalid_argument(format!(
+                "Correction {} requires a complete replacement line",
+                index + 1
+            ))
+        })?;
+        let exchange_rate_selection = replacement_input.exchange_rate_selection.clone();
+        let replacement = validate_journal_line_input(
+            &correction.currency,
+            replacement_input,
+            index + 1,
+        )?;
+        validated.push((
+            correction.journal_line_id,
+            correction_reason,
+            exchange_rate_selection,
+            replacement,
+        ));
+    }
+
+    let mut tx = db_pool.begin().await.map_err(|error| {
+        crate::error::internal(format!("Failed to start journal correction: {error}"))
+    })?;
+    let relations =
+        resolve_accounting_relations_in_transaction(&mut tx, &profile_name).await?;
+    let journal = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT currency, accounting_date, closed_at IS NOT NULL AS closed
+           FROM {}
+           WHERE id = $1
+           FOR UPDATE"#,
+        relations.general_ledger()
+    )))
+    .bind(journal_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to lock journal: {error}")))?
+    .ok_or_else(|| Status::not_found(format!("Journal {journal_id} was not found")))?;
+    let accounting_currency: String = journal.try_get("currency").map_err(row_error)?;
+    let accounting_date = journal
+        .try_get::<jiff_sqlx::Date, _>("accounting_date")
+        .map_err(row_error)?
+        .to_jiff();
+    ensure_journal_period_mutable(&mut tx, &relations, journal_id).await?;
+
+    let was_closed = journal.try_get::<bool, _>("closed").map_err(row_error)?;
+    if was_closed {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE {}
+               SET closed_at = NULL, closed_by_user_id = NULL
+               WHERE id = $1"#,
+            relations.general_ledger()
+        )))
+        .bind(journal_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| journal_mutation_error("reopen journal for correction", error))?;
+        crate::accounting::accounts::tracking::record_journal_reopened(
+            &mut tx,
+            &relations,
+            journal_id,
+        )
+        .await?;
+    }
+
+    let mut sorted_original_ids = original_line_ids.into_iter().collect::<Vec<_>>();
+    sorted_original_ids.sort_unstable();
+    for original_line_id in &sorted_original_ids {
+        let original = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT source_table_definition_id
+               FROM {}
+               WHERE id = $1 AND journal_entry_id = $2 AND deleted = FALSE
+               FOR UPDATE"#,
+            relations.journal_lines()
+        )))
+        .bind(original_line_id)
+        .bind(journal_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to lock original line: {error}")))?
+        .ok_or_else(|| {
+            Status::not_found(format!(
+                "Active journal line {original_line_id} was not found in journal {journal_id}"
+            ))
+        })?;
+        if original
+            .try_get::<Option<i64>, _>("source_table_definition_id")
+            .map_err(row_error)?
+            .is_some()
+        {
+            return Err(Status::failed_precondition(format!(
+                "Source-table line {original_line_id} must be corrected by updating its source row"
+            )));
+        }
+    }
+
+    let first_line_number = next_line_number(&mut tx, &relations, journal_id).await?;
+    let lines_definition_id = journal_lines_definition_id(&mut tx, &relations).await?;
+    let mut replacement_line_ids = Vec::with_capacity(validated.len());
+    let mut removed_line_ids = Vec::with_capacity(validated.len());
+    for (index, (original_line_id, correction_reason, exchange_rate_selection, replacement))
+        in validated.into_iter().enumerate()
+    {
+        let line_offset = i32::try_from(index)
+            .map_err(|_| Status::out_of_range("Journal has too many corrected lines"))?;
+        let line_number = first_line_number
+            .checked_add(line_offset)
+            .ok_or_else(|| Status::out_of_range("Journal line number overflow"))?;
+        let account_id = ensure_account_path(
+            &mut tx,
+            &relations,
+            replacement.account(),
+            replacement.currency_code(),
+        )
+        .await?;
+        let replacement_line_id = reserve_journal_line_id(&mut tx, &relations).await?;
+        let prepared = prepare_journal_amount(
+            db_pool,
+            &mut tx,
+            &relations,
+            lines_definition_id,
+            replacement_line_id,
+            &replacement.money(),
+            &accounting_currency,
+            accounting_date,
+            exchange_rate_selection,
+            Some(corrected_by_user_id),
+        )
+        .await?;
+
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE {}
+               SET deleted = TRUE, deleted_at = CURRENT_TIMESTAMP
+               WHERE id = $1"#,
+            relations.journal_lines()
+        )))
+        .bind(original_line_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| journal_mutation_error("supersede journal line", error))?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO {}
+               (id, journal_entry_id, line_number, account_id, side, amount, description,
+                original_amount, original_currency, conversion_evidence_id)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)"#,
+            relations.journal_lines()
+        )))
+        .bind(replacement_line_id)
+        .bind(journal_id)
+        .bind(line_number)
+        .bind(account_id)
+        .bind(replacement.side().as_str())
+        .bind(prepared.amount)
+        .bind(replacement.description())
+        .bind(prepared.original_amount)
+        .bind(prepared.original_currency)
+        .bind(prepared.conversion_evidence_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| journal_mutation_error("insert corrected journal line", error))?;
+        sqlx::query(
+            r#"INSERT INTO journal_line_corrections
+               (schema_id, journal_id, original_line_id, replacement_line_id, reason,
+                corrected_by_user_id)
+               VALUES ($1, $2, $3, $4, $5, $6)"#,
+        )
+        .bind(relations.schema_id())
+        .bind(journal_id)
+        .bind(original_line_id)
+        .bind(replacement_line_id)
+        .bind(correction_reason)
+        .bind(corrected_by_user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| journal_mutation_error("record journal line correction", error))?;
+        removed_line_ids.push(original_line_id);
+        replacement_line_ids.push(replacement_line_id);
+    }
+
+    refresh_journal_totals(&mut tx, &relations, journal_id).await?;
+    crate::accounting::accounts::tracking::record_removed_journal_lines(
+        &mut tx,
+        &relations,
+        &removed_line_ids,
+    )
+    .await?;
+    crate::accounting::accounts::tracking::record_inserted_journal_lines(
+        &mut tx,
+        &relations,
+        &replacement_line_ids,
+    )
+    .await?;
+    if was_closed {
+        let balanced = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+            "SELECT balance = 0 FROM {} WHERE id = $1",
+            relations.general_ledger()
+        )))
+        .bind(journal_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to verify corrected journal balance: {error}")))?;
+        if !balanced {
+            return Err(Status::failed_precondition(
+                "A closed journal correction must leave the journal balanced; include every affected line in one correction",
+            ));
+        }
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE {}
+               SET closed_at = CURRENT_TIMESTAMP, closed_by_user_id = $2
+               WHERE id = $1"#,
+            relations.general_ledger()
+        )))
+        .bind(journal_id)
+        .bind(corrected_by_user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| journal_mutation_error("close corrected journal", error))?;
+        crate::accounting::accounts::tracking::record_journal_closed(
+            &mut tx,
+            &relations,
+            journal_id,
+        )
+        .await?;
+    }
+    enqueue_search_index_job(
+        &mut tx,
+        &profile_name,
+        JOURNAL_TABLE_NAME,
+        journal_id,
+        SearchIndexOperation::Upsert,
+    )
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to persist journal indexing job: {error}"))
+    })?;
+    tx.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to commit journal correction: {error}"))
+    })?;
+    load_journal(db_pool, &profile_name, journal_id, false).await
+}
+
 pub async fn soft_delete_source_lines(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
     source_record_id: i64,
-) -> Result<u64, Status> {
+    reopen_closed: bool,
+) -> Result<Vec<SourceJournalState>, Status> {
     let profile_name = sqlx::query_scalar::<_, String>(
         r#"SELECT schema_meta.name
            FROM table_definitions definition
@@ -627,7 +957,8 @@ pub async fn soft_delete_source_lines(
     let relations = resolve_accounting_relations_in_transaction(tx, &profile_name).await?;
     let affected_journals = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.id,
-                  journal.closed_at IS NOT NULL AS closed
+                  journal.closed_at IS NOT NULL AS closed,
+                  journal.closed_by_user_id
            FROM {} journal
            WHERE EXISTS (
                SELECT 1
@@ -648,15 +979,39 @@ pub async fn soft_delete_source_lines(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load affected journals: {}", error)))?;
 
+    let mut states = Vec::with_capacity(affected_journals.len());
     for journal in &affected_journals {
         let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
-        if journal.try_get::<bool, _>("closed").map_err(row_error)? {
+        let was_closed = journal.try_get::<bool, _>("closed").map_err(row_error)?;
+        states.push(SourceJournalState {
+            journal_id,
+            was_closed,
+            closed_by_user_id: journal.try_get("closed_by_user_id").map_err(row_error)?,
+        });
+        ensure_journal_period_mutable(tx, &relations, journal_id).await?;
+        if was_closed && !reopen_closed {
             return Err(Status::failed_precondition(format!(
-                "Journal {} is closed",
-                journal_id
+                "Journal {journal_id} is closed; update the source row to replace its posting rather than deleting it",
             )));
         }
-        ensure_journal_period_mutable(tx, &relations, journal_id).await?;
+        if was_closed {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                r#"UPDATE {}
+                   SET closed_at = NULL, closed_by_user_id = NULL
+                   WHERE id = $1"#,
+                relations.general_ledger()
+            )))
+            .bind(journal_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| journal_mutation_error("reopen source journal for correction", error))?;
+            crate::accounting::accounts::tracking::record_journal_reopened(
+                tx,
+                &relations,
+                journal_id,
+            )
+            .await?;
+        }
     }
 
     let removed_line_ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
@@ -694,8 +1049,7 @@ pub async fn soft_delete_source_lines(
         })?;
     }
 
-    u64::try_from(removed_line_ids.len())
-        .map_err(|_| Status::out_of_range("Removed journal line count overflow"))
+    Ok(states)
 }
 
 pub(super) async fn refresh_journal_totals(
@@ -801,38 +1155,41 @@ fn validate_manual_posting(
         .enumerate()
         .map(|(index, input)| {
             let line_number = index + 1;
-            let side = JournalSide::try_from(input.side).map_err(|_| {
-                Status::invalid_argument(format!(
-                    "Journal line {} has an invalid side",
-                    line_number
-                ))
-            })?;
-            let money =
-                money_from_strings(currency.to_string(), input.amount).map_err(|error| {
-                    Status::invalid_argument(format!("Journal line {}: {}", line_number, error))
-                })?;
-            let account = AccountPath::parse(&input.account).map_err(|error| {
-                Status::invalid_argument(format!("Journal line {}: {}", line_number, error))
-            })?;
-            let line = match side {
-                JournalSide::Debit => PostingLine::debit(account, money, input.description),
-                JournalSide::Credit => PostingLine::credit(account, money, input.description),
-                JournalSide::Unspecified => {
-                    return Err(Status::invalid_argument(format!(
-                        "Journal line {} side must be debit or credit",
-                        line_number
-                    )));
-                }
-            };
-            line.map_err(|error| {
-                Status::invalid_argument(format!("Journal line {}: {}", line_number, error))
-            })
+            validate_journal_line_input(currency, input, line_number)
         })
         .collect::<Result<Vec<_>, _>>()?;
 
     PostingPlan::new(lines)
         .validate()
         .map_err(Status::invalid_argument)
+}
+
+fn validate_journal_line_input(
+    currency: &str,
+    input: JournalLineInput,
+    line_number: usize,
+) -> Result<PostingLine, Status> {
+    let side = JournalSide::try_from(input.side).map_err(|_| {
+        Status::invalid_argument(format!("Journal line {line_number} has an invalid side"))
+    })?;
+    let money = money_from_strings(currency.to_string(), input.amount).map_err(|error| {
+        Status::invalid_argument(format!("Journal line {line_number}: {error}"))
+    })?;
+    let account = AccountPath::parse(&input.account).map_err(|error| {
+        Status::invalid_argument(format!("Journal line {line_number}: {error}"))
+    })?;
+    let line = match side {
+        JournalSide::Debit => PostingLine::debit(account, money, input.description),
+        JournalSide::Credit => PostingLine::credit(account, money, input.description),
+        JournalSide::Unspecified => {
+            return Err(Status::invalid_argument(format!(
+                "Journal line {line_number} side must be debit or credit"
+            )));
+        }
+    };
+    line.map_err(|error| {
+        Status::invalid_argument(format!("Journal line {line_number}: {error}"))
+    })
 }
 
 fn validate_journal_id(journal_id: i64) -> Result<(), Status> {
@@ -922,11 +1279,19 @@ async fn load_journal(
                   line.created_at,
                   line.deleted_at,
                   COALESCE(source_table.table_name, '') AS source_table_name,
-                  line.source_record_id, line.source_row_revision
+                  line.source_record_id, line.source_row_revision,
+                  line.original_amount, line.original_currency,
+                  line.conversion_evidence_id,
+                  correction.original_line_id AS supersedes_line_id,
+                  correction.reason AS correction_reason,
+                  correction.corrected_by_user_id::TEXT AS corrected_by_user_id
            FROM {} line
            JOIN {} account ON account.id = line.account_id
            LEFT JOIN table_definitions source_table
              ON source_table.id = line.source_table_definition_id
+           LEFT JOIN journal_line_corrections correction
+             ON correction.schema_id = $3
+            AND correction.replacement_line_id = line.id
            WHERE line.journal_entry_id = $1
              AND ($2 OR line.deleted = FALSE)
            ORDER BY line.line_number"#,
@@ -939,6 +1304,7 @@ async fn load_journal(
     )))
     .bind(journal_id)
     .bind(include_deleted)
+    .bind(relations.schema_id())
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load journal lines: {}", error)))?;
@@ -992,6 +1358,31 @@ async fn load_journal(
                 .unwrap_or_default(),
             source_row_revision: row
                 .try_get::<Option<i64>, _>("source_row_revision")
+                .map_err(row_error)?
+                .unwrap_or_default(),
+            supersedes_line_id: row
+                .try_get::<Option<i64>, _>("supersedes_line_id")
+                .map_err(row_error)?
+                .unwrap_or_default(),
+            correction_reason: row
+                .try_get::<Option<String>, _>("correction_reason")
+                .map_err(row_error)?
+                .unwrap_or_default(),
+            corrected_by_user_id: row
+                .try_get::<Option<String>, _>("corrected_by_user_id")
+                .map_err(row_error)?
+                .unwrap_or_default(),
+            original_amount: row
+                .try_get::<Option<Decimal>, _>("original_amount")
+                .map_err(row_error)?
+                .map(|amount| amount.to_string())
+                .unwrap_or_default(),
+            original_currency: row
+                .try_get::<Option<String>, _>("original_currency")
+                .map_err(row_error)?
+                .unwrap_or_default(),
+            conversion_evidence_id: row
+                .try_get::<Option<i64>, _>("conversion_evidence_id")
                 .map_err(row_error)?
                 .unwrap_or_default(),
         });
@@ -1179,9 +1570,14 @@ async fn convert_posting_line_to_base(
     money: &IsoMoney,
     accounting_currency: &str,
     transaction_date: Date,
-    use_custom_rate: bool,
+    exchange_rate_selection: Option<ExchangeRateSelection>,
 ) -> Result<Option<EurConversion>, Status> {
     if money.currency().iso_alpha_code == accounting_currency {
+        if exchange_rate_selection.is_some() {
+            return Err(Status::invalid_argument(
+                "exchange_rate_selection is allowed only when the line requires currency conversion",
+            ));
+        }
         return Ok(None);
     }
     if accounting_currency != SUPPORTED_ACCOUNTING_CURRENCY {
@@ -1191,12 +1587,13 @@ async fn convert_posting_line_to_base(
             money.currency().iso_alpha_code
         )));
     }
-    let context = EcbConversionContext::OrdinaryTransaction { transaction_date };
-    let conversion = if use_custom_rate {
-        convert_to_eur_with_custom_rate(db_pool, profile_name, *money, context).await
-    } else {
-        convert_to_eur(db_pool, *money, context).await
-    }
+    let selection = resolve_exchange_rate_selection(
+        exchange_rate_selection,
+        transaction_date,
+    )
+    .map_err(conversion_evidence_error)?;
+    let conversion = convert_to_eur_with_selection(db_pool, profile_name, *money, selection)
+        .await
     .map_err(conversion_evidence_error)?;
     Ok(Some(conversion))
 }
@@ -1210,7 +1607,8 @@ pub(super) async fn prepare_journal_amount(
     money: &IsoMoney,
     accounting_currency: &str,
     conversion_basis_date: Date,
-    use_custom_rate: bool,
+    exchange_rate_selection: Option<ExchangeRateSelection>,
+    selected_by_user_id: Option<Uuid>,
 ) -> Result<PreparedJournalAmount, Status> {
     let conversion = convert_posting_line_to_base(
         db_pool,
@@ -1218,7 +1616,7 @@ pub(super) async fn prepare_journal_amount(
         money,
         accounting_currency,
         conversion_basis_date,
-        use_custom_rate,
+        exchange_rate_selection,
     )
     .await?;
     let Some(conversion) = conversion else {
@@ -1229,17 +1627,22 @@ pub(super) async fn prepare_journal_amount(
             conversion_evidence_id: None,
         });
     };
-    let conversion_evidence_id = save_conversion_evidence_in_transaction(
-        tx,
-        &PostedValueReference {
+    let posted_value = PostedValueReference {
             table_definition_id: journal_lines_definition_id,
             record_id: line_id,
             row_revision: 1,
             column_physical_name: JOURNAL_LINE_AMOUNT_COLUMN.to_string(),
-        },
-        &conversion,
-    )
-    .await
+        };
+    let conversion_evidence_id = match selected_by_user_id {
+        Some(actor) => save_conversion_evidence_for_actor_in_transaction(
+            tx,
+            &posted_value,
+            &conversion,
+            actor,
+        )
+        .await,
+        None => save_conversion_evidence_in_transaction(tx, &posted_value, &conversion).await,
+    }
     .map_err(conversion_evidence_error)?;
     Ok(PreparedJournalAmount {
         amount: *round_money(conversion.eur_money(), MoneyRounding::HalfUp).amount(),
@@ -1272,7 +1675,9 @@ fn conversion_evidence_error(error: EcbError) -> Status {
         | EcbError::CustomRateNotEntered { .. }
         | EcbError::UnknownProfile { .. }
         | EcbError::CustomRateTableMissing { .. } => Status::failed_precondition(error.to_string()),
-        EcbError::InvalidCurrency(_) => Status::invalid_argument(error.to_string()),
+        EcbError::InvalidCurrency(_) | EcbError::InvalidRateSelection(_) => {
+            Status::invalid_argument(error.to_string())
+        }
         other => crate::error::internal(format!("Failed to convert journal line: {other}")),
     }
 }
@@ -1382,12 +1787,14 @@ mod tests {
                     account: "311".to_string(),
                     amount: "120".to_string(),
                     description: "Receivable".to_string(),
+                    exchange_rate_selection: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: "604".to_string(),
                     amount: "100".to_string(),
                     description: "Revenue".to_string(),
+                    exchange_rate_selection: None,
                 },
             ],
         )
@@ -1414,6 +1821,7 @@ mod tests {
                     account: account.to_string(),
                     amount: "1".to_string(),
                     description: String::new(),
+                    exchange_rate_selection: None,
                 }],
             )
             .expect_err("malformed account must be rejected");
@@ -1439,6 +1847,7 @@ mod tests {
                     account: "311".to_string(),
                     amount: amount.to_string(),
                     description: String::new(),
+                    exchange_rate_selection: None,
                 }],
             )
             .expect_err("invalid monetary input must be rejected");

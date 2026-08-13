@@ -5,7 +5,7 @@ use sqlx::{PgPool, Row};
 
 use super::{
     EcbConversionContext, EcbCurrency, EcbError, EcbRateObservation, ecb_history_start,
-    latest_target_business_day_on_or_before,
+    is_target_business_day, latest_target_business_day_on_or_before,
 };
 
 /// The single publication date a conversion is entitled to use, derived from the
@@ -33,6 +33,33 @@ pub fn required_publication_date(context: EcbConversionContext) -> Result<Date, 
         }
         EcbConversionContext::DecisiveDate { decisive_date } => {
             latest_target_business_day_on_or_before(decisive_date)
+        }
+        EcbConversionContext::SpecificPublicationDate {
+            basis_date,
+            publication_date,
+        } => {
+            if !is_target_business_day(publication_date) {
+                return Err(EcbError::InvalidRateSelection(format!(
+                    "{publication_date} is not a TARGET publication date"
+                )));
+            }
+            if publication_date > basis_date {
+                return Err(EcbError::InvalidRateSelection(format!(
+                    "specific publication date {publication_date} is after basis date {basis_date}"
+                )));
+            }
+            Ok(publication_date)
+        }
+        EcbConversionContext::ManualRate {
+            basis_date,
+            rate_date,
+        } => {
+            if rate_date > basis_date {
+                return Err(EcbError::InvalidRateSelection(format!(
+                    "manual rate date {rate_date} is after basis date {basis_date}"
+                )));
+            }
+            Ok(rate_date)
         }
     }
 }

@@ -1,8 +1,7 @@
 mod custom_rate_test;
 
 use common::proto::komp_ac::ecb::{
-    EcbConversionContext as ProtoConversionContext, ListEcbConversionEvidenceRequest,
-    PreviewEcbConversionRequest,
+    ListEcbConversionEvidenceRequest, PreviewEcbConversionRequest,
 };
 use jiff::civil::{Date, date};
 use jiff_sqlx::ToSqlx;
@@ -583,11 +582,10 @@ async fn preview_rejects_malformed_amounts_and_dates() {
         &pool,
         PreviewEcbConversionRequest {
             profile_name: profile_name.clone(),
-            use_custom_rate: false,
             original_amount: "not-a-number".to_string(),
             original_currency: "USD".to_string(),
-            conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
             conversion_basis_date: "2026-07-06".to_string(),
+            exchange_rate_selection: None,
         },
     )
     .await
@@ -598,11 +596,10 @@ async fn preview_rejects_malformed_amounts_and_dates() {
         &pool,
         PreviewEcbConversionRequest {
             profile_name: profile_name.clone(),
-            use_custom_rate: false,
             original_amount: "100".to_string(),
             original_currency: "USD".to_string(),
-            conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
             conversion_basis_date: "2026-7-6".to_string(),
+            exchange_rate_selection: None,
         },
     )
     .await
@@ -614,11 +611,10 @@ async fn preview_rejects_malformed_amounts_and_dates() {
             &pool,
             PreviewEcbConversionRequest {
                 profile_name: profile_name.clone(),
-                use_custom_rate: false,
                 original_amount: original_amount.to_string(),
                 original_currency: "USD".to_string(),
-                conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
                 conversion_basis_date: "2026-07-06".to_string(),
+                exchange_rate_selection: None,
             },
         )
         .await
@@ -631,11 +627,10 @@ async fn preview_rejects_malformed_amounts_and_dates() {
             &pool,
             PreviewEcbConversionRequest {
                 profile_name: profile_name.clone(),
-                use_custom_rate: false,
                 original_amount: "100".to_string(),
                 original_currency: original_currency.to_string(),
-                conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
                 conversion_basis_date: "2026-07-06".to_string(),
+                exchange_rate_selection: None,
             },
         )
         .await
@@ -648,11 +643,10 @@ async fn preview_rejects_malformed_amounts_and_dates() {
             &pool,
             PreviewEcbConversionRequest {
                 profile_name: profile_name.clone(),
-                use_custom_rate: false,
                 original_amount: "100".to_string(),
                 original_currency: "USD".to_string(),
-                conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
                 conversion_basis_date: conversion_basis_date.to_string(),
+                exchange_rate_selection: None,
             },
         )
         .await
@@ -674,11 +668,10 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
         &pool,
         PreviewEcbConversionRequest {
             profile_name: profile_name.clone(),
-            use_custom_rate: false,
             original_amount: "100".to_string(),
             original_currency: "USD".to_string(),
-            conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
             conversion_basis_date: monday.to_string(),
+            exchange_rate_selection: None,
         },
     )
     .await

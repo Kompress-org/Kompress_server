@@ -9,6 +9,7 @@ use crate::column_types::money::IsoMoney;
 
 pub const ECB_DETERMINATION_METHOD: &str = "ecb_reference_rate";
 pub const EUR_DETERMINATION_METHOD: &str = "already_eur";
+pub const MANUAL_DETERMINATION_METHOD: &str = "manual_rate";
 pub const NO_ROUNDING_METHOD: &str = "none";
 
 /// Convert with the official ECB reference rate required by the accounting context.
@@ -24,6 +25,7 @@ pub async fn convert_to_eur(
             eur_money: original_money,
             context,
             rate: ConversionRate::AlreadyEur,
+            selection_reason: String::new(),
         });
     }
 
@@ -36,6 +38,7 @@ pub async fn convert_to_eur(
         eur_money,
         context,
         rate: ConversionRate::Ecb(observation),
+        selection_reason: String::new(),
     })
 }
 

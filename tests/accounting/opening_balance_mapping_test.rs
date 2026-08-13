@@ -68,12 +68,14 @@ fn lines(debit: &str, credit: &str, amount: &str) -> Vec<JournalLineInput> {
             account: [debit.to_string()].join("/"),
             amount: amount.to_string(),
             description: debit.to_string(),
+            exchange_rate_selection: None,
         },
         JournalLineInput {
             side: JournalSide::Credit.into(),
             account: [credit.to_string()].join("/"),
             amount: amount.to_string(),
             description: credit.to_string(),
+            exchange_rate_selection: None,
         },
     ]
 }
@@ -110,7 +112,6 @@ async fn post_closed_in_currency(
     let journal = post_journal(
         pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name: profile_name.to_string(),
             journal_id: None,
             currency: currency.to_string(),
@@ -643,12 +644,14 @@ async fn unmapped_source_balances_report_value_left_behind() {
                 account: ["311".to_string(), "10".to_string()].join("/"),
                 amount: "10000".to_string(),
                 description: "receivable".to_string(),
+                exchange_rate_selection: None,
             },
             JournalLineInput {
                 side: JournalSide::Credit.into(),
                 account: ["602".to_string()].join("/"),
                 amount: "10000".to_string(),
                 description: "revenue".to_string(),
+                exchange_rate_selection: None,
             },
         ],
         accountant_id,
@@ -1125,12 +1128,14 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
                 account: ["311".to_string(), "10".to_string()].join("/"),
                 amount: "10000".to_string(),
                 description: "child receivable".to_string(),
+                exchange_rate_selection: None,
             },
             JournalLineInput {
                 side: JournalSide::Credit.into(),
                 account: ["604".to_string()].join("/"),
                 amount: "10000".to_string(),
                 description: "child revenue".to_string(),
+                exchange_rate_selection: None,
             },
         ],
         accountant_id,

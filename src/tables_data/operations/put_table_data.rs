@@ -1,10 +1,12 @@
 // src/tables_data/operations/put_table_data.rs
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
+use common::proto::komp_ac::ecb::ExchangeRateSelection;
 use common::proto::komp_ac::tables_data::{PutTableDataRequest, PutTableDataResponse};
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool, Row};
 use tonic::Status;
+use uuid::Uuid;
 
 use prost_types::value::Kind;
 use rust_decimal::Decimal;
@@ -75,7 +77,22 @@ pub async fn put_table_data_for_timezone(
     phone_country: Option<&str>,
 ) -> Result<PutTableDataResponse, Status> {
     put_table_data_with_confirmation_for_timezone(
-        db_pool, request, indexer_tx, user_timezone, phone_country, false, Vec::new(),
+        db_pool, request, indexer_tx, user_timezone, phone_country, false, Vec::new(), None, None,
+    )
+    .await
+}
+
+pub async fn put_table_data_for_actor_timezone(
+    db_pool: &PgPool,
+    request: PutTableDataRequest,
+    actor_id: Uuid,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+) -> Result<PutTableDataResponse, Status> {
+    put_table_data_with_confirmation_for_timezone(
+        db_pool, request, indexer_tx, user_timezone, phone_country, false, Vec::new(), None,
+        Some(actor_id),
     )
     .await
 }
@@ -90,7 +107,41 @@ pub async fn put_table_data_confirmed_for_timezone(
 ) -> Result<PutTableDataResponse, Status> {
     put_table_data_with_confirmation_for_timezone(
         db_pool, request, indexer_tx, user_timezone, phone_country, true,
-        expected_affected_profiles,
+        expected_affected_profiles, None, None,
+    )
+    .await
+}
+
+pub async fn put_table_data_confirmed_for_actor_timezone(
+    db_pool: &PgPool,
+    request: PutTableDataRequest,
+    actor_id: Uuid,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+    expected_affected_profiles: Vec<String>,
+) -> Result<PutTableDataResponse, Status> {
+    put_table_data_with_confirmation_for_timezone(
+        db_pool, request, indexer_tx, user_timezone, phone_country, true,
+        expected_affected_profiles, None, Some(actor_id),
+    )
+    .await
+}
+
+pub async fn put_accounting_table_data_for_actor_timezone(
+    db_pool: &PgPool,
+    request: PutTableDataRequest,
+    exchange_rate_selection: ExchangeRateSelection,
+    actor_id: Uuid,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+    confirmed: bool,
+    expected_affected_profiles: Vec<String>,
+) -> Result<PutTableDataResponse, Status> {
+    put_table_data_with_confirmation_for_timezone(
+        db_pool, request, indexer_tx, user_timezone, phone_country, confirmed,
+        expected_affected_profiles, Some(exchange_rate_selection), Some(actor_id),
     )
     .await
 }
@@ -103,6 +154,8 @@ async fn put_table_data_with_confirmation_for_timezone(
     phone_country: Option<&str>,
     confirmed: bool,
     expected_affected_profiles: Vec<String>,
+    exchange_rate_selection: Option<ExchangeRateSelection>,
+    selected_by_user_id: Option<Uuid>,
 ) -> Result<PutTableDataResponse, Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
         let result = put_table_data_attempt(
@@ -113,6 +166,8 @@ async fn put_table_data_with_confirmation_for_timezone(
             phone_country,
             confirmed,
             &expected_affected_profiles,
+            exchange_rate_selection.clone(),
+            selected_by_user_id,
         )
         .await;
         match result {
@@ -137,6 +192,8 @@ async fn put_table_data_attempt(
     phone_country: Option<&str>,
     confirmed: bool,
     expected_affected_profiles: &[String],
+    exchange_rate_selection: Option<ExchangeRateSelection>,
+    selected_by_user_id: Option<Uuid>,
 ) -> Result<PutTableDataResponse, Status> {
     let profile_name = request.profile_name;
     let table_name = request.table_name;
@@ -378,7 +435,7 @@ async fn put_table_data_attempt(
         .map_err(|e| crate::error::internal(format!("Failed to fetch current row state: {}", e)))?
         .ok_or_else(|| Status::not_found("Record not found"))?;
 
-    if !request.data.is_empty() {
+    if !request.data.is_empty() || exchange_rate_selection.is_some() {
         let row_version: i64 = current_row.try_get("__row_version").map_err(|e| {
             crate::error::internal(format!("Failed to read current row version: {}", e))
         })?;
@@ -1036,6 +1093,12 @@ async fn put_table_data_attempt(
         param_idx += 1;
     }
 
+    // A rate-only correction must still create a new source-row revision so
+    // the replacement posting and its evidence identify a distinct fact.
+    if set_clauses.is_empty() && exchange_rate_selection.is_some() {
+        set_clauses.push("\"row_revision\" = \"row_revision\"".to_string());
+    }
+
     if set_clauses.is_empty() {
         return Ok(PutTableDataResponse {
             success: true,
@@ -1150,6 +1213,8 @@ async fn put_table_data_attempt(
         &qualified_table,
         updated_id,
         row_revision,
+        exchange_rate_selection,
+        selected_by_user_id,
     )
     .await?;
     enqueue_search_index_job(

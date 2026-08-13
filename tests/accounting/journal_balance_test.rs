@@ -1,8 +1,12 @@
 use crate::common::{setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
-    CloseJournalRequest, EnsureAccountRequest, GetAccountingStatusRequest, JournalLineInput,
-    JournalSide, ListUnbalancedJournalsRequest, PostJournalRequest, ReopenJournalRequest,
+    CloseJournalRequest, CorrectJournalRequest, EnsureAccountRequest, GetAccountingStatusRequest,
+    GetJournalRequest, JournalLineCorrection, JournalLineInput, JournalSide,
+    ListUnbalancedJournalsRequest, PostJournalRequest, ReopenJournalRequest,
     SearchJournalsRequest, SoftDeleteJournalLineRequest,
+};
+use common::proto::komp_ac::ecb::{
+    ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
 };
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest, RenameColumnAliasRequest,
@@ -18,14 +22,18 @@ use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::accounting::{
-    SUPPORTED_ACCOUNTING_CURRENCY, close_journal, ensure_account, get_accounting_status,
-    list_unbalanced_journals, post_journal, provision_accounts_system_table,
+    SUPPORTED_ACCOUNTING_CURRENCY, close_journal, correct_journal, ensure_account,
+    get_accounting_status, get_journal, list_unbalanced_journals, post_journal,
+    post_journal_for_actor, provision_accounts_system_table,
     provision_journal_system_table, reopen_journal, search_journals, soft_delete_journal_line,
 };
 use server::search::IndexCommand;
 use server::quantity_ledger::provision_quantity_ledger_system_table;
 use server::table_definition::{post_table_definition, rename_column_alias};
-use server::tables_data::{get_table_data, post_table_data, put_table_data};
+use server::tables_data::{
+    get_table_data, post_accounting_table_data_idempotent_for_timezone, post_table_data,
+    put_table_data,
+};
 use sqlx::{PgPool, Row};
 use tonic::Code;
 use uuid::Uuid;
@@ -694,6 +702,100 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
 
 #[tokio::test]
 #[serial]
+async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    let account = ensure_account(
+        &pool,
+        EnsureAccountRequest {
+            profile_name: profile_name.clone(),
+            account: "221/CZK".to_string(),
+            denomination_currency: "CZK".to_string(),
+        },
+    )
+    .await
+    .expect("CZK account must be created");
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            global: false,
+            accounting_currency: "EUR".to_string(),
+            profile_name: profile_name.clone(),
+            table_name: "manual_rate_rows".to_string(),
+            columns: vec![ColumnDefinition {
+                required: false,
+                quantity_ledger: false,
+                name: "accounting".to_string(),
+                field_type: "accounting".to_string(),
+                rounding: MoneyRounding::None.into(),
+                currency: "CZK".to_string(),
+            }],
+            row_display_columns: vec!["name".to_string()],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("accounting source table must be created");
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('automatic-fx-accountant', 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must be created");
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    let inserted = post_accounting_table_data_idempotent_for_timezone(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "manual_rate_rows".to_string(),
+            data: std::collections::HashMap::from([
+                ("name".to_string(), text_value("MANUALFX")),
+                ("tax_point_date".to_string(), text_value("2026-08-13")),
+                ("account".to_string(), text_value(&account.account)),
+                ("debit".to_string(), text_value("2500")),
+            ]),
+        },
+        ExchangeRateSelection {
+            date_rule: ExchangeRateDateRule::SpecificPublicationDate as i32,
+            source: ExchangeRateSource::Manual as i32,
+            specific_rate_date: Some("2026-08-12".to_string()),
+            manual_units_per_eur: Some("25".to_string()),
+            reason: "Rate stated on the accounting document".to_string(),
+        },
+        accountant_id,
+        Uuid::new_v4(),
+        &indexer_tx,
+        "Europe/Bratislava",
+        Some("SK"),
+    )
+    .await
+    .expect("automatic posting must accept an explicit manual rate");
+    assert!(inserted.inserted_id > 0);
+
+    let evidence = sqlx::query_as::<_, (Decimal, String, String, Uuid)>(sqlx::AssertSqlSafe(
+        format!(
+            r#"SELECT line.amount, evidence.determination_method,
+                      evidence.selection_reason, evidence.selected_by_user_id
+               FROM "{profile_name}".journal_lines line
+               JOIN ecb_conversion_evidence evidence
+                 ON evidence.id = line.conversion_evidence_id
+               WHERE line.source_record_id = $1"#
+        ),
+    ))
+    .bind(inserted.inserted_id)
+    .fetch_one(&pool)
+    .await
+    .expect("automatic posting evidence must exist");
+    assert_eq!(evidence.0, dec!(100));
+    assert_eq!(evidence.1, "manual_rate");
+    assert_eq!(evidence.2, "Rate stated on the accounting document");
+    assert_eq!(evidence.3, accountant_id);
+}
+
+#[tokio::test]
+#[serial]
 async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference() {
     let pool = setup_isolated_db().await;
     let profile_name = format!("fresh_{}", Uuid::new_v4().simple());
@@ -1060,7 +1162,6 @@ async fn journals_are_registered_read_only_system_tables() {
     let journal = post_journal(
         &pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_name: "SYSTEM0001".to_string(),
             currency: "EUR".to_string(),
@@ -1069,6 +1170,7 @@ async fn journals_are_registered_read_only_system_tables() {
                 account: ["311".to_string()].join("/"),
                 amount: "1".to_string(),
                 description: String::new(),
+                exchange_rate_selection: None,
             }],
             ..Default::default()
         },
@@ -1146,7 +1248,6 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
     let first = post_journal(
         &pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name: first_profile.clone(),
             journal_name: "FIRST00001".to_string(),
             currency: "EUR".to_string(),
@@ -1155,6 +1256,7 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
                 account: ["311".to_string()].join("/"),
                 amount: "1".to_string(),
                 description: String::new(),
+                exchange_rate_selection: None,
             }],
             ..Default::default()
         },
@@ -1164,7 +1266,6 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
     let second = post_journal(
         &pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name: second_profile.clone(),
             journal_name: "SECOND0001".to_string(),
             currency: "EUR".to_string(),
@@ -1173,6 +1274,7 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
                 account: ["311".to_string()].join("/"),
                 amount: "1".to_string(),
                 description: String::new(),
+                exchange_rate_selection: None,
             }],
             ..Default::default()
         },
@@ -1243,7 +1345,6 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
     let created = post_journal(
         &pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name: profile_name.clone(),
             journal_id: None,
             currency: "EUR".to_string(),
@@ -1255,18 +1356,21 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
                     account: ["311".to_string()].join("/"),
                     amount: "120".to_string(),
                     description: "Receivable".to_string(),
+                    exchange_rate_selection: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: ["604".to_string()].join("/"),
                     amount: "100".to_string(),
                     description: "Revenue".to_string(),
+                    exchange_rate_selection: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: ["343".to_string()].join("/"),
                     amount: "20".to_string(),
                     description: "VAT".to_string(),
+                    exchange_rate_selection: None,
                 },
             ],
             accounting_date: String::new(),
@@ -1352,7 +1456,6 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
     post_journal(
         &pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name,
             journal_id: Some(created.id),
             currency: String::new(),
@@ -1363,6 +1466,7 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
                 account: ["343".to_string()].join("/"),
                 amount: "20".to_string(),
                 description: "Replacement VAT line".to_string(),
+                exchange_rate_selection: None,
             }],
             accounting_date: String::new(),
         },
@@ -1381,7 +1485,6 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     let created = post_journal(
         &pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_id: None,
             currency: "EUR".to_string(),
@@ -1392,6 +1495,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                 account: ["311".to_string()].join("/"),
                 amount: "120".to_string(),
                 description: "Receivable".to_string(),
+                exchange_rate_selection: None,
             }],
             accounting_date: String::new(),
         },
@@ -1440,7 +1544,6 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     let duplicate_name = post_journal(
         &pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_id: None,
             currency: "EUR".to_string(),
@@ -1451,6 +1554,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                 account: ["311".to_string()].join("/"),
                 amount: "1".to_string(),
                 description: String::new(),
+                exchange_rate_selection: None,
             }],
             accounting_date: String::new(),
         },
@@ -1462,7 +1566,6 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     let appended = post_journal(
         &pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_id: Some(created.id),
             currency: String::new(),
@@ -1474,12 +1577,14 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                     account: ["604".to_string()].join("/"),
                     amount: "100".to_string(),
                     description: "Revenue".to_string(),
+                    exchange_rate_selection: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: ["343".to_string()].join("/"),
                     amount: "20".to_string(),
                     description: "VAT".to_string(),
+                    exchange_rate_selection: None,
                 },
             ],
             accounting_date: String::new(),
@@ -1504,7 +1609,6 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     let invalid_batch = post_journal(
         &pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_id: Some(created.id),
             currency: String::new(),
@@ -1516,12 +1620,14 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                     account: ["311".to_string()].join("/"),
                     amount: "10".to_string(),
                     description: String::new(),
+                    exchange_rate_selection: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: ["604".to_string()].join("/"),
                     amount: "0".to_string(),
                     description: String::new(),
+                    exchange_rate_selection: None,
                 },
             ],
             accounting_date: String::new(),
@@ -1535,7 +1641,6 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
     let missing_journal = post_journal(
         &pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_id: Some(i64::MAX),
             currency: String::new(),
@@ -1546,6 +1651,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                 account: ["311".to_string()].join("/"),
                 amount: "1".to_string(),
                 description: String::new(),
+                exchange_rate_selection: None,
             }],
             accounting_date: String::new(),
         },
@@ -1572,7 +1678,6 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
     let created = post_journal(
         &pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_id: None,
             currency: "EUR".to_string(),
@@ -1583,6 +1688,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
                 account: ["311".to_string()].join("/"),
                 amount: "120".to_string(),
                 description: "Receivable".to_string(),
+                exchange_rate_selection: None,
             }],
             accounting_date: String::new(),
         },
@@ -1608,7 +1714,6 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
     let balanced = post_journal(
         &pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_id: Some(created.id),
             currency: String::new(),
@@ -1619,6 +1724,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
                 account: ["604".to_string()].join("/"),
                 amount: "120".to_string(),
                 description: "Revenue".to_string(),
+                exchange_rate_selection: None,
             }],
             accounting_date: String::new(),
         },
@@ -1661,7 +1767,6 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
     let append_error = post_journal(
         &pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name: test_profile_name(&pool).await,
             journal_id: Some(created.id),
             currency: String::new(),
@@ -1672,6 +1777,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
                 account: ["311".to_string()].join("/"),
                 amount: "1".to_string(),
                 description: String::new(),
+                exchange_rate_selection: None,
             }],
             accounting_date: String::new(),
         },
@@ -1740,7 +1846,6 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
     let journal = post_journal(
         &pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name: profile_name.clone(),
             journal_id: None,
             currency: "EUR".to_string(),
@@ -1752,12 +1857,14 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
                     account: ["311".to_string()].join("/"),
                     amount: "120".to_string(),
                     description: String::new(),
+                    exchange_rate_selection: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: ["604".to_string()].join("/"),
                     amount: "120".to_string(),
                     description: String::new(),
+                    exchange_rate_selection: None,
                 },
             ],
             accounting_date: String::new(),
@@ -1848,7 +1955,6 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
     post_journal(
         &pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name: profile_name.clone(),
             journal_id: None,
             currency: "EUR".to_string(),
@@ -1860,18 +1966,21 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
                     account: ["311".to_string(), "105".to_string(), "11".to_string()].join("/"),
                     amount: "120".to_string(),
                     description: String::new(),
+                    exchange_rate_selection: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Debit.into(),
                     account: ["311".to_string()].join("/"),
                     amount: "50".to_string(),
                     description: String::new(),
+                    exchange_rate_selection: None,
                 },
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: ["604".to_string()].join("/"),
                     amount: "170".to_string(),
                     description: String::new(),
+                    exchange_rate_selection: None,
                 },
             ],
             accounting_date: String::new(),
@@ -1955,7 +2064,6 @@ async fn robust_close_recalculates_totals_from_actual_active_lines() {
     let journal = post_journal(
         &pool,
         PostJournalRequest {
-            use_custom_rate: false,
             profile_name: profile_name.clone(),
             journal_id: None,
             currency: "EUR".to_string(),
@@ -1966,6 +2074,7 @@ async fn robust_close_recalculates_totals_from_actual_active_lines() {
                 account: ["311".to_string()].join("/"),
                 amount: "10".to_string(),
                 description: String::new(),
+                exchange_rate_selection: None,
             }],
             accounting_date: String::new(),
         },
@@ -2118,4 +2227,176 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
     .await
     .expect("managed accounting revision triggers must be inspectable");
     assert_eq!(revision_trigger_count, 2);
+}
+
+#[tokio::test]
+#[serial]
+async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_evidence() {
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('fx-correction-accountant', 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("correcting accountant must be created");
+
+    let manual_selection = |rate: &str, reason: &str| ExchangeRateSelection {
+        date_rule: ExchangeRateDateRule::SpecificPublicationDate as i32,
+        source: ExchangeRateSource::Manual as i32,
+        specific_rate_date: Some("2026-08-12".to_string()),
+        manual_units_per_eur: Some(rate.to_string()),
+        reason: reason.to_string(),
+    };
+    let input_line = |side: JournalSide, account: &str, rate: &str, reason: &str| {
+        JournalLineInput {
+            side: side as i32,
+            account: account.to_string(),
+            amount: "100".to_string(),
+            description: "foreign invoice".to_string(),
+            exchange_rate_selection: Some(manual_selection(rate, reason)),
+        }
+    };
+
+    let created = post_journal_for_actor(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_name: "FXCORR".to_string(),
+            currency: "USD".to_string(),
+            description: "foreign invoice correction".to_string(),
+            accounting_date: "2026-08-13".to_string(),
+            lines: vec![
+                input_line(JournalSide::Debit, "311", "2", "initial document"),
+                input_line(JournalSide::Credit, "604", "2", "initial document"),
+            ],
+            journal_id: None,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("manual-rate journal must be posted");
+    assert_eq!(created.balance, "0");
+    assert!(created.lines.iter().all(|line| line.amount == "50"));
+
+    let closed = close_journal(
+        &pool,
+        CloseJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: created.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("balanced journal must close");
+    let original_ids = closed.lines.iter().map(|line| line.id).collect::<Vec<_>>();
+
+    let unbalanced_error = correct_journal(
+        &pool,
+        CorrectJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: created.id,
+            corrections: vec![JournalLineCorrection {
+                journal_line_id: original_ids[0],
+                replacement: Some(input_line(
+                    JournalSide::Debit,
+                    "311",
+                    "4",
+                    "incomplete correction",
+                )),
+                currency: "USD".to_string(),
+                correction_reason: "Only one side supplied".to_string(),
+            }],
+        },
+        accountant_id,
+    )
+    .await
+    .expect_err("a partial closed-journal correction must roll back");
+    assert_eq!(unbalanced_error.code(), Code::FailedPrecondition);
+    let after_failed_correction = get_journal(
+        &pool,
+        GetJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: created.id,
+            include_deleted: true,
+        },
+    )
+    .await
+    .expect("journal must remain readable after a rolled-back correction");
+    assert!(after_failed_correction.closed);
+    assert_eq!(after_failed_correction.lines.len(), 2);
+    assert!(after_failed_correction.lines.iter().all(|line| !line.deleted));
+
+    let corrected = correct_journal(
+        &pool,
+        CorrectJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: created.id,
+            corrections: vec![
+                JournalLineCorrection {
+                    journal_line_id: original_ids[0],
+                    replacement: Some(input_line(
+                        JournalSide::Debit,
+                        "311",
+                        "4",
+                        "corrected source document",
+                    )),
+                    currency: "USD".to_string(),
+                    correction_reason: "Wrong rate copied from source document".to_string(),
+                },
+                JournalLineCorrection {
+                    journal_line_id: original_ids[1],
+                    replacement: Some(input_line(
+                        JournalSide::Credit,
+                        "604",
+                        "4",
+                        "corrected source document",
+                    )),
+                    currency: "USD".to_string(),
+                    correction_reason: "Wrong rate copied from source document".to_string(),
+                },
+            ],
+        },
+        accountant_id,
+    )
+    .await
+    .expect("balanced multi-line correction must commit and close again");
+    assert!(corrected.closed);
+    assert_eq!(corrected.balance, "0");
+    assert!(corrected.lines.iter().all(|line| line.amount == "25"));
+    assert!(corrected.lines.iter().all(|line| {
+        original_ids.contains(&line.supersedes_line_id)
+            && line.correction_reason == "Wrong rate copied from source document"
+            && line.corrected_by_user_id == accountant_id.to_string()
+            && line.original_amount == "100"
+            && line.original_currency == "USD"
+            && line.conversion_evidence_id > 0
+    }));
+
+    let audit = get_journal(
+        &pool,
+        GetJournalRequest {
+            profile_name,
+            journal_id: created.id,
+            include_deleted: true,
+        },
+    )
+    .await
+    .expect("correction audit history must be readable");
+    assert_eq!(audit.lines.len(), 4);
+    assert_eq!(audit.lines.iter().filter(|line| line.deleted).count(), 2);
+
+    let evidence = sqlx::query_as::<_, (String, Uuid)>(
+        r#"SELECT selection_reason, selected_by_user_id
+           FROM ecb_conversion_evidence
+           WHERE id = $1"#,
+    )
+    .bind(corrected.lines[0].conversion_evidence_id)
+    .fetch_one(&pool)
+    .await
+    .expect("corrected conversion evidence must exist");
+    assert_eq!(evidence.0, "corrected source document");
+    assert_eq!(evidence.1, accountant_id);
 }

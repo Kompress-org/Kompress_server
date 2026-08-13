@@ -60,10 +60,14 @@ pub async fn list_ecb_conversion_evidence(
            FROM table_definition_columns
            WHERE table_definition_id = $1
              AND display_name = $2
-             AND LOWER(field_type) = 'money'"#,
+             AND (
+                 LOWER(field_type) = 'money'
+                 OR ($3 = 'journal_lines' AND physical_name = 'amount')
+             )"#,
     )
     .bind(table_definition_id)
     .bind(&request.column_name)
+    .bind(&request.table_name)
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Money-column lookup failed: {error}")))?
@@ -76,7 +80,7 @@ pub async fn list_ecb_conversion_evidence(
                WHERE table_definition_id = $1
                  AND record_id = $2
                  AND column_physical_name = $3
-                 AND determination_method IN ('ecb_reference_rate', 'custom_rate')
+                 AND determination_method IN ('ecb_reference_rate', 'custom_rate', 'manual_rate')
            )"#,
     )
     .bind(table_definition_id)
@@ -104,6 +108,8 @@ pub async fn list_ecb_conversion_evidence(
                   evidence.custom_rate_record_id,
                   evidence.custom_rate_row_revision,
                   evidence.custom_rate_note,
+                  evidence.selection_reason,
+                  evidence.selected_by_user_id,
                   evidence.created_at AS evidence_created_at,
                   observation.observation_hash,
                   observation.source_payload_hash,
@@ -213,6 +219,11 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
             .try_get("custom_rate_row_revision")
             .map_err(row_read_error)?,
         custom_rate_note: row.try_get("custom_rate_note").map_err(row_read_error)?,
+        selection_reason: row.try_get("selection_reason").map_err(row_read_error)?,
+        selected_by_user_id: row
+            .try_get::<Option<uuid::Uuid>, _>("selected_by_user_id")
+            .map_err(row_read_error)?
+            .map(|user_id| user_id.to_string()),
     })
 }
 

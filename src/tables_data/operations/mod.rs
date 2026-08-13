@@ -33,8 +33,12 @@ pub use get_table_data_count::get_table_data_count;
 pub use row_versioning::{archive_table_data, table_update_impact};
 pub use post_table_data::{
     post_table_data, post_table_data_bulk, post_table_data_bulk_for_timezone,
-    post_table_data_for_timezone, post_table_data_idempotent_for_timezone,
+    post_table_data_bulk_for_actor_timezone, post_table_data_for_timezone,
+    post_accounting_table_data_idempotent_for_timezone,
+    post_table_data_idempotent_for_timezone,
 };
 pub use put_table_data::{
-    put_table_data, put_table_data_confirmed_for_timezone, put_table_data_for_timezone,
+    put_table_data, put_table_data_confirmed_for_actor_timezone,
+    put_table_data_confirmed_for_timezone, put_table_data_for_actor_timezone,
+    put_accounting_table_data_for_actor_timezone, put_table_data_for_timezone,
 };

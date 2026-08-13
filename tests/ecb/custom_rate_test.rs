@@ -4,8 +4,8 @@
 
 use common::proto::komp_ac::accounting::{JournalLineInput, JournalSide, PostJournalRequest};
 use common::proto::komp_ac::ecb::{
-    EcbConversionContext as ProtoConversionContext, ListEcbConversionEvidenceRequest,
-    PreviewEcbConversionRequest,
+    ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
+    ListEcbConversionEvidenceRequest, PreviewEcbConversionRequest,
 };
 use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
@@ -584,13 +584,12 @@ async fn preview_answers_for_whichever_rate_the_posting_will_ask_for() {
     )
     .await;
 
-    let request = |use_custom_rate| PreviewEcbConversionRequest {
+    let request = |select_saved_custom: bool| PreviewEcbConversionRequest {
         profile_name: profile_name.clone(),
-        use_custom_rate,
         original_amount: "100".to_string(),
         original_currency: "USD".to_string(),
-        conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
         conversion_basis_date: date(MONDAY).to_string(),
+        exchange_rate_selection: select_saved_custom.then(saved_custom_selection),
     };
 
     let official = preview_ecb_conversion(&pool, request(false)).await.unwrap();
@@ -609,18 +608,17 @@ async fn preview_answers_for_whichever_rate_the_posting_will_ask_for() {
 
 #[tokio::test]
 async fn official_preview_does_not_require_custom_rate_configuration() {
-    let (pool, _) = setup_profile_with_custom_rates().await;
+    let (pool, profile_name) = setup_profile_with_custom_rates().await;
     import_ecb_rate(&pool, date(FRIDAY), "USD", dec!(2), '9').await;
 
     let response = preview_ecb_conversion(
         &pool,
         PreviewEcbConversionRequest {
-            profile_name: String::new(),
-            use_custom_rate: false,
+            profile_name,
             original_amount: "100".to_string(),
             original_currency: "USD".to_string(),
-            conversion_context: ProtoConversionContext::OrdinaryTransaction as i32,
             conversion_basis_date: date(MONDAY).to_string(),
+            exchange_rate_selection: None,
         },
     )
     .await
@@ -730,7 +728,7 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
 fn foreign_posting(
     profile_name: &str,
     journal_name: &str,
-    use_custom_rate: bool,
+    select_saved_custom: bool,
 ) -> PostJournalRequest {
     PostJournalRequest {
         profile_name: profile_name.to_string(),
@@ -739,13 +737,23 @@ fn foreign_posting(
         description: "foreign purchase".to_string(),
         journal_name: journal_name.to_string(),
         accounting_date: date(MONDAY).to_string(),
-        use_custom_rate,
         lines: vec![JournalLineInput {
             side: JournalSide::Debit as i32,
             account: ["501".to_string()].join("/"),
             amount: "100".to_string(),
             description: String::new(),
+            exchange_rate_selection: select_saved_custom.then(saved_custom_selection),
         }],
+    }
+}
+
+fn saved_custom_selection() -> ExchangeRateSelection {
+    ExchangeRateSelection {
+        date_rule: ExchangeRateDateRule::PreviousPublication as i32,
+        source: ExchangeRateSource::SavedCustom as i32,
+        specific_rate_date: None,
+        manual_units_per_eur: None,
+        reason: String::new(),
     }
 }
 

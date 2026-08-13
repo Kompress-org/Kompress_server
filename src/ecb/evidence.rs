@@ -1,5 +1,6 @@
 use jiff_sqlx::ToSqlx;
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
+use uuid::Uuid;
 
 use super::{
     ConversionRate, CustomRateObservation, EcbError, EurConversion, PostedValueReference,
@@ -12,7 +13,7 @@ pub async fn save_conversion_evidence(
     conversion: &EurConversion,
 ) -> Result<i64, EcbError> {
     let mut connection = pool.acquire().await?;
-    save_conversion_evidence_on_connection(&mut connection, posted_value, conversion).await
+    save_conversion_evidence_on_connection(&mut connection, posted_value, conversion, None).await
 }
 
 pub async fn save_conversion_evidence_in_transaction(
@@ -20,13 +21,29 @@ pub async fn save_conversion_evidence_in_transaction(
     posted_value: &PostedValueReference,
     conversion: &EurConversion,
 ) -> Result<i64, EcbError> {
-    save_conversion_evidence_on_connection(&mut **transaction, posted_value, conversion).await
+    save_conversion_evidence_on_connection(&mut **transaction, posted_value, conversion, None).await
+}
+
+pub async fn save_conversion_evidence_for_actor_in_transaction(
+    transaction: &mut Transaction<'_, Postgres>,
+    posted_value: &PostedValueReference,
+    conversion: &EurConversion,
+    selected_by_user_id: Uuid,
+) -> Result<i64, EcbError> {
+    save_conversion_evidence_on_connection(
+        &mut **transaction,
+        posted_value,
+        conversion,
+        Some(selected_by_user_id),
+    )
+    .await
 }
 
 async fn save_conversion_evidence_on_connection(
     connection: &mut PgConnection,
     posted_value: &PostedValueReference,
     conversion: &EurConversion,
+    selected_by_user_id: Option<Uuid>,
 ) -> Result<i64, EcbError> {
     if posted_value.record_id <= 0 {
         return Err(EcbError::InvalidEvidence(
@@ -88,10 +105,11 @@ async fn save_conversion_evidence_on_connection(
                conversion_context, conversion_basis_date, determination_method,
                rounding_method, rate_date, units_per_eur, rate_observation_id,
                custom_rate_table_definition_id, custom_rate_record_id,
-               custom_rate_row_revision, custom_rate_note
+               custom_rate_row_revision, custom_rate_note, selection_reason,
+               selected_by_user_id
            )
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                   $15, $16, $17, $18)
+                   $15, $16, $17, $18, $19, $20)
            RETURNING id"#,
     )
     .bind(posted_value.table_definition_id)
@@ -112,6 +130,8 @@ async fn save_conversion_evidence_on_connection(
     .bind(custom.map(|custom| custom.record_id))
     .bind(custom.map(|custom| custom.row_revision))
     .bind(custom.map(|custom| custom.note.as_str()))
+    .bind(conversion.selection_reason())
+    .bind(selected_by_user_id)
     .fetch_one(&mut *connection)
     .await?;
     row.try_get("id").map_err(EcbError::from)
@@ -170,6 +190,37 @@ async fn validate_conversion(
             return Ok(());
         }
         ConversionRate::Custom(custom) => return validate_custom_conversion(conversion, custom),
+        ConversionRate::Manual(manual) => {
+            if conversion.original_currency().is_eur() {
+                return Err(EcbError::InvalidEvidence(
+                    "a manual rate cannot be attached to EUR input".to_string(),
+                ));
+            }
+            if manual.units_per_eur <= rust_decimal::Decimal::ZERO {
+                return Err(EcbError::InvalidEvidence(
+                    "manual rate must be greater than zero".to_string(),
+                ));
+            }
+            if conversion.selection_reason().trim().is_empty() {
+                return Err(EcbError::InvalidEvidence(
+                    "manual rate must record a reason".to_string(),
+                ));
+            }
+            if manual.rate_date != required_publication_date(conversion.context())? {
+                return Err(EcbError::InvalidEvidence(
+                    "manual rate date does not match its conversion context".to_string(),
+                ));
+            }
+            let expected_eur_amount = conversion
+                .original_currency()
+                .checked_eur_money(conversion.original_money(), manual.units_per_eur)?;
+            if conversion.eur_money() != expected_eur_amount {
+                return Err(EcbError::InvalidEvidence(
+                    "EUR amount does not match the manual rate".to_string(),
+                ));
+            }
+            return Ok(());
+        }
         ConversionRate::Ecb(observation) => observation,
     };
 
@@ -197,6 +248,11 @@ async fn validate_conversion(
         | super::EcbConversionContext::DecisiveDate { .. } => {
             observation.rate_date <= conversion_basis_date
         }
+        super::EcbConversionContext::SpecificPublicationDate {
+            publication_date,
+            ..
+        } => observation.rate_date == publication_date,
+        super::EcbConversionContext::ManualRate { .. } => false,
     };
     if !rate_date_is_valid {
         return Err(EcbError::InvalidEvidence(
