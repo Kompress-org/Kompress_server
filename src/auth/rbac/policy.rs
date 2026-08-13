@@ -38,8 +38,8 @@ m = g(r.sub, p.sub) && keyMatch(r.obj, p.obj) && r.act == p.act
 // The built-in policy
 // ---------------------------------------------------------------------------
 
-/// Structural areas an admin manages. Backup is deliberately absent: it would
-/// hand admin every row in the database, and admin does not read data.
+/// Structural areas an admin manages. Backup remains deliberately absent: it
+/// includes deployment data beyond the table rows admins can read and export.
 const ADMIN_AREAS: [&str; 7] = [
     area::PROFILE,
     area::TABLE,
@@ -50,8 +50,8 @@ const ADMIN_AREAS: [&str; 7] = [
     area::ACCOUNTING,
 ];
 
-/// superadmin inherits everything admin holds, then adds backups and read
-/// access to all data.
+/// superadmin inherits everything admin holds, then adds backups and direct
+/// journal access.
 fn base_grouping() -> Vec<Vec<String>> {
     vec![vec![SUPERADMIN.to_string(), ADMIN.to_string()]]
 }
@@ -63,26 +63,25 @@ fn base_policies() -> Vec<Vec<String>> {
         .collect();
 
     policies.push(vec![
+        ADMIN.to_string(),
+        ALL_DATA.to_string(),
+        action::READ.to_string(),
+    ]);
+    policies.push(vec![
+        ADMIN.to_string(),
+        ALL_ECB.to_string(),
+        action::READ.to_string(),
+    ]);
+    policies.push(vec![
         SUPERADMIN.to_string(),
         area::BACKUP.to_string(),
         MANAGE.to_string(),
     ]);
     policies.push(vec![
         SUPERADMIN.to_string(),
-        ALL_DATA.to_string(),
-        action::READ.to_string(),
-    ]);
-    policies.push(vec![
-        SUPERADMIN.to_string(),
         ALL_JOURNALS.to_string(),
         action::READ.to_string(),
     ]);
-    policies.push(vec![
-        SUPERADMIN.to_string(),
-        ALL_ECB.to_string(),
-        action::READ.to_string(),
-    ]);
-
     policies
 }
 
@@ -318,11 +317,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn admin_designs_the_system_but_never_touches_data() {
+    async fn admin_designs_the_system_and_can_read_but_not_write_data() {
         let e = enforcer_with(&[], &[]).await;
         assert!(e.enforce((ADMIN, area::TABLE, MANAGE)).unwrap());
         assert!(e.enforce((ADMIN, area::ROLE, MANAGE)).unwrap());
-        assert!(!e.enforce((ADMIN, "data:acme/invoices", action::READ)).unwrap());
+        assert!(e.enforce((ADMIN, ALL_ECB, action::READ)).unwrap());
+        assert!(e.enforce((ADMIN, "data:acme/invoices", action::READ)).unwrap());
         assert!(
             !e.enforce((ADMIN, "data:acme/invoices", action::INSERT))
                 .unwrap()

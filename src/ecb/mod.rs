@@ -10,6 +10,7 @@ mod parser;
 mod preview;
 mod repo;
 mod scheduler;
+mod status;
 
 pub use calendar::{
     ecb_history_start, expected_publication_dates, is_target_business_day,
@@ -36,4 +37,5 @@ pub use models::{
 pub use parser::{parse_ecb_csv, sha256_hex};
 pub use preview::preview_ecb_conversion;
 pub use repo::{ecb_observation_on, latest_verified_coverage, required_publication_date};
-pub use scheduler::{latest_verifiable_date, spawn_ecb_importer};
+pub use scheduler::{latest_verifiable_date, next_import_at, spawn_ecb_importer};
+pub use status::{EcbImportBatchRow, EcbPipelineStatus, ecb_pipeline_status};

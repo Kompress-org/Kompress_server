@@ -14,6 +14,13 @@ pub fn latest_verifiable_date() -> Result<Date, EcbError> {
     latest_verifiable_date_at(Timestamp::now())
 }
 
+/// When the importer next wakes. Derived from the same cutoff the loop below
+/// sleeps against, so a status report and the schedule can never disagree.
+pub fn next_import_at() -> Result<Timestamp, EcbError> {
+    let now = Timestamp::now();
+    Ok(now + duration_until_next_import(now)?)
+}
+
 pub fn spawn_ecb_importer(pool: PgPool) -> Result<JoinHandle<()>, EcbError> {
     let importer = EcbImporter::new(pool)?;
     Ok(tokio::spawn(async move {
