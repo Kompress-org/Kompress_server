@@ -165,13 +165,7 @@ pub async fn repost_after_update(
         return Ok(None);
     }
 
-    let affected_journals = super::journal::soft_delete_source_lines(
-        tx,
-        table_definition_id,
-        source_record_id,
-        true,
-    )
-    .await?;
+    super::journal::soft_delete_source_lines(tx, table_definition_id, source_record_id).await?;
     let posted_journal_id = post_after_insert(
         db_pool,
         tx,
@@ -185,44 +179,6 @@ pub async fn repost_after_update(
         selected_by_user_id,
     )
     .await?;
-    let relations = resolve_accounting_relations_for_schema_id(tx, schema_id).await?;
-    for state in affected_journals.into_iter().filter(|state| state.was_closed) {
-        if posted_journal_id != Some(state.journal_id) {
-            return Err(Status::failed_precondition(
-                "A closed source journal cannot be moved to another name or accounting date during correction",
-            ));
-        }
-        let balanced = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-            "SELECT balance = 0 FROM {} WHERE id = $1",
-            relations.general_ledger()
-        )))
-        .bind(state.journal_id)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to verify corrected journal balance: {error}")))?;
-        if balanced {
-            let closer = selected_by_user_id.or(state.closed_by_user_id).ok_or_else(|| {
-                crate::error::internal("Closed journal has no user to attribute its corrected close to")
-            })?;
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"UPDATE {}
-                   SET closed_at = CURRENT_TIMESTAMP, closed_by_user_id = $2
-                   WHERE id = $1"#,
-                relations.general_ledger()
-            )))
-            .bind(state.journal_id)
-            .bind(closer)
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| journal_mutation_error("close corrected source journal", error))?;
-            crate::accounting::accounts::tracking::record_journal_closed(
-                tx,
-                &relations,
-                state.journal_id,
-            )
-            .await?;
-        }
-    }
     Ok(posted_journal_id)
 }
 

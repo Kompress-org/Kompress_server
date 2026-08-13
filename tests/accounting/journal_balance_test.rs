@@ -796,6 +796,130 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
 
 #[tokio::test]
 #[serial]
+async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            global: false,
+            accounting_currency: "EUR".to_string(),
+            profile_name: profile_name.clone(),
+            table_name: "closed_source_rows".to_string(),
+            columns: vec![ColumnDefinition {
+                required: false,
+                quantity_ledger: false,
+                name: "accounting".to_string(),
+                field_type: "accounting".to_string(),
+                rounding: MoneyRounding::None.into(),
+                currency: "EUR".to_string(),
+            }],
+            row_display_columns: vec!["name".to_string()],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("accounting source table must be created");
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    let debit = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "closed_source_rows".to_string(),
+            data: std::collections::HashMap::from([
+                ("name".to_string(), text_value("CLOSEDROW")),
+                ("tax_point_date".to_string(), text_value("2026-08-13")),
+                ("account".to_string(), text_value("311")),
+                ("debit".to_string(), text_value("10")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("debit source row must post");
+    post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "closed_source_rows".to_string(),
+            data: std::collections::HashMap::from([
+                ("name".to_string(), text_value("CLOSEDROW")),
+                ("tax_point_date".to_string(), text_value("2026-08-13")),
+                ("account".to_string(), text_value("604")),
+                ("credit".to_string(), text_value("10")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("credit source row must post");
+    let journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT id FROM "{profile_name}".general_ledger WHERE journal_name = 'CLOSEDROW'"#
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("source journal must exist");
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('closed-source-accountant', 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must be created");
+    close_journal(
+        &pool,
+        CloseJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("balanced source journal must close");
+
+    let error = put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "closed_source_rows".to_string(),
+            id: debit.inserted_id,
+            data: std::collections::HashMap::from([(
+                "debit".to_string(),
+                text_value("11"),
+            )]),
+            expected_revision: debit.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect_err("a table update must not reopen a closed journal");
+    assert_eq!(error.code(), Code::FailedPrecondition);
+
+    let stored = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "closed_source_rows".to_string(),
+            id: debit.inserted_id,
+        },
+    )
+    .await
+    .expect("rolled-back source row must remain readable");
+    assert_eq!(stored.data["debit"], "10");
+    assert_eq!(stored.data["row_revision"], debit.row_revision.to_string());
+    let remains_closed = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT closed_at IS NOT NULL FROM "{profile_name}".general_ledger WHERE id = $1"#
+    )))
+    .bind(journal_id)
+    .fetch_one(&pool)
+    .await
+    .expect("journal state must remain readable");
+    assert!(remains_closed);
+}
+
+#[tokio::test]
+#[serial]
 async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference() {
     let pool = setup_isolated_db().await;
     let profile_name = format!("fresh_{}", Uuid::new_v4().simple());

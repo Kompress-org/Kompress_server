@@ -8,7 +8,6 @@ ALTER TABLE ecb_conversion_evidence
         conversion_context IN (
             'ordinary_transaction',
             'financial_statement',
-            'decisive_date',
             'specific_publication_date',
             'manual_rate'
         )

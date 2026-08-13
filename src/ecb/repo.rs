@@ -14,8 +14,8 @@ use super::{
 /// disagree about *which day* was in force — only about the rate published on it.
 ///
 /// An ordinary transaction dated D uses the last TARGET publication before D, so
-/// Monday's cases use Friday's rate. A statement or decisive date uses the last
-/// publication on or before D.
+/// Monday's cases use Friday's rate. A statement date uses the last publication
+/// on or before D.
 pub fn required_publication_date(context: EcbConversionContext) -> Result<Date, EcbError> {
     match context {
         EcbConversionContext::OrdinaryTransaction { transaction_date } => {
@@ -30,9 +30,6 @@ pub fn required_publication_date(context: EcbConversionContext) -> Result<Date, 
         }
         EcbConversionContext::FinancialStatement { statement_date } => {
             latest_target_business_day_on_or_before(statement_date)
-        }
-        EcbConversionContext::DecisiveDate { decisive_date } => {
-            latest_target_business_day_on_or_before(decisive_date)
         }
         EcbConversionContext::SpecificPublicationDate {
             basis_date,

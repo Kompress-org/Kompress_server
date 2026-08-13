@@ -278,7 +278,7 @@ async fn robust_database_enforces_ecb_append_only_records() {
                conversion_context, conversion_basis_date, determination_method, rounding_method
            )
            VALUES ($1, 1, 1, 'column_0', 10, 'EUR', 10,
-                   'decisive_date', $2, 'already_eur', 'none')
+                   'financial_statement', $2, 'already_eur', 'none')
            RETURNING id"#,
     )
     .bind(table_definition_id)

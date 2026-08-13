@@ -179,7 +179,6 @@ async fn delete_table_data_attempt(
             &mut tx,
             resolved.table_definition_id,
             request.record_id,
-            false,
         )
         .await?;
     }

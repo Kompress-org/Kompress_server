@@ -6,6 +6,7 @@ use sqlx::{PgPool, Row};
 use tonic::Status;
 
 use crate::column_types::money::money_from_decimal;
+use crate::accounting::JOURNAL_LINES_TABLE_NAME;
 
 const DEFAULT_EVIDENCE_LIMIT: i32 = 100;
 const MAX_EVIDENCE_LIMIT: i32 = 500;
@@ -40,8 +41,9 @@ pub async fn list_ecb_conversion_evidence(
         }
     };
 
-    let table_definition_id = sqlx::query_scalar::<_, i64>(
-        r#"SELECT definition.id
+    let (table_definition_id, is_journal_lines) = sqlx::query_as::<_, (i64, bool)>(
+        r#"SELECT definition.id,
+                  definition.table_kind = 'system' AND definition.table_name = $3
            FROM table_definitions definition
            JOIN schemas schema ON schema.id = definition.schema_id
            WHERE schema.name = $1
@@ -50,6 +52,7 @@ pub async fn list_ecb_conversion_evidence(
     )
     .bind(&request.profile_name)
     .bind(&request.table_name)
+    .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
@@ -62,12 +65,12 @@ pub async fn list_ecb_conversion_evidence(
              AND display_name = $2
              AND (
                  LOWER(field_type) = 'money'
-                 OR ($3 = 'journal_lines' AND physical_name = 'amount')
+                 OR ($3 AND physical_name = 'amount')
              )"#,
     )
     .bind(table_definition_id)
     .bind(&request.column_name)
-    .bind(&request.table_name)
+    .bind(is_journal_lines)
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Money-column lookup failed: {error}")))?

@@ -51,7 +51,6 @@ pub enum EcbImportOutcome {
 pub enum EcbConversionContext {
     OrdinaryTransaction { transaction_date: Date },
     FinancialStatement { statement_date: Date },
-    DecisiveDate { decisive_date: Date },
     SpecificPublicationDate {
         basis_date: Date,
         publication_date: Date,
@@ -67,7 +66,6 @@ impl EcbConversionContext {
         match self {
             Self::OrdinaryTransaction { transaction_date } => transaction_date,
             Self::FinancialStatement { statement_date } => statement_date,
-            Self::DecisiveDate { decisive_date } => decisive_date,
             Self::SpecificPublicationDate { basis_date, .. } => basis_date,
             Self::ManualRate { basis_date, .. } => basis_date,
         }
@@ -77,7 +75,6 @@ impl EcbConversionContext {
         match self {
             Self::OrdinaryTransaction { .. } => "ordinary_transaction",
             Self::FinancialStatement { .. } => "financial_statement",
-            Self::DecisiveDate { .. } => "decisive_date",
             Self::SpecificPublicationDate { .. } => "specific_publication_date",
             Self::ManualRate { .. } => "manual_rate",
         }

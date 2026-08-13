@@ -59,12 +59,6 @@ pub(super) struct PreparedJournalAmount {
     pub(super) conversion_evidence_id: Option<i64>,
 }
 
-pub struct SourceJournalState {
-    pub(crate) journal_id: i64,
-    pub(crate) was_closed: bool,
-    pub(crate) closed_by_user_id: Option<Uuid>,
-}
-
 pub async fn post_journal(
     db_pool: &PgPool,
     request: PostJournalRequest,
@@ -941,8 +935,7 @@ pub async fn soft_delete_source_lines(
     tx: &mut Transaction<'_, Postgres>,
     table_definition_id: i64,
     source_record_id: i64,
-    reopen_closed: bool,
-) -> Result<Vec<SourceJournalState>, Status> {
+) -> Result<(), Status> {
     let profile_name = sqlx::query_scalar::<_, String>(
         r#"SELECT schema_meta.name
            FROM table_definitions definition
@@ -957,8 +950,7 @@ pub async fn soft_delete_source_lines(
     let relations = resolve_accounting_relations_in_transaction(tx, &profile_name).await?;
     let affected_journals = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.id,
-                  journal.closed_at IS NOT NULL AS closed,
-                  journal.closed_by_user_id
+                  journal.closed_at IS NOT NULL AS closed
            FROM {} journal
            WHERE EXISTS (
                SELECT 1
@@ -979,56 +971,46 @@ pub async fn soft_delete_source_lines(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load affected journals: {}", error)))?;
 
-    let mut states = Vec::with_capacity(affected_journals.len());
     for journal in &affected_journals {
         let journal_id: i64 = journal.try_get("id").map_err(row_error)?;
         let was_closed = journal.try_get::<bool, _>("closed").map_err(row_error)?;
-        states.push(SourceJournalState {
-            journal_id,
-            was_closed,
-            closed_by_user_id: journal.try_get("closed_by_user_id").map_err(row_error)?,
-        });
         ensure_journal_period_mutable(tx, &relations, journal_id).await?;
-        if was_closed && !reopen_closed {
-            return Err(Status::failed_precondition(format!(
-                "Journal {journal_id} is closed; update the source row to replace its posting rather than deleting it",
-            )));
-        }
         if was_closed {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                r#"UPDATE {}
-                   SET closed_at = NULL, closed_by_user_id = NULL
-                   WHERE id = $1"#,
-                relations.general_ledger()
-            )))
-            .bind(journal_id)
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| journal_mutation_error("reopen source journal for correction", error))?;
-            crate::accounting::accounts::tracking::record_journal_reopened(
-                tx,
-                &relations,
-                journal_id,
-            )
-            .await?;
+            return Err(Status::failed_precondition(format!(
+                "Journal {journal_id} is closed; reopen it with journal permission before changing its source row",
+            )));
         }
     }
 
     let removed_line_ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"UPDATE {}
-           SET deleted = TRUE,
-               deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP)
+        r#"SELECT id
+           FROM {}
            WHERE source_table_definition_id = $1
              AND source_record_id = $2
              AND deleted = FALSE
-           RETURNING id"#,
+           ORDER BY id
+           FOR UPDATE"#,
         relations.journal_lines()
     )))
     .bind(table_definition_id)
     .bind(source_record_id)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| journal_mutation_error("soft-delete source journal lines", error))?;
+    .map_err(|error| crate::error::internal(format!("Failed to lock source journal lines: {error}")))?;
+
+    if !removed_line_ids.is_empty() {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE {}
+               SET deleted = TRUE,
+                   deleted_at = COALESCE(deleted_at, CURRENT_TIMESTAMP)
+               WHERE id = ANY($1)"#,
+            relations.journal_lines()
+        )))
+        .bind(&removed_line_ids)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| journal_mutation_error("soft-delete source journal lines", error))?;
+    }
 
     crate::accounting::accounts::tracking::record_removed_journal_lines(tx, &relations, &removed_line_ids)
         .await?;
@@ -1049,7 +1031,7 @@ pub async fn soft_delete_source_lines(
         })?;
     }
 
-    Ok(states)
+    Ok(())
 }
 
 pub(super) async fn refresh_journal_totals(

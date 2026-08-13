@@ -164,6 +164,13 @@ pub async fn convert_to_eur_with_selection(
     original_money: IsoMoney,
     selection: ResolvedExchangeRateSelection,
 ) -> Result<EurConversion, EcbError> {
+    if EcbCurrency::from_iso(original_money.currency()).is_eur()
+        && selection.source == ExchangeRateSource::Manual
+    {
+        return Err(EcbError::InvalidRateSelection(
+            "a manual rate cannot be applied to EUR input".to_string(),
+        ));
+    }
     let mut conversion = match selection.source {
         ExchangeRateSource::Ecb => convert_to_eur(pool, original_money, selection.context).await?,
         ExchangeRateSource::SavedCustom => {
@@ -172,30 +179,21 @@ pub async fn convert_to_eur_with_selection(
         }
         ExchangeRateSource::Manual => {
             let currency = EcbCurrency::from_iso(original_money.currency());
-            if currency.is_eur() {
-                EurConversion {
-                    original_money,
-                    eur_money: original_money,
-                    context: selection.context,
-                    rate: ConversionRate::AlreadyEur,
-                    selection_reason: String::new(),
-                }
-            } else {
-                let units_per_eur = selection.manual_units_per_eur.ok_or_else(|| {
-                    EcbError::InvalidRateSelection("manual rate is missing".to_string())
-                })?;
-                let rate_date = super::required_publication_date(selection.context)?;
-                let eur_money = convert_foreign_money_to_eur(original_money, units_per_eur)?;
-                EurConversion {
-                    original_money,
-                    eur_money,
-                    context: selection.context,
-                    rate: ConversionRate::Manual(ManualRateObservation {
-                        rate_date,
-                        units_per_eur,
-                    }),
-                    selection_reason: String::new(),
-                }
+            debug_assert!(!currency.is_eur());
+            let units_per_eur = selection.manual_units_per_eur.ok_or_else(|| {
+                EcbError::InvalidRateSelection("manual rate is missing".to_string())
+            })?;
+            let rate_date = super::required_publication_date(selection.context)?;
+            let eur_money = convert_foreign_money_to_eur(original_money, units_per_eur)?;
+            EurConversion {
+                original_money,
+                eur_money,
+                context: selection.context,
+                rate: ConversionRate::Manual(ManualRateObservation {
+                    rate_date,
+                    units_per_eur,
+                }),
+                selection_reason: String::new(),
             }
         }
         ExchangeRateSource::Unspecified => {
@@ -245,9 +243,11 @@ fn require_reason(reason: &str, choice: &str) -> Result<(), EcbError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::column_types::money::money_from_decimal;
     use crate::ecb::required_publication_date;
     use jiff::civil::date;
     use rust_decimal_macros::dec;
+    use sqlx::postgres::PgPoolOptions;
 
     fn selection(
         date_rule: ExchangeRateDateRule,
@@ -338,5 +338,32 @@ mod tests {
         invalid.manual_units_per_eur = Some("0".to_string());
         invalid.reason = "exception".to_string();
         assert!(resolve_exchange_rate_selection(Some(invalid), date(2026, 8, 13)).is_err());
+    }
+
+    #[tokio::test]
+    async fn manual_rate_is_rejected_for_eur_before_database_access() {
+        let mut manual = selection(
+            ExchangeRateDateRule::SpecificPublicationDate,
+            ExchangeRateSource::Manual,
+        );
+        manual.specific_rate_date = Some("2026-08-12".to_string());
+        manual.manual_units_per_eur = Some("2.5".to_string());
+        manual.reason = "exception".to_string();
+        let resolved =
+            resolve_exchange_rate_selection(Some(manual), date(2026, 8, 13)).unwrap();
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://unused:unused@localhost/unused")
+            .unwrap();
+
+        let error = convert_to_eur_with_selection(
+            &pool,
+            "unused",
+            money_from_decimal(dec!(10), "EUR").unwrap(),
+            resolved,
+        )
+        .await
+        .expect_err("manual selection for EUR must be rejected");
+
+        assert!(matches!(error, EcbError::InvalidRateSelection(_)));
     }
 }

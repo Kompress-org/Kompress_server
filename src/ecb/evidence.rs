@@ -244,8 +244,7 @@ async fn validate_conversion(
         super::EcbConversionContext::OrdinaryTransaction { .. } => {
             observation.rate_date < conversion_basis_date
         }
-        super::EcbConversionContext::FinancialStatement { .. }
-        | super::EcbConversionContext::DecisiveDate { .. } => {
+        super::EcbConversionContext::FinancialStatement { .. } => {
             observation.rate_date <= conversion_basis_date
         }
         super::EcbConversionContext::SpecificPublicationDate {
