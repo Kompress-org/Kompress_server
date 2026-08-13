@@ -9,7 +9,7 @@ pub use common::search::{
 
 /// Gets an existing index or creates a new one.
 pub fn get_or_create_index(profile_name: &str) -> tantivy::Result<Index> {
-    let index_path = search_index_path(std::path::Path::new("./tantivy_indexes"), profile_name);
+    let index_path = search_index_path(&common::search::search_index_root(), profile_name);
     create_dir_all(&index_path)?;
 
     let index = if index_path.join("meta.json").exists() {

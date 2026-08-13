@@ -524,6 +524,16 @@ pub(crate) async fn execute_add_columns(
             .map_err(|e| crate::error::internal(format!("Index creation failed: {}", e)))?;
     }
 
+    crate::search::enqueue_table_search_reindex(
+        tx,
+        &physical_schema,
+        &prepared.table_name,
+    )
+    .await
+    .map_err(|error| crate::error::internal(format!(
+        "Failed to enqueue table search reindex: {error}"
+    )))?;
+
     Ok(TableDefinitionResponse {
         success: true,
         sql: format!("{}\n{}", alter_sql, index_sql.join("\n")),

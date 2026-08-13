@@ -9,6 +9,7 @@ use serde_json::Value;
 use sqlx::{Arguments, PgPool, Postgres, Row, Transaction, postgres::PgArguments};
 use tonic::Status;
 use uuid::Uuid;
+use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 
 use crate::catalog::table_resolution::{
     GLOBAL_SCHEMA_NAME, ResolvedTable, require_data_scope, resolve_visible_table,
@@ -93,6 +94,15 @@ pub async fn archive_table_data(
         .map_err(internal("advance row version"))?;
     let current_version: i64 = advanced.try_get("version").map_err(row_error)?;
     let new_revision: i64 = advanced.try_get("row_revision").map_err(row_error)?;
+    enqueue_search_index_job(
+        &mut tx,
+        &target.schema_name,
+        &request.table_name,
+        request.id,
+        SearchIndexOperation::Upsert,
+    )
+    .await
+    .map_err(internal("enqueue archived row for search indexing"))?;
     tx.commit().await.map_err(internal("commit row archive"))?;
     Ok(ArchiveTableDataResponse {
         success: true,

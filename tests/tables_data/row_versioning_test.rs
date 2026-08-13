@@ -1,6 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
-use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::komp_ac::search::{
+    ColumnConstraint, MatchMode, SearchRequest, SearchVersionScope, searcher_server::Searcher,
+};
+use common::proto::komp_ac::accounting::EnsureAccountRequest;
+use common::proto::komp_ac::table_definition::{
+    ColumnDefinition, PostTableDefinitionRequest, RenameColumnAliasRequest,
+};
 use common::proto::komp_ac::tables_data::{
     ArchiveTableDataRequest, DeleteTableDataRequest, GetTableDataByPositionRequest,
     GetTableDataVersionRequest, GetTableDataRequest, TableUpdateImpactRequest,
@@ -8,6 +14,10 @@ use common::proto::komp_ac::tables_data::{
 };
 use prost_types::{Value, value::Kind};
 use server::table_definition::post_table_definition;
+use server::table_definition::rename_column_alias;
+use server::search::synchronize_search_index;
+use server::accounting::ensure_account;
+use search::SearcherService;
 use server::tables_data::{
     archive_table_data, delete_table_data, get_table_data,
     get_table_data_by_position, get_table_data_for_timezone_with_link_access,
@@ -16,6 +26,7 @@ use server::tables_data::{
 };
 use tokio::sync::mpsc;
 use uuid::Uuid;
+use tonic::Request;
 
 use crate::common::{resolve_db_column_name, setup_isolated_db, test_profile_name, unique_profile_name};
 
@@ -25,6 +36,240 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         field_type: field_type.to_string(),
         ..Default::default()
     }
+}
+
+#[tokio::test]
+async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames() {
+    let pool = setup_isolated_db().await;
+    let profile = test_profile_name(&pool).await;
+    let table_name = format!("search_versions_{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (indexer_tx, _indexer_rx) = mpsc::channel(32);
+
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: table_name.clone(),
+        columns: vec![column("name", "text")],
+        row_display_columns: vec!["name".to_string()],
+        accounting_currency: "EUR".to_string(),
+        ..Default::default()
+    }).await.unwrap();
+    let inserted = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: table_name.clone(),
+        data: HashMap::from([("name".to_string(), text("Old searchable name"))]),
+    }, &indexer_tx).await.unwrap();
+    synchronize_search_index(&pool).await.unwrap();
+    let service = SearcherService::new(pool.clone());
+
+    assert_eq!(
+        exact_versioned_search(
+            &service,
+            &profile,
+            &table_name,
+            "name",
+            "Old searchable name",
+            SearchVersionScope::Current,
+        )
+        .await
+        .hits
+        .len(),
+        1
+    );
+
+    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: table_name.clone(),
+        id: inserted.inserted_id,
+        expected_revision: inserted.row_revision,
+    }, Uuid::nil()).await.unwrap();
+    put_table_data(&pool, PutTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: table_name.clone(),
+        id: inserted.inserted_id,
+        data: HashMap::from([("name".to_string(), text("New searchable name"))]),
+        expected_revision: archived.row_revision,
+    }, &indexer_tx).await.unwrap();
+    synchronize_search_index(&pool).await.unwrap();
+
+    assert!(exact_versioned_search(
+        &service,
+        &profile,
+        &table_name,
+        "name",
+        "Old searchable name",
+        SearchVersionScope::Current,
+    ).await.hits.is_empty());
+    let old = exact_versioned_search(
+        &service,
+        &profile,
+        &table_name,
+        "name",
+        "Old searchable name",
+        SearchVersionScope::Archived,
+    ).await;
+    assert_eq!(old.hits.len(), 1);
+    assert!(old.hits[0].archived);
+    assert_eq!(old.hits[0].version_number, 1);
+    assert_eq!(
+        exact_versioned_search(
+            &service,
+            &profile,
+            &table_name,
+            "name",
+            "New searchable name",
+            SearchVersionScope::Current,
+        )
+        .await
+        .hits
+        .len(),
+        1
+    );
+
+    rename_column_alias(&pool, RenameColumnAliasRequest {
+        profile_name: profile.clone(),
+        table_name: table_name.clone(),
+        old_column_name: "name".to_string(),
+        new_column_name: "renamed_name".to_string(),
+    }).await.unwrap();
+    let renamed = exact_versioned_search(
+        &service,
+        &profile,
+        &table_name,
+        "renamed_name",
+        "Old searchable name",
+        SearchVersionScope::Archived,
+    ).await;
+    assert_eq!(renamed.hits.len(), 1);
+    let content: serde_json::Value =
+        serde_json::from_str(&renamed.hits[0].content_json).unwrap();
+    assert_eq!(content["renamed_name"], "Old searchable name");
+    assert!(content.get("name").is_none());
+
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"DELETE FROM "{profile}"."{table_name}" WHERE id = {}"#,
+        inserted.inserted_id,
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let current_count = service
+        .count(Request::new(SearchRequest {
+            profile_name: profile,
+            table_name: Some(table_name),
+            free_query: String::new(),
+            must: vec![ColumnConstraint {
+                column: "renamed_name".to_string(),
+                query: "New searchable name".to_string(),
+                mode: MatchMode::Exact as i32,
+            }],
+            limit: None,
+            offset: None,
+            order: None,
+            version_scope: SearchVersionScope::Current as i32,
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(current_count.count, 0, "count must reject stale Tantivy documents");
+}
+
+#[tokio::test]
+async fn tantivy_constraints_cover_accounting_and_link_columns() {
+    let pool = setup_isolated_db().await;
+    let profile = test_profile_name(&pool).await;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let addresses = format!("search_addresses_{}", &suffix[..8]);
+    let entries = format!("search_entries_{}", &suffix[..8]);
+    let (indexer_tx, _indexer_rx) = mpsc::channel(32);
+
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: addresses.clone(),
+        columns: vec![column("name", "text")],
+        accounting_currency: "EUR".to_string(),
+        ..Default::default()
+    }).await.unwrap();
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: entries.clone(),
+        columns: vec![
+            ColumnDefinition {
+                name: "accounting".to_string(),
+                field_type: "accounting".to_string(),
+                currency: "EUR".to_string(),
+                ..Default::default()
+            },
+            column("adresar", &format!("link({addresses})")),
+        ],
+        accounting_currency: "EUR".to_string(),
+        ..Default::default()
+    }).await.unwrap();
+    ensure_account(&pool, EnsureAccountRequest {
+        profile_name: profile.clone(),
+        account: "501100".to_string(),
+        denomination_currency: "EUR".to_string(),
+    }).await.unwrap();
+    let address = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: addresses,
+        data: HashMap::from([("name".to_string(), text("Diag Parent"))]),
+    }, &indexer_tx).await.unwrap();
+    let entry = post_table_data(&pool, PostTableDataRequest {
+        profile_name: profile.clone(),
+        table_name: entries.clone(),
+        data: HashMap::from([
+            ("name".to_string(), text("TWO-001")),
+            ("tax_point_date".to_string(), text("2026-08-13")),
+            ("account".to_string(), text("501100")),
+            ("debit".to_string(), text("10.00")),
+            ("adresar".to_string(), number(address.inserted_id)),
+        ]),
+    }, &indexer_tx).await.unwrap();
+    synchronize_search_index(&pool).await.unwrap();
+    let service = SearcherService::new(pool);
+
+    for (alias, value) in [
+        ("account", "501100".to_string()),
+        ("adresar", address.inserted_id.to_string()),
+        ("debit", "10.00".to_string()),
+        ("name", "TWO-001".to_string()),
+        ("id", entry.inserted_id.to_string()),
+    ] {
+        assert_eq!(
+            exact_versioned_search(
+                &service,
+                &profile,
+                &entries,
+                alias,
+                &value,
+                SearchVersionScope::Current,
+            )
+            .await
+            .hits
+            .len(),
+            1,
+            "accounting constraint {alias} should match"
+        );
+    }
+    let count = service
+        .count(Request::new(SearchRequest {
+            profile_name: profile,
+            table_name: Some(entries),
+            free_query: String::new(),
+            must: vec![ColumnConstraint {
+                column: "adresar".to_string(),
+                query: address.inserted_id.to_string(),
+                mode: MatchMode::Exact as i32,
+            }],
+            limit: None,
+            offset: None,
+            order: None,
+            version_scope: SearchVersionScope::Current as i32,
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(count.count, 1);
 }
 
 fn money_column(name: &str) -> ColumnDefinition {
@@ -48,6 +293,34 @@ fn boolean(value: bool) -> Value {
 
 fn number(value: i64) -> Value {
     Value { kind: Some(Kind::NumberValue(value as f64)) }
+}
+
+async fn exact_versioned_search(
+    service: &SearcherService,
+    profile_name: &str,
+    table_name: &str,
+    column_name: &str,
+    query: &str,
+    version_scope: SearchVersionScope,
+) -> common::proto::komp_ac::search::SearchResponse {
+    service
+        .search(Request::new(SearchRequest {
+            profile_name: profile_name.to_string(),
+            table_name: Some(table_name.to_string()),
+            free_query: String::new(),
+            must: vec![ColumnConstraint {
+                column: column_name.to_string(),
+                query: query.to_string(),
+                mode: MatchMode::Exact as i32,
+            }],
+            limit: Some(20),
+            offset: None,
+            order: None,
+            version_scope: version_scope as i32,
+        }))
+        .await
+        .expect("versioned search should succeed")
+        .into_inner()
 }
 
 #[tokio::test]

@@ -487,7 +487,7 @@ async fn test_indexer_failure_resilience(#[future] test_context: TestContext) {
     let _ = worker.await;
 
     let index_path = common::search::search_index_path(
-        std::path::Path::new("./tantivy_indexes"),
+        &common::search::search_index_root(),
         &context.profile_name,
     );
     let index_was_committed = index_path.join("meta.json").exists();

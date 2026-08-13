@@ -11,7 +11,7 @@ use crate::document_data::grpc::DocumentDataServiceImpl;
 use crate::dump::grpc::BackupServiceImpl;
 use crate::ecb::grpc::EcbServiceImpl;
 use crate::ecb::spawn_ecb_importer;
-use crate::search::{IndexCommand, indexer_task};
+use crate::search::{IndexCommand, indexer_task, initialize_search_indexes};
 use crate::search::fulltext::AuthorizedSearchService;
 use crate::search::structured::Search2Service;
 use crate::table_definition::grpc::TableDefinitionService;
@@ -55,6 +55,7 @@ pub async fn run_server(
     let addr = listen_address.parse()?;
     tracing::info!("Unified Server listening on {}", addr);
 
+    initialize_search_indexes(&db_pool).await?;
     let (indexer_tx, indexer_rx) = mpsc::channel::<IndexCommand>(100); // Buffer of 100 messages
 
     let indexer_pool = db_pool.clone();

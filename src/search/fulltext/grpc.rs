@@ -11,13 +11,14 @@
 use std::collections::HashMap;
 
 use common::proto::komp_ac::search::{
-    SearchRequest, SearchResponse, searcher_server::Searcher,
+    SearchCountResponse, SearchRequest, SearchResponse, searcher_server::Searcher,
 };
 use search::SearcherService;
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use crate::auth::rbac;
+use crate::search::synchronize_search_index;
 
 pub struct AuthorizedSearchService {
     inner: SearcherService,
@@ -54,9 +55,19 @@ impl Searcher for AuthorizedSearchService {
                 rbac::action::READ,
             )
             .await?;
+            synchronize_search_index(&self.db_pool)
+                .await
+                .map_err(|error| crate::error::internal(format!(
+                    "Failed to synchronize committed search data: {error}"
+                )))?;
             return self.inner.search(request).await;
         }
 
+        synchronize_search_index(&self.db_pool)
+            .await
+            .map_err(|error| crate::error::internal(format!(
+                "Failed to synchronize committed search data: {error}"
+            )))?;
         let mut response = self.inner.search(request).await?;
 
         let mut decisions: HashMap<String, bool> = HashMap::new();
@@ -82,5 +93,29 @@ impl Searcher for AuthorizedSearchService {
         response.get_mut().hits = visible;
 
         Ok(response)
+    }
+
+    async fn count(
+        &self,
+        request: Request<SearchRequest>,
+    ) -> Result<Response<SearchCountResponse>, Status> {
+        let profile_name = request.get_ref().profile_name.clone();
+        let table_name = request.get_ref().table_name.clone().ok_or_else(|| {
+            Status::invalid_argument("table_name is required when counting search results")
+        })?;
+        rbac::authorize_table(
+            &self.db_pool,
+            &request,
+            &profile_name,
+            &table_name,
+            rbac::action::READ,
+        )
+        .await?;
+        synchronize_search_index(&self.db_pool)
+            .await
+            .map_err(|error| crate::error::internal(format!(
+                "Failed to synchronize committed search data: {error}"
+            )))?;
+        self.inner.count(request).await
     }
 }

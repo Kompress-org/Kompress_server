@@ -4,10 +4,11 @@ use crate::catalog::column_mapping::{
     load_table_column_mappings,
     remap_row_json_to_display_names,
 };
-use common::system_column::{ROW_VERSION_COLUMN, is_system_column};
+use common::system_column::{is_internal_column, is_system_column};
 use crate::catalog::schema_qualifier::qualify_table_name_for_data;
 use crate::column_types::temporal::{TemporalType, read_temporal_text};
 use crate::table_definition::operations::post_table_definition::validate_identifier_format;
+use crate::table_definition::models::map_field_type;
 use common::proto::komp_ac::search2::{
     ColumnFilter, FilterType, Search2Request, Search2Response, search2_response::Hit,
     search2_server::Search2,
@@ -140,12 +141,25 @@ async fn build_search_query(
         .map_err(|e| format!("Internal column lookup error: {e}"))?;
     let row_json = row_json_without_internal_columns(&internal_columns);
     let display_to_physical = display_to_physical_map(&column_mappings);
+    let column_sql_types = column_mappings
+        .iter()
+        .map(|mapping| {
+            map_field_type(&mapping.field_type)
+                .map(|sql_type| (mapping.display_name.clone(), sql_type))
+                .map_err(|error| error.to_string())
+        })
+        .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
 
     let mut conditions = vec!["deleted = FALSE".to_string()];
     let mut bind_values = Vec::new();
 
     for filter in &request.column_filters {
-        let condition = build_filter_condition(filter, &display_to_physical, &mut bind_values)?;
+        let condition = build_filter_condition(
+            filter,
+            &display_to_physical,
+            &column_sql_types,
+            &mut bind_values,
+        )?;
         conditions.push(condition);
     }
 
@@ -231,10 +245,22 @@ fn row_json_without_internal_columns(
 fn build_filter_condition(
     filter: &ColumnFilter,
     display_to_physical: &std::collections::HashMap<String, String>,
+    column_sql_types: &std::collections::HashMap<String, String>,
     bind_values: &mut Vec<String>,
 ) -> Result<String, String> {
     validate_identifier_format(&filter.column_name, "Column name").map_err(|e| e.to_string())?;
     let sql_column_name = resolve_public_column(&filter.column_name, display_to_physical)?;
+    let sql_type = column_sql_types
+        .get(&filter.column_name)
+        .map(String::as_str)
+        .or_else(|| match filter.column_name.as_str() {
+            "id" | "row_revision" => Some("BIGINT"),
+            "deleted" => Some("BOOLEAN"),
+            "created_at" => Some("TIMESTAMPTZ"),
+            _ => None,
+        })
+        .ok_or_else(|| format!("Column '{}' has no searchable SQL type", filter.column_name))?;
+    let parameter = |index: usize| format!("(${}::TEXT)::{}", index, sql_type);
 
     // TODO this needs further check
     let filter_type =
@@ -245,19 +271,19 @@ fn build_filter_condition(
     let condition = match filter_type {
         FilterType::Equals => {
             bind_values.push(filter.value.clone());
-            format!("\"{}\" = ${}", sql_column_name, param_idx)
+            format!("\"{}\" = {}", sql_column_name, parameter(param_idx))
         }
         FilterType::Contains => {
             bind_values.push(format!("%{}%", filter.value));
-            format!("\"{}\" ILIKE ${}", sql_column_name, param_idx)
+            format!("\"{}\"::TEXT ILIKE ${}", sql_column_name, param_idx)
         }
         FilterType::StartsWith => {
             bind_values.push(format!("{}%", filter.value));
-            format!("\"{}\" ILIKE ${}", sql_column_name, param_idx)
+            format!("\"{}\"::TEXT ILIKE ${}", sql_column_name, param_idx)
         }
         FilterType::EndsWith => {
             bind_values.push(format!("%{}", filter.value));
-            format!("\"{}\" ILIKE ${}", sql_column_name, param_idx)
+            format!("\"{}\"::TEXT ILIKE ${}", sql_column_name, param_idx)
         }
         FilterType::Range => {
             let upper_bound = filter
@@ -267,19 +293,19 @@ fn build_filter_condition(
             bind_values.push(filter.value.clone());
             bind_values.push(upper_bound.clone());
             format!(
-                "\"{}\" BETWEEN ${} AND ${}",
+                "\"{}\" BETWEEN {} AND {}",
                 sql_column_name,
-                param_idx,
-                param_idx + 1
+                parameter(param_idx),
+                parameter(param_idx + 1)
             )
         }
         FilterType::GreaterThan => {
             bind_values.push(filter.value.clone());
-            format!("\"{}\" > ${}", sql_column_name, param_idx)
+            format!("\"{}\" > {}", sql_column_name, parameter(param_idx))
         }
         FilterType::LessThan => {
             bind_values.push(filter.value.clone());
-            format!("\"{}\" < ${}", sql_column_name, param_idx)
+            format!("\"{}\" < {}", sql_column_name, parameter(param_idx))
         }
         FilterType::IsNull => {
             format!("\"{}\" IS NULL", sql_column_name)
@@ -299,7 +325,13 @@ fn resolve_public_column<'a>(
     if let Some(physical_name) = display_to_physical.get(public_name) {
         return Ok(physical_name);
     }
-    if is_system_column(public_name) && public_name != ROW_VERSION_COLUMN {
+    if display_to_physical
+        .values()
+        .any(|physical_name| physical_name == public_name)
+    {
+        return Err(format!("Column alias '{}' was not found", public_name));
+    }
+    if is_system_column(public_name) && !is_internal_column(public_name) {
         return Ok(public_name);
     }
     Err(format!("Column alias '{}' was not found", public_name))
@@ -394,7 +426,8 @@ async fn execute_query(
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_public_column;
+    use super::{build_filter_condition, resolve_public_column};
+    use common::proto::komp_ac::search2::{ColumnFilter, FilterType};
     use std::collections::HashMap;
 
     #[test]
@@ -412,11 +445,38 @@ mod tests {
     }
 
     #[test]
+    fn rejects_account_id_when_account_is_its_public_alias() {
+        let mappings = HashMap::from([("account".to_string(), "account_id".to_string())]);
+        assert!(resolve_public_column("account_id", &mappings).is_err());
+        assert_eq!(resolve_public_column("account", &mappings).unwrap(), "account_id");
+    }
+
+    #[test]
     fn accepts_a_public_system_column_explicitly() {
         assert_eq!(
             resolve_public_column("created_at", &HashMap::new()).unwrap(),
             "created_at"
         );
+    }
+
+    #[test]
+    fn bigint_filters_cast_text_transport_values_to_the_column_type() {
+        let mut values = Vec::new();
+        let sql = build_filter_condition(
+            &ColumnFilter {
+                column_name: "adresar".to_string(),
+                filter_type: FilterType::Equals as i32,
+                value: "12".to_string(),
+                value2: None,
+            },
+            &HashMap::from([("adresar".to_string(), "1".to_string())]),
+            &HashMap::from([("adresar".to_string(), "BIGINT".to_string())]),
+            &mut values,
+        )
+        .expect("link filter should build");
+
+        assert_eq!(sql, r#""1" = ($1::TEXT)::BIGINT"#);
+        assert_eq!(values, ["12"]);
     }
 }
 
