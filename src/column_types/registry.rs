@@ -185,7 +185,8 @@ pub const COLUMN_TYPE_CATALOG: &[ColumnTypeSpec] = &[
 mod tests {
     use super::{COLUMN_TYPE_CATALOG, ColumnTypeSpec, TypeSpelling};
     use crate::table_definition::models::{
-        PREDEFINED_FIELD_TYPES, expand_generated_columns, validate_quantity_ledger_column,
+        GeneratedAliases, PREDEFINED_FIELD_TYPES, expand_generated_columns,
+        validate_quantity_ledger_column,
     };
     use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 
@@ -230,7 +231,7 @@ mod tests {
     fn declarable_is_the_negation_of_what_expansion_refuses() {
         for spec in COLUMN_TYPE_CATALOG {
             let field_type = spelled(spec);
-            let expanded = expand_generated_columns(vec![column(&field_type, &field_type)]);
+            let expanded = expand_generated_columns(vec![column(&field_type, &field_type)], &GeneratedAliases::default());
             assert_eq!(
                 expanded.is_ok(),
                 spec.declarable,
@@ -257,7 +258,7 @@ mod tests {
     #[test]
     fn compound_types_leave_no_column_of_their_own_name() {
         for spec in COLUMN_TYPE_CATALOG.iter().filter(|spec| spec.compound) {
-            let expanded = expand_generated_columns(vec![column(spec.name, spec.name)]).unwrap();
+            let expanded = expand_generated_columns(vec![column(spec.name, spec.name)], &GeneratedAliases::default()).unwrap();
             assert!(!expanded.iter().any(|column| column.name == spec.name));
             assert!(expanded.len() > 1);
         }

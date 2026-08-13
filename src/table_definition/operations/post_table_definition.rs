@@ -15,7 +15,8 @@ use crate::table_definition::managed_table::{
 use crate::table_definition::models::{
     ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN, ACCOUNTING_NAME_COLUMN,
     ACCOUNTING_TAX_POINT_DATE_COLUMN, ACCOUNTING_TRANSFER_COLUMNS,
-    ACCOUNTING_TRANSFER_FIELD_TYPE, expand_generated_columns, has_accounting_column,
+    ACCOUNTING_TRANSFER_FIELD_TYPE, GeneratedAliases, expand_generated_columns,
+    has_accounting_column,
     has_accounting_transfer_column, is_accounting_transfer_generated_type, link_target,
     map_field_type, validate_quantity_ledger_column,
 };
@@ -48,7 +49,37 @@ pub(crate) struct PreparedTableDefinition {
     accounting_currency: Option<String>,
     row_display_columns: Vec<String>,
     accounting: bool,
+    /// What ACCOUNTING's generated columns ended up being called. Only read
+    /// when `accounting` is set, and equal to the default names unless the
+    /// request aliased them.
+    accounting_columns: AccountingColumnNames,
     accounting_transfer: bool,
+}
+
+/// The names ACCOUNTING's generated columns carry in this table.
+///
+/// The posting definition is registered against physical columns, which are
+/// found by display name -- so once an alias renames one, this is what says
+/// which column is the debit and which is the credit.
+#[derive(Debug)]
+struct AccountingColumnNames {
+    name: String,
+    tax_point_date: String,
+    debit: String,
+    credit: String,
+    account: String,
+}
+
+impl AccountingColumnNames {
+    fn resolve(aliases: &GeneratedAliases) -> Self {
+        Self {
+            name: aliases.of(ACCOUNTING_NAME_COLUMN).to_string(),
+            tax_point_date: aliases.of(ACCOUNTING_TAX_POINT_DATE_COLUMN).to_string(),
+            debit: aliases.of(ACCOUNTING_DEBIT_COLUMN).to_string(),
+            credit: aliases.of(ACCOUNTING_CREDIT_COLUMN).to_string(),
+            account: aliases.of(ACCOUNT_API_COLUMN).to_string(),
+        }
+    }
 }
 
 type SqlColumnDefinition = ManagedColumnDefinition;
@@ -227,6 +258,9 @@ fn prepare_table_definition_with_scope(
 ) -> Result<PreparedTableDefinition, Status> {
     let accounting_currency = request.accounting_currency.clone();
     let mut row_display_columns = request.row_display_columns.clone();
+    // What the generated columns will be called. Resolved once, up front, so
+    // every check below reads the name the table will really carry.
+    let aliases = GeneratedAliases::new(&request.generated_aliases)?;
     let profile_name = if global {
         GLOBAL_SCHEMA_NAME.to_string()
     } else {
@@ -253,9 +287,12 @@ fn prepare_table_definition_with_scope(
         ));
     }
     if accounting {
+        // Asking for the definition row as a display column means asking for
+        // the column it generates to stand for it -- under whatever that column
+        // ended up being called.
         for column in &mut row_display_columns {
             if column == "accounting" {
-                *column = ACCOUNTING_NAME_COLUMN.to_string();
+                *column = aliases.of(ACCOUNTING_NAME_COLUMN).to_string();
             }
         }
     }
@@ -317,7 +354,7 @@ fn prepare_table_definition_with_scope(
                 ACCOUNT_API_COLUMN,
             ]
             .into_iter()
-            .map(str::to_string),
+            .map(|generated_name| aliases.of(generated_name).to_string()),
         );
     }
     if accounting_transfer {
@@ -328,7 +365,7 @@ fn prepare_table_definition_with_scope(
                 .map(str::to_string),
         );
     }
-    let columns = expand_generated_columns(request.columns)?;
+    let columns = expand_generated_columns(request.columns, &aliases)?;
     // A link is a column like any other, so it is picked out of the column list
     // rather than declared beside it. Two links to one table are simply two
     // columns, which is what lets an invoice name a supplier and a buyer.
@@ -342,7 +379,10 @@ fn prepare_table_definition_with_scope(
         } else {
             validate_column_identifier(&col_def.name, "Column name")?
         };
-        let accounting_account = accounting && col_name == ACCOUNT_API_COLUMN;
+        // The account link keeps its own physical name rather than an ordinal,
+        // so it has to be recognised by what it is -- which is the column named
+        // by the alias, when one renamed it.
+        let accounting_account = accounting && col_name == aliases.of(ACCOUNT_API_COLUMN);
 
         if !seen_columns.insert(col_name.clone()) {
             return Err(Status::invalid_argument(format!(
@@ -396,10 +436,8 @@ fn prepare_table_definition_with_scope(
         };
         let required = col_def.required
             || (accounting
-                && matches!(
-                    col_name.as_str(),
-                    ACCOUNTING_TAX_POINT_DATE_COLUMN | ACCOUNT_API_COLUMN
-                ));
+                && (col_name == aliases.of(ACCOUNTING_TAX_POINT_DATE_COLUMN)
+                    || col_name == aliases.of(ACCOUNT_API_COLUMN)));
         sql_columns.push(SqlColumnDefinition {
             ordinal: (idx + 1) as i32,
             display_name: col_name.clone(),
@@ -494,6 +532,7 @@ fn prepare_table_definition_with_scope(
         accounting_currency,
         row_display_columns,
         accounting,
+        accounting_columns: AccountingColumnNames::resolve(&aliases),
         accounting_transfer,
     })
 }
@@ -552,6 +591,7 @@ pub(crate) async fn execute_table_definition(
         accounting_currency,
         row_display_columns,
         accounting,
+        accounting_columns,
         accounting_transfer,
     } = prepared;
 
@@ -683,11 +723,11 @@ pub(crate) async fn execute_table_definition(
         register_accounting_definition(
             tx,
             created_table.table_definition_id,
-            physical_column(ACCOUNTING_NAME_COLUMN)?,
-            physical_column(ACCOUNT_API_COLUMN)?,
-            physical_column(ACCOUNTING_TAX_POINT_DATE_COLUMN)?,
-            physical_column(ACCOUNTING_DEBIT_COLUMN)?,
-            physical_column(ACCOUNTING_CREDIT_COLUMN)?,
+            physical_column(&accounting_columns.name)?,
+            physical_column(&accounting_columns.account)?,
+            physical_column(&accounting_columns.tax_point_date)?,
+            physical_column(&accounting_columns.debit)?,
+            physical_column(&accounting_columns.credit)?,
         )
         .await?;
     }
@@ -730,6 +770,7 @@ pub(crate) async fn execute_table_definition(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use common::proto::komp_ac::table_definition::GeneratedColumnAlias;
 
     #[test]
     fn existing_table_scope_accepts_only_the_internal_global_profile() {
@@ -885,6 +926,105 @@ mod tests {
         assert_eq!(
             error.message(),
             "Currency is required for MONEY column 'total'"
+        );
+    }
+
+    /// An alias renames the generated column everywhere the table describes
+    /// itself: the column list, the display columns, and the posting
+    /// definition's view of which column is which.
+    #[test]
+    fn accounting_columns_are_created_under_their_aliases() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "journal_rows".into(),
+            // The definition row stands for the column it generates, so this
+            // has to follow that column to its new name.
+            row_display_columns: vec!["accounting".into()],
+            columns: vec![ColumnDefinition {
+                name: "accounting".into(),
+                field_type: "accounting".into(),
+                rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
+                currency: "EUR".to_string(),
+                required: false,
+            }],
+            generated_aliases: vec![
+                GeneratedColumnAlias {
+                    generated_name: ACCOUNTING_NAME_COLUMN.into(),
+                    alias: "popis".into(),
+                },
+                GeneratedColumnAlias {
+                    generated_name: ACCOUNTING_DEBIT_COLUMN.into(),
+                    alias: "md".into(),
+                },
+                GeneratedColumnAlias {
+                    generated_name: ACCOUNT_API_COLUMN.into(),
+                    alias: "ucet".into(),
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert!(prepared.accounting);
+        assert_eq!(prepared.row_display_columns, vec!["popis".to_string()]);
+        assert_eq!(prepared.accounting_columns.name, "popis");
+        assert_eq!(prepared.accounting_columns.debit, "md");
+        assert_eq!(prepared.accounting_columns.credit, ACCOUNTING_CREDIT_COLUMN);
+
+        // The account link keeps its own physical name and its FK, which are
+        // what it is rather than what it is called.
+        assert_eq!(
+            prepared.links,
+            vec![(ACCOUNTS_TABLE_NAME.to_string(), "ucet".to_string())]
+        );
+        let account = prepared
+            .sql_columns
+            .iter()
+            .find(|column| column.display_name == "ucet")
+            .expect("the account link is created under its alias");
+        assert_eq!(account.physical_name, "account_id");
+        assert_eq!(account.field_type, "link(accounts)");
+        assert!(account.required, "a row must still name its account");
+
+        // Required-ness follows the column, not the default name.
+        let tax_point_date = prepared
+            .sql_columns
+            .iter()
+            .find(|column| column.display_name == ACCOUNTING_TAX_POINT_DATE_COLUMN)
+            .expect("the tax point date keeps its name here");
+        assert!(tax_point_date.required);
+    }
+
+    /// The aliases are what the posting definition is registered against, so a
+    /// name that is not really generated has to fail before anything is
+    /// created rather than silently leaving the default in place.
+    #[test]
+    fn an_alias_for_a_column_accounting_does_not_generate_is_refused() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "journal_rows".into(),
+            columns: vec![ColumnDefinition {
+                name: "accounting".into(),
+                field_type: "accounting".into(),
+                rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
+                currency: "EUR".to_string(),
+                required: false,
+            }],
+            generated_aliases: vec![GeneratedColumnAlias {
+                generated_name: "balance".into(),
+                alias: "zostatok".into(),
+            }],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(
+            error.message().contains("No column named 'balance'"),
+            "{}",
+            error.message()
         );
     }
 

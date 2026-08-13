@@ -11,7 +11,7 @@ use tonic::{Request, Response, Status};
 
 use crate::{
     column_types::registry::{COLUMN_TYPE_CATALOG, ColumnTypeSpec, TypeSpelling},
-    table_definition::models::expand_generated_columns,
+    table_definition::models::{GeneratedAliases, expand_generated_columns},
 };
 
 /// Renders the column-type catalog. The vocabulary itself lives in
@@ -83,12 +83,15 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
         currency: String::new(),
         required: false,
     };
-    let expanded = expand_generated_columns(vec![definition_row]).map_err(|error| {
-        crate::error::internal(format!(
-            "Compound type '{}' does not expand: {error}",
-            spec.name
-        ))
-    })?;
+    // The default names, which is what this catalog reports: an alias is the
+    // declaring client's choice, made per table rather than per type.
+    let expanded = expand_generated_columns(vec![definition_row], &GeneratedAliases::default())
+        .map_err(|error| {
+            crate::error::internal(format!(
+                "Compound type '{}' does not expand: {error}",
+                spec.name
+            ))
+        })?;
 
     Ok(expanded
         .into_iter()

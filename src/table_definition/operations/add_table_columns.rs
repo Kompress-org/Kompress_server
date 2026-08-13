@@ -6,7 +6,8 @@ use crate::table_definition::operations::post_table_definition::{
     validate_exact_identifier, validate_profile_scope, validate_table_identifier,
 };
 use crate::table_definition::models::{
-    expand_generated_columns, link_target, map_field_type, validate_quantity_ledger_column,
+    GeneratedAliases, expand_generated_columns, link_target, map_field_type,
+    validate_quantity_ledger_column,
 };
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 use crate::table_definition::managed_table::link_version_column_name;
@@ -130,7 +131,10 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
         .iter()
         .map(|column| column.name.clone())
         .collect::<HashSet<_>>();
-    let requested_columns = expand_generated_columns(request.columns)?;
+    // ACCOUNTING and ACCOUNTING_TRANSFER are refused above, so the only
+    // generated columns an append can name are the phone and IBAN companions.
+    let aliases = GeneratedAliases::new(&request.generated_aliases)?;
+    let requested_columns = expand_generated_columns(request.columns, &aliases)?;
     let mut seen_columns = HashSet::new();
     let mut columns = Vec::with_capacity(requested_columns.len());
     for column in requested_columns {

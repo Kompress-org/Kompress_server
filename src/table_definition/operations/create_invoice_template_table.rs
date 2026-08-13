@@ -328,6 +328,9 @@ fn table_request_for_scope(
         } else {
             request.row_display_columns.clone()
         },
+        // A template declares plain columns, so nothing here is generated and
+        // there is nothing to rename.
+        generated_aliases: Vec::new(),
     })
 }
 
