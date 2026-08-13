@@ -97,7 +97,20 @@ pub(crate) async fn resolve_account_input(
                 &account,
                 &currency,
             )
-            .await?;
+            .await
+            .map_err(|mut status| {
+                let missing_account = status
+                    .metadata()
+                    .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
+                    .is_some_and(|reason| reason == common::grpc_error::ACCOUNT_NOT_FOUND_REASON);
+                if missing_account {
+                    status.metadata_mut().insert_bin(
+                        common::grpc_error::ACCOUNT_FIELD_METADATA_KEY,
+                        tonic::metadata::MetadataValue::from_bytes(binding.public_name.as_bytes()),
+                    );
+                }
+                status
+            })?;
             Value {
                 kind: Some(Kind::StringValue(account_id.to_string())),
             }

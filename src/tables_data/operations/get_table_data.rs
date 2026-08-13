@@ -26,6 +26,25 @@ use crate::column_types::money::money_from_decimal;
 use super::{expose_account_output, load_account_binding};
 use crate::tables_data::account_binding::AccountBinding;
 
+async fn expose_managed_account_path(
+    db_pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
+    account_id: i64,
+    data: &mut HashMap<String, String>,
+) -> Result<(), Status> {
+    if table_name == crate::accounting::ACCOUNTS_TABLE_NAME {
+        let account = crate::accounting::external_account_for_id(
+            db_pool,
+            profile_name,
+            account_id,
+        )
+        .await?;
+        data.insert(common::system_column::ACCOUNT_API_COLUMN.to_string(), account);
+    }
+    Ok(())
+}
+
 pub async fn get_table_data(
     db_pool: &PgPool,
     request: GetTableDataRequest,
@@ -475,6 +494,14 @@ async fn load_link_rows_batch(
             user_timezone,
         )?;
         expose_account_output(db_pool, profile_name, plan.account_binding.as_ref(), &mut saved_data).await?;
+        expose_managed_account_path(
+            db_pool,
+            profile_name,
+            &plan.resolved.table_name,
+            id,
+            &mut saved_data,
+        )
+        .await?;
         let row_display_columns = public_row_display_columns(plan);
         let saved_display_values = display_values(&saved_data, &row_display_columns);
         let saved = GetTableDataResponse {
@@ -495,6 +522,14 @@ async fn load_link_rows_batch(
                 user_timezone,
             )?;
             expose_account_output(db_pool, profile_name, plan.account_binding.as_ref(), &mut current_data).await?;
+            expose_managed_account_path(
+                db_pool,
+                profile_name,
+                &plan.resolved.table_name,
+                id,
+                &mut current_data,
+            )
+            .await?;
             Some(GetTableDataResponse {
                 row_display_values: display_values(&current_data, &row_display_columns),
                 data: current_data,
@@ -756,6 +791,14 @@ async fn load_table_data_payload_with_plan(
         data.insert(column_name.clone(), value);
     }
     expose_account_output(db_pool, profile_name, plan.account_binding.as_ref(), &mut data).await?;
+    expose_managed_account_path(
+        db_pool,
+        profile_name,
+        &plan.resolved.table_name,
+        record_id,
+        &mut data,
+    )
+    .await?;
     let row_display_columns = public_row_display_columns(plan);
     let row_display_values = display_values(&data, &row_display_columns);
     let mut links = Vec::new();

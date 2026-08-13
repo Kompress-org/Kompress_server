@@ -27,6 +27,33 @@ pub(crate) fn row_id_conflict(message: String) -> tonic::Status {
     status
 }
 
+pub(crate) fn account_not_found(
+    account: &str,
+    existing_prefix: &str,
+    currency: &str,
+) -> tonic::Status {
+    let mut status = tonic::Status::not_found(format!("Account '{account}' was not found"));
+    status.metadata_mut().insert(
+        common::grpc_error::ERROR_REASON_METADATA_KEY,
+        tonic::metadata::MetadataValue::from_static(common::grpc_error::ACCOUNT_NOT_FOUND_REASON),
+    );
+    status.metadata_mut().insert_bin(
+        common::grpc_error::ACCOUNT_PATH_METADATA_KEY,
+        tonic::metadata::MetadataValue::from_bytes(account.as_bytes()),
+    );
+    status.metadata_mut().insert_bin(
+        common::grpc_error::ACCOUNT_PREFIX_METADATA_KEY,
+        tonic::metadata::MetadataValue::from_bytes(existing_prefix.as_bytes()),
+    );
+    if let Ok(value) = currency.parse() {
+        status.metadata_mut().insert(
+            common::grpc_error::ACCOUNT_CURRENCY_METADATA_KEY,
+            value,
+        );
+    }
+    status
+}
+
 pub(crate) fn versioned_update_confirmation(
     message: String,
     affected_profiles: &[String],

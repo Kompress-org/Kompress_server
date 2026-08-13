@@ -5,7 +5,7 @@ pub mod grpc;
 pub(crate) mod operations;
 pub mod idempotency_cleanup;
 mod retry;
-mod status;
+pub(crate) mod status;
 
 pub use operations::{
     delete_table_data, get_table_data, get_table_data_by_position,

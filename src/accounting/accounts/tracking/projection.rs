@@ -152,15 +152,25 @@ pub async fn resolve_external_account_id(
     let denomination_currency = normalize_currency_code(denomination_currency)?;
     let accounts = resolve_account_tracking_relation(db_pool, profile_name).await?;
     let paths = load_account_paths(db_pool, &accounts).await?;
+    let existing_prefix = paths
+        .values()
+        .filter(|segments| {
+            segments.len() < path.segments().len()
+                && path.segments().starts_with(segments.as_slice())
+        })
+        .max_by_key(|segments| segments.len())
+        .map(|segments| segments.join("/"))
+        .unwrap_or_default();
     let ids = paths
         .into_iter()
         .filter_map(|(id, segments)| (segments == path.segments()).then_some(id))
         .collect::<Vec<_>>();
     if ids.is_empty() {
-        return Err(Status::not_found(format!(
-            "Account '{}' was not found",
-            path.as_external()
-        )));
+        return Err(crate::tables_data::status::account_not_found(
+            &path.as_external(),
+            &existing_prefix,
+            &denomination_currency,
+        ));
     }
     let account_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         "SELECT id FROM {} WHERE id = ANY($1) AND denomination_currency = $2 AND deleted = FALSE",

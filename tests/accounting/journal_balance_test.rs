@@ -328,7 +328,7 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
     let profile_name = test_profile_name(&pool).await;
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
 
-    ensure_account(
+    let created = ensure_account(
         &pool,
         EnsureAccountRequest {
             profile_name: profile_name.clone(),
@@ -338,6 +338,18 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
     )
     .await
     .expect("user must be able to create an account");
+
+    let exposed = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "accounts".to_string(),
+            id: created.id,
+        },
+    )
+    .await
+    .expect("created account must be readable through the forms data path");
+    assert_eq!(exposed.data["account"], "311");
 
     let account = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT segment, denomination_currency, debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
@@ -427,6 +439,49 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
         .expect("test account path must be created");
     }
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+
+    let missing_account = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "account_boundary_rows".to_string(),
+            data: std::collections::HashMap::from([
+                ("name".to_string(), text_value("UNKNOWN-ACCOUNT")),
+                ("tax_point_date".to_string(), text_value("2026-01-01")),
+                ("account".to_string(), text_value("311/30/01")),
+                ("debit".to_string(), text_value("1")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect_err("POST must identify a missing account without creating it");
+    assert_eq!(missing_account.code(), Code::NotFound);
+    assert_eq!(
+        missing_account
+            .metadata()
+            .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
+            .unwrap(),
+        common::grpc_error::ACCOUNT_NOT_FOUND_REASON,
+    );
+    assert_eq!(
+        missing_account
+            .metadata()
+            .get_bin(common::grpc_error::ACCOUNT_PREFIX_METADATA_KEY)
+            .unwrap()
+            .to_bytes()
+            .unwrap(),
+        "311".as_bytes(),
+    );
+
+    let accidentally_created = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*) FROM "{}".accounts WHERE segment IN ('30', '01')"#,
+        profile_name,
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("account table must remain readable");
+    assert_eq!(accidentally_created, 0);
 
     let missing_error = post_table_data(
         &pool,
