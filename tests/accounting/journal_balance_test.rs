@@ -610,6 +610,14 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
 async fn foreign_account_posting_projects_accounting_and_denomination_balances() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('foreign-account-posting-accountant', 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must be created");
     let account = ensure_account(
         &pool,
         EnsureAccountRequest {
@@ -646,7 +654,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     let rate_date = Date::new(2026, 7, 3).expect("valid Friday");
     import_ecb_rate(&pool, rate_date, "CZK", dec!(25)).await;
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
-    post_table_data(
+    post_accounting_table_data_idempotent_for_timezone(
         &pool,
         PostTableDataRequest {
             profile_name: profile_name.clone(),
@@ -661,7 +669,18 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
                 ("debit".to_string(), text_value("2500")),
             ]),
         },
+        ExchangeRateSelection {
+            date_rule: ExchangeRateDateRule::PreviousPublication as i32,
+            source: ExchangeRateSource::Ecb as i32,
+            specific_rate_date: None,
+            manual_units_per_eur: None,
+            reason: String::new(),
+        },
+        accountant_id,
+        Uuid::new_v4(),
         &indexer_tx,
+        "Europe/Bratislava",
+        Some("SK"),
     )
     .await
     .expect("CZK source amount must be converted and posted");
@@ -694,7 +713,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     assert_eq!(journal_line.get::<String, _>("rate_date"), "2026-07-03");
     assert_eq!(journal_line.get::<Decimal, _>("units_per_eur"), dec!(25));
 
-    post_table_data(
+    post_accounting_table_data_idempotent_for_timezone(
         &pool,
         PostTableDataRequest {
             profile_name: profile_name.clone(),
@@ -709,7 +728,18 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
                 ("debit".to_string(), text_value("2500")),
             ]),
         },
+        ExchangeRateSelection {
+            date_rule: ExchangeRateDateRule::PreviousPublication as i32,
+            source: ExchangeRateSource::Ecb as i32,
+            specific_rate_date: None,
+            manual_units_per_eur: None,
+            reason: String::new(),
+        },
+        accountant_id,
+        Uuid::new_v4(),
         &indexer_tx,
+        "Europe/Bratislava",
+        Some("SK"),
     )
     .await
     .expect("second CZK source amount must update both account balances");
@@ -854,6 +884,18 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
 async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
+    for account in ["311", "604"] {
+        ensure_account(
+            &pool,
+            EnsureAccountRequest {
+                profile_name: profile_name.clone(),
+                account: account.to_string(),
+                denomination_currency: "EUR".to_string(),
+            },
+        )
+        .await
+        .expect("test account must be created");
+    }
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {

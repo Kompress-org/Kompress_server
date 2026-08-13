@@ -15,7 +15,7 @@ use jiff_sqlx::ToSqlx;
 use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
-use server::accounting::post_journal;
+use server::accounting::{post_journal, post_journal_for_actor};
 use server::ecb::{
     ACTIVE_RATE_INDEX, EcbConversionContext, EcbError, PostedValueReference, convert_to_eur,
     convert_to_eur_with_custom_rate, preview_ecb_conversion,
@@ -28,6 +28,7 @@ use server::tables_data::{
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use tonic::Status;
+use uuid::Uuid;
 
 use crate::common::{provision_accounting, setup_isolated_db, test_profile_name};
 
@@ -788,6 +789,14 @@ async fn posted_line(pool: &PgPool, profile_name: &str, journal_id: i64) -> (Dec
 #[tokio::test]
 async fn two_postings_on_one_day_can_use_different_rates() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('different-rates-accountant', 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must be created");
     import_ecb_rate(&pool, date(FRIDAY), "USD", dec!(2), 'f').await;
     enter_custom_rate(
         &pool,
@@ -799,12 +808,20 @@ async fn two_postings_on_one_day_can_use_different_rates() {
     )
     .await;
 
-    let official = post_journal(&pool, foreign_posting(&profile_name, "FX1", false))
-        .await
-        .unwrap();
-    let chosen = post_journal(&pool, foreign_posting(&profile_name, "FX2", true))
-        .await
-        .unwrap();
+    let official = post_journal_for_actor(
+        &pool,
+        foreign_posting(&profile_name, "FX1", false),
+        accountant_id,
+    )
+    .await
+    .unwrap();
+    let chosen = post_journal_for_actor(
+        &pool,
+        foreign_posting(&profile_name, "FX2", true),
+        accountant_id,
+    )
+    .await
+    .unwrap();
 
     // Same day, same currency, same amount: each posting got the rate it asked for.
     assert_eq!(

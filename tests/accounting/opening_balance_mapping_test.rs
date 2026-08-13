@@ -12,8 +12,8 @@ use common::proto::komp_ac::table_definition::{
 use server::accounting::{
     SUPPORTED_ACCOUNTING_CURRENCY, close_accounting_period, close_journal,
     configure_accounting_period, ensure_account, list_opening_balance_accounts,
-    generate_accounting_transfer, list_period_balances, map_opening_balance_account, post_journal,
-    provision_accounts_system_table, provision_journal_system_table,
+    generate_accounting_transfer, list_period_balances, map_opening_balance_account,
+    post_journal_for_actor, provision_accounts_system_table, provision_journal_system_table,
 };
 use server::quantity_ledger::provision_quantity_ledger_system_table;
 use server::table_definition::post_table_definition;
@@ -109,7 +109,7 @@ async fn post_closed_in_currency(
     lines: Vec<JournalLineInput>,
     accountant_id: Uuid,
 ) {
-    let journal = post_journal(
+    let journal = post_journal_for_actor(
         pool,
         PostJournalRequest {
             profile_name: profile_name.to_string(),
@@ -120,6 +120,7 @@ async fn post_closed_in_currency(
             journal_name: journal_name.to_string(),
             accounting_date: accounting_date.to_string(),
         },
+        accountant_id,
     )
     .await
     .expect("journal must post");

@@ -275,10 +275,12 @@ async fn robust_database_enforces_ecb_append_only_records() {
         r#"INSERT INTO ecb_conversion_evidence (
                table_definition_id, record_id, row_revision, column_physical_name,
                original_amount, original_currency, eur_amount,
-               conversion_context, conversion_basis_date, determination_method, rounding_method
+               conversion_context, conversion_basis_date, determination_method, rounding_method,
+               selection_reason, selected_by_user_id
            )
            VALUES ($1, 1, 1, 'column_0', 10, 'EUR', 10,
-                   'financial_statement', $2, 'already_eur', 'none')
+                   'financial_statement', $2, 'already_eur', 'none', '',
+                   (SELECT id FROM users WHERE username = 'superadmin'))
            RETURNING id"#,
     )
     .bind(table_definition_id)
