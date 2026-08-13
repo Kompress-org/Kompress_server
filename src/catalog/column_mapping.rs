@@ -34,6 +34,8 @@ pub struct TableColumnMapping {
 pub struct CompanionColumns {
     /// (parent display name, role) -> companion display name.
     by_parent_and_role: HashMap<(String, String), String>,
+    /// Companion display name -> parent display name.
+    parent_by_companion: HashMap<String, String>,
 }
 
 impl CompanionColumns {
@@ -43,7 +45,7 @@ impl CompanionColumns {
             .map(|mapping| (mapping.physical_name.as_str(), mapping.display_name.as_str()))
             .collect::<HashMap<_, _>>();
 
-        let by_parent_and_role = mappings
+        let relationships = mappings
             .iter()
             .filter_map(|mapping| {
                 let parent_physical = mapping.generated_from_physical_column.as_deref()?;
@@ -54,19 +56,41 @@ impl CompanionColumns {
                 // whatever asked for it says so in its own words.
                 let parent_display = display_by_physical.get(parent_physical)?;
                 Some((
-                    ((*parent_display).to_string(), role.to_string()),
+                    (*parent_display).to_string(),
+                    role.to_string(),
                     mapping.display_name.clone(),
                 ))
             })
+            .collect::<Vec<_>>();
+
+        let by_parent_and_role = relationships
+            .iter()
+            .map(|(parent, role, companion)| {
+                ((parent.clone(), role.clone()), companion.clone())
+            })
+            .collect();
+        let parent_by_companion = relationships
+            .into_iter()
+            .map(|(parent, _, companion)| (companion, parent))
             .collect();
 
-        Self { by_parent_and_role }
+        Self {
+            by_parent_and_role,
+            parent_by_companion,
+        }
     }
 
     /// The column playing `role` for `parent`, if the table has one.
     pub fn of(&self, parent: &str, role: &str) -> Option<&str> {
         self.by_parent_and_role
             .get(&(parent.to_string(), role.to_string()))
+            .map(String::as_str)
+    }
+
+    /// The column that generated `companion`, under the name it carries now.
+    pub fn parent_of(&self, companion: &str) -> Option<&str> {
+        self.parent_by_companion
+            .get(companion)
             .map(String::as_str)
     }
 
@@ -311,7 +335,10 @@ mod tests {
 
         assert_eq!(companions.of("mobil", "extension"), Some("klapka"));
         assert_eq!(companions.of("mobil", "country"), Some("krajina"));
+        assert_eq!(companions.parent_of("klapka"), Some("mobil"));
+        assert_eq!(companions.parent_of("krajina"), Some("mobil"));
         assert_eq!(companions.of("mobil", "bban"), None);
+        assert_eq!(companions.parent_of("unrelated"), None);
         assert_eq!(companions.of("unrelated", "country"), None);
 
         let mut all = companions.all_of("mobil").collect::<Vec<_>>();

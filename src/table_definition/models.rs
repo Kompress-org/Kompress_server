@@ -181,7 +181,7 @@ pub fn is_generated_iban_field_type(field_type: &str) -> bool {
 /// here: a companion's name no longer has to contain its parent's, so there is
 /// nothing in the name to work it out from.
 pub fn column_behavior(
-    column_name: &str,
+    _column_name: &str,
     field_type: &str,
     generated_from: Option<&str>,
 ) -> ColumnBehavior {
@@ -201,18 +201,6 @@ pub fn column_behavior(
             | "iban_branch_identifier"
     );
     let read_only = read_only || is_accounting_transfer_source_type(&normalized);
-    let suffix = match normalized.as_str() {
-        "phone_extension" => "_ext",
-        "phone_type" => "_type",
-        "phone_country" => "_country",
-        "phone_calling_code" => "_calling_code",
-        "iban_country" => "_country",
-        "iban_bban" => "_bban",
-        "iban_bank_identifier" => "_bank_identifier",
-        "iban_branch_identifier" => "_branch_identifier",
-        _ => "",
-    };
-
     ColumnBehavior {
         generated,
         read_only,
@@ -223,14 +211,8 @@ pub fn column_behavior(
         renameable: !transfer_generated,
         generated_from: if transfer_generated {
             ACCOUNTING_TRANSFER_FIELD_TYPE.to_string()
-        } else if let Some(parent) = generated_from {
-            parent.to_string()
         } else {
-            // Nothing recorded: fall back to the naming convention, which is
-            // still true of every companion that has never been renamed.
-            generated
-                .then(|| column_name.strip_suffix(suffix).unwrap_or_default().to_string())
-                .unwrap_or_default()
+            generated_from.unwrap_or_default().to_string()
         },
     }
 }

@@ -349,62 +349,56 @@ mod tests {
     fn enriches_phone_companion_values() {
         let mut data = HashMap::from([
             (
-                "work_phone".to_string(),
+                "mobil".to_string(),
                 Value {
                     kind: Some(Kind::StringValue("0905 123 456".to_string())),
                 },
             ),
             (
-                "work_phone_ext".to_string(),
+                "klapka".to_string(),
                 Value {
                     kind: Some(Kind::StringValue(" 204 ".to_string())),
                 },
             ),
         ]);
         let logical_types = HashMap::from([
-            ("work_phone".to_string(), "phone".to_string()),
-            ("work_phone_ext".to_string(), "phone_extension".to_string()),
-            ("work_phone_type".to_string(), "phone_type".to_string()),
-            (
-                "work_phone_country".to_string(),
-                "phone_country".to_string(),
-            ),
-            (
-                "work_phone_calling_code".to_string(),
-                "phone_calling_code".to_string(),
-            ),
+            ("mobil".to_string(), "phone".to_string()),
+            ("klapka".to_string(), "phone_extension".to_string()),
+            ("druh".to_string(), "phone_type".to_string()),
+            ("krajina".to_string(), "phone_country".to_string()),
+            ("predvolba".to_string(), "phone_calling_code".to_string()),
         ]);
 
         let companions = companions(
-            "work_phone",
+            "mobil",
             &[
-                ("extension", "work_phone_ext"),
-                ("type", "work_phone_type"),
-                ("country", "work_phone_country"),
-                ("calling_code", "work_phone_calling_code"),
+                ("extension", "klapka"),
+                ("type", "druh"),
+                ("country", "krajina"),
+                ("calling_code", "predvolba"),
             ],
         );
 
         enrich_phone_values(&mut data, &logical_types, &companions, Some("SK"), true).unwrap();
 
         assert_eq!(
-            data["work_phone"].kind,
+            data["mobil"].kind,
             Some(Kind::StringValue("+421905123456".to_string()))
         );
         assert_eq!(
-            data["work_phone_ext"].kind,
+            data["klapka"].kind,
             Some(Kind::StringValue("204".to_string()))
         );
         assert_eq!(
-            data["work_phone_type"].kind,
+            data["druh"].kind,
             Some(Kind::StringValue("mobile".to_string()))
         );
         assert_eq!(
-            data["work_phone_country"].kind,
+            data["krajina"].kind,
             Some(Kind::StringValue("SK".to_string()))
         );
         assert_eq!(
-            data["work_phone_calling_code"].kind,
+            data["predvolba"].kind,
             Some(Kind::NumberValue(421.0))
         );
     }

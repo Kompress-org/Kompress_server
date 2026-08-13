@@ -197,7 +197,7 @@ mod tests {
     fn enriches_iban_field_values() {
         let mut data = HashMap::from([
             (
-                "bank_account".to_string(),
+                "ucet".to_string(),
                 Value {
                     kind: Some(Kind::StringValue(
                         "SK31 1200 0000 1987 4263 7541".to_string(),
@@ -205,59 +205,50 @@ mod tests {
                 },
             ),
             (
-                "bank_account_country".to_string(),
+                "krajina".to_string(),
                 Value {
                     kind: Some(Kind::StringValue("forged".to_string())),
                 },
             ),
         ]);
         let logical_types = HashMap::from([
-            ("bank_account".to_string(), "iban".to_string()),
-            (
-                "bank_account_country".to_string(),
-                "iban_country".to_string(),
-            ),
-            ("bank_account_bban".to_string(), "iban_bban".to_string()),
-            (
-                "bank_account_bank_identifier".to_string(),
-                "iban_bank_identifier".to_string(),
-            ),
-            (
-                "bank_account_branch_identifier".to_string(),
-                "iban_branch_identifier".to_string(),
-            ),
+            ("ucet".to_string(), "iban".to_string()),
+            ("krajina".to_string(), "iban_country".to_string()),
+            ("bban".to_string(), "iban_bban".to_string()),
+            ("banka".to_string(), "iban_bank_identifier".to_string()),
+            ("pobocka".to_string(), "iban_branch_identifier".to_string()),
         ]);
 
         let companions = companions(
-            "bank_account",
+            "ucet",
             &[
-                ("country", "bank_account_country"),
-                ("bban", "bank_account_bban"),
-                ("bank_identifier", "bank_account_bank_identifier"),
-                ("branch_identifier", "bank_account_branch_identifier"),
+                ("country", "krajina"),
+                ("bban", "bban"),
+                ("bank_identifier", "banka"),
+                ("branch_identifier", "pobocka"),
             ],
         );
 
         enrich_iban_values(&mut data, &logical_types, &companions).unwrap();
 
         assert_eq!(
-            data["bank_account"].kind,
+            data["ucet"].kind,
             Some(Kind::StringValue("SK3112000000198742637541".to_string()))
         );
         assert_eq!(
-            data["bank_account_country"].kind,
+            data["krajina"].kind,
             Some(Kind::StringValue("SK".to_string()))
         );
         assert_eq!(
-            data["bank_account_bban"].kind,
+            data["bban"].kind,
             Some(Kind::StringValue("12000000198742637541".to_string()))
         );
         assert_eq!(
-            data["bank_account_bank_identifier"].kind,
+            data["banka"].kind,
             Some(Kind::StringValue("1200".to_string()))
         );
         assert_eq!(
-            data["bank_account_branch_identifier"].kind,
+            data["pobocka"].kind,
             Some(Kind::NullValue(0))
         );
     }

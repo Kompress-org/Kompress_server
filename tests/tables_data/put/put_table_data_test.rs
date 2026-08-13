@@ -1,12 +1,13 @@
 // tests/tables_data/handlers/put_table_data_test.rs
 
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition as TableColumnDefinition, PostTableDefinitionRequest,
+    ColumnDefinition as TableColumnDefinition, GeneratedColumnAlias, PostTableDefinitionRequest,
+    RenameColumnAliasRequest,
 };
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PutTableDataRequest};
 use prost_types::{Value, value::Kind};
 use rstest::{fixture, rstest};
-use server::table_definition::post_table_definition;
+use server::table_definition::{post_table_definition, rename_column_alias};
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 // The post_table_data handler is used in the "Arrange" step of each test to create initial data.
@@ -652,6 +653,119 @@ async fn test_update_boolean_system_column_validation(#[future] test_context: Te
     .await
     .unwrap();
     assert!(deleted);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn renamed_phone_parent_and_companions_remain_connected_on_put() {
+    let pool = setup_test_db().await;
+    let unique_id = generate_unique_id();
+    let profile_name = format!("phone_alias_profile_{unique_id}");
+    let table_name = format!("phone_alias_table_{unique_id}");
+    let (indexer_tx, mut indexer_rx) = mpsc::channel(100);
+    tokio::spawn(async move { while indexer_rx.recv().await.is_some() {} });
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            generated_aliases: vec![
+                GeneratedColumnAlias {
+                    generated_name: "work_phone_ext".into(),
+                    alias: "klapka".into(),
+                },
+                GeneratedColumnAlias {
+                    generated_name: "work_phone_country".into(),
+                    alias: "krajina".into(),
+                },
+            ],
+            global: false,
+            accounting_currency: "EUR".into(),
+            profile_name: profile_name.clone(),
+            table_name: table_name.clone(),
+            columns: vec![TableColumnDefinition {
+                required: false,
+                quantity_ledger: false,
+                rounding: 0,
+                name: "work_phone".into(),
+                field_type: "phone".into(),
+                currency: String::new(),
+            }],
+            indexes: Vec::new(),
+            row_display_columns: Vec::new(),
+        },
+    )
+    .await
+    .expect("phone table should be created");
+
+    let inserted = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: table_name.clone(),
+            data: HashMap::from([
+                ("work_phone".to_string(), string_to_proto_value("+421905123456")),
+                ("klapka".to_string(), string_to_proto_value("204")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("row with aliased phone companions should be created");
+
+    for (old_column_name, new_column_name) in
+        [("work_phone", "mobil"), ("klapka", "pobocka")]
+    {
+        rename_column_alias(
+            &pool,
+            RenameColumnAliasRequest {
+                profile_name: profile_name.clone(),
+                table_name: table_name.clone(),
+                old_column_name: old_column_name.into(),
+                new_column_name: new_column_name.into(),
+            },
+        )
+        .await
+        .expect("phone column rename should preserve provenance");
+    }
+
+    put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: table_name.clone(),
+            id: inserted.inserted_id,
+            data: HashMap::from([("pobocka".to_string(), string_to_proto_value("321"))]),
+            expected_revision: inserted.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("renamed extension should still resolve its renamed phone parent");
+
+    let physical_columns = db_columns_for(
+        &pool,
+        &profile_name,
+        &table_name,
+        &["mobil", "pobocka", "krajina"],
+    )
+    .await;
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT "{}" AS phone, "{}" AS extension, "{}" AS country
+           FROM "{}"."{}" WHERE id = $1"#,
+        physical_columns[0],
+        physical_columns[1],
+        physical_columns[2],
+        profile_name,
+        table_name,
+    )))
+    .bind(inserted.inserted_id)
+    .fetch_one(&pool)
+    .await
+    .expect("renamed phone values should be readable");
+
+    assert_eq!(row.get::<String, _>("phone"), "+421905123456");
+    assert_eq!(row.get::<String, _>("extension"), "321");
+    assert_eq!(row.get::<String, _>("country"), "SK");
 }
 
 include!("put_table_data_test2.rs");

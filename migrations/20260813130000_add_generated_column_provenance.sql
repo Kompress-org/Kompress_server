@@ -32,25 +32,46 @@ CREATE UNIQUE INDEX table_definition_columns_one_column_per_generated_role
     )
     WHERE generated_from_physical_column IS NOT NULL;
 
--- Backfill. Every existing companion is named <parent>_<suffix>, because until
--- now nothing could give one any other name -- so the convention is exactly
--- true here, and this is the last time it is relied on.
+-- Backfill by the expansion order and field types, not by display names: either
+-- the parent or a companion may already have been renamed. PHONE and IBAN have
+-- always emitted their four companions immediately after the parent, in this
+-- order.
 UPDATE table_definition_columns AS companion
 SET generated_from_physical_column = parent.physical_name,
     generated_role = mapping.role
 FROM (
     VALUES
-        ('phone_extension', 'phone', 'extension', '_ext'),
-        ('phone_type', 'phone', 'type', '_type'),
-        ('phone_country', 'phone', 'country', '_country'),
-        ('phone_calling_code', 'phone', 'calling_code', '_calling_code'),
-        ('iban_country', 'iban', 'country', '_country'),
-        ('iban_bban', 'iban', 'bban', '_bban'),
-        ('iban_bank_identifier', 'iban', 'bank_identifier', '_bank_identifier'),
-        ('iban_branch_identifier', 'iban', 'branch_identifier', '_branch_identifier')
-) AS mapping(companion_type, parent_type, role, suffix),
+        ('phone_extension', 'phone', 1, 'extension'),
+        ('phone_type', 'phone', 2, 'type'),
+        ('phone_country', 'phone', 3, 'country'),
+        ('phone_calling_code', 'phone', 4, 'calling_code'),
+        ('iban_country', 'iban', 1, 'country'),
+        ('iban_bban', 'iban', 2, 'bban'),
+        ('iban_bank_identifier', 'iban', 3, 'bank_identifier'),
+        ('iban_branch_identifier', 'iban', 4, 'branch_identifier')
+) AS mapping(companion_type, parent_type, ordinal_offset, role),
     table_definition_columns AS parent
 WHERE lower(companion.field_type) = mapping.companion_type
   AND parent.table_definition_id = companion.table_definition_id
   AND lower(parent.field_type) = mapping.parent_type
-  AND companion.display_name = parent.display_name || mapping.suffix;
+  AND companion.ordinal = parent.ordinal + mapping.ordinal_offset;
+
+-- The new write path deliberately has no name-based fallback. Refuse an
+-- upgrade whose historical rows do not match the expansion invariant instead
+-- of installing metadata that would make those tables fail later at row write.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1
+        FROM table_definition_columns
+        WHERE lower(field_type) IN (
+            'phone_extension', 'phone_type', 'phone_country', 'phone_calling_code',
+            'iban_country', 'iban_bban', 'iban_bank_identifier', 'iban_branch_identifier'
+        )
+          AND generated_from_physical_column IS NULL
+    ) THEN
+        RAISE EXCEPTION
+            'Could not recover generated-column provenance for every PHONE/IBAN companion';
+    END IF;
+END
+$$;

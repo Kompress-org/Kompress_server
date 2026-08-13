@@ -358,9 +358,12 @@ async fn put_table_data_attempt(
             .get(key)
             .is_some_and(|field_type| field_type.eq_ignore_ascii_case("phone_extension"))
         {
-            if let Some(phone_name) = key.strip_suffix("_ext") {
-                required_columns.insert(phone_name.to_string());
-            }
+            let phone_name = companions.parent_of(key).ok_or_else(|| {
+                crate::error::internal(format!(
+                    "Phone extension '{key}' has no recorded parent column"
+                ))
+            })?;
+            required_columns.insert(phone_name.to_string());
         }
     }
 
@@ -564,15 +567,19 @@ async fn put_table_data_attempt(
     // Create final context by merging current data with updates
     let mut final_context_data = current_row_data.clone();
     final_context_data.extend(update_data.clone());
-    for (column_name, field_type) in &logical_types {
-        if !field_type.eq_ignore_ascii_case("phone_extension") {
+    for (phone_name, field_type) in &logical_types {
+        if !field_type.eq_ignore_ascii_case("phone") {
             continue;
         }
-        let Some(phone_name) = column_name.strip_suffix("_ext") else {
-            continue;
-        };
+        let extension_name = companions
+            .of(phone_name, crate::table_definition::models::companion_role::EXTENSION)
+            .ok_or_else(|| {
+                crate::error::internal(format!(
+                    "Phone column '{phone_name}' has no recorded extension column"
+                ))
+            })?;
         if final_context_data
-            .get(column_name)
+            .get(extension_name)
             .is_some_and(|extension| !extension.is_empty())
             && !final_context_data
                 .get(phone_name)
@@ -580,7 +587,7 @@ async fn put_table_data_attempt(
         {
             return Err(Status::invalid_argument(format!(
                 "Phone extension '{}' requires a non-empty phone number '{}'",
-                column_name, phone_name
+                extension_name, phone_name
             )));
         }
     }
