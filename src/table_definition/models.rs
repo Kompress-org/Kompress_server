@@ -219,11 +219,9 @@ pub fn column_behavior(
 
 /// What a companion *is* to the column that generated it.
 ///
-/// This is the part that used to be missing. A companion's name is the user's
-/// to choose, so the name cannot say which companion it is; the role does, and
-/// it is stored next to the column. Everything that has to find a companion --
-/// the write path enriching a phone number, a client asking what a column is --
-/// asks for a role, never for a name.
+/// A companion's name is the user's to choose, so the name cannot say which
+/// companion it is; the role does, and it is stored next to the column.
+/// Everything that has to find a companion asks for a role, never for a name.
 pub mod companion_role {
     pub const EXTENSION: &str = "extension";
     pub const TYPE: &str = "type";
@@ -379,8 +377,7 @@ impl GeneratedAliases {
 ///
 /// A column the user declared carries no provenance. A generated one carries
 /// the name of the column that generated it and the role it plays for it --
-/// the relationship that used to be recoverable only by taking the name apart,
-/// and is now recorded.
+/// the relationship stored with the generated column.
 #[derive(Debug, Clone)]
 pub struct ExpandedColumn {
     pub definition: ColumnDefinition,

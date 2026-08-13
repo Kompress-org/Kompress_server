@@ -26,10 +26,9 @@ pub struct TableColumnMapping {
 /// Which column plays which role for which parent, under the names they
 /// currently carry.
 ///
-/// This is what replaced rebuilding a companion's name from its parent's. The
-/// answer comes from what was written down when the column was created, so it
-/// stays right however either column has since been renamed -- ask for "this
-/// phone's country", never for `format!("{parent}_country")`.
+/// The answer comes from what was written when the column was created, so it
+/// stays right however either column is renamed: ask for "this phone's
+/// country", never for `format!("{parent}_country")`.
 #[derive(Debug, Default, Clone)]
 pub struct CompanionColumns {
     /// (parent display name, role) -> companion display name.

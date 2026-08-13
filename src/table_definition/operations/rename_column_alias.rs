@@ -130,8 +130,7 @@ async fn execute_rename_column_alias(
     // A PHONE or IBAN companion, and the column that generated it, are both
     // renameable: which column plays which role is recorded on the column
     // itself (`generated_from_physical_column`, `generated_role`), so the write
-    // path finds them by role and never by name. Before that was recorded, a
-    // rename here would quietly hide a companion from enrichment.
+    // path finds them by role and never by name.
 
     // Renaming touches no row. The data column is named by something the user
     // never sees and never changes, and every stored reference to it -- scripts,
