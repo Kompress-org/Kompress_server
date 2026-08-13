@@ -1,7 +1,7 @@
 // src/search/structured/grpc.rs
 use crate::catalog::column_mapping::{
     TableColumnMapping, display_to_physical_map, load_internal_column_names,
-    load_table_column_mappings,
+    load_table_column_mappings, physical_to_display_map,
     remap_row_json_to_display_names,
 };
 use common::system_column::{is_internal_column, is_system_column};
@@ -46,6 +46,8 @@ impl Search2 for Search2Service {
 
         let rows = execute_query(
             &self.db_pool,
+            &req.profile_name,
+            &req.table_name,
             &sql,
             &bind_values,
             &column_mappings,
@@ -339,11 +341,21 @@ fn resolve_public_column<'a>(
 
 async fn execute_query(
     pool: &PgPool,
+    profile_name: &str,
+    table_name: &str,
     sql: &str,
     bind_values: &[String],
     column_mappings: &[TableColumnMapping],
     row_display_columns: &[String],
 ) -> Result<Vec<QueryRow>, Status> {
+    let account_projection = search::AccountPathProjection::load(
+        pool,
+        profile_name,
+        table_name,
+        &physical_to_display_map(column_mappings),
+    )
+    .await?;
+    let row_display_columns = account_projection.row_display_columns(row_display_columns);
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
 
     for value in bind_values {
@@ -392,8 +404,12 @@ async fn execute_query(
                     }
                 }
             }
-            let remapped_json = remap_row_json_to_display_names(raw_json, column_mappings)
+            let mut remapped_json = remap_row_json_to_display_names(raw_json, column_mappings)
                 .map_err(Status::failed_precondition)?;
+            let id = row.try_get("id").map_err(|error| {
+                crate::error::internal(format!("Search id read failed: {}", error))
+            })?;
+            account_projection.apply(id, &mut remapped_json)?;
             // One value per display column, positionally aligned with them, so a
             // column that is NULL for this row stays visible as an empty slot.
             let row_display_values = row_display_columns
@@ -411,12 +427,10 @@ async fn execute_query(
                 })
                 .collect();
             Ok(QueryRow {
-                id: row.try_get("id").map_err(|error| {
-                    crate::error::internal(format!("Search id read failed: {}", error))
-                })?,
+                id,
                 content_json: remapped_json.to_string(),
                 row_display_values,
-                row_display_columns: row_display_columns.to_vec(),
+                row_display_columns: row_display_columns.clone(),
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
