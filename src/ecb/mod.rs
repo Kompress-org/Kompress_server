@@ -30,10 +30,7 @@ pub use custom_rate::{
 pub(crate) use custom_rate::{
     duplicate_custom_rate_status, validate_custom_rate_post_input, validate_custom_rate_put_input,
 };
-pub use evidence::{
-    save_conversion_evidence, save_conversion_evidence_for_actor_in_transaction,
-    save_conversion_evidence_in_transaction,
-};
+pub use evidence::{save_conversion_evidence, save_conversion_evidence_in_transaction};
 pub use importer::{ECB_DATA_ENDPOINT, EcbImporter};
 pub use models::{
     ConversionRate, EcbConversionContext, EcbError, EcbImportOutcome, EcbRateObservation,

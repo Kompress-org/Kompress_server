@@ -7,7 +7,16 @@ CREATE TABLE table_definition_columns (
     field_type TEXT NOT NULL,
     rounding TEXT NOT NULL DEFAULT 'none',
     currency TEXT,
+    generated_from_physical_column TEXT,
+    generated_role TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT table_definition_columns_generated_provenance_complete CHECK (
+        (generated_from_physical_column IS NULL AND generated_role IS NULL)
+        OR (generated_from_physical_column IS NOT NULL AND generated_role IS NOT NULL)
+    ),
+    CONSTRAINT table_definition_columns_generated_from_is_another_column CHECK (
+        generated_from_physical_column IS DISTINCT FROM physical_name
+    ),
     UNIQUE (table_definition_id, ordinal),
     UNIQUE (table_definition_id, physical_name),
     UNIQUE (table_definition_id, display_name)
@@ -15,6 +24,12 @@ CREATE TABLE table_definition_columns (
 
 CREATE INDEX idx_table_definition_columns_table_definition_id
     ON table_definition_columns (table_definition_id);
+
+CREATE UNIQUE INDEX table_definition_columns_one_column_per_generated_role
+    ON table_definition_columns (
+        table_definition_id, generated_from_physical_column, generated_role
+    )
+    WHERE generated_from_physical_column IS NOT NULL;
 
 -- Relationship table for multiple links.
 --

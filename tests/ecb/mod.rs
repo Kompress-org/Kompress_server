@@ -749,6 +749,10 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     )
     .await
     .unwrap();
+    let selected_by_user_id = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let mut transaction = pool.begin().await.unwrap();
     let evidence_id = save_conversion_evidence_in_transaction(
         &mut transaction,
@@ -759,6 +763,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
             column_physical_name: "column_0".to_string(),
         },
         &conversion,
+        selected_by_user_id,
     )
     .await
     .unwrap();

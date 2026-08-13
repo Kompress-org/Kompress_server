@@ -11,20 +11,19 @@ pub async fn save_conversion_evidence(
     pool: &PgPool,
     posted_value: &PostedValueReference,
     conversion: &EurConversion,
+    selected_by_user_id: Uuid,
 ) -> Result<i64, EcbError> {
     let mut connection = pool.acquire().await?;
-    save_conversion_evidence_on_connection(&mut connection, posted_value, conversion, None).await
+    save_conversion_evidence_on_connection(
+        &mut connection,
+        posted_value,
+        conversion,
+        selected_by_user_id,
+    )
+    .await
 }
 
 pub async fn save_conversion_evidence_in_transaction(
-    transaction: &mut Transaction<'_, Postgres>,
-    posted_value: &PostedValueReference,
-    conversion: &EurConversion,
-) -> Result<i64, EcbError> {
-    save_conversion_evidence_on_connection(&mut **transaction, posted_value, conversion, None).await
-}
-
-pub async fn save_conversion_evidence_for_actor_in_transaction(
     transaction: &mut Transaction<'_, Postgres>,
     posted_value: &PostedValueReference,
     conversion: &EurConversion,
@@ -34,7 +33,7 @@ pub async fn save_conversion_evidence_for_actor_in_transaction(
         &mut **transaction,
         posted_value,
         conversion,
-        Some(selected_by_user_id),
+        selected_by_user_id,
     )
     .await
 }
@@ -43,7 +42,7 @@ async fn save_conversion_evidence_on_connection(
     connection: &mut PgConnection,
     posted_value: &PostedValueReference,
     conversion: &EurConversion,
-    selected_by_user_id: Option<Uuid>,
+    selected_by_user_id: Uuid,
 ) -> Result<i64, EcbError> {
     if posted_value.record_id <= 0 {
         return Err(EcbError::InvalidEvidence(

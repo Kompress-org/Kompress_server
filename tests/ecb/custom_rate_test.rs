@@ -670,6 +670,10 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
     )
     .await
     .unwrap();
+    let selected_by_user_id = sqlx::query_scalar("SELECT id FROM users WHERE username = 'superadmin'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     let mut tx = pool.begin().await.unwrap();
     let evidence_id = save_conversion_evidence_in_transaction(
         &mut tx,
@@ -680,6 +684,7 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
             column_physical_name: "column_0".to_string(),
         },
         &conversion,
+        selected_by_user_id,
     )
     .await
     .unwrap();

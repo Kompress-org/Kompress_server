@@ -20,8 +20,7 @@ use uuid::Uuid;
 
 use crate::ecb::{
     EcbError, EurConversion, PostedValueReference, convert_to_eur_with_selection,
-    resolve_exchange_rate_selection, save_conversion_evidence_for_actor_in_transaction,
-    save_conversion_evidence_in_transaction,
+    resolve_exchange_rate_selection, save_conversion_evidence_in_transaction,
 };
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::column_types::money::{
@@ -1615,16 +1614,16 @@ pub(super) async fn prepare_journal_amount(
             row_revision: 1,
             column_physical_name: JOURNAL_LINE_AMOUNT_COLUMN.to_string(),
         };
-    let conversion_evidence_id = match selected_by_user_id {
-        Some(actor) => save_conversion_evidence_for_actor_in_transaction(
-            tx,
-            &posted_value,
-            &conversion,
-            actor,
-        )
-        .await,
-        None => save_conversion_evidence_in_transaction(tx, &posted_value, &conversion).await,
-    }
+    let selected_by_user_id = selected_by_user_id.ok_or_else(|| {
+        crate::error::internal("Currency conversion evidence requires an acting user")
+    })?;
+    let conversion_evidence_id = save_conversion_evidence_in_transaction(
+        tx,
+        &posted_value,
+        &conversion,
+        selected_by_user_id,
+    )
+    .await
     .map_err(conversion_evidence_error)?;
     Ok(PreparedJournalAmount {
         amount: *round_money(conversion.eur_money(), MoneyRounding::HalfUp).amount(),

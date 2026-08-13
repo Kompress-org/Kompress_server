@@ -143,13 +143,15 @@ CREATE TABLE ecb_conversion_evidence (
         CHECK (conversion_context IN (
             'ordinary_transaction',
             'financial_statement',
-            'decisive_date'
+            'specific_publication_date',
+            'manual_rate'
         )),
     conversion_basis_date DATE NOT NULL,
     determination_method TEXT NOT NULL
         CHECK (determination_method IN (
             'ecb_reference_rate',
             'custom_rate',
+            'manual_rate',
             'already_eur'
         )),
     rounding_method TEXT NOT NULL
@@ -163,7 +165,13 @@ CREATE TABLE ecb_conversion_evidence (
     custom_rate_record_id BIGINT CHECK (custom_rate_record_id > 0),
     custom_rate_row_revision BIGINT CHECK (custom_rate_row_revision > 0),
     custom_rate_note TEXT,
+    selection_reason TEXT NOT NULL,
+    selected_by_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ecb_conversion_evidence_exception_reason CHECK (
+        conversion_context <> 'specific_publication_date'
+        OR BTRIM(selection_reason) <> ''
+    ),
     CONSTRAINT ecb_conversion_evidence_rate_source_exclusive CHECK (
         CASE determination_method
             WHEN 'ecb_reference_rate' THEN
@@ -181,6 +189,15 @@ CREATE TABLE ecb_conversion_evidence (
                 AND custom_rate_table_definition_id IS NOT NULL
                 AND custom_rate_record_id IS NOT NULL
                 AND custom_rate_row_revision IS NOT NULL
+            WHEN 'manual_rate' THEN
+                rate_observation_id IS NULL
+                AND rate_date IS NOT NULL
+                AND units_per_eur IS NOT NULL
+                AND custom_rate_table_definition_id IS NULL
+                AND custom_rate_record_id IS NULL
+                AND custom_rate_row_revision IS NULL
+                AND custom_rate_note IS NULL
+                AND BTRIM(selection_reason) <> ''
             ELSE
                 rate_observation_id IS NULL
                 AND rate_date IS NULL
