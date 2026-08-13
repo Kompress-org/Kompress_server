@@ -17,7 +17,7 @@ use sqlx::{PgPool, Row};
 
 use super::{
     EcbError, expected_publication_dates, latest_verifiable_date, latest_verified_coverage,
-    next_import_at,
+    next_import_at, next_target_business_day_after,
 };
 
 const DEFAULT_BATCH_LIMIT: i32 = 20;
@@ -50,6 +50,8 @@ pub struct EcbPipelineStatus {
     pub next_import_at: Timestamp,
     pub batches: Vec<EcbImportBatchRow>,
     pub covered_currencies: Vec<String>,
+    pub transactions_postable_through: Option<Date>,
+    pub statements_postable_through: Option<Date>,
 }
 
 pub async fn ecb_pipeline_status(
@@ -90,6 +92,30 @@ pub async fn ecb_pipeline_status(
         None => Vec::new(),
     };
 
+    // Coverage restated as postable basis dates. Both bounds hang off the
+    // first publication day the store does *not* hold: every basis date whose
+    // rule resolves to an earlier publication is covered, and that one is the
+    // first that is not.
+    //
+    // A statement or decisive date uses the publication on or before itself,
+    // so it is postable up to the day before that uncovered publication. An
+    // ordinary transaction looks strictly before itself, so it gets one day
+    // more -- the uncovered publication day itself still converts at the
+    // previous day's rate.
+    let (transactions_postable_through, statements_postable_through) = match verified_through_date {
+        Some(covered) => {
+            let uncovered = next_target_business_day_after(covered)?;
+            let statements = uncovered
+                .yesterday()
+                .map_err(|_| EcbError::InvalidDateRange {
+                    from: covered,
+                    through: uncovered,
+                })?;
+            (Some(uncovered), Some(statements))
+        }
+        None => (None, None),
+    };
+
     Ok(EcbPipelineStatus {
         healthy: verified_through_date.is_some_and(|covered| covered >= latest),
         verified_through_date,
@@ -99,6 +125,8 @@ pub async fn ecb_pipeline_status(
         next_import_at: next_import_at()?,
         batches,
         covered_currencies,
+        transactions_postable_through,
+        statements_postable_through,
     })
 }
 

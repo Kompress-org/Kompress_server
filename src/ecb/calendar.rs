@@ -80,6 +80,25 @@ pub fn latest_target_business_day_on_or_before(date: Date) -> Result<Date, EcbEr
     Ok(candidate)
 }
 
+/// The first publication day strictly after `date`. Where
+/// [`latest_target_business_day_on_or_before`] answers "which publication does
+/// this date use", this answers "when does that stop being the answer", which
+/// is what turns coverage into a range of postable dates.
+pub fn next_target_business_day_after(date: Date) -> Result<Date, EcbError> {
+    let mut candidate = date;
+    loop {
+        candidate = candidate
+            .tomorrow()
+            .map_err(|_| EcbError::InvalidDateRange {
+                from: date,
+                through: Date::MAX,
+            })?;
+        if is_target_business_day(candidate) {
+            return Ok(candidate);
+        }
+    }
+}
+
 fn easter_sunday(year: i16) -> Date {
     let numeric_year = i32::from(year);
     let a = numeric_year % 19;
@@ -120,5 +139,25 @@ mod tests {
         assert!(!is_target_business_day(date(2026, 4, 3)));
         assert!(!is_target_business_day(date(2026, 4, 6)));
         assert!(is_target_business_day(date(2026, 4, 7)));
+    }
+
+    /// The day after a Wednesday publication is the next one; the day after a
+    /// Friday's is Monday, and Easter pushes it further still. This is what
+    /// widens the postable range over a closure.
+    #[test]
+    fn the_next_publication_day_skips_closures() {
+        assert_eq!(
+            next_target_business_day_after(date(2026, 8, 12)).unwrap(),
+            date(2026, 8, 13)
+        );
+        assert_eq!(
+            next_target_business_day_after(date(2026, 8, 14)).unwrap(),
+            date(2026, 8, 17)
+        );
+        // Maundy Thursday 2026-04-02: Good Friday and Easter Monday are shut.
+        assert_eq!(
+            next_target_business_day_after(date(2026, 4, 2)).unwrap(),
+            date(2026, 4, 7)
+        );
     }
 }

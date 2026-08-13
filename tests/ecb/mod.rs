@@ -9,7 +9,7 @@ use jiff_sqlx::ToSqlx;
 use rust_decimal_macros::dec;
 use server::ecb::{
     ECB_DATA_ENDPOINT, EcbConversionContext, EcbCurrency, EcbError, EcbRateObservation,
-    PostedValueReference, convert_to_eur, ecb_observation_on, parse_ecb_csv,
+    PostedValueReference, convert_to_eur, ecb_observation_on, ecb_pipeline_status, parse_ecb_csv,
     preview_ecb_conversion, required_publication_date, save_conversion_evidence_in_transaction,
     sha256_hex,
 };
@@ -155,6 +155,58 @@ async fn import_observations(
     .await
     .unwrap();
     transaction.commit().await.unwrap();
+}
+
+/// The dashboard tells a reader which dates they may post. That promise is
+/// only worth anything if it agrees with what the conversion path actually
+/// accepts, so it is checked against the conversion path rather than against
+/// the arithmetic that produced it.
+///
+/// Coverage ends Friday, so the next publication the store does not hold is
+/// Monday. A statement dated Sunday still resolves back to Friday and posts; a
+/// transaction dated Monday looks strictly before itself and also lands on
+/// Friday, which is why its bound is a day later than the statement's. One day
+/// past each is refused.
+#[tokio::test]
+async fn the_reported_postable_bounds_are_the_dates_conversions_actually_accept() {
+    let pool = setup_isolated_db().await;
+    let friday = date(2026, 7, 3);
+    import_observations(&pool, friday, friday, 'a', &[(friday, "USD", dec!(1.17))]).await;
+
+    let status = ecb_pipeline_status(&pool, 10).await.unwrap();
+    assert_eq!(status.verified_through_date, Some(friday));
+    assert_eq!(status.transactions_postable_through, Some(date(2026, 7, 6)));
+    assert_eq!(status.statements_postable_through, Some(date(2026, 7, 5)));
+
+    // Everything up to each bound converts.
+    for transaction_date in [date(2026, 7, 4), date(2026, 7, 5), date(2026, 7, 6)] {
+        assert!(
+            ordinary_rate(&pool, transaction_date, currency("USD"))
+                .await
+                .is_ok(),
+            "a transaction dated {transaction_date} is inside the reported bound"
+        );
+    }
+    for statement_date in [friday, date(2026, 7, 4), date(2026, 7, 5)] {
+        assert!(
+            statement_rate(&pool, statement_date, currency("USD"))
+                .await
+                .is_ok(),
+            "a statement dated {statement_date} is inside the reported bound"
+        );
+    }
+
+    // And the first date past each bound is refused, not repriced.
+    assert!(
+        ordinary_rate(&pool, date(2026, 7, 7), currency("USD"))
+            .await
+            .is_err()
+    );
+    assert!(
+        statement_rate(&pool, date(2026, 7, 6), currency("USD"))
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

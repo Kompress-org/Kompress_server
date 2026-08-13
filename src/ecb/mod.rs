@@ -14,7 +14,7 @@ mod status;
 
 pub use calendar::{
     ecb_history_start, expected_publication_dates, is_target_business_day,
-    latest_target_business_day_on_or_before,
+    latest_target_business_day_on_or_before, next_target_business_day_after,
 };
 pub use conversion::{
     ECB_DETERMINATION_METHOD, EUR_DETERMINATION_METHOD, NO_ROUNDING_METHOD, convert_to_eur,

@@ -61,6 +61,12 @@ impl EcbService for EcbServiceImpl {
             next_import_at: status.next_import_at.to_string(),
             batches: status.batches.into_iter().map(batch_message).collect(),
             covered_currencies: status.covered_currencies,
+            transactions_postable_through: status
+                .transactions_postable_through
+                .map(|date| date.to_string()),
+            statements_postable_through: status
+                .statements_postable_through
+                .map(|date| date.to_string()),
         }))
     }
 }
