@@ -18,7 +18,6 @@ use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use crate::auth::rbac;
-use crate::search::synchronize_search_index;
 
 pub struct AuthorizedSearchService {
     inner: SearcherService,
@@ -55,19 +54,9 @@ impl Searcher for AuthorizedSearchService {
                 rbac::action::READ,
             )
             .await?;
-            synchronize_search_index(&self.db_pool)
-                .await
-                .map_err(|error| crate::error::internal(format!(
-                    "Failed to synchronize committed search data: {error}"
-                )))?;
             return self.inner.search(request).await;
         }
 
-        synchronize_search_index(&self.db_pool)
-            .await
-            .map_err(|error| crate::error::internal(format!(
-                "Failed to synchronize committed search data: {error}"
-            )))?;
         let mut response = self.inner.search(request).await?;
 
         let mut decisions: HashMap<String, bool> = HashMap::new();
@@ -111,11 +100,6 @@ impl Searcher for AuthorizedSearchService {
             rbac::action::READ,
         )
         .await?;
-        synchronize_search_index(&self.db_pool)
-            .await
-            .map_err(|error| crate::error::internal(format!(
-                "Failed to synchronize committed search data: {error}"
-            )))?;
         self.inner.count(request).await
     }
 }

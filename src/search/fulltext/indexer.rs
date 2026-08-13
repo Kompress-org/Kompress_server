@@ -23,6 +23,7 @@ use tracing::{debug, error, info, warn};
 
 const MAX_OUTBOX_BATCH_ROWS: i64 = 256;
 const OUTBOX_POLL_INTERVAL: Duration = Duration::from_secs(1);
+const OUTBOX_HEALTH_INTERVAL: Duration = Duration::from_secs(60);
 const OUTBOX_WORKER_LOCK_ID: i64 = 20_260_720_183_409;
 
 /// Creates a new index format from PostgreSQL exactly once. Afterwards the
@@ -47,7 +48,7 @@ pub async fn initialize_search_indexes(pool: &PgPool) -> anyhow::Result<()> {
             &profile_name,
         );
         let ready_marker = index_path.join("postgresql_snapshot_complete");
-        let expected_marker = format!("v2:{database_oid}:{profile_id}\n");
+        let expected_marker = format!("v3:{database_oid}:{profile_id}\n");
         if std::fs::read_to_string(&ready_marker)
             .is_ok_and(|marker| marker == expected_marker)
         {
@@ -401,6 +402,8 @@ pub async fn indexer_task(pool: PgPool, mut receiver: Receiver<IndexCommand>) {
     info!("Background indexer task started.");
     let mut poll = tokio::time::interval(OUTBOX_POLL_INTERVAL);
     poll.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut health = tokio::time::interval(OUTBOX_HEALTH_INTERVAL);
+    health.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         if let Err(error) = drain_search_index_outbox(&pool, false).await {
             error!(%error, "Failed to drain durable search-index outbox");
@@ -414,9 +417,46 @@ pub async fn indexer_task(pool: PgPool, mut receiver: Receiver<IndexCommand>) {
                 }
             }
             _ = poll.tick() => {}
+            _ = health.tick() => {
+                if let Err(error) = log_search_index_outbox_health(&pool).await {
+                    warn!(%error, "Failed to inspect search-index outbox health");
+                }
+            }
         }
     }
     warn!("Indexer channel closed. Task is shutting down.");
+}
+
+async fn log_search_index_outbox_health(pool: &PgPool) -> anyhow::Result<()> {
+    let (depth, retrying, max_attempts, oldest_age_seconds) =
+        sqlx::query_as::<_, (i64, i64, i32, i64)>(
+            r#"SELECT COUNT(*)::BIGINT,
+                      COUNT(*) FILTER (WHERE attempts > 0)::BIGINT,
+                      COALESCE(MAX(attempts), 0)::INTEGER,
+                      COALESCE(
+                          EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - MIN(created_at)))::BIGINT,
+                          0
+                      )
+               FROM search_index_outbox"#,
+        )
+        .fetch_one(pool)
+        .await?;
+    if retrying > 0 {
+        warn!(
+            depth,
+            retrying,
+            max_attempts,
+            oldest_age_seconds,
+            "Search-index outbox contains retrying jobs; search results may omit recent rows"
+        );
+    } else if depth > 0 {
+        info!(
+            depth,
+            oldest_age_seconds,
+            "Search-index outbox has pending work"
+        );
+    }
+    Ok(())
 }
 
 async fn drain_search_index_outbox(pool: &PgPool, wait_for_worker_lock: bool) -> anyhow::Result<()> {
@@ -876,6 +916,21 @@ fn add_document_to_writer(
 
     let mut document = TantivyDocument::default();
     document.add_u64(fields.pg_id, row_id as u64);
+    let row_revision = raw_json
+        .get("row_revision")
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    document.add_u64(fields.row_revision, row_revision);
+    let archive = common::search::parse_archived_search_row_key(row_key);
+    document.add_u64(fields.is_archived, u64::from(archive.is_some()));
+    document.add_u64(
+        fields.table_definition_id,
+        archive.map(|item| item.0 as u64).unwrap_or_default(),
+    );
+    document.add_u64(
+        fields.version_number,
+        archive.map(|item| item.2 as u64).unwrap_or_default(),
+    );
     document.add_text(fields.table_name, table_name);
     document.add_text(fields.row_key, &row_key);
     document.add_text(fields.all_text, aggregate_text(&object));
@@ -965,11 +1020,7 @@ fn project_for_index(raw: &Value, public_columns: &HashSet<String>) -> Value {
                 }
                 trimmed.to_string()
             }
-            Value::Number(number) => number
-                .to_string()
-                .parse::<rust_decimal::Decimal>()
-                .map(|value| value.normalize().to_string())
-                .unwrap_or_else(|_| number.to_string()),
+            Value::Number(number) => common::search::canonical_search_number(&number.to_string()),
             Value::Bool(boolean) => boolean.to_string(),
             _ => continue,
         };

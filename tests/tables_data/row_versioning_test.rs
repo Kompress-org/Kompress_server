@@ -59,7 +59,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
         data: HashMap::from([("name".to_string(), text("Old searchable name"))]),
     }, &indexer_tx).await.unwrap();
     synchronize_search_index(&pool).await.unwrap();
-    let service = SearcherService::new(pool.clone());
+    let mut service = SearcherService::new(pool.clone());
 
     assert_eq!(
         exact_versioned_search(
@@ -90,6 +90,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
         expected_revision: archived.row_revision,
     }, &indexer_tx).await.unwrap();
     synchronize_search_index(&pool).await.unwrap();
+    service = SearcherService::new(pool.clone());
 
     assert!(exact_versioned_search(
         &service,
@@ -145,6 +146,45 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
     assert_eq!(content["renamed_name"], "Old searchable name");
     assert!(content.get("name").is_none());
 
+    let physical_name = resolve_db_column_name(&pool, &profile, &table_name, "renamed_name").await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "{profile}"."{table_name}"
+           SET "{physical_name}" = 'Newest searchable name',
+               row_revision = row_revision + 1
+           WHERE id = {}"#,
+        inserted.inserted_id,
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(exact_versioned_search(
+        &service,
+        &profile,
+        &table_name,
+        "renamed_name",
+        "New searchable name",
+        SearchVersionScope::Current,
+    ).await.hits.is_empty(), "a stale indexed revision must not return current data");
+    let current_count = service
+        .count(Request::new(SearchRequest {
+            profile_name: profile.clone(),
+            table_name: Some(table_name.clone()),
+            free_query: String::new(),
+            must: vec![ColumnConstraint {
+                column: "renamed_name".to_string(),
+                query: "New searchable name".to_string(),
+                mode: MatchMode::Exact as i32,
+            }],
+            limit: None,
+            offset: None,
+            order: None,
+            version_scope: SearchVersionScope::Current as i32,
+        }))
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(current_count.count, 0, "count must reject a stale indexed revision");
+
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"DELETE FROM "{profile}"."{table_name}" WHERE id = {}"#,
         inserted.inserted_id,
@@ -152,7 +192,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
     .execute(&pool)
     .await
     .unwrap();
-    let current_count = service
+    let deleted_count = service
         .count(Request::new(SearchRequest {
             profile_name: profile,
             table_name: Some(table_name),
@@ -170,7 +210,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(current_count.count, 0, "count must reject stale Tantivy documents");
+    assert_eq!(deleted_count.count, 0, "count must reject a deleted indexed row");
 }
 
 #[tokio::test]
@@ -200,6 +240,8 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
                 ..Default::default()
             },
             column("adresar", &format!("link({addresses})")),
+            column("quantity", "int"),
+            column("ratio", "numeric"),
         ],
         accounting_currency: "EUR".to_string(),
         ..Default::default()
@@ -223,6 +265,8 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
             ("account".to_string(), text("501100")),
             ("debit".to_string(), text("10.00")),
             ("adresar".to_string(), number(address.inserted_id)),
+            ("quantity".to_string(), number(7)),
+            ("ratio".to_string(), text("10.50")),
         ]),
     }, &indexer_tx).await.unwrap();
     synchronize_search_index(&pool).await.unwrap();
@@ -234,6 +278,8 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
         ("debit", "10.00".to_string()),
         ("name", "TWO-001".to_string()),
         ("id", entry.inserted_id.to_string()),
+        ("quantity", "007".to_string()),
+        ("ratio", "10.500".to_string()),
     ] {
         assert_eq!(
             exact_versioned_search(
