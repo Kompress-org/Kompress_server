@@ -48,7 +48,7 @@ pub async fn initialize_search_indexes(pool: &PgPool) -> anyhow::Result<()> {
             &profile_name,
         );
         let ready_marker = index_path.join("postgresql_snapshot_complete");
-        let expected_marker = format!("v3:{database_oid}:{profile_id}\n");
+        let expected_marker = format!("v4:{database_oid}:{profile_id}\n");
         if std::fs::read_to_string(&ready_marker)
             .is_ok_and(|marker| marker == expected_marker)
         {

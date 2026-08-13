@@ -214,6 +214,66 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
 }
 
 #[tokio::test]
+async fn tantivy_paginates_after_rejecting_stale_revisions() {
+    let pool = setup_isolated_db().await;
+    let profile = test_profile_name(&pool).await;
+    let table_name = format!("search_page_{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (indexer_tx, _indexer_rx) = mpsc::channel(32);
+
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: table_name.clone(),
+        columns: vec![column("name", "text")],
+        row_display_columns: vec!["name".to_string()],
+        accounting_currency: "EUR".to_string(),
+        ..Default::default()
+    }).await.unwrap();
+
+    let mut ids = Vec::new();
+    for _ in 0..10 {
+        let inserted = post_table_data(&pool, PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: table_name.clone(),
+            data: HashMap::from([("name".to_string(), text("shared search value"))]),
+        }, &indexer_tx).await.unwrap();
+        ids.push(inserted.inserted_id);
+    }
+    synchronize_search_index(&pool).await.unwrap();
+
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"UPDATE "{profile}"."{table_name}"
+           SET row_revision = row_revision + 1
+           WHERE id = ANY($1)"#,
+    )))
+    .bind(&ids[..8])
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let service = SearcherService::new(pool);
+    let response = service.search(Request::new(SearchRequest {
+        profile_name: profile,
+        table_name: Some(table_name),
+        free_query: String::new(),
+        must: vec![ColumnConstraint {
+            column: "name".to_string(),
+            query: "shared search value".to_string(),
+            mode: MatchMode::Exact as i32,
+        }],
+        limit: Some(2),
+        offset: Some(0),
+        order: None,
+        version_scope: SearchVersionScope::Current as i32,
+    })).await.unwrap().into_inner();
+
+    assert_eq!(response.hits.len(), 2);
+    assert_eq!(
+        response.hits.iter().map(|hit| hit.id).collect::<HashSet<_>>(),
+        ids[8..].iter().copied().collect::<HashSet<_>>(),
+    );
+}
+
+#[tokio::test]
 async fn tantivy_constraints_cover_accounting_and_link_columns() {
     let pool = setup_isolated_db().await;
     let profile = test_profile_name(&pool).await;
