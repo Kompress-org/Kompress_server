@@ -151,14 +151,7 @@ pub(super) async fn load_table_data_version_with_resolved(
     let mut pending_by_target =
         HashMap::<i64, (ResolvedTable, Vec<(StoredLink, i64)>)>::new();
     for link in loaded.links {
-        let Some(id) = loaded
-            .response
-            .data
-            .get(&link.display_name)
-            .and_then(|value| value.trim().parse::<i64>().ok())
-        else {
-            continue;
-        };
+        let id = link.id;
         pending_by_target
             .entry(link.target.table_definition_id)
             .or_insert_with(|| (link.target.clone(), Vec::new()))
@@ -255,6 +248,7 @@ pub(super) async fn load_table_data_version_with_resolved(
 struct StoredLink {
     display_name: String,
     target: ResolvedTable,
+    id: i64,
     saved_version: i64,
 }
 
@@ -790,6 +784,28 @@ async fn load_table_data_payload_with_plan(
         )?;
         data.insert(column_name.clone(), value);
     }
+    let mut links = Vec::new();
+    for link in &plan.link_columns {
+        if let Some(version) = row.try_get::<Option<i64>, _>(link.alias.as_str())
+            .map_err(|e| crate::error::internal(format!("Link version read error: {e}")))?
+        {
+            let id = data
+                .get(&link.display_name)
+                .and_then(|value| value.parse::<i64>().ok())
+                .ok_or_else(|| {
+                    crate::error::internal(format!(
+                        "Stored link '{}' does not contain a valid row id",
+                        link.display_name
+                    ))
+                })?;
+            links.push(StoredLink {
+                display_name: link.display_name.clone(),
+                target: link.target.clone(),
+                id,
+                saved_version: version,
+            });
+        }
+    }
     expose_account_output(db_pool, profile_name, plan.account_binding.as_ref(), &mut data).await?;
     expose_managed_account_path(
         db_pool,
@@ -801,18 +817,6 @@ async fn load_table_data_payload_with_plan(
     .await?;
     let row_display_columns = public_row_display_columns(plan);
     let row_display_values = display_values(&data, &row_display_columns);
-    let mut links = Vec::new();
-    for link in &plan.link_columns {
-        if let Some(version) = row.try_get::<Option<i64>, _>(link.alias.as_str())
-            .map_err(|e| crate::error::internal(format!("Link version read error: {e}")))?
-        {
-            links.push(StoredLink {
-                display_name: link.display_name.clone(),
-                target: link.target.clone(),
-                saved_version: version,
-            });
-        }
-    }
 
     Ok(LoadedRowPayload {
         response: GetTableDataResponse {

@@ -378,6 +378,59 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
     assert_eq!(count.count, 1);
 }
 
+#[tokio::test]
+async fn account_links_resolve_by_internal_id_after_exposing_the_account_path() {
+    let pool = setup_isolated_db().await;
+    let profile = test_profile_name(&pool).await;
+    let table_name = format!("account_links_{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (indexer_tx, _indexer_rx) = mpsc::channel(32);
+
+    post_table_definition(&pool, PostTableDefinitionRequest {
+        profile_name: profile.clone(),
+        table_name: table_name.clone(),
+        columns: vec![ColumnDefinition {
+            name: "accounting".to_string(),
+            field_type: "accounting".to_string(),
+            currency: "EUR".to_string(),
+            ..Default::default()
+        }],
+        accounting_currency: "EUR".to_string(),
+        ..Default::default()
+    }).await.unwrap();
+
+    for account_path in ["501100", "501/100"] {
+        let account = ensure_account(&pool, EnsureAccountRequest {
+            profile_name: profile.clone(),
+            account: account_path.to_string(),
+            denomination_currency: "EUR".to_string(),
+        }).await.unwrap();
+        let entry = post_table_data(&pool, PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: table_name.clone(),
+            data: HashMap::from([
+                ("name".to_string(), text(account_path)),
+                ("tax_point_date".to_string(), text("2026-08-13")),
+                ("account".to_string(), text(account_path)),
+                ("debit".to_string(), text("10.00")),
+            ]),
+        }, &indexer_tx).await.unwrap();
+
+        let loaded = get_table_data(&pool, GetTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: table_name.clone(),
+            id: entry.inserted_id,
+        }).await.unwrap();
+        assert_eq!(loaded.data["account"], account_path);
+        let resolved = &loaded.resolved_links["account"];
+        assert_eq!(resolved.id, account.id);
+        assert_eq!(
+            resolved.status,
+            common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Current as i32,
+        );
+        assert_eq!(resolved.saved.as_ref().unwrap().data["account"], account_path);
+    }
+}
+
 fn money_column(name: &str) -> ColumnDefinition {
     ColumnDefinition {
         name: name.to_string(),
