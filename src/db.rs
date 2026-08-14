@@ -334,31 +334,15 @@ fn install_portable_postgres(installation_dir: &Path) -> Result<(), Box<dyn std:
         "KOMP_AC_POSTGRESQL_ARCHIVE"
     ))));
     let mut archive = tar::Archive::new(decoder);
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let path = entry.path()?;
-        let stripped = path.components().skip(1).collect::<PathBuf>();
-        if stripped.as_os_str().is_empty() {
-            continue;
-        }
-        if stripped
-            .components()
-            .any(|component| !matches!(component, std::path::Component::Normal(_)))
-        {
-            return Err("portable PostgreSQL archive contains an unsafe path".into());
-        }
-        entry.unpack(staging.path().join(stripped))?;
-    }
+    archive.unpack(staging.path())?;
 
-    if !staging.path().join("bin/postgres").is_file() {
+    let extracted = staging.path().join("postgresql");
+    if !extracted.join("bin/postgres").is_file() {
         return Err("portable PostgreSQL archive does not contain bin/postgres".into());
     }
 
-    match std::fs::rename(staging.path(), installation_dir) {
-        Ok(()) => {
-            std::mem::forget(staging);
-            Ok(())
-        }
+    match std::fs::rename(extracted, installation_dir) {
+        Ok(()) => Ok(()),
         Err(_error) if installation_dir.exists() => Ok(()),
         Err(error) => Err(error.into()),
     }
