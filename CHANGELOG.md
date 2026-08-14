@@ -10,6 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Self-contained PostgreSQL runtime** — the default server build bundles PostgreSQL 17.10, initializes a persistent local cluster on first start, compiles and applies SQLx migrations before serving, exposes the bundled terminal through `server psql`, and uses the bundled `pg_dump` and `pg_restore`. `RUST_DB_MODE=external` retains separately managed PostgreSQL support, while `--no-default-features` produces an external-only build.
+
 ## [v0.8.40] — 2026-08-10
 
 ### Added

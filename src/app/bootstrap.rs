@@ -19,6 +19,7 @@ use crate::table_script::grpc::TableScriptService;
 use crate::table_structure::grpc::TableStructureHandler;
 use crate::tables_data::grpc::TablesDataService;
 use tokio::sync::mpsc;
+use std::path::Path;
 use crate::table_validation::grpc::TableValidationSvc;
 use crate::tables_data::idempotency_cleanup::spawn_post_idempotency_cleanup;
 use common::proto::komp_ac::FILE_DESCRIPTOR_SET;
@@ -42,6 +43,7 @@ const TABLES_DATA_MAX_DECODING_MESSAGE_SIZE: usize = 128 * 1024 * 1024;
 pub async fn run_server(
     db_pool: sqlx::PgPool,
     db_config: &DatabaseConfig,
+    postgres_binary_dir: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // Initialize JWT for authentication
     crate::auth::jwt::init_jwt()?;
@@ -83,7 +85,8 @@ pub async fn run_server(
     let auth_service = AuthServiceImpl {
         db_pool: db_pool.clone(),
     };
-    let backup_service = BackupServiceImpl::new(db_pool.clone(), db_config);
+    let backup_service =
+        BackupServiceImpl::new(db_pool.clone(), db_config, postgres_binary_dir);
     let document_data_service = DocumentDataServiceImpl {
         db_pool: db_pool.clone(),
     };
@@ -163,8 +166,38 @@ pub async fn run_server(
             AuthInterceptor,
         ))
         .add_service(reflection_service)
-        .serve(addr)
+        .serve_with_shutdown(addr, shutdown_signal())
         .await?;
 
     Ok(())
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        let terminate = signal(SignalKind::terminate());
+        match terminate {
+            Ok(mut terminate) => {
+                tokio::select! {
+                    result = tokio::signal::ctrl_c() => {
+                        if let Err(error) = result {
+                            tracing::error!(%error, "failed to receive interrupt signal");
+                        }
+                    }
+                    _ = terminate.recv() => {}
+                }
+            }
+            Err(error) => {
+                tracing::error!(%error, "failed to install termination signal handler");
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        tracing::error!(%error, "failed to install shutdown signal handler");
+    }
 }

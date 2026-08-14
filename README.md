@@ -6,21 +6,28 @@ gRPC server for the komp_ac accounting system. Listens on `[::1]:50051`.
 
 > **Note:** The `steel-decimal` crate must be cloned as a sibling directory at `../steel-decimal`.
 
-Requires **Rust**, **PostgreSQL**, **protoc** (Protocol Buffers), **OpenSSL**, and `sqlx-cli`.
+The default build bundles PostgreSQL 17.10. It requires **Rust**, **protoc**
+(Protocol Buffers), and **OpenSSL** to build; the target machine does not need a
+PostgreSQL or `sqlx-cli` installation. GNU/Linux builds use PostgreSQL's normal
+shared system libraries, including Kerberos/GSSAPI; use the documented musl
+target when the deployment must not rely on those host libraries.
 
 ```sh
-# Database user and permissions
-psql postgres -c "CREATE USER multi_psql_dev WITH PASSWORD '...';"
-psql postgres -c "CREATE DATABASE multi_rust_dev OWNER multi_psql_dev;"
-psql postgres -c "GRANT ALL PRIVILEGES ON DATABASE multi_rust_dev TO multi_psql_dev;"
-
 # Environment
 cp .env_template .env                      
 # Generate a JWT secret:
 #   openssl rand -base64 32
-sqlx migrate run
 cargo run --package server -- server
 ```
+
+On first start, the server extracts PostgreSQL, initializes its persistent data
+directory, creates the application database, and applies the migrations compiled
+into the server binary. Use `server psql` for the bundled PostgreSQL terminal and
+`server migrate` to apply migrations without starting the API.
+
+To use a separately managed PostgreSQL server, set `RUST_DB_MODE=external` and
+provide the `RUST_DB_*` connection settings. A smaller external-only binary can
+be built with `cargo build --release --package server --no-default-features`.
 
 ### Nix
 
@@ -36,33 +43,18 @@ nix develop
 
 ## Without a Rust toolchain (prebuilt binaries)
 
-To run on a machine that has no Rust installed, build the binaries on a Rust
-machine and copy them over together with the migrations:
+To run on a machine that has no Rust or PostgreSQL installed, build the binaries
+on a Rust machine:
 
 ```sh
 cargo build --release --package server --package client
-cargo install sqlx-cli --locked
 ```
 
 Ship to the target machine:
 
 - `target/release/server`
 - `target/release/client`
-- the `sqlx` binary (from `~/.cargo/bin/sqlx`)
-- the `server/migrations/` directory
-- an `.env` with `RUST_DB_*` and `JWT_SECRET` set (see below)
-
-On the target machine, PostgreSQL is the only install step:
-
-```sh
-sudo apt install postgresql
-
-psql postgres -c "CREATE USER multi_psql_dev WITH PASSWORD '...';"
-psql postgres -c "CREATE DATABASE multi_rust_dev OWNER multi_psql_dev;"
-psql postgres -c "GRANT ALL PRIVILEGES ON DATABASE multi_rust_dev TO multi_psql_dev;"
-
-./sqlx migrate run --source migrations
-```
+- an `.env` with `JWT_SECRET` and any database overrides (see below)
 
 Then run from the directory that contains `.env`:
 
@@ -79,15 +71,22 @@ Then run from the directory that contains `.env`:
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `RUST_DB_USER` | yes | — | PostgreSQL user |
-| `RUST_DB_PASSWORD` | yes | — | PostgreSQL password |
-| `RUST_DB_HOST` | yes | — | PostgreSQL host |
-| `RUST_DB_PORT` | yes | — | PostgreSQL port |
-| `RUST_DB_NAME` | yes | — | PostgreSQL database name |
+| `RUST_DB_MODE` | no | `embedded` | `embedded` or `external`; external-only builds default to `external` |
+| `RUST_DB_USER` | external only | `postgres` in embedded mode | PostgreSQL user; embedded mode requires its bootstrap `postgres` user |
+| `RUST_DB_PASSWORD` | external only | generated and persisted in embedded mode | PostgreSQL password; in embedded mode it only seeds a new data directory |
+| `RUST_DB_HOST` | external only | `127.0.0.1` in embedded mode | PostgreSQL host |
+| `RUST_DB_PORT` | external only | `5433` in embedded mode | PostgreSQL port |
+| `RUST_DB_NAME` | external only | `komp_ac` in embedded mode | PostgreSQL database name |
+| `RUST_DB_MAX_CONNECTIONS` | no | `5` | Application connection-pool limit |
+| `KOMP_AC_POSTGRES_DIR` | no | platform user data directory | Embedded installation, password and database data root |
 | `JWT_SECRET` | yes | — | Secret for JWT signing |
 | `PGBACKREST_BIN` | no | `pgbackrest` | pgBackRest binary path |
 | `PGBACKREST_CONFIG` | no | — | pgBackRest config path |
 | `PGBACKREST_STANZA` | no | `komp_ac` | pgBackRest stanza |
+
+`PG_DUMP_BIN` and `PG_RESTORE_BIN` override the bundled logical-dump tools.
+Changing the bundled PostgreSQL major version does not upgrade an existing data
+directory; perform an explicit dump-and-restore upgrade instead.
 
 ## Benchmarking
 

@@ -14,11 +14,17 @@ pub struct DumpConfig {
 }
 
 impl DumpConfig {
-    pub fn from_env() -> Self {
+    pub fn from_env(postgres_binary_dir: Option<&std::path::Path>) -> Self {
+        let default_dump = postgres_binary_dir
+            .map(|directory| directory.join("pg_dump").display().to_string())
+            .unwrap_or_else(|| "pg_dump".to_string());
+        let default_restore = postgres_binary_dir
+            .map(|directory| directory.join("pg_restore").display().to_string())
+            .unwrap_or_else(|| "pg_restore".to_string());
         Self {
-            dump_binary: std::env::var("PG_DUMP_BIN").unwrap_or_else(|_| "pg_dump".to_string()),
+            dump_binary: std::env::var("PG_DUMP_BIN").unwrap_or(default_dump),
             restore_binary: std::env::var("PG_RESTORE_BIN")
-                .unwrap_or_else(|_| "pg_restore".to_string()),
+                .unwrap_or(default_restore),
             dump_dir: std::env::var("PG_DUMP_DIR")
                 .unwrap_or_else(|_| "dumps".to_string())
                 .into(),

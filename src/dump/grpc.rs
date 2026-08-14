@@ -11,6 +11,7 @@ use common::proto::komp_ac::{
 };
 use std::{
     collections::HashMap,
+    path::Path,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -53,14 +54,18 @@ enum OperationJob {
 }
 
 impl BackupServiceImpl {
-    pub fn new(db_pool: PgPool, database: &DatabaseConfig) -> Self {
+    pub fn new(
+        db_pool: PgPool,
+        database: &DatabaseConfig,
+        postgres_binary_dir: Option<&Path>,
+    ) -> Self {
         Self {
             db_pool,
             state: Arc::new(BackupState {
                 operations: Mutex::new(HashMap::new()),
                 running_operation: Mutex::new(None),
                 config: PgBackRestConfig::from_env(),
-                dump_config: DumpConfig::from_env(),
+                dump_config: DumpConfig::from_env(postgres_binary_dir),
                 database: database.clone(),
             }),
         }
