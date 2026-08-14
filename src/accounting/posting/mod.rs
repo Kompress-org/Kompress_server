@@ -8,6 +8,7 @@ pub use journal::{
     list_unbalanced_journals, post_journal, post_journal_for_actor, reopen_journal,
     search_journals, soft_delete_journal_line, soft_delete_source_lines,
 };
+pub(crate) use journal::journal_id_for_source;
 pub use operations::{post_after_insert, repost_after_update};
 
 pub(crate) use crate::accounting::accounts::AccountPath;

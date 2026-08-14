@@ -399,6 +399,32 @@ pub async fn get_journal(db_pool: &PgPool, request: GetJournalRequest) -> Result
     .await
 }
 
+pub(crate) async fn journal_id_for_source(
+    db_pool: &PgPool,
+    profile_name: &str,
+    table_definition_id: i64,
+    source_record_id: i64,
+) -> Result<Option<i64>, Status> {
+    let relations = resolve_accounting_relations(db_pool, profile_name).await?;
+    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT journal_entry_id
+           FROM {}
+           WHERE source_table_definition_id = $1
+             AND source_record_id = $2
+             AND deleted = FALSE"#,
+        relations.journal_lines()
+    )))
+    .bind(table_definition_id)
+    .bind(source_record_id)
+    .fetch_optional(db_pool)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!(
+            "Failed to resolve journal for source row: {error}"
+        ))
+    })
+}
+
 pub async fn search_journals(
     db_pool: &PgPool,
     request: SearchJournalsRequest,

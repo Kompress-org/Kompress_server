@@ -307,6 +307,7 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
     )
     .await
     .expect("renamed accounting aliases must be exposed through the generic data API");
+    assert_eq!(loaded.journal_id, Some(journal_id));
     assert_eq!(loaded.data["ledger_account"], "311");
     assert_eq!(loaded.data["charge"], "15.75");
     assert!(!loaded.data.contains_key("account"));
