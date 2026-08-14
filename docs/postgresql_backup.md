@@ -122,6 +122,11 @@ pgBackRest copies the whole cluster at disk level. A logical dump copies one dat
 
 The procedure lives in `src/dump`, separate from the service that exposes it. `StartDump` authorizes the caller and tracks the operation; `dump::run` decides what a valid dump is. There is no dump script and no Makefile dump target, so the guarantees below hold however a dump is triggered.
 
+With local access to the server host, the same procedure is available offline
+without starting gRPC: `RUST_DB_NAME=<source> server dump`. Local process access
+replaces gRPC authentication; the resulting archive has the same verification,
+permissions, checksum, and publication guarantees.
+
 The dump connects with the server's effective database credentials and writes to `PG_DUMP_DIR` (default `dumps/`) in pg_dump's custom format, so it is loaded with `pg_restore`, not `psql`. An embedded build uses its bundled `pg_dump` and `pg_restore`; `PG_DUMP_BIN` and `PG_RESTORE_BIN` override those paths. An external-only build finds the tools through `PATH` unless the overrides are set.
 
 What the procedure guarantees:

@@ -47,6 +47,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let database = DatabaseRuntime::start(mode).await?;
             run_psql(&database, arguments).await?;
         }
+        cli::Command::Dump => {
+            let database = DatabaseRuntime::start(mode).await?;
+            let config = DumpConfig::from_env(database.postgres_binary_dir.as_deref());
+            let report = dump::run(&config, &database.config).await?;
+            println!("{report}");
+        }
         cli::Command::Restore(archive) => {
             let database = DatabaseRuntime::start(mode).await?;
             let config = DumpConfig::from_env(database.postgres_binary_dir.as_deref());

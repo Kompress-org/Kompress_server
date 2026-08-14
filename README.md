@@ -31,8 +31,16 @@ cargo run --package server -- server
 On first start, the server extracts PostgreSQL, initializes its persistent data
 directory, creates the application database, and applies the migrations compiled
 into the server binary. Use `server psql` for the bundled PostgreSQL terminal,
-`server migrate` to apply migrations without starting the API, and `server
-restore <file.dump>` to load a logical dump into an empty configured database.
+`server migrate` to apply migrations without starting the API, `server dump` to
+write a verified logical dump, and `server restore <file.dump>` to load one into
+an empty configured database.
+
+The dump command targets `RUST_DB_NAME` and writes the archive plus its SHA-256
+file to `PG_DUMP_DIR` (default `dumps/`):
+
+```sh
+RUST_DB_NAME=komp_ac ./server dump
+```
 
 The restore command targets `RUST_DB_NAME`, verifies that the custom-format dump
 is readable, and refuses to modify a database that already contains user

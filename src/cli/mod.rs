@@ -5,6 +5,7 @@ pub enum Command {
     Server,
     Migrate,
     Psql(Vec<OsString>),
+    Dump,
     Restore(PathBuf),
     SyncEcb,
     BackfillEcb,
@@ -23,6 +24,7 @@ pub fn parse() -> Command {
                 .cloned()
                 .collect(),
         ),
+        Some(("dump", _)) => Command::Dump,
         Some(("restore", arguments)) => {
             let Some(file) = arguments.get_one::<PathBuf>("file") else {
                 clap_command()
@@ -62,6 +64,14 @@ fn clap_command() -> ClapCommand {
                         .trailing_var_arg(true)
                         .allow_hyphen_values(true)
                         .value_parser(OsStringValueParser::new()),
+                ),
+        )
+        .subcommand(
+            ClapCommand::new("dump")
+                .about("Write a verified dump of the configured database")
+                .long_about(
+                    "Write a verified custom-format dump of the database selected by \
+                     RUST_DB_NAME. The archive and its SHA-256 file are written to PG_DUMP_DIR.",
                 ),
         )
         .subcommand(
