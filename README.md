@@ -9,8 +9,16 @@ gRPC server for the komp_ac accounting system. Listens on `[::1]:50051`.
 The default build bundles PostgreSQL 17.10. It requires **Rust**, **protoc**
 (Protocol Buffers), and **OpenSSL** to build; the target machine does not need a
 PostgreSQL or `sqlx-cli` installation. GNU/Linux builds use PostgreSQL's normal
-shared system libraries, including Kerberos/GSSAPI; use the documented musl
-target when the deployment must not rely on those host libraries.
+shared system libraries. Use the musl build for portable deployment.
+
+| Build command | Database included in the binary | Runtime default |
+|---|---|---|
+| `cargo build --release --package server` | Upstream archive from `postgresql_embedded` | Embedded |
+| `nix build '.?submodules=1#portable-server'` | Project-built musl PostgreSQL archive | Embedded |
+| `cargo build --release --package server --no-default-features` | None | External |
+
+Build mode is selected at compile time. Both embedded builds support automatic
+initialization, migrations, backups and `server psql`.
 
 ```sh
 # Environment
@@ -43,8 +51,7 @@ nix develop
 
 ## Without a Rust toolchain (prebuilt binaries)
 
-To run on a machine that has no Rust or PostgreSQL installed, build the binaries
-on a Rust machine:
+For a compatible target system:
 
 ```sh
 cargo build --release --package server --package client
@@ -63,15 +70,14 @@ Then run from the directory that contains `.env`:
 ./client
 ```
 
-For a portable Linux x86-64 server with embedded PostgreSQL, use the reproducible
-musl Nix build:
+For portable x86-64 Linux deployment:
 
 ```sh
 nix build '.?submodules=1#portable-server'
 ```
 
-It writes `result/bin/server`. The artifact does not depend on the target's glibc,
-musl, PostgreSQL installation, or system timezone database. See
+Output: `result/bin/server`. It requires `JWT_SECRET`; PostgreSQL settings are
+optional in embedded mode. See
 [`packaging/musl/README.md`](../packaging/musl/README.md) for its build-time
 checks and scope.
 
