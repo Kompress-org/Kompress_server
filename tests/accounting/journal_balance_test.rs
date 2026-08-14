@@ -274,6 +274,9 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
     )
     .await
     .expect("renamed accounting columns must still post");
+    let journal_id = inserted
+        .journal_id
+        .expect("accounting insert response must expose its journal");
 
     let updated = put_table_data(
         &pool,
@@ -292,6 +295,7 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
     .await
     .expect("renamed debit currency must still resolve while reposting");
     assert!(updated.row_revision > inserted.row_revision);
+    assert_eq!(updated.journal_id, Some(journal_id));
 
     let loaded = get_table_data(
         &pool,

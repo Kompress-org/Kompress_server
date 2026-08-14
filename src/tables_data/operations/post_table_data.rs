@@ -576,6 +576,7 @@ async fn post_table_data_attempt(
                 message: "Data inserted successfully".into(),
                 inserted_id,
                 row_revision,
+                journal_id: None,
             });
         }
     }
@@ -1114,7 +1115,7 @@ async fn post_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to read inserted row revision: {}", error))
         })?;
-    crate::accounting::post_after_insert(
+    let journal_id = crate::accounting::post_after_insert(
         db_pool,
         &mut tx,
         schema_id,
@@ -1193,6 +1194,7 @@ async fn post_table_data_attempt(
         message: "Data inserted successfully".into(),
         inserted_id,
         row_revision,
+        journal_id,
     })
 }
 

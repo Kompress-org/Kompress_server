@@ -1122,6 +1122,7 @@ async fn put_table_data_attempt(
             message: "No fields to update.".into(),
             updated_id: record_id,
             row_revision: current_revision,
+            journal_id: None,
         });
     }
 
@@ -1221,7 +1222,7 @@ async fn put_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to read updated row revision: {}", error))
         })?;
-    crate::accounting::repost_after_update(
+    let journal_id = crate::accounting::repost_after_update(
         db_pool,
         &mut tx,
         schema_id,
@@ -1260,5 +1261,6 @@ async fn put_table_data_attempt(
         message: "Data updated successfully".into(),
         updated_id,
         row_revision,
+        journal_id,
     })
 }
