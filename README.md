@@ -63,9 +63,17 @@ Then run from the directory that contains `.env`:
 ./client
 ```
 
-> Build on the oldest Ubuntu you support, or use
-> `--target x86_64-unknown-linux-musl` for a static binary that runs on any
-> Linux x86_64 regardless of the glibc version.
+For a portable Linux x86-64 server with embedded PostgreSQL, use the reproducible
+musl Nix build:
+
+```sh
+nix build '.?submodules=1#portable-server'
+```
+
+It writes `result/bin/server`. The artifact does not depend on the target's glibc,
+musl, PostgreSQL installation, or system timezone database. See
+[`packaging/musl/README.md`](../packaging/musl/README.md) for its build-time
+checks and scope.
 
 ## Environment variables
 

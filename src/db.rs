@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tracing::info;
 
-#[cfg(feature = "embedded-postgres")]
+#[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, Status};
-#[cfg(feature = "embedded-postgres")]
+#[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
 use std::path::Path;
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
@@ -21,11 +21,11 @@ impl DatabaseMode {
     pub fn from_env() -> Result<Self, String> {
         match std::env::var("RUST_DB_MODE").ok().as_deref() {
             Some("embedded") => {
-                #[cfg(feature = "embedded-postgres")]
+                #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
                 {
                     Ok(Self::Embedded)
                 }
-                #[cfg(not(feature = "embedded-postgres"))]
+                #[cfg(not(any(feature = "embedded-postgres", feature = "portable-postgres")))]
                 {
                     Err("RUST_DB_MODE=embedded requires the embedded-postgres feature".to_string())
                 }
@@ -35,11 +35,11 @@ impl DatabaseMode {
                 "RUST_DB_MODE must be embedded or external, got {value}"
             )),
             None => {
-                #[cfg(feature = "embedded-postgres")]
+                #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
                 {
                     Ok(Self::Embedded)
                 }
-                #[cfg(not(feature = "embedded-postgres"))]
+                #[cfg(not(any(feature = "embedded-postgres", feature = "portable-postgres")))]
                 {
                     Ok(Self::External)
                 }
@@ -108,7 +108,7 @@ pub struct DatabaseRuntime {
     pub pool: PgPool,
     pub config: DatabaseConfig,
     pub postgres_binary_dir: Option<PathBuf>,
-    #[cfg(feature = "embedded-postgres")]
+    #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
     _embedded: Option<PostgreSQL>,
 }
 
@@ -122,16 +122,16 @@ impl DatabaseRuntime {
                     pool,
                     config,
                     postgres_binary_dir: None,
-                    #[cfg(feature = "embedded-postgres")]
+                    #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
                     _embedded: None,
                 })
             }
             DatabaseMode::Embedded => {
-                #[cfg(feature = "embedded-postgres")]
+                #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
                 {
                     Self::start_embedded().await
                 }
-                #[cfg(not(feature = "embedded-postgres"))]
+                #[cfg(not(any(feature = "embedded-postgres", feature = "portable-postgres")))]
                 {
                     Err("this binary was built without embedded PostgreSQL".into())
                 }
@@ -139,10 +139,12 @@ impl DatabaseRuntime {
         }
     }
 
-    #[cfg(feature = "embedded-postgres")]
+    #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
     async fn start_embedded() -> Result<Self, Box<dyn std::error::Error>> {
         let (settings, database_name, max_connections) = embedded_settings()?;
         let mut postgresql = PostgreSQL::new(settings);
+        #[cfg(feature = "portable-postgres")]
+        install_portable_postgres(&postgresql.settings().installation_dir)?;
 
         // A separately invoked `server psql` may attach to the database owned
         // by the running server. Do not let this PostgreSQL handle stop a
@@ -220,7 +222,7 @@ where
     }
 }
 
-#[cfg(feature = "embedded-postgres")]
+#[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
 fn embedded_settings(
 ) -> Result<(postgresql_embedded::Settings, String, u32), Box<dyn std::error::Error>> {
     let root = embedded_root()?;
@@ -237,8 +239,17 @@ fn embedded_settings(
     let port = parse_env("RUST_DB_PORT", Some(5433))?;
     let database_name =
         std::env::var("RUST_DB_NAME").unwrap_or_else(|_| "komp_ac".to_string());
-    let settings = SettingsBuilder::new()
-        .installation_dir(root.join("installation"))
+    let settings = SettingsBuilder::new();
+    #[cfg(feature = "portable-postgres")]
+    let settings = settings
+        .installation_dir(
+            root.join("installation")
+                .join(env!("KOMP_AC_POSTGRESQL_VERSION")),
+        )
+        .trust_installation_dir(true);
+    #[cfg(not(feature = "portable-postgres"))]
+    let settings = settings.installation_dir(root.join("installation"));
+    let settings = settings
         .data_dir(root.join("data"))
         .password_file(password_file)
         .host(host)
@@ -252,7 +263,7 @@ fn embedded_settings(
     Ok((settings, database_name, max_connections()?))
 }
 
-#[cfg(feature = "embedded-postgres")]
+#[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
 fn embedded_root() -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("KOMP_AC_POSTGRES_DIR") {
         return Ok(path.into());
@@ -266,7 +277,7 @@ fn embedded_root() -> Result<PathBuf, String> {
     Err("KOMP_AC_POSTGRES_DIR must be set when no user data directory is available".to_string())
 }
 
-#[cfg(feature = "embedded-postgres")]
+#[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
 fn embedded_password(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
     if path.exists() {
         let password = std::fs::read_to_string(path)?;
@@ -291,7 +302,7 @@ fn embedded_password(path: &Path) -> Result<String, Box<dyn std::error::Error>> 
     Ok(password)
 }
 
-#[cfg(feature = "embedded-postgres")]
+#[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
 fn config_from_embedded(
     settings: &postgresql_embedded::Settings,
     database_name: String,
@@ -304,6 +315,52 @@ fn config_from_embedded(
         port: settings.port,
         database_name,
         max_connections,
+    }
+}
+
+#[cfg(feature = "portable-postgres")]
+fn install_portable_postgres(installation_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    if installation_dir.exists() {
+        return Ok(());
+    }
+
+    let parent = installation_dir
+        .parent()
+        .ok_or("portable PostgreSQL installation directory has no parent")?;
+    std::fs::create_dir_all(parent)?;
+
+    let staging = tempfile::tempdir_in(parent)?;
+    let decoder = flate2::read::GzDecoder::new(std::io::Cursor::new(include_bytes!(env!(
+        "KOMP_AC_POSTGRESQL_ARCHIVE"
+    ))));
+    let mut archive = tar::Archive::new(decoder);
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let path = entry.path()?;
+        let stripped = path.components().skip(1).collect::<PathBuf>();
+        if stripped.as_os_str().is_empty() {
+            continue;
+        }
+        if stripped
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        {
+            return Err("portable PostgreSQL archive contains an unsafe path".into());
+        }
+        entry.unpack(staging.path().join(stripped))?;
+    }
+
+    if !staging.path().join("bin/postgres").is_file() {
+        return Err("portable PostgreSQL archive does not contain bin/postgres".into());
+    }
+
+    match std::fs::rename(staging.path(), installation_dir) {
+        Ok(()) => {
+            std::mem::forget(staging);
+            Ok(())
+        }
+        Err(_error) if installation_dir.exists() => Ok(()),
+        Err(error) => Err(error.into()),
     }
 }
 
