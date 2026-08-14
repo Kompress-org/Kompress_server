@@ -3,13 +3,16 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::todo, clippy::panic)]
 
 use dotenvy::dotenv;
-use std::{env, ffi::OsString};
+use std::ffi::OsString;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 
 use server::db::{self, DatabaseMode, DatabaseRuntime};
+use server::dump::{self, DumpConfig};
 use server::ecb::{EcbImporter, ecb_history_start, latest_verifiable_date};
 use server::run_server;
+
+mod cli;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -21,13 +24,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .compact()
         .init();
 
-    let mut args = env::args_os();
-    let executable = args.next().unwrap_or_else(|| OsString::from("server"));
-    let command = args.next();
+    let command = cli::parse();
     let mode = DatabaseMode::from_env()?;
 
-    match command.as_deref().and_then(|value| value.to_str()) {
-        Some("server") => {
+    match command {
+        cli::Command::Server => {
             let database = DatabaseRuntime::start(mode).await?;
             db::migrate(&database.pool).await?;
             run_server(
@@ -37,22 +38,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .await?;
         }
-        Some("migrate") => {
+        cli::Command::Migrate => {
             let database = DatabaseRuntime::start(mode).await?;
             db::migrate(&database.pool).await?;
             info!("database migrations completed");
         }
-        Some("psql") => {
+        cli::Command::Psql(arguments) => {
             let database = DatabaseRuntime::start(mode).await?;
-            run_psql(&database, args.collect()).await?;
+            run_psql(&database, arguments).await?;
         }
-        Some("sync-ecb") => {
+        cli::Command::Restore(archive) => {
+            let database = DatabaseRuntime::start(mode).await?;
+            let config = DumpConfig::from_env(database.postgres_binary_dir.as_deref());
+            dump::restore(&config, &database.config, &database.pool, &archive).await?;
+            println!(
+                "Restored {} into database {}",
+                archive.display(),
+                database.config.database_name
+            );
+        }
+        cli::Command::SyncEcb => {
             let database = DatabaseRuntime::start(mode).await?;
             db::migrate(&database.pool).await?;
             let outcome = EcbImporter::new(database.pool)?.sync_catch_up().await?;
             info!(?outcome, "ECB reference-rate synchronization completed");
         }
-        Some("backfill-ecb") => {
+        cli::Command::BackfillEcb => {
             let database = DatabaseRuntime::start(mode).await?;
             db::migrate(&database.pool).await?;
             let through = latest_verifiable_date()?;
@@ -61,10 +72,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await?;
             info!(?outcome, "ECB reference-rate historical backfill completed");
         }
-        _ => info!(
-            "Usage: {} [server|migrate|psql|sync-ecb|backfill-ecb]",
-            executable.to_string_lossy()
-        ),
     }
 
     Ok(())

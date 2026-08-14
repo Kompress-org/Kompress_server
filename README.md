@@ -30,8 +30,20 @@ cargo run --package server -- server
 
 On first start, the server extracts PostgreSQL, initializes its persistent data
 directory, creates the application database, and applies the migrations compiled
-into the server binary. Use `server psql` for the bundled PostgreSQL terminal and
-`server migrate` to apply migrations without starting the API.
+into the server binary. Use `server psql` for the bundled PostgreSQL terminal,
+`server migrate` to apply migrations without starting the API, and `server
+restore <file.dump>` to load a logical dump into an empty configured database.
+
+The restore command targets `RUST_DB_NAME`, verifies that the custom-format dump
+is readable, and refuses to modify a database that already contains user
+objects. For example, to import a dump under the name `restored` and serve it:
+
+```sh
+RUST_DB_NAME=restored ./server restore /path/to/file.dump
+RUST_DB_NAME=restored ./server server
+```
+
+Run `server --help` to list all commands.
 
 To use a separately managed PostgreSQL server, set `RUST_DB_MODE=external` and
 provide the `RUST_DB_*` connection settings. A smaller external-only binary can
@@ -90,7 +102,7 @@ checks and scope.
 | `RUST_DB_PASSWORD` | external only | generated and persisted in embedded mode | PostgreSQL password; in embedded mode it only seeds a new data directory |
 | `RUST_DB_HOST` | external only | `127.0.0.1` in embedded mode | PostgreSQL host |
 | `RUST_DB_PORT` | external only | `5433` in embedded mode | PostgreSQL port |
-| `RUST_DB_NAME` | external only | `komp_ac` in embedded mode | PostgreSQL database name |
+| `RUST_DB_NAME` | no | `komp_ac` in embedded mode | PostgreSQL database name |
 | `RUST_DB_MAX_CONNECTIONS` | no | `5` | Application connection-pool limit |
 | `KOMP_AC_POSTGRES_DIR` | no | platform user data directory | Embedded installation, password and database data root |
 | `JWT_SECRET` | yes | — | Secret for JWT signing |

@@ -10,7 +10,9 @@
 mod config;
 pub mod grpc;
 pub(crate) mod process;
+mod restore;
 mod runner;
 
 pub use config::DumpConfig;
+pub use restore::restore;
 pub use runner::{DumpReport, run};

@@ -109,7 +109,12 @@ Available RPCs:
 
 Only one backup/check/dump operation can run at a time. If another operation is running, the API returns `failed_precondition`.
 
-There are no restore RPCs or Makefile restore targets. Recovery, if ever needed, is outside this application's command surface.
+There is no restore RPC because replacing database objects while the server is
+using its connection pool is unsafe. Restore a logical dump while the API is
+stopped with `RUST_DB_NAME=<target> server restore <file.dump>`. The target must
+be empty. The command uses the bundled `pg_restore` in embedded mode and removes
+archive ownership, privileges, and tablespace assignments so PostgreSQL roles
+and storage paths from the source machine are not required.
 
 ## Logical Dumps
 
