@@ -5,7 +5,7 @@ use common::proto::komp_ac::search::{
 };
 use common::proto::komp_ac::accounting::EnsureAccountRequest;
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, PostTableDefinitionRequest, RenameColumnAliasRequest,
+    ColumnDefinition, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::{
     ArchiveTableDataRequest, DeleteTableDataRequest, GetTableDataByPositionRequest,
@@ -14,7 +14,6 @@ use common::proto::komp_ac::tables_data::{
 };
 use prost_types::{Value, value::Kind};
 use server::table_definition::post_table_definition;
-use server::table_definition::rename_column_alias;
 use server::search::synchronize_search_index;
 use server::accounting::ensure_account;
 use search::SearcherService;
@@ -28,7 +27,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 use tonic::Request;
 
-use crate::common::{resolve_db_column_name, setup_isolated_db, test_profile_name, unique_profile_name};
+use crate::common::{SingleColumnAliasChange, set_single_column_alias, resolve_db_column_name, setup_isolated_db, test_profile_name, unique_profile_name};
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
     ColumnDefinition {
@@ -126,7 +125,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
         1
     );
 
-    rename_column_alias(&pool, RenameColumnAliasRequest {
+    set_single_column_alias(&pool, SingleColumnAliasChange {
         profile_name: profile.clone(),
         table_name: table_name.clone(),
         old_column_name: "name".to_string(),

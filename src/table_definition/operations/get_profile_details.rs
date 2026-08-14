@@ -198,6 +198,25 @@ pub async fn get_profile_details(
             .map_err(|error| {
                 crate::error::internal(format!("Failed to load generated column provenance: {error}"))
             })?;
+    let column_id_rows = sqlx::query(
+        r#"SELECT table_definition_id, id, display_name
+           FROM table_definition_columns
+           WHERE table_definition_id = ANY($1)"#,
+    )
+    .bind(&visible_table_ids)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load column identities: {error}")))?;
+    let mut column_ids_by_table = HashMap::<i64, HashMap<String, i64>>::new();
+    for row in column_id_rows {
+        let table_id: i64 = row.try_get("table_definition_id")
+            .map_err(|error| crate::error::internal(format!("Invalid column table: {error}")))?;
+        let column_id: i64 = row.try_get("id")
+            .map_err(|error| crate::error::internal(format!("Invalid column id: {error}")))?;
+        let display_name: String = row.try_get("display_name")
+            .map_err(|error| crate::error::internal(format!("Invalid column alias: {error}")))?;
+        column_ids_by_table.entry(table_id).or_default().insert(display_name, column_id);
+    }
     let mut accounting_columns_by_table = HashMap::<i64, Vec<String>>::new();
     for column in accounting_column_rows {
         let table_id: i64 = column.try_get("table_definition_id")
@@ -219,18 +238,24 @@ pub async fn get_profile_details(
                     ))
                 })?;
             let generated_from = generated_from_by_table.get(&rec.id);
+            let column_ids = column_ids_by_table.get(&rec.id);
             let mut column_behaviors: HashMap<String, ColumnBehavior> = columns
                 .iter()
                 .map(|column| {
+                    let mut behavior = column_behavior(
+                        &column.name,
+                        &column.field_type,
+                        generated_from
+                            .and_then(|parents| parents.get(&column.name))
+                            .map(String::as_str),
+                    );
+                    behavior.column_id = column_ids
+                        .and_then(|ids| ids.get(&column.name))
+                        .copied()
+                        .unwrap_or_default();
                     (
                         column.name.clone(),
-                        column_behavior(
-                            &column.name,
-                            &column.field_type,
-                            generated_from
-                                .and_then(|parents| parents.get(&column.name))
-                                .map(String::as_str),
-                        ),
+                        behavior,
                     )
                 })
                 .collect();

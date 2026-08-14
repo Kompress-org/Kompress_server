@@ -9,6 +9,6 @@ mod repo;
 pub use operations::{
     add_table_columns, copy_profile, create_invoice_template_table, delete_table,
     get_column_alias_rename_history, get_profile_details, get_profile_tree, list_column_types,
-    post_table_definition, rename_column_alias,
+    post_table_definition, set_column_presentation,
 };
 pub use repo::{TableDefRow, get_table_definition};

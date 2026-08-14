@@ -245,6 +245,7 @@ pub(crate) async fn execute_add_columns(
         SELECT definition.id, definition.columns, definition.indexes, definition.table_kind
         FROM table_definitions definition
         WHERE definition.id = $1
+        FOR UPDATE
         "#,
     )
     .bind(resolved.table_definition_id)
@@ -277,15 +278,19 @@ pub(crate) async fn execute_add_columns(
         }
     }
 
-    let max_ordinal = sqlx::query_scalar::<_, Option<i32>>(
-        "SELECT MAX(ordinal) FROM table_definition_columns WHERE table_definition_id = $1",
+    let (max_ordinal, max_physical_number) = sqlx::query_as::<_, (i32, i64)>(
+        r#"SELECT COALESCE(MAX(ordinal), 0)::INTEGER,
+                  COALESCE(MAX(
+                    CASE WHEN physical_name ~ '^[0-9]+$' THEN physical_name::BIGINT END
+                  ), 0)::BIGINT
+           FROM table_definition_columns
+           WHERE table_definition_id = $1"#,
     )
     .bind(table_def.id)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|e| crate::error::internal(format!("Failed to fetch column ordinal: {}", e)))?
-    .unwrap_or(0)
-    .max(stored_columns.len() as i32);
+    .map_err(|e| crate::error::internal(format!("Failed to fetch column ordinal: {}", e)))?;
+    let max_ordinal = max_ordinal.max(stored_columns.len() as i32);
 
     let additions = prepared
         .columns
@@ -293,9 +298,10 @@ pub(crate) async fn execute_add_columns(
         .enumerate()
         .map(|(idx, column)| {
             let ordinal = max_ordinal + idx as i32 + 1;
+            let physical_number = max_physical_number + idx as i64 + 1;
             SqlColumnAddition {
                 ordinal,
-                physical_name: ordinal.to_string(),
+                physical_name: physical_number.to_string(),
                 display_name: column.display_name,
                 field_type: column.field_type,
                 sql_type: column.sql_type,

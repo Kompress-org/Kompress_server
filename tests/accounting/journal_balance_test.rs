@@ -1,4 +1,4 @@
-use crate::common::{setup_isolated_db, test_profile_name};
+use crate::common::{SingleColumnAliasChange, set_single_column_alias, setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
     CloseJournalRequest, CorrectJournalRequest, EnsureAccountRequest, GetAccountingStatusRequest,
     GetJournalRequest, JournalLineCorrection, JournalLineInput, JournalSide,
@@ -9,7 +9,7 @@ use common::proto::komp_ac::ecb::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
 };
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest, RenameColumnAliasRequest,
+    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::tables_data::{
     GetTableDataRequest, PostTableDataRequest, PutTableDataRequest,
@@ -29,7 +29,7 @@ use server::accounting::{
 };
 use server::search::IndexCommand;
 use server::quantity_ledger::provision_quantity_ledger_system_table;
-use server::table_definition::{post_table_definition, rename_column_alias};
+use server::table_definition::post_table_definition;
 use server::tables_data::{
     get_table_data, post_accounting_table_data_idempotent_for_timezone, post_table_data,
     put_table_data,
@@ -219,9 +219,9 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
         ("credit", "payment"),
         ("account", "ledger_account"),
     ] {
-        rename_column_alias(
+        set_single_column_alias(
             &pool,
-            RenameColumnAliasRequest {
+            SingleColumnAliasChange {
                 profile_name: profile_name.clone(),
                 table_name: "renamed_journal_rows".to_string(),
                 old_column_name: old_column_name.to_string(),

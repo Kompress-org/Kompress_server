@@ -7,6 +7,7 @@ use tonic::Status;
 
 #[derive(Debug, Clone)]
 pub struct TableColumnMapping {
+    pub id: i64,
     pub ordinal: i32,
     pub physical_name: String,
     pub display_name: String,
@@ -109,7 +110,7 @@ pub async fn load_table_column_mappings(
 ) -> Result<Vec<TableColumnMapping>, sqlx::Error> {
     let rows = sqlx::query(
         r#"
-        SELECT ordinal, physical_name, display_name, field_type, rounding, currency,
+        SELECT id, ordinal, physical_name, display_name, field_type, rounding, currency,
                generated_from_physical_column, generated_role
         FROM table_definition_columns
         WHERE table_definition_id = $1
@@ -127,6 +128,7 @@ pub async fn load_table_column_mappings(
     rows.into_iter()
         .map(|row| {
             Ok(TableColumnMapping {
+                id: row.try_get("id")?,
                 ordinal: row.try_get("ordinal")?,
                 physical_name: row.try_get("physical_name")?,
                 display_name: row.try_get("display_name")?,
@@ -294,6 +296,7 @@ mod tests {
 
     fn mapping(physical_name: &str, display_name: &str) -> TableColumnMapping {
         TableColumnMapping {
+            id: 1,
             ordinal: 1,
             physical_name: physical_name.to_string(),
             display_name: display_name.to_string(),

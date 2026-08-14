@@ -1,9 +1,9 @@
-use crate::common::{provision_accounting, setup_isolated_db};
+use crate::common::{SingleColumnAliasChange, provision_accounting, set_single_column_alias, setup_isolated_db};
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, PostTableDefinitionRequest, RenameColumnAliasRequest,
+    ColumnDefinition, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::table_structure::GetTableStructureRequest;
-use server::table_definition::{post_table_definition, rename_column_alias};
+use server::table_definition::post_table_definition;
 use server::table_structure::get_table_structure;
 use server::accounting::GENERAL_LEDGER_TABLE_NAME;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -77,9 +77,9 @@ async fn accounting_account_link_keeps_its_behavior_after_alias_rename() {
     )
     .await
     .expect("accounting table must be created");
-    rename_column_alias(
+    set_single_column_alias(
         &pool,
-        RenameColumnAliasRequest {
+        SingleColumnAliasChange {
             profile_name: profile_name.clone(),
             table_name: "entries".to_string(),
             old_column_name: "account".to_string(),

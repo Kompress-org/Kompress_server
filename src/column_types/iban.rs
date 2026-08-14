@@ -153,6 +153,7 @@ mod tests {
     /// enrichment can be tested under names of the caller's choosing.
     fn companions(parent: &str, roles: &[(&str, &str)]) -> CompanionColumns {
         let mut mappings = vec![TableColumnMapping {
+            id: 1,
             ordinal: 1,
             physical_name: "1".to_string(),
             display_name: parent.to_string(),
@@ -164,6 +165,7 @@ mod tests {
         }];
         for (index, (role, name)) in roles.iter().enumerate() {
             mappings.push(TableColumnMapping {
+                id: index as i64 + 2,
                 ordinal: index as i32 + 2,
                 physical_name: (index + 2).to_string(),
                 display_name: (*name).to_string(),

@@ -1,10 +1,13 @@
-use crate::common::{setup_isolated_db, superadmin_request};
+use crate::common::{SingleColumnAliasChange, set_single_column_alias, setup_isolated_db, superadmin_request};
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, DeleteTableRequest, PostTableDefinitionRequest, RenameColumnAliasRequest,
+    AddTableColumnsRequest, ColumnDefinition, ColumnPresentation, DeleteTableRequest,
+    PostTableDefinitionRequest, SetColumnPresentationRequest,
 };
+use common::proto::komp_ac::table_structure::GetTableStructureRequest;
 use server::table_definition::delete_table;
-use server::table_definition::post_table_definition;
-use server::table_definition::rename_column_alias;
+use server::table_definition::{add_table_columns, post_table_definition};
+use server::table_definition::set_column_presentation;
+use server::table_structure::get_table_structure;
 use server::catalog::object_naming::MAX_TABLE_NAME_LENGTH;
 use sqlx::{PgPool, Row};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -70,6 +73,97 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
 
 #[tokio::test]
 #[parallel(db)]
+async fn presentation_reorders_and_renames_without_changing_physical_identity() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("presentation");
+    let table_id = create_table(&pool, &profile_name, "orders").await;
+    let rows = sqlx::query_as::<_, (i64, String, String)>(
+        "SELECT id, physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+    )
+    .bind(table_id)
+    .fetch_all(&pool)
+    .await
+    .expect("columns must load");
+
+    set_column_presentation(
+        &pool,
+        SetColumnPresentationRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            columns: vec![
+                ColumnPresentation { column_id: rows[1].0, alias: "customer".to_string() },
+                ColumnPresentation { column_id: rows[0].0, alias: "amount".to_string() },
+            ],
+        },
+    )
+    .await
+    .expect("presentation must update");
+
+    let presented = sqlx::query_as::<_, (i64, String, String, i32)>(
+        "SELECT id, physical_name, display_name, ordinal FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+    )
+    .bind(table_id)
+    .fetch_all(&pool)
+    .await
+    .expect("updated columns must load");
+    assert_eq!(presented[0], (rows[1].0, rows[1].1.clone(), "customer".to_string(), 1));
+    assert_eq!(presented[1], (rows[0].0, rows[0].1.clone(), "amount".to_string(), 2));
+
+    let stored: serde_json::Value = sqlx::query_scalar(
+        "SELECT columns FROM table_definitions WHERE id = $1",
+    )
+    .bind(table_id)
+    .fetch_one(&pool)
+    .await
+    .expect("table definition must load");
+    let columns: Vec<ColumnDefinition> = serde_json::from_value(stored).expect("columns must parse");
+    assert_eq!(columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), ["customer", "amount"]);
+
+    let structure = get_table_structure(
+        &pool,
+        GetTableStructureRequest {
+            profile_name: profile_name.clone(),
+            table_names: vec!["orders".to_string()],
+        },
+    )
+    .await
+    .expect("structure must load");
+    let public_user_columns = structure.table_structures["orders"]
+        .columns
+        .iter()
+        .filter(|column| column.column_id != 0)
+        .map(|column| (column.column_id, column.name.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(public_user_columns, [(rows[1].0, "customer"), (rows[0].0, "amount")]);
+
+    add_table_columns(
+        &pool,
+        AddTableColumnsRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            columns: vec![ColumnDefinition {
+                name: "note".to_string(),
+                field_type: "text".to_string(),
+                ..Default::default()
+            }],
+            indexes: Vec::new(),
+            generated_aliases: Vec::new(),
+        },
+    )
+    .await
+    .expect("a new column must append after a reorder");
+    let appended = sqlx::query_as::<_, (String, String, i32)>(
+        "SELECT physical_name, display_name, ordinal FROM table_definition_columns WHERE table_definition_id = $1 AND display_name = 'note'",
+    )
+    .bind(table_id)
+    .fetch_one(&pool)
+    .await
+    .expect("appended column must load");
+    assert_eq!(appended, ("3".to_string(), "note".to_string(), 3));
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn accounting_transfer_connectors_remain_non_renameable() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("transfer_rename");
@@ -96,9 +190,9 @@ async fn accounting_transfer_connectors_remain_non_renameable() {
     .await
     .expect("accounting transfer table must be created");
 
-    let error = rename_column_alias(
+    let error = set_single_column_alias(
         &pool,
-        RenameColumnAliasRequest {
+        SingleColumnAliasChange {
             profile_name,
             table_name: "transfers".to_string(),
             old_column_name: "source_period_id".to_string(),
@@ -138,9 +232,9 @@ async fn accounting_account_link_alias_is_renameable() {
     .await
     .expect("accounting table must be created");
 
-    rename_column_alias(
+    set_single_column_alias(
         &pool,
-        RenameColumnAliasRequest {
+        SingleColumnAliasChange {
             profile_name: profile_name.clone(),
             table_name: "entries".to_string(),
             old_column_name: "account".to_string(),
@@ -168,14 +262,14 @@ async fn accounting_account_link_alias_is_renameable() {
 
 #[tokio::test]
 #[parallel(db)]
-async fn rename_column_alias_records_history_and_keeps_it_after_table_delete() {
+async fn set_single_column_alias_records_history_and_keeps_it_after_table_delete() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("rename_history");
     let table_id = create_table(&pool, &profile_name, "orders").await;
 
-    rename_column_alias(
+    set_single_column_alias(
         &pool,
-        RenameColumnAliasRequest {
+        SingleColumnAliasChange {
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             old_column_name: "amount".to_string(),
@@ -249,15 +343,15 @@ async fn rename_column_alias_records_history_and_keeps_it_after_table_delete() {
 
 #[tokio::test]
 #[parallel(db)]
-async fn rename_column_alias_may_exceed_the_table_name_budget() {
+async fn set_single_column_alias_may_exceed_the_table_name_budget() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("rename_long_alias");
     create_table(&pool, &profile_name, "orders").await;
     let long_alias = "a".repeat(MAX_TABLE_NAME_LENGTH + 1);
 
-    rename_column_alias(
+    set_single_column_alias(
         &pool,
-        RenameColumnAliasRequest {
+        SingleColumnAliasChange {
             profile_name,
             table_name: "orders".to_string(),
             old_column_name: "amount".to_string(),
@@ -270,14 +364,14 @@ async fn rename_column_alias_may_exceed_the_table_name_budget() {
 
 #[tokio::test]
 #[parallel(db)]
-async fn rename_column_alias_does_not_record_history_when_transaction_fails() {
+async fn set_single_column_alias_does_not_record_history_when_transaction_fails() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("rename_history_failure");
     let table_id = create_table(&pool, &profile_name, "orders").await;
 
-    let err = rename_column_alias(
+    let err = set_single_column_alias(
         &pool,
-        RenameColumnAliasRequest {
+        SingleColumnAliasChange {
             profile_name,
             table_name: "orders".to_string(),
             old_column_name: "amount".to_string(),
@@ -428,9 +522,9 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
         .await
         .expect("locking validation should use the alias at the API boundary");
 
-    rename_column_alias(
+    set_single_column_alias(
         &pool,
-        RenameColumnAliasRequest {
+        SingleColumnAliasChange {
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             old_column_name: "amount".to_string(),
@@ -528,9 +622,9 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
     .await
     .expect("the original alias should write the real column");
 
-    rename_column_alias(
+    set_single_column_alias(
         &pool,
-        RenameColumnAliasRequest {
+        SingleColumnAliasChange {
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             old_column_name: "amount".to_string(),
@@ -678,9 +772,9 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
     );
     let supplier_physical = links[0].get::<String, _>("physical_name");
 
-    rename_column_alias(
+    set_single_column_alias(
         &pool,
-        RenameColumnAliasRequest {
+        SingleColumnAliasChange {
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             old_column_name: "dodavatel".into(),
@@ -1119,9 +1213,9 @@ use server::table_script::grpc::TableScriptService;
             .await
             .expect("the script should be stored");
 
-    rename_column_alias(
+    set_single_column_alias(
         &pool,
-        RenameColumnAliasRequest {
+        SingleColumnAliasChange {
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             old_column_name: "odberatel".into(),

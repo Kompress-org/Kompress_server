@@ -207,8 +207,9 @@ pub fn column_behavior(
         // A generated column is renameable once something other than its name
         // records what it is. The PHONE and IBAN companions carry that now, so
         // they may be renamed like any other column; the ACCOUNTING_TRANSFER
-        // connectors still may not, and `rename_column_alias` agrees.
+        // connectors still may not, and `set_column_presentation` agrees.
         renameable: !transfer_generated,
+        column_id: 0,
         generated_from: if transfer_generated {
             ACCOUNTING_TRANSFER_FIELD_TYPE.to_string()
         } else {
@@ -310,7 +311,7 @@ pub fn iban_companion_fields(iban_name: &str) -> [(String, &'static str, &'stati
 /// phone's country" rather than for a name it assembled.
 ///
 /// The ACCOUNTING_TRANSFER connectors are still refused: nothing records them
-/// per column, and `rename_column_alias` refuses them for the same reason.
+/// per column, and `set_column_presentation` refuses them for the same reason.
 #[derive(Debug, Default)]
 pub struct GeneratedAliases {
     by_generated_name: HashMap<String, String>,
@@ -516,7 +517,7 @@ pub fn expand_generated_columns(
             ] {
                 // These are the connectors a transfer is posted through, and
                 // they are refused an alias for the same reason
-                // `rename_column_alias` refuses to rename one.
+                // `set_column_presentation` refuses to rename one.
                 if aliases.is_aliased(name) {
                     return Err(Status::invalid_argument(format!(
                         "Generated accounting transfer column '{name}' cannot be renamed"
@@ -874,7 +875,7 @@ mod tests {
     }
 
     /// The transfer connectors are resolved by name by the posting engine, so
-    /// they are refused here exactly as `rename_column_alias` refuses them.
+    /// they are refused here exactly as `set_column_presentation` refuses them.
     #[test]
     fn accounting_transfer_connectors_refuse_an_alias() {
         let error = expand_generated_columns(

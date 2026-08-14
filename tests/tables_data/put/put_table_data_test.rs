@@ -2,18 +2,17 @@
 
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition as TableColumnDefinition, GeneratedColumnAlias, PostTableDefinitionRequest,
-    RenameColumnAliasRequest,
 };
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PutTableDataRequest};
 use prost_types::{Value, value::Kind};
 use rstest::{fixture, rstest};
-use server::table_definition::{post_table_definition, rename_column_alias};
+use server::table_definition::post_table_definition;
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 // The post_table_data handler is used in the "Arrange" step of each test to create initial data.
 use server::tables_data::post_table_data;
 // The put_table_data handler is the function we are testing.
-use crate::common::{resolve_db_column_name, resolve_db_column_names, setup_test_db};
+use crate::common::{SingleColumnAliasChange, set_single_column_alias, resolve_db_column_name, resolve_db_column_names, setup_test_db};
 use futures;
 use rand::Rng;
 use rand::RngExt;
@@ -715,9 +714,9 @@ async fn renamed_phone_parent_and_companions_remain_connected_on_put() {
     for (old_column_name, new_column_name) in
         [("work_phone", "mobil"), ("klapka", "pobocka")]
     {
-        rename_column_alias(
+        set_single_column_alias(
             &pool,
-            RenameColumnAliasRequest {
+            SingleColumnAliasChange {
                 profile_name: profile_name.clone(),
                 table_name: table_name.clone(),
                 old_column_name: old_column_name.into(),

@@ -129,6 +129,8 @@ pub async fn get_table_structure(
     .map_err(|e| crate::error::internal(format!("Failed to load generated column provenance: {e}")))?;
 
     let mut display_names_by_table = HashMap::<String, HashMap<String, String>>::new();
+    let mut column_ids_by_table = HashMap::<String, HashMap<String, i64>>::new();
+    let mut column_order_by_table = HashMap::<String, HashMap<String, i32>>::new();
     let mut quantity_ledger_by_table = HashMap::<String, HashMap<String, bool>>::new();
     let mut behavior_by_table = HashMap::new();
     let mut system_tables = HashSet::new();
@@ -232,6 +234,14 @@ pub async fn get_table_structure(
         let mappings = load_table_column_mappings(db_pool, table_definition_id, &stored_columns)
             .await
             .map_err(|e| crate::error::internal(format!("Failed to load column mappings: {}", e)))?;
+        column_ids_by_table.insert(
+            table_name.clone(),
+            mappings.iter().map(|mapping| (mapping.display_name.clone(), mapping.id)).collect(),
+        );
+        column_order_by_table.insert(
+            table_name.clone(),
+            mappings.iter().map(|mapping| (mapping.display_name.clone(), mapping.ordinal)).collect(),
+        );
         display_names_by_table.insert(table_name, physical_to_display_map(&mappings));
     }
 
@@ -324,6 +334,11 @@ pub async fn get_table_structure(
         let behavior = behavior_by_table
             .get(&table_name)
             .and_then(|columns| columns.get(&display_name));
+        let column_id = column_ids_by_table
+            .get(&table_name)
+            .and_then(|columns| columns.get(&display_name))
+            .copied()
+            .unwrap_or_default();
         let quantity_ledger = quantity_ledger_by_table
             .get(&table_name)
             .and_then(|columns| columns.get(&display_name))
@@ -337,6 +352,7 @@ pub async fn get_table_structure(
             .entry(table_name.clone())
             .or_default()
             .push(TableColumn {
+                column_id,
                 name: display_name,
                 data_type: if db_col.column_name == ACCOUNT_REFERENCE_COLUMN {
                     "TEXT".to_string()
@@ -367,6 +383,28 @@ pub async fn get_table_structure(
             missing_columns.join(", "),
             profile_name
         )));
+    }
+
+    for (table_name, columns) in &mut columns_by_table {
+        let presentation_order = column_order_by_table.get(table_name);
+        columns.sort_by_key(|column| {
+            common::system_column::LEADING_SYSTEM_COLUMNS
+                .iter()
+                .position(|system| system.name == column.name)
+                .map(|position| position as i64)
+                .or_else(|| {
+                    presentation_order
+                        .and_then(|order| order.get(&column.name))
+                        .map(|position| 10_000_i64 + i64::from(*position))
+                })
+                .or_else(|| {
+                    common::system_column::TRAILING_SYSTEM_COLUMNS
+                        .iter()
+                        .position(|system| system.name == column.name)
+                        .map(|position| 20_000_i64 + position as i64)
+                })
+                .unwrap_or(30_000)
+        });
     }
 
     let table_structures = table_names

@@ -230,15 +230,14 @@ async fn an_aggregate_sums_the_rows_reached_through_its_stored_path(pool: PgPool
 
 #[sqlx::test]
 async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: PgPool) {
-    use common::proto::komp_ac::table_definition::RenameColumnAliasRequest;
-    use server::table_definition::rename_column_alias;
+    use crate::common::{SingleColumnAliasChange, set_single_column_alias};
 
     let indexer_tx = indexer_channel();
     invoice_and_lines(&pool).await;
 
-    rename_column_alias(
+    set_single_column_alias(
         &pool,
-        RenameColumnAliasRequest {
+        SingleColumnAliasChange {
             profile_name: PROFILE.to_string(),
             table_name: "line".to_string(),
             old_column_name: "patri_k".to_string(),
@@ -291,8 +290,7 @@ async fn renaming_the_travelled_link_leaves_the_aggregate_working(pool: PgPool) 
 /// and every script that reads it carries on without being touched.
 #[sqlx::test]
 async fn a_column_is_renamed_while_the_table_holds_data(pool: PgPool) {
-    use common::proto::komp_ac::table_definition::RenameColumnAliasRequest;
-    use server::table_definition::rename_column_alias;
+    use crate::common::{SingleColumnAliasChange, set_single_column_alias};
 
     let indexer_tx = indexer_channel();
     invoice_and_lines(&pool).await;
@@ -317,9 +315,9 @@ async fn a_column_is_renamed_while_the_table_holds_data(pool: PgPool) {
         ("line", "amount", "suma"),
         ("line", "patri_k", "faktura"),
     ] {
-        rename_column_alias(
+        set_single_column_alias(
             &pool,
-            RenameColumnAliasRequest {
+            SingleColumnAliasChange {
                 profile_name: PROFILE.to_string(),
                 table_name: table.to_string(),
                 old_column_name: old.to_string(),

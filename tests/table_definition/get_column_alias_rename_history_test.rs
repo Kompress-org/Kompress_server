@@ -1,12 +1,11 @@
-use crate::common::setup_isolated_db;
+use crate::common::{SingleColumnAliasChange, set_single_column_alias, setup_isolated_db};
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, DeleteTableRequest, GetColumnAliasRenameHistoryRequest,
-    PostTableDefinitionRequest, RenameColumnAliasRequest,
+    PostTableDefinitionRequest,
 };
 use server::table_definition::delete_table;
 use server::table_definition::get_column_alias_rename_history;
 use server::table_definition::post_table_definition;
-use server::table_definition::rename_column_alias;
 use sqlx::PgPool;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::Code;
@@ -76,9 +75,9 @@ async fn rename_alias(
     old_column_name: &str,
     new_column_name: &str,
 ) {
-    rename_column_alias(
+    set_single_column_alias(
         pool,
-        RenameColumnAliasRequest {
+        SingleColumnAliasChange {
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             old_column_name: old_column_name.to_string(),

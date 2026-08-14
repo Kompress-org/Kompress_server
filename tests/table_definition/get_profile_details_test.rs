@@ -1,11 +1,10 @@
-use crate::common::{setup_isolated_db, superadmin_request};
+use crate::common::{SingleColumnAliasChange, set_single_column_alias, setup_isolated_db, superadmin_request};
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest, RenameColumnAliasRequest,
+    ColumnDefinition, GetProfileDetailsRequest, PostTableDefinitionRequest,
 };
 use common::proto::komp_ac::table_script::PostTableScriptRequest;
 use server::table_definition::get_profile_details;
 use server::table_definition::post_table_definition;
-use server::table_definition::rename_column_alias;
 use server::table_script::post_table_script;
 use sqlx::PgPool;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -211,9 +210,9 @@ async fn accounting_companions_report_provenance_without_losing_renameability() 
     )
     .await
     .expect("accounting table must be created");
-    rename_column_alias(
+    set_single_column_alias(
         &pool,
-        RenameColumnAliasRequest {
+        SingleColumnAliasChange {
             profile_name: profile_name.clone(),
             table_name: "entries".to_string(),
             old_column_name: "debit".to_string(),

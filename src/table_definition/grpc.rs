@@ -2,7 +2,7 @@
 use crate::table_definition::operations::{
     add_table_columns, copy_profile, create_invoice_template_table, delete_table,
     get_column_alias_rename_history, get_profile_details, get_profile_tree, get_table_catalog, list_column_types,
-    post_table_definition, rename_column_alias,
+    post_table_definition, set_column_presentation,
 };
 use common::proto::komp_ac::{
     common::Empty,
@@ -13,7 +13,7 @@ use common::proto::komp_ac::{
         GetColumnAliasRenameHistoryResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
         GetTableCatalogRequest, GetTableCatalogResponse,
         ListColumnTypesResponse, PostTableDefinitionRequest, ProfileTreeResponse,
-        RenameColumnAliasRequest, RenameColumnAliasResponse, TableDefinitionResponse,
+        SetColumnPresentationRequest, SetColumnPresentationResponse, TableDefinitionResponse,
         table_definition_server::TableDefinition,
     },
 };
@@ -114,12 +114,12 @@ impl TableDefinition for TableDefinitionService {
         Ok(Response::new(response))
     }
 
-    async fn rename_column_alias(
+    async fn set_column_presentation(
         &self,
-        request: Request<RenameColumnAliasRequest>,
-    ) -> Result<Response<RenameColumnAliasResponse>, Status> {
+        request: Request<SetColumnPresentationRequest>,
+    ) -> Result<Response<SetColumnPresentationResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let response = rename_column_alias(&self.db_pool, request.into_inner()).await?;
+        let response = set_column_presentation(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

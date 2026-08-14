@@ -9,6 +9,60 @@ use std::env;
 use tonic::Request;
 use uuid::Uuid;
 
+pub struct SingleColumnAliasChange {
+    pub profile_name: String,
+    pub table_name: String,
+    pub old_column_name: String,
+    pub new_column_name: String,
+}
+
+pub async fn set_single_column_alias(
+    pool: &PgPool,
+    request: SingleColumnAliasChange,
+) -> Result<common::proto::komp_ac::table_definition::SetColumnPresentationResponse, tonic::Status> {
+    use common::proto::komp_ac::table_definition::{
+        ColumnPresentation, SetColumnPresentationRequest,
+    };
+
+    let rows = sqlx::query(
+        r#"SELECT column_definition.id, column_definition.display_name
+           FROM table_definition_columns column_definition
+           JOIN table_definitions definition
+             ON definition.id = column_definition.table_definition_id
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1 AND definition.table_name = $2
+           ORDER BY column_definition.ordinal"#,
+    )
+    .bind(&request.profile_name)
+    .bind(&request.table_name)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| tonic::Status::internal(error.to_string()))?;
+    let columns = rows
+        .into_iter()
+        .map(|row| {
+            let name: String = row.get("display_name");
+            ColumnPresentation {
+                column_id: row.get("id"),
+                alias: if name == request.old_column_name {
+                    request.new_column_name.clone()
+                } else {
+                    name
+                },
+            }
+        })
+        .collect();
+    server::table_definition::set_column_presentation(
+        pool,
+        SetColumnPresentationRequest {
+            profile_name: request.profile_name,
+            table_name: request.table_name,
+            columns,
+        },
+    )
+    .await
+}
+
 const ISOLATED_TEST_PROFILE_DESCRIPTION: &str = "__isolated_test_profile__";
 
 pub fn superadmin_request<T>(message: T) -> Request<T> {
