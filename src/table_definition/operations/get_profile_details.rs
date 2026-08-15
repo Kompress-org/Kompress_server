@@ -12,7 +12,7 @@ use crate::accounting::ACCOUNTS_TABLE_NAME;
 use crate::catalog::system_table::is_user_maintained_system_table;
 use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::operations::post_table_definition::validate_profile_scope;
-use crate::table_definition::models::column_behavior;
+use crate::table_definition::models::column_semantics;
 
 #[derive(sqlx::FromRow)]
 struct TableRecord {
@@ -240,53 +240,74 @@ pub async fn get_profile_details(
                 })?;
             let generated_from = generated_from_by_table.get(&rec.id);
             let column_ids = column_ids_by_table.get(&rec.id);
-            let mut column_behaviors: HashMap<String, ColumnBehavior> = columns
+            let mut column_semantics_by_name = columns
                 .iter()
                 .map(|column| {
-                    let mut behavior = column_behavior(
-                        &column.name,
+                    let semantics = column_semantics(
                         &column.field_type,
                         generated_from
                             .and_then(|parents| parents.get(&column.name))
                             .map(String::as_str),
                     );
-                    behavior.column_id = column_ids
-                        .and_then(|ids| ids.get(&column.name))
-                        .copied()
-                        .unwrap_or_default();
                     (
                         column.name.clone(),
-                        behavior,
+                        semantics,
                     )
                 })
-                .collect();
+                .collect::<HashMap<_, _>>();
             for column_name in accounting_columns_by_table.remove(&rec.id).unwrap_or_default() {
-                if let Some(behavior) = column_behaviors.get_mut(&column_name) {
-                    behavior.generated = true;
-                    behavior.read_only = false;
-                    behavior.generated_from = "accounting".to_string();
-                    behavior.renameable = true;
+                if let Some(semantics) = column_semantics_by_name.get_mut(&column_name) {
+                    semantics.generated = true;
+                    semantics.read_only = false;
+                    semantics.generated_from = "accounting".to_string();
+                    semantics.renameable = true;
                 }
             }
             for (output, link, source) in projections_by_table.remove(&rec.id).unwrap_or_default() {
-                if let Some(behavior) = column_behaviors.get_mut(&output) {
-                    behavior.generated = true;
-                    behavior.read_only = true;
-                    behavior.generated_from = format!("{link}.{source}");
-                    behavior.renameable = false;
+                if let Some(semantics) = column_semantics_by_name.get_mut(&output) {
+                    semantics.generated = true;
+                    semantics.read_only = true;
+                    semantics.generated_from = format!("{link}.{source}");
+                    semantics.renameable = false;
                 }
             }
             // A user-maintained system table is filled in by the profile itself, so its
             // columns stay writable even though its structure is backend-owned.
             if rec.table_kind == "system" && !is_user_maintained_system_table(&table_name) {
-                for behavior in column_behaviors.values_mut() {
-                    behavior.read_only = true;
+                for semantics in column_semantics_by_name.values_mut() {
+                    semantics.read_only = true;
                 }
             } else if table_name == ACCOUNTS_TABLE_NAME {
-                for behavior in column_behaviors.values_mut() {
-                    behavior.read_only = true;
+                for semantics in column_semantics_by_name.values_mut() {
+                    semantics.read_only = true;
                 }
             }
+
+            let column_behaviors = column_semantics_by_name
+                .into_iter()
+                .map(|(column_name, semantics)| {
+                    let column_id = column_ids
+                        .and_then(|ids| ids.get(&column_name))
+                        .copied()
+                        .filter(|column_id| *column_id > 0)
+                        .ok_or_else(|| {
+                            crate::error::internal(format!(
+                                "Column identity for '{}.{}' is missing",
+                                table_name, column_name
+                            ))
+                        })?;
+                    Ok((
+                        column_name,
+                        ColumnBehavior {
+                            generated: semantics.generated,
+                            read_only: semantics.read_only,
+                            generated_from: semantics.generated_from,
+                            renameable: semantics.renameable,
+                            column_id,
+                        },
+                    ))
+                })
+                .collect::<Result<HashMap<_, _>, Status>>()?;
 
             let scripts = scripts_by_table.remove(&rec.id).unwrap_or_default();
 

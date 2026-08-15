@@ -7,7 +7,7 @@ use crate::table_definition::operations::post_table_definition::{
     validate_column_identifier, validate_identifier_format,
 };
 use common::proto::komp_ac::table_definition::{
-    ColumnBehavior, ColumnDefinition, GeneratedColumnAlias, MoneyRounding,
+    ColumnDefinition, GeneratedColumnAlias, MoneyRounding,
 };
 use common::system_column::ACCOUNT_API_COLUMN;
 
@@ -174,17 +174,23 @@ pub fn is_generated_iban_field_type(field_type: &str) -> bool {
     )
 }
 
-/// How a client should treat one column.
+/// How a client should treat one column, independent of its stored identity.
 ///
 /// `generated_from` is the column this one was generated from, which the caller
 /// reads from what the table recorded. It is passed in rather than worked out
 /// here: a companion's name no longer has to contain its parent's, so there is
 /// nothing in the name to work it out from.
-pub fn column_behavior(
-    _column_name: &str,
+pub struct ColumnSemantics {
+    pub generated: bool,
+    pub read_only: bool,
+    pub renameable: bool,
+    pub generated_from: String,
+}
+
+pub fn column_semantics(
     field_type: &str,
     generated_from: Option<&str>,
-) -> ColumnBehavior {
+) -> ColumnSemantics {
     let normalized = field_type.to_ascii_lowercase();
     let transfer_generated = is_accounting_transfer_generated_type(&normalized);
     let generated = is_generated_phone_field_type(&normalized)
@@ -201,7 +207,7 @@ pub fn column_behavior(
             | "iban_branch_identifier"
     );
     let read_only = read_only || is_accounting_transfer_source_type(&normalized);
-    ColumnBehavior {
+    ColumnSemantics {
         generated,
         read_only,
         // A generated column is renameable once something other than its name
@@ -209,7 +215,6 @@ pub fn column_behavior(
         // they may be renamed like any other column; the ACCOUNTING_TRANSFER
         // connectors still may not, and `set_column_presentation` agrees.
         renameable: !transfer_generated,
-        column_id: 0,
         generated_from: if transfer_generated {
             ACCOUNTING_TRANSFER_FIELD_TYPE.to_string()
         } else {
@@ -709,7 +714,7 @@ mod tests {
     use super::{
         ACCOUNT_API_COLUMN, ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN,
         ACCOUNTING_TRANSFER_COLUMNS, ExpandedColumn, GeneratedAliases,
-        TRANSFER_SOURCE_PERIOD_COLUMN, column_behavior, companion_role, expand_generated_columns,
+        TRANSFER_SOURCE_PERIOD_COLUMN, column_semantics, companion_role, expand_generated_columns,
         map_field_type, validate_quantity_ledger_column,
     };
     use common::proto::komp_ac::table_definition::{
@@ -1025,8 +1030,7 @@ mod tests {
         );
 
         for column in &expanded[..6] {
-            let behavior =
-                column_behavior(&column.definition.name, &column.definition.field_type, None);
+            let behavior = column_semantics(&column.definition.field_type, None);
             assert!(behavior.generated);
             assert!(behavior.read_only);
             assert!(!behavior.renameable);
@@ -1034,8 +1038,7 @@ mod tests {
         }
 
         for column in &expanded[6..] {
-            let behavior =
-                column_behavior(&column.definition.name, &column.definition.field_type, None);
+            let behavior = column_semantics(&column.definition.field_type, None);
             assert!(behavior.generated);
             assert!(!behavior.read_only);
             assert!(!behavior.renameable);
@@ -1123,8 +1126,8 @@ mod tests {
             ]
         );
 
-        for (name, field_type) in fields.into_iter().skip(1) {
-            let behavior = column_behavior(name, field_type, Some("bank_account"));
+        for (_, field_type) in fields.into_iter().skip(1) {
+            let behavior = column_semantics(field_type, Some("bank_account"));
             assert!(behavior.generated);
             assert!(behavior.read_only);
             assert!(behavior.renameable, "a companion may be renamed");
@@ -1134,24 +1137,24 @@ mod tests {
 
     #[test]
     fn phone_column_behaviors_identify_editable_and_detected_values() {
-        let phone = column_behavior("work_phone", "phone", None);
+        let phone = column_semantics("phone", None);
         assert!(!phone.generated);
         assert!(!phone.read_only);
         assert!(phone.renameable);
         assert_eq!(phone.generated_from, "");
 
-        let extension = column_behavior("work_phone_ext", "phone_extension", Some("work_phone"));
+        let extension = column_semantics("phone_extension", Some("work_phone"));
         assert!(extension.generated);
         assert!(!extension.read_only);
         assert!(extension.renameable);
         assert_eq!(extension.generated_from, "work_phone");
 
-        for (name, field_type) in [
-            ("work_phone_type", "phone_type"),
-            ("work_phone_country", "phone_country"),
-            ("work_phone_calling_code", "phone_calling_code"),
+        for field_type in [
+            "phone_type",
+            "phone_country",
+            "phone_calling_code",
         ] {
-            let behavior = column_behavior(name, field_type, Some("work_phone"));
+            let behavior = column_semantics(field_type, Some("work_phone"));
             assert!(behavior.generated);
             assert!(behavior.read_only);
             assert_eq!(behavior.generated_from, "work_phone");
@@ -1162,7 +1165,7 @@ mod tests {
     /// nothing about it -- which is the whole point of recording it.
     #[test]
     fn a_renamed_companion_still_reports_what_it_came_from() {
-        let behavior = column_behavior("krajina", "phone_country", Some("mobil"));
+        let behavior = column_semantics("phone_country", Some("mobil"));
 
         assert!(behavior.generated);
         assert!(behavior.renameable);
