@@ -14,7 +14,7 @@ use common::proto::komp_ac::search::{
     SearchCountResponse, SearchRequest, SearchResponse, searcher_server::Searcher,
 };
 use search::SearcherService;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
 use crate::auth::rbac;
@@ -37,7 +37,7 @@ impl AuthorizedSearchService {
 impl Searcher for AuthorizedSearchService {
     async fn search(
         &self,
-        mut request: Request<SearchRequest>,
+        request: Request<SearchRequest>,
     ) -> Result<Response<SearchResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let profile_name = request.get_ref().profile_name.clone();
@@ -54,10 +54,7 @@ impl Searcher for AuthorizedSearchService {
                 rbac::action::READ,
             )
             .await?;
-            translate_public_columns(&self.db_pool, request.get_mut()).await?;
-            let mut response = self.inner.search(request).await?;
-            expose_hit_aliases(&self.db_pool, &profile_name, response.get_mut()).await?;
-            return Ok(response);
+            return self.inner.search(request).await;
         }
 
         let mut response = self.inner.search(request).await?;
@@ -84,13 +81,12 @@ impl Searcher for AuthorizedSearchService {
         }
         response.get_mut().hits = visible;
 
-        expose_hit_aliases(&self.db_pool, &profile_name, response.get_mut()).await?;
         Ok(response)
     }
 
     async fn count(
         &self,
-        mut request: Request<SearchRequest>,
+        request: Request<SearchRequest>,
     ) -> Result<Response<SearchCountResponse>, Status> {
         let profile_name = request.get_ref().profile_name.clone();
         let table_name = request.get_ref().table_name.clone().ok_or_else(|| {
@@ -104,96 +100,6 @@ impl Searcher for AuthorizedSearchService {
             rbac::action::READ,
         )
         .await?;
-        translate_public_columns(&self.db_pool, request.get_mut()).await?;
         self.inner.count(request).await
     }
-}
-
-async fn translate_public_columns(db_pool: &PgPool, request: &mut SearchRequest) -> Result<(), Status> {
-    let Some(table_name) = request.table_name.as_deref() else {
-        if !request.must.is_empty() || request.order.is_some() {
-            return Err(Status::invalid_argument(
-                "Column constraints and ordering require table_name",
-            ));
-        }
-        return Ok(());
-    };
-    let resolved = crate::catalog::table_resolution::resolve_visible_table(
-        db_pool,
-        &request.profile_name,
-        table_name,
-    )
-    .await?;
-    let rows = sqlx::query(
-        "SELECT display_name, physical_name FROM table_definition_columns WHERE table_definition_id = $1",
-    )
-    .bind(resolved.table_definition_id)
-    .fetch_all(db_pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to load search column aliases: {error}")))?;
-    let aliases = rows
-        .into_iter()
-        .map(|row| Ok((row.try_get::<String, _>("display_name")?, row.try_get::<String, _>("physical_name")?)))
-        .collect::<Result<HashMap<_, _>, sqlx::Error>>()
-        .map_err(|error| crate::error::internal(format!("Invalid search column alias: {error}")))?;
-    let translate = |name: &str| {
-        aliases.get(name).cloned().or_else(|| {
-            matches!(name, "id" | "row_revision" | "created_at").then(|| name.to_string())
-        })
-    };
-    for constraint in &mut request.must {
-        constraint.column = translate(&constraint.column).ok_or_else(|| {
-            Status::invalid_argument(format!("Unknown column alias '{}'", constraint.column))
-        })?;
-    }
-    if let Some(order) = &mut request.order {
-        order.column = translate(&order.column).ok_or_else(|| {
-            Status::invalid_argument(format!("Unknown column alias '{}'", order.column))
-        })?;
-    }
-    Ok(())
-}
-
-async fn expose_hit_aliases(
-    db_pool: &PgPool,
-    profile_name: &str,
-    response: &mut SearchResponse,
-) -> Result<(), Status> {
-    let mut aliases_by_table = HashMap::<String, HashMap<String, String>>::new();
-    for hit in &mut response.hits {
-        if !aliases_by_table.contains_key(&hit.table_name) {
-            let resolved = crate::catalog::table_resolution::resolve_visible_table(
-                db_pool,
-                profile_name,
-                &hit.table_name,
-            )
-            .await?;
-            let rows = sqlx::query(
-                "SELECT physical_name, display_name FROM table_definition_columns WHERE table_definition_id = $1",
-            )
-            .bind(resolved.table_definition_id)
-            .fetch_all(db_pool)
-            .await
-            .map_err(|error| crate::error::internal(format!("Failed to expose search aliases: {error}")))?;
-            let aliases = rows
-                .into_iter()
-                .map(|row| Ok((row.try_get::<String, _>("physical_name")?, row.try_get::<String, _>("display_name")?)))
-                .collect::<Result<HashMap<_, _>, sqlx::Error>>()
-                .map_err(|error| crate::error::internal(format!("Invalid search alias: {error}")))?;
-            aliases_by_table.insert(hit.table_name.clone(), aliases);
-        }
-        let Some(object) = serde_json::from_str::<serde_json::Value>(&hit.content_json)
-            .ok()
-            .and_then(|value| value.as_object().cloned())
-        else {
-            continue;
-        };
-        let aliases = &aliases_by_table[&hit.table_name];
-        let exposed = object
-            .into_iter()
-            .map(|(name, value)| (aliases.get(&name).cloned().unwrap_or(name), value))
-            .collect::<serde_json::Map<_, _>>();
-        hit.content_json = serde_json::Value::Object(exposed).to_string();
-    }
-    Ok(())
 }

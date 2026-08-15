@@ -8,6 +8,7 @@ use common::proto::komp_ac::search2::{
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, PostTableDefinitionRequest,
 };
+use server::search::fulltext::grpc::AuthorizedSearchService;
 use server::search::structured::grpc::Search2Service;
 use server::table_definition::post_table_definition;
 use search::SearcherService;
@@ -203,6 +204,7 @@ async fn search2_casts_public_link_filters_to_the_physical_bigint_type() {
 #[parallel(db)]
 async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() {
     let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
     let profile_name = unique_profile_name();
     let table_name = "customers";
     post_table_definition(
@@ -242,7 +244,7 @@ async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() 
     .fetch_one(&pool)
     .await
     .expect("column mapping should exist");
-    let service = SearcherService::new(pool);
+    let service = AuthorizedSearchService::new(pool);
     let request = |column: String| SearchRequest {
         profile_name: profile_name.clone(),
         table_name: Some(table_name.to_string()),
@@ -258,12 +260,12 @@ async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() 
     };
 
     service
-        .search(Request::new(request("customer_name".to_string())))
+        .search(superadmin_request(request("customer_name".to_string())))
         .await
         .expect("the public alias should be accepted for ordering");
 
     let error = service
-        .search(Request::new(request(physical_name)))
+        .search(superadmin_request(request(physical_name)))
         .await
         .expect_err("the real column name must not be accepted for ordering");
     assert_eq!(error.code(), Code::InvalidArgument);
