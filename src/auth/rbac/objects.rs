@@ -25,14 +25,30 @@ pub mod action {
     pub const INSERT: &str = "insert";
     pub const UPDATE: &str = "update";
     pub const DELETE: &str = "delete";
+    /// Taking a whole table out as a file.
+    pub const EXPORT: &str = "export";
+    /// Loading a whole file's worth of rows in.
+    pub const IMPORT: &str = "import";
 }
 
-pub const DATA_ACTIONS: [&str; 4] = [
+pub const DATA_ACTIONS: [&str; 6] = [
     action::READ,
     action::INSERT,
     action::UPDATE,
     action::DELETE,
+    action::EXPORT,
+    action::IMPORT,
 ];
+
+/// Bulk transfer of whole tables, which is its own thing to hold rather than
+/// something `read` and `insert` imply.
+///
+/// Reading one row at a time and downloading the table are the same rows, but
+/// not the same act: the second is what leaves a copy of the dataset outside
+/// the system. So it is granted separately, and it does not replace the row
+/// action underneath -- an export still reads and an import still inserts, so
+/// a role needs both halves before either transfer page will offer it a table.
+pub const TRANSFER_ACTIONS: [&str; 2] = [action::EXPORT, action::IMPORT];
 
 /// Actions that write. A structural role may never hold one of these.
 pub const WRITE_ACTIONS: [&str; 3] = [action::INSERT, action::UPDATE, action::DELETE];

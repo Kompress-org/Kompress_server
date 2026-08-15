@@ -82,11 +82,16 @@ fn base_policies() -> Vec<Vec<String>> {
     // backup and restore. So it may insert rows -- and only insert: changing
     // or removing rows that are already there stays off the structural plane,
     // for admin and superadmin alike.
-    policies.push(vec![
-        SUPERADMIN.to_string(),
-        ALL_DATA.to_string(),
-        action::INSERT.to_string(),
-    ]);
+    //
+    // The transfer actions come with it, and superadmin holds them from the
+    // start so that it is the role that can hand them to anyone else.
+    for action in [action::INSERT, action::EXPORT, action::IMPORT] {
+        policies.push(vec![
+            SUPERADMIN.to_string(),
+            ALL_DATA.to_string(),
+            action.to_string(),
+        ]);
+    }
     policies.push(vec![
         SUPERADMIN.to_string(),
         ALL_JOURNALS.to_string(),
@@ -185,7 +190,9 @@ async fn build(pool: &PgPool) -> Result<Policy, AuthError> {
             );
             continue;
         }
-        if is_structural(&grant.role) && grant.action != action::READ {
+        if is_structural(&grant.role)
+            && !matches!(grant.action.as_str(), action::READ | action::EXPORT)
+        {
             tracing::warn!(
                 role = grant.role,
                 action = grant.action,
@@ -361,6 +368,14 @@ mod tests {
                 .unwrap()
         );
         assert!(reject_structural_write(SUPERADMIN, action::INSERT).is_ok());
+        // And it holds both transfer actions, so it is the role that can pass
+        // them on to a data role.
+        for action in [action::EXPORT, action::IMPORT] {
+            assert!(
+                e.enforce((SUPERADMIN, "data:acme/invoices", action)).unwrap(),
+                "superadmin may {action}"
+            );
+        }
         for action in [action::UPDATE, action::DELETE] {
             assert!(
                 !e.enforce((SUPERADMIN, "data:acme/invoices", action)).unwrap(),

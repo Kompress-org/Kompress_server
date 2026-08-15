@@ -44,7 +44,11 @@ pub fn validate_grant_rules(
             "Role '{actor}' may not edit the permissions of '{target}'"
         )));
     }
-    if target_kind == RoleKind::Structural && action != action::READ {
+    // A structural role may be handed what only looks at data -- reading it,
+    // and taking a copy out -- and nothing that puts rows in.
+    if target_kind == RoleKind::Structural
+        && !matches!(action, action::READ | action::EXPORT)
+    {
         return Err(Status::permission_denied(format!(
             "Role '{target}' designs the system and may never write row data"
         )));
@@ -82,6 +86,46 @@ mod tests {
             .expect_err("a structural role must never receive a write grant");
             assert_eq!(error.code(), tonic::Code::PermissionDenied, "{act}");
         }
+    }
+
+    /// Bulk transfer is grantable like any other data action, and which half a
+    /// structural role may receive follows the same line as everything else:
+    /// taking a copy out is looking at data, loading a file in is writing it.
+    #[test]
+    fn transfer_is_granted_on_its_own_and_import_never_to_a_structural_role() {
+        for action in [action::EXPORT, action::IMPORT] {
+            assert!(
+                validate_grant_rules(
+                    SUPERADMIN,
+                    "clerk",
+                    RoleKind::Data,
+                    "data:acme/invoices",
+                    action
+                )
+                .is_ok(),
+                "{action}"
+            );
+        }
+
+        assert!(
+            validate_grant_rules(
+                SUPERADMIN,
+                ADMIN,
+                RoleKind::Structural,
+                "data:acme/*",
+                action::EXPORT
+            )
+            .is_ok()
+        );
+        let error = validate_grant_rules(
+            SUPERADMIN,
+            ADMIN,
+            RoleKind::Structural,
+            "data:acme/*",
+            action::IMPORT,
+        )
+        .expect_err("a structural role may not be handed an import");
+        assert_eq!(error.code(), tonic::Code::PermissionDenied);
     }
 
     #[test]
