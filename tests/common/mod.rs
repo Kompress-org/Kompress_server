@@ -24,6 +24,18 @@ pub async fn set_single_column_alias(
         ColumnPresentation, SetColumnPresentationRequest,
     };
 
+    let expected_row_version = sqlx::query_scalar::<_, i64>(
+        r#"SELECT definition.row_revision
+           FROM table_definitions definition
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1 AND definition.table_name = $2"#,
+    )
+    .bind(&request.profile_name)
+    .bind(&request.table_name)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| tonic::Status::internal(error.to_string()))?
+    .unwrap_or(1);
     let rows = sqlx::query(
         r#"SELECT column_definition.id, column_definition.display_name
            FROM table_definition_columns column_definition
@@ -58,6 +70,7 @@ pub async fn set_single_column_alias(
             profile_name: request.profile_name,
             table_name: request.table_name,
             columns,
+            expected_row_version,
         },
     )
     .await

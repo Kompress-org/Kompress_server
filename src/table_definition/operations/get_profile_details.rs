@@ -17,6 +17,7 @@ use crate::table_definition::models::column_behavior;
 #[derive(sqlx::FromRow)]
 struct TableRecord {
     id: i64,
+    row_revision: i64,
     table_name: String,
     columns: serde_json::Value,
     row_display_columns: Vec<String>,
@@ -50,7 +51,7 @@ pub async fn get_profile_details(
 
     let table_records = sqlx::query_as::<_, TableRecord>(
         r#"
-        SELECT definition.id, definition.table_name, definition.columns,
+        SELECT definition.id, definition.row_revision, definition.table_name, definition.columns,
                definition.row_display_columns, definition.table_kind,
                definition.schema_id, definition.is_global
         FROM table_definitions definition
@@ -292,6 +293,7 @@ pub async fn get_profile_details(
             Ok(TableDetail {
                 name: table_name,
                 id: rec.id,
+                row_version: rec.row_revision,
                 columns,
                 scripts,
                 row_display_columns: rec.row_display_columns,

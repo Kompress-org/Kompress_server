@@ -13,6 +13,7 @@ use tonic::Status;
 #[derive(FromRow)]
 struct PresentationTable {
     id: i64,
+    row_revision: i64,
     columns: serde_json::Value,
     indexes: serde_json::Value,
     row_display_columns: Vec<String>,
@@ -36,6 +37,11 @@ pub async fn set_column_presentation(
         ));
     }
     let table_name = validate_table_identifier(&request.table_name, "Table name")?;
+    if request.expected_row_version < 1 {
+        return Err(Status::invalid_argument(
+            "Expected table-definition row version must be positive",
+        ));
+    }
 
     let mut tx = db_pool
         .begin()
@@ -45,6 +51,7 @@ pub async fn set_column_presentation(
         &mut tx,
         &profile_name,
         &table_name,
+        request.expected_row_version,
         request.columns,
     )
     .await?;
@@ -58,6 +65,7 @@ async fn execute_set_column_presentation(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     table_name: &str,
+    expected_row_version: i64,
     requested: Vec<ColumnPresentation>,
 ) -> Result<SetColumnPresentationResponse, Status> {
     let resolved = crate::catalog::table_resolution::resolve_visible_table(
@@ -68,7 +76,7 @@ async fn execute_set_column_presentation(
     .await?;
 
     let table = sqlx::query_as::<_, PresentationTable>(
-        r#"SELECT id, columns, indexes, row_display_columns
+        r#"SELECT id, row_revision, columns, indexes, row_display_columns
            FROM table_definitions
            WHERE id = $1
            FOR UPDATE"#,
@@ -78,6 +86,12 @@ async fn execute_set_column_presentation(
     .await
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
+    if table.row_revision != expected_row_version {
+        return Err(Status::failed_precondition(format!(
+            "Table definition changed after it was loaded (loaded version {}, current version {}). Your changes were not applied.",
+            expected_row_version, table.row_revision
+        )));
+    }
 
     let rows = sqlx::query(
         r#"SELECT column_definition.id, column_definition.display_name,
@@ -230,16 +244,17 @@ async fn execute_set_column_presentation(
     let columns = serde_json::to_value(&ordered_definitions)
         .map_err(|error| crate::error::internal(format!("Failed to serialize table columns: {error}")))?;
     let row_display_columns = rename_list(table.row_display_columns);
-    sqlx::query(
+    let row_version = sqlx::query_scalar::<_, i64>(
         r#"UPDATE table_definitions
            SET columns = $1, indexes = $2, row_display_columns = $3
-           WHERE id = $4"#,
+           WHERE id = $4
+           RETURNING row_revision"#,
     )
     .bind(columns)
     .bind(indexes)
     .bind(row_display_columns)
     .bind(table.id)
-    .execute(&mut **tx)
+    .fetch_one(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to update table presentation: {error}")))?;
 
@@ -262,6 +277,7 @@ async fn execute_set_column_presentation(
         success: true,
         message: format!("Updated column presentation for {profile_name}.{table_name}"),
         columns: normalized,
+        row_version,
     })
 }
 

@@ -85,7 +85,7 @@ async fn presentation_reorders_and_renames_without_changing_physical_identity() 
     .await
     .expect("columns must load");
 
-    set_column_presentation(
+    let updated = set_column_presentation(
         &pool,
         SetColumnPresentationRequest {
             profile_name: profile_name.clone(),
@@ -94,10 +94,28 @@ async fn presentation_reorders_and_renames_without_changing_physical_identity() 
                 ColumnPresentation { column_id: rows[1].0, alias: "customer".to_string() },
                 ColumnPresentation { column_id: rows[0].0, alias: "amount".to_string() },
             ],
+            expected_row_version: 1,
         },
     )
     .await
     .expect("presentation must update");
+    assert_eq!(updated.row_version, 2);
+
+    let stale = set_column_presentation(
+        &pool,
+        SetColumnPresentationRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            columns: vec![
+                ColumnPresentation { column_id: rows[0].0, alias: "amount".to_string() },
+                ColumnPresentation { column_id: rows[1].0, alias: "status".to_string() },
+            ],
+            expected_row_version: 1,
+        },
+    )
+    .await
+    .expect_err("a stale presentation must not overwrite the newer one");
+    assert_eq!(stale.code(), Code::FailedPrecondition);
 
     let presented = sqlx::query_as::<_, (i64, String, String, i32)>(
         "SELECT id, physical_name, display_name, ordinal FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",

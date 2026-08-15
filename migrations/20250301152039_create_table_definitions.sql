@@ -13,6 +13,7 @@ $$;
 CREATE TABLE table_definitions (
     id BIGSERIAL PRIMARY KEY,
     deleted BOOLEAN NOT NULL DEFAULT FALSE,
+    row_revision BIGINT NOT NULL DEFAULT 1 CHECK (row_revision > 0),
     table_name TEXT NOT NULL,
     columns JSONB NOT NULL,
     indexes JSONB NOT NULL,
@@ -28,6 +29,11 @@ CREATE TABLE table_definitions (
     -- by a later regeneration. NULL means the table is its own root.
     root_table_definition_id BIGINT REFERENCES table_definitions(id) ON DELETE CASCADE
 );
+
+CREATE TRIGGER bump_table_definition_row_revision
+BEFORE UPDATE ON table_definitions
+FOR EACH ROW
+EXECUTE FUNCTION public.bump_row_revision();
 
 CREATE INDEX idx_table_definitions_root
     ON table_definitions (root_table_definition_id)
