@@ -13,7 +13,7 @@ use crate::auth::rbac::objects::{
     MANAGE, WRITE_ACTIONS, action, ecb_object, journal_object, profile_object, table_object,
 };
 use crate::auth::rbac::policy::enforce;
-use crate::auth::rbac::roles::is_structural;
+use crate::auth::rbac::roles::{SUPERADMIN, is_structural};
 
 pub fn claims<T>(request: &Request<T>) -> Result<&Claims, Status> {
     request
@@ -71,7 +71,16 @@ pub async fn authorize_area<T>(
 /// Rejects any attempt to write row data from a structural role. This is the
 /// invariant that makes the two planes real, so it is checked in code rather
 /// than expressed as policy.
+///
+/// Superadmin inserting rows is the one carve-out: a deployment is filled by
+/// CSV import before any data role exists, and the role that can take a backup
+/// out already holds every row. Updating and deleting stay refused for both
+/// structural roles -- rewriting data that is already there is what the two
+/// planes exist to keep apart.
 pub(super) fn reject_structural_write(role: &str, action: &str) -> Result<(), Status> {
+    if role == SUPERADMIN && action == action::INSERT {
+        return Ok(());
+    }
     if is_structural(role) && WRITE_ACTIONS.contains(&action) {
         return Err(Status::permission_denied(format!(
             "Role '{role}' designs the system and may never write row data"

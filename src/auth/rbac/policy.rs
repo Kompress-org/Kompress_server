@@ -77,6 +77,16 @@ fn base_policies() -> Vec<Vec<String>> {
         area::BACKUP.to_string(),
         MANAGE.to_string(),
     ]);
+    // Loading a CSV is how a deployment is filled before any data role exists,
+    // and superadmin is the role that already holds the whole dataset through
+    // backup and restore. So it may insert rows -- and only insert: changing
+    // or removing rows that are already there stays off the structural plane,
+    // for admin and superadmin alike.
+    policies.push(vec![
+        SUPERADMIN.to_string(),
+        ALL_DATA.to_string(),
+        action::INSERT.to_string(),
+    ]);
     policies.push(vec![
         SUPERADMIN.to_string(),
         ALL_JOURNALS.to_string(),
@@ -336,19 +346,31 @@ mod tests {
         assert!(e.enforce((SUPERADMIN, area::BACKUP, MANAGE)).unwrap());
     }
 
+    /// Superadmin fills a deployment from a CSV, so it reads and inserts row
+    /// data. It still may not rewrite what is already there: update and delete
+    /// stay on the data plane.
     #[tokio::test]
-    async fn superadmin_reads_all_data_but_still_cannot_write_it() {
+    async fn superadmin_reads_and_inserts_data_but_cannot_rewrite_it() {
         let e = enforcer_with(&[], &[]).await;
         assert!(
             e.enforce((SUPERADMIN, "data:acme/invoices", action::READ))
                 .unwrap()
         );
         assert!(
-            !e.enforce((SUPERADMIN, "data:acme/invoices", action::INSERT))
+            e.enforce((SUPERADMIN, "data:acme/invoices", action::INSERT))
                 .unwrap()
         );
-        // And the code path refuses it even if a policy row ever appeared.
-        assert!(reject_structural_write(SUPERADMIN, action::INSERT).is_err());
+        assert!(reject_structural_write(SUPERADMIN, action::INSERT).is_ok());
+        for action in [action::UPDATE, action::DELETE] {
+            assert!(
+                !e.enforce((SUPERADMIN, "data:acme/invoices", action)).unwrap(),
+                "superadmin may not {action} row data"
+            );
+            assert!(reject_structural_write(SUPERADMIN, action).is_err());
+        }
+        // Admin designs the system and is not the restore path, so it stays
+        // read-only on every row.
+        assert!(reject_structural_write(ADMIN, action::INSERT).is_err());
     }
 
     #[tokio::test]
