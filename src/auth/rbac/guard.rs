@@ -203,9 +203,9 @@ pub async fn authorize_table_for_role(
 }
 
 /// Checks whether a role may perform at least one of the supplied actions on a
-/// table family. This is for table-scoped supporting metadata that is shared by
-/// more than one data mutation, such as scripts needed by both inserts and
-/// updates.
+/// table family. This is for table-scoped supporting operations shared by more
+/// than one data capability, such as consuming scripts while reading, inserting,
+/// or updating rows.
 pub async fn authorize_table_for_role_any(
     pool: &PgPool,
     role: &str,

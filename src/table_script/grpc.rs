@@ -28,12 +28,15 @@ async fn authorize_script_consumption<T>(
         return Ok(());
     }
 
+    // The client executes these scripts to render computed fields on existing
+    // rows as well as while editing them. Reading the table is therefore a
+    // script-consumption capability, without granting structural script access.
     rbac::authorize_table_for_role_any(
         db_pool,
         &role,
         profile_name,
         table_name,
-        &[rbac::action::INSERT, rbac::action::UPDATE],
+        &[rbac::action::READ, rbac::action::INSERT, rbac::action::UPDATE],
     )
     .await
 }
