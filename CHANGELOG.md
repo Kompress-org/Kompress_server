@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [Unreleased]
+## [v0.8.46] — 2026-08-16
 
 ### Added
 
@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   single `column_semantics` computation keyed by field type and provenance,
   removing a client-visible `column_id` placeholder that could drift from the
   stored identity.
+- **Inputs are no longer trimmed** — a whitespace-only value in a typed column
+  (credit card, email address, GTIN, phone number, and link projections) is now
+  rejected as invalid rather than silently rewritten to `NULL`; only a
+  genuinely empty value becomes `NULL`.
 
 ## [v0.8.43] — 2026-08-14
 
