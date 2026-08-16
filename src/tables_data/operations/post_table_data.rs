@@ -52,6 +52,7 @@ use super::{
     resolve_account_input,
     wait_before_transaction_retry,
 };
+use super::link_display::LinkDisplayCache;
 use super::{computed_value_mismatch_status, row_id_conflict_status};
 use super::computed_value::{ComparedValueSource, values_match};
 
@@ -147,6 +148,7 @@ pub async fn post_table_data_for_timezone(
         None,
         None,
         None,
+        None,
     )
     .await
 }
@@ -211,6 +213,7 @@ async fn post_table_data_idempotent_with_selection_for_timezone(
             key: idempotency_key,
             request_hash,
         }),
+        None,
     )
     .await
 }
@@ -284,6 +287,7 @@ async fn post_table_data_with_script_engine(
     exchange_rate_selection: Option<ExchangeRateSelection>,
     selected_by_user_id: Option<Uuid>,
     idempotency: Option<PostIdempotency>,
+    mut link_display_cache: Option<&mut LinkDisplayCache>,
 ) -> Result<PostTableDataResponse, Status> {
     for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
         let result = post_table_data_attempt(
@@ -298,6 +302,7 @@ async fn post_table_data_with_script_engine(
             exchange_rate_selection.clone(),
             selected_by_user_id,
             idempotency.clone(),
+            link_display_cache.as_deref_mut(),
         )
         .await;
         match result {
@@ -326,6 +331,7 @@ async fn post_table_data_attempt(
     exchange_rate_selection: Option<ExchangeRateSelection>,
     selected_by_user_id: Option<Uuid>,
     idempotency: Option<PostIdempotency>,
+    link_display_cache: Option<&mut LinkDisplayCache>,
 ) -> Result<PostTableDataResponse, Status> {
     let request_started = Instant::now();
     let profile_name = request.profile_name;
@@ -389,6 +395,7 @@ async fn post_table_data_attempt(
             column.name
         )));
     }
+
     let phase_start = Instant::now();
     let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
         .await
@@ -404,12 +411,12 @@ async fn post_table_data_attempt(
 
     let mut columns = Vec::new();
     let mut logical_types = HashMap::new();
-    for col_def in stored_columns {
-        let col_name = col_def.name;
+    for col_def in &stored_columns {
+        let col_name = col_def.name.clone();
         let sql_type = map_field_type(&col_def.field_type).map_err(|e| {
             Status::invalid_argument(format!("Invalid type for column '{}': {}", col_name, e))
         })?;
-        logical_types.insert(col_name.clone(), col_def.field_type);
+        logical_types.insert(col_name.clone(), col_def.field_type.clone());
         columns.push((col_name, sql_type));
     }
     let column_types: HashMap<String, String> = columns.iter().cloned().collect();
@@ -444,6 +451,20 @@ async fn post_table_data_attempt(
         account_binding.as_ref(),
         true,
         &mut request.data,
+    )
+    .await?;
+
+    // A link may arrive as the name its target displays rows under rather than
+    // as that row's id. This runs after the account binding, which resolves its
+    // own kind of name for the one link that has one, and before everything
+    // else -- so the validations, the scripts, the version pin and the insert
+    // all work in ids alone, unaware a name was ever given.
+    super::link_display::resolve_link_display_values(
+        db_pool,
+        table_def.id,
+        &stored_columns,
+        &mut request.data,
+        link_display_cache,
     )
     .await?;
 
@@ -1244,6 +1265,9 @@ async fn post_table_data_bulk_with_actor_for_timezone(
 
     let mut responses = Vec::with_capacity(row_count);
     let mut script_engine_caches = execution::ScriptEngineCacheSet::new();
+    // Link definitions and label lookups are the same for every row of one
+    // request, so the rows of a chunk share them rather than each paying again.
+    let mut link_display_cache = LinkDisplayCache::new();
     let mut perf_metrics = BulkPostPerformanceMetrics::default();
     let mut slowest_row_ms = 0;
     let mut slowest_row_index = 0;
@@ -1270,6 +1294,7 @@ async fn post_table_data_bulk_with_actor_for_timezone(
             None,
             selected_by_user_id,
             None,
+            Some(&mut link_display_cache),
         )
         .await
         {

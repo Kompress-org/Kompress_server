@@ -1,0 +1,359 @@
+// tests/tables_data/post/link_display_value_test.rs
+//! A link may be given as the name the target table displays its rows under,
+//! not only as that row's id. These tests pin what "the name" means -- the
+//! target's own `row_display_columns`, joined the way every picker joins them
+//! -- and pin the two refusals that keep an unattended import honest: a name
+//! nothing answers to, and a name two rows answer to.
+
+use crate::common::{setup_isolated_db, unique_profile_name};
+use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::komp_ac::tables_data::{
+    GetTableDataRequest, PostTableDataBulkRequest, PostTableDataBulkRow, PostTableDataRequest,
+};
+use prost_types::Value;
+use prost_types::value::Kind;
+use server::table_definition::post_table_definition;
+use server::tables_data::{get_table_data, post_table_data, post_table_data_bulk};
+use std::collections::HashMap;
+use tokio::sync::mpsc;
+
+const LINK_ALIAS: &str = "category";
+const PARENT_TABLE: &str = "categories";
+const CHILD_TABLE: &str = "products";
+
+struct LinkedTables {
+    pool: sqlx::PgPool,
+    profile_name: String,
+}
+
+fn column(name: &str, field_type: &str) -> ColumnDefinition {
+    ColumnDefinition {
+        required: false,
+        name: name.to_string(),
+        field_type: field_type.to_string(),
+        rounding: 0,
+        quantity_ledger: false,
+        currency: String::new(),
+    }
+}
+
+fn text(value: &str) -> Value {
+    Value {
+        kind: Some(Kind::StringValue(value.to_string())),
+    }
+}
+
+/// A parent whose rows are displayed under `parent_display_columns`, and a
+/// child that links to it.
+async fn linked_tables(
+    parent_columns: Vec<ColumnDefinition>,
+    parent_display_columns: Vec<String>,
+) -> LinkedTables {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name();
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            global: false,
+            profile_name: profile_name.clone(),
+            table_name: PARENT_TABLE.to_string(),
+            columns: parent_columns,
+            row_display_columns: parent_display_columns,
+            accounting_currency: "EUR".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("parent table must be created");
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            global: false,
+            profile_name: profile_name.clone(),
+            table_name: CHILD_TABLE.to_string(),
+            columns: vec![
+                column("label", "text"),
+                column(LINK_ALIAS, &format!("link({PARENT_TABLE})")),
+            ],
+            row_display_columns: vec!["label".to_string()],
+            accounting_currency: "EUR".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("child table must be created");
+
+    LinkedTables { pool, profile_name }
+}
+
+/// The common shape: one text display column, named `name`.
+async fn tables_displayed_by_name() -> LinkedTables {
+    linked_tables(vec![column("name", "text")], vec!["name".to_string()]).await
+}
+
+async fn insert_parent(context: &LinkedTables, values: &[(&str, &str)]) -> i64 {
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let data = values
+        .iter()
+        .map(|(column, value)| ((*column).to_string(), text(value)))
+        .collect::<HashMap<_, _>>();
+
+    post_table_data(
+        &context.pool,
+        PostTableDataRequest {
+            profile_name: context.profile_name.clone(),
+            table_name: PARENT_TABLE.to_string(),
+            data,
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("parent row must be insertable")
+    .inserted_id
+}
+
+/// Inserts a child whose link column carries `link_value`, returning what the
+/// stored row ended up holding for that link.
+async fn insert_child_link(
+    context: &LinkedTables,
+    label: &str,
+    link_value: &str,
+) -> Result<String, tonic::Status> {
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let mut data = HashMap::new();
+    data.insert("label".to_string(), text(label));
+    data.insert(LINK_ALIAS.to_string(), text(link_value));
+
+    let inserted = post_table_data(
+        &context.pool,
+        PostTableDataRequest {
+            profile_name: context.profile_name.clone(),
+            table_name: CHILD_TABLE.to_string(),
+            data,
+        },
+        &indexer_tx,
+    )
+    .await?;
+
+    let row = get_table_data(
+        &context.pool,
+        GetTableDataRequest {
+            profile_name: context.profile_name.clone(),
+            table_name: CHILD_TABLE.to_string(),
+            id: inserted.inserted_id,
+        },
+    )
+    .await
+    .expect("the inserted child must be readable");
+
+    Ok(row.data[LINK_ALIAS].clone())
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn a_link_given_as_the_display_value_stores_that_rows_id() {
+    let context = tables_displayed_by_name().await;
+    let parent_id = insert_parent(&context, &[("name", "aaa")]).await;
+
+    let stored = insert_child_link(&context, "a product", "aaa")
+        .await
+        .expect("a link given by name must be accepted");
+
+    assert_eq!(
+        stored,
+        parent_id.to_string(),
+        "the link must hold the id of the row displayed as 'aaa'"
+    );
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn an_id_is_still_an_id() {
+    // What an export writes is what an import must be able to read back, so a
+    // numeric link value has to keep meaning the row id and nothing else.
+    let context = tables_displayed_by_name().await;
+    let parent_id = insert_parent(&context, &[("name", "aaa")]).await;
+
+    let stored = insert_child_link(&context, "a product", &parent_id.to_string())
+        .await
+        .expect("a link given by id must keep working");
+
+    assert_eq!(stored, parent_id.to_string());
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn several_display_columns_join_with_single_spaces() {
+    let context = linked_tables(
+        vec![column("name", "text"), column("ico", "text")],
+        vec!["name".to_string(), "ico".to_string()],
+    )
+    .await;
+    let parent_id = insert_parent(&context, &[("name", "Acme s.r.o."), ("ico", "12313")]).await;
+
+    let stored = insert_child_link(&context, "a product", "Acme s.r.o. 12313")
+        .await
+        .expect("the joined display value must be accepted");
+
+    assert_eq!(stored, parent_id.to_string());
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn an_empty_display_column_drops_out_of_the_name() {
+    // A row missing its second display column reads the same as a table that
+    // never had one, which is how the label is written everywhere else.
+    let context = linked_tables(
+        vec![column("name", "text"), column("ico", "text")],
+        vec!["name".to_string(), "ico".to_string()],
+    )
+    .await;
+    let parent_id = insert_parent(&context, &[("name", "Acme s.r.o.")]).await;
+
+    let stored = insert_child_link(&context, "a product", "Acme s.r.o.")
+        .await
+        .expect("a row with one display value must be nameable by it");
+
+    assert_eq!(stored, parent_id.to_string());
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn a_name_no_row_answers_to_is_refused() {
+    let context = tables_displayed_by_name().await;
+    insert_parent(&context, &[("name", "aaa")]).await;
+
+    let error = insert_child_link(&context, "a product", "bbb")
+        .await
+        .expect_err("a name nothing answers to must be refused");
+
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    // The caller has to be able to find the offending cell in their file, so
+    // the column, the target table and the value all have to be in the message.
+    for expected in [LINK_ALIAS, PARENT_TABLE, "bbb"] {
+        assert!(
+            error.message().contains(expected),
+            "the refusal must name '{expected}', got: {}",
+            error.message()
+        );
+    }
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn a_name_two_rows_answer_to_is_refused() {
+    let context = tables_displayed_by_name().await;
+    insert_parent(&context, &[("name", "aaa")]).await;
+    insert_parent(&context, &[("name", "aaa")]).await;
+
+    let error = insert_child_link(&context, "a product", "aaa")
+        .await
+        .expect_err("an ambiguous name must be refused rather than resolved to the first row");
+
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert!(
+        error.message().contains("more than one row"),
+        "the refusal must say the name is ambiguous, got: {}",
+        error.message()
+    );
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn a_target_with_no_display_columns_says_so() {
+    let context = linked_tables(vec![column("name", "text")], Vec::new()).await;
+    insert_parent(&context, &[("name", "aaa")]).await;
+
+    let error = insert_child_link(&context, "a product", "aaa")
+        .await
+        .expect_err("a target that names no display columns cannot be linked to by name");
+
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert!(
+        error.message().contains("row display columns"),
+        "the refusal must point at the missing configuration, got: {}",
+        error.message()
+    );
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn a_deleted_row_cannot_be_linked_to_by_name() {
+    let context = tables_displayed_by_name().await;
+    let parent_id = insert_parent(&context, &[("name", "aaa")]).await;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE \"{}\".\"{}\" SET deleted = TRUE WHERE id = $1",
+        context.profile_name, PARENT_TABLE
+    )))
+    .bind(parent_id)
+    .execute(&context.pool)
+    .await
+    .expect("the parent row must be markable as deleted");
+
+    let error = insert_child_link(&context, "a product", "aaa")
+        .await
+        .expect_err("a deleted row must not answer to its name");
+
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn a_bulk_import_resolves_names_row_by_row() {
+    // The shape an import actually arrives in: many rows, each naming its
+    // target, several of them naming the same one.
+    let context = tables_displayed_by_name().await;
+    let first_id = insert_parent(&context, &[("name", "aaa")]).await;
+    let second_id = insert_parent(&context, &[("name", "bbb")]).await;
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+
+    let row = |label: &str, link: &str| {
+        let mut data = HashMap::new();
+        data.insert("label".to_string(), text(label));
+        data.insert(LINK_ALIAS.to_string(), text(link));
+        PostTableDataBulkRow { data }
+    };
+
+    let response = post_table_data_bulk(
+        &context.pool,
+        PostTableDataBulkRequest {
+            profile_name: context.profile_name.clone(),
+            table_name: CHILD_TABLE.to_string(),
+            rows: vec![
+                row("first", "aaa"),
+                row("second", "bbb"),
+                row("third", "aaa"),
+            ],
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("a bulk insert naming its links must be accepted");
+
+    let mut stored = Vec::new();
+    for inserted in &response.responses {
+        let data = get_table_data(
+            &context.pool,
+            GetTableDataRequest {
+                profile_name: context.profile_name.clone(),
+                table_name: CHILD_TABLE.to_string(),
+                id: inserted.inserted_id,
+            },
+        )
+        .await
+        .expect("each inserted row must be readable")
+        .data;
+        stored.push((data["label"].clone(), data[LINK_ALIAS].clone()));
+    }
+
+    assert_eq!(
+        stored,
+        vec![
+            ("first".to_string(), first_id.to_string()),
+            ("second".to_string(), second_id.to_string()),
+            ("third".to_string(), first_id.to_string()),
+        ]
+    );
+}
