@@ -73,7 +73,7 @@ pub fn enrich_iban_values(
         };
 
         match value.kind {
-            Some(Kind::StringValue(iban)) if !iban.trim().is_empty() => {
+            Some(Kind::StringValue(iban)) if !iban.is_empty() => {
                 let normalized = normalize_iban(&iban).map_err(|error| {
                     Status::invalid_argument(format!(
                         "Invalid IBAN for {}: {}",
@@ -253,5 +253,36 @@ mod tests {
             data["pobocka"].kind,
             Some(Kind::NullValue(0))
         );
+    }
+
+    #[test]
+    fn only_an_empty_iban_clears_the_column_and_whitespace_is_rejected() {
+        let logical_types = HashMap::from([("ucet".to_string(), "iban".to_string())]);
+        let companions = companions(
+            "ucet",
+            &[
+                ("country", "krajina"),
+                ("bban", "bban"),
+                ("bank_identifier", "banka"),
+                ("branch_identifier", "pobocka"),
+            ],
+        );
+
+        let mut empty = HashMap::from([(
+            "ucet".to_string(),
+            Value {
+                kind: Some(Kind::StringValue(String::new())),
+            },
+        )]);
+        enrich_iban_values(&mut empty, &logical_types, &companions).unwrap();
+        assert_eq!(empty["ucet"].kind, Some(Kind::NullValue(0)));
+
+        let mut blank = HashMap::from([(
+            "ucet".to_string(),
+            Value {
+                kind: Some(Kind::StringValue("  ".to_string())),
+            },
+        )]);
+        assert!(enrich_iban_values(&mut blank, &logical_types, &companions).is_err());
     }
 }
