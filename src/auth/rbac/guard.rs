@@ -202,6 +202,33 @@ pub async fn authorize_table_for_role(
     }
 }
 
+/// Checks whether a role may perform at least one of the supplied actions on a
+/// table family. This is for table-scoped supporting metadata that is shared by
+/// more than one data mutation, such as scripts needed by both inserts and
+/// updates.
+pub async fn authorize_table_for_role_any(
+    pool: &PgPool,
+    role: &str,
+    profile: &str,
+    table: &str,
+    actions: &[&str],
+) -> Result<(), Status> {
+    let Some(object) = resolve_table_object(pool, profile, table).await? else {
+        return Err(unknown_table(profile, table));
+    };
+
+    for action in actions {
+        if reject_structural_write(role, action).is_ok()
+            && enforce(role, &object, action)
+                .map_err(|error| crate::error::internal(error.to_string()))?
+        {
+            return Ok(());
+        }
+    }
+
+    Err(denied(role, &object, &actions.join(" or ")))
+}
+
 /// Journal access for one profile. Journals are their own object namespace so
 /// that a grant on a profile's tables does not silently include its ledger.
 pub async fn authorize_journal<T>(

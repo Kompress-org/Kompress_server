@@ -15,13 +15,42 @@ pub struct TableScriptService {
     pub db_pool: PgPool,
 }
 
+async fn authorize_script_consumption<T>(
+    db_pool: &PgPool,
+    request: &Request<T>,
+    profile_name: &str,
+    table_name: &str,
+) -> Result<(), Status> {
+    let role = rbac::role_of(db_pool, request).await?;
+    if rbac::enforce(&role, rbac::area::SCRIPT, rbac::MANAGE)
+        .map_err(|error| crate::error::internal(error.to_string()))?
+    {
+        return Ok(());
+    }
+
+    rbac::authorize_table_for_role_any(
+        db_pool,
+        &role,
+        profile_name,
+        table_name,
+        &[rbac::action::INSERT, rbac::action::UPDATE],
+    )
+    .await
+}
+
 #[tonic::async_trait]
 impl TableScript for TableScriptService {
     async fn hydrate_script_dependencies(
         &self,
         request: Request<HydrateScriptDependenciesRequest>,
     ) -> Result<Response<HydrateScriptDependenciesResponse>, Status> {
-        rbac::authorize_area(&self.db_pool, &request, rbac::area::SCRIPT).await?;
+        authorize_script_consumption(
+            &self.db_pool,
+            &request,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+        )
+        .await?;
         let response = hydrate_script_dependencies(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
@@ -40,9 +69,13 @@ impl TableScript for TableScriptService {
         &self,
         request: Request<GetTableScriptsRequest>,
     ) -> Result<Response<GetTableScriptsResponse>, Status> {
-        // Scripts are computation the system runs, not rows: reading them is a
-        // structural act even though they hang off a table.
-        rbac::authorize_area(&self.db_pool, &request, rbac::area::SCRIPT).await?;
+        authorize_script_consumption(
+            &self.db_pool,
+            &request,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+        )
+        .await?;
         let response = get_table_scripts(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
