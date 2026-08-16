@@ -16,7 +16,7 @@ pub fn validate_email_address_values(
         };
 
         match &value.kind {
-            Some(Kind::StringValue(email_address)) if email_address.trim().is_empty() => {
+            Some(Kind::StringValue(email_address)) if email_address.is_empty() => {
                 data.insert(column_name.clone(), null_value());
             }
             Some(Kind::StringValue(email_address)) if EmailAddress::is_valid(email_address) => {}
@@ -87,13 +87,22 @@ mod tests {
     }
 
     #[test]
-    fn converts_a_blank_email_address_to_null() {
-        let mut data = HashMap::from([("contact_email".to_string(), string_value("  "))]);
+    fn converts_an_empty_email_address_to_null() {
+        let mut data = HashMap::from([("contact_email".to_string(), string_value(""))]);
         let logical_types =
             HashMap::from([("contact_email".to_string(), "email_address".to_string())]);
 
         validate_email_address_values(&mut data, &logical_types).unwrap();
 
         assert_eq!(data["contact_email"].kind, Some(Kind::NullValue(0)));
+    }
+
+    #[test]
+    fn a_whitespace_only_email_address_is_rejected_rather_than_nulled() {
+        let mut data = HashMap::from([("contact_email".to_string(), string_value("  "))]);
+        let logical_types =
+            HashMap::from([("contact_email".to_string(), "email_address".to_string())]);
+
+        assert!(validate_email_address_values(&mut data, &logical_types).is_err());
     }
 }

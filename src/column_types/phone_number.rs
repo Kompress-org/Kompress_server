@@ -15,13 +15,16 @@ pub struct NormalizedPhoneNumber {
 }
 
 pub fn validate_phone_country(value: &str) -> Result<country::Id, Status> {
-    let normalized = value.trim().to_ascii_uppercase();
-    if normalized.len() != 2 {
+    if value.len() != 2
+        || !value
+            .chars()
+            .all(|character| character.is_ascii_uppercase())
+    {
         return Err(Status::invalid_argument(
-            "Phone country must be a two-letter ISO country code such as SK",
+            "Phone country must be a canonical two-letter uppercase ISO country code such as SK",
         ));
     }
-    normalized
+    value
         .parse::<country::Id>()
         .map_err(|_| Status::invalid_argument(format!("Unsupported phone country: {}", value)))
 }
@@ -90,25 +93,26 @@ pub fn normalize_phone_number(
     })
 }
 
-pub fn normalize_phone_extension(value: &str) -> Result<String, Status> {
-    let extension = value.trim();
-    if extension.is_empty() {
-        return Ok(String::new());
+/// Accepts an extension exactly as submitted, or rejects it.
+///
+/// Surrounding whitespace is not stripped: ` 204` is not an extension, and
+/// silently storing it as `204` would make what was sent differ from what is
+/// kept.
+pub fn validate_phone_extension(value: &str) -> Result<(), Status> {
+    if value.is_empty() {
+        return Ok(());
     }
-    if extension.len() > 20 {
+    if value.len() > 20 {
         return Err(Status::invalid_argument(
             "Phone extension cannot exceed 20 digits",
         ));
     }
-    if !extension
-        .chars()
-        .all(|character| character.is_ascii_digit())
-    {
+    if !value.chars().all(|character| character.is_ascii_digit()) {
         return Err(Status::invalid_argument(
             "Phone extension must contain digits only",
         ));
     }
-    Ok(extension.to_string())
+    Ok(())
 }
 
 /// Fills in a phone number's companion columns from the number itself.
@@ -137,7 +141,7 @@ pub fn enrich_phone_values(
                 let value = data.get_mut(key).expect("submitted key must exist");
                 match &mut value.kind {
                     Some(Kind::StringValue(extension)) => {
-                        *extension = normalize_phone_extension(extension)?;
+                        validate_phone_extension(extension)?;
                     }
                     Some(Kind::NullValue(_)) | None => {}
                     _ => {
@@ -182,7 +186,7 @@ pub fn enrich_phone_values(
         };
 
         match phone_value.kind {
-            Some(Kind::StringValue(value)) if !value.trim().is_empty() => {
+            Some(Kind::StringValue(value)) if !value.is_empty() => {
                 let phone = normalize_phone_number(&value, default_country).map_err(|error| {
                     Status::invalid_argument(format!(
                         "Invalid phone number for {}: {}",
@@ -238,7 +242,7 @@ fn null_value() -> Value {
 }
 
 fn nonempty_string_value(value: &Value) -> bool {
-    matches!(&value.kind, Some(Kind::StringValue(value)) if !value.trim().is_empty())
+    matches!(&value.kind, Some(Kind::StringValue(value)) if !value.is_empty())
 }
 
 fn phone_parse_error(error: ParseError) -> Status {
@@ -277,8 +281,8 @@ fn phone_number_type(number_type: Type) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        enrich_phone_values, normalize_phone_extension, normalize_phone_number,
-        validate_phone_country,
+        enrich_phone_values, normalize_phone_number, validate_phone_country,
+        validate_phone_extension,
     };
     use prost_types::{Value, value::Kind};
     use std::collections::HashMap;
@@ -327,7 +331,7 @@ mod tests {
 
     #[test]
     fn uses_default_country_for_national_number() {
-        let number = normalize_phone_number("0905 123 456", Some("sk")).unwrap();
+        let number = normalize_phone_number("0905 123 456", Some("SK")).unwrap();
 
         assert_eq!(number.e164, "+421905123456");
         assert_eq!(number.country, "SK");
@@ -341,10 +345,23 @@ mod tests {
     }
 
     #[test]
-    fn validates_country_and_extension() {
-        assert_eq!(validate_phone_country("sk").unwrap().as_ref(), "SK");
-        assert_eq!(normalize_phone_extension(" 204 ").unwrap(), "204");
-        assert!(normalize_phone_extension("20A").is_err());
+    fn country_and_extension_are_accepted_or_rejected_but_never_rewritten() {
+        assert_eq!(validate_phone_country("SK").unwrap().as_ref(), "SK");
+        for country in ["sk", "Sk", " SK", "SK ", "S", "SVK"] {
+            assert!(
+                validate_phone_country(country).is_err(),
+                "unexpectedly accepted {country:?}"
+            );
+        }
+
+        assert!(validate_phone_extension("204").is_ok());
+        assert!(validate_phone_extension("").is_ok());
+        for extension in [" 204", "204 ", " 204 ", "20A", "2 04"] {
+            assert!(
+                validate_phone_extension(extension).is_err(),
+                "unexpectedly accepted {extension:?}"
+            );
+        }
     }
 
     #[test]
@@ -359,7 +376,7 @@ mod tests {
             (
                 "klapka".to_string(),
                 Value {
-                    kind: Some(Kind::StringValue(" 204 ".to_string())),
+                    kind: Some(Kind::StringValue("204".to_string())),
                 },
             ),
         ]);

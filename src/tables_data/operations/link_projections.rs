@@ -209,7 +209,7 @@ fn proto_i64(value: &ProtoValue, column: &str) -> Result<Option<i64>, Status> {
         {
             Ok(Some(*value as i64))
         }
-        Some(Kind::StringValue(value)) if value.trim().is_empty() => Ok(None),
+        Some(Kind::StringValue(value)) if value.is_empty() => Ok(None),
         Some(Kind::StringValue(value)) => value.parse::<i64>().map(Some).map_err(|_| {
             Status::invalid_argument(format!("Link '{column}' must contain a row id"))
         }),
@@ -266,5 +266,19 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn only_an_empty_link_clears_it_and_whitespace_is_rejected() {
+        assert_eq!(
+            proto_i64(&value(Kind::StringValue(String::new())), "customer").unwrap(),
+            None
+        );
+        for raw in [" ", "  ", "\t", " 42", "42 "] {
+            assert!(
+                proto_i64(&value(Kind::StringValue(raw.to_string())), "customer").is_err(),
+                "unexpectedly accepted {raw:?}"
+            );
+        }
     }
 }

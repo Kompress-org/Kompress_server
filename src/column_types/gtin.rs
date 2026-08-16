@@ -16,7 +16,7 @@ pub fn validate_gtin_values(
         };
 
         match &value.kind {
-            Some(Kind::StringValue(gtin)) if gtin.trim().is_empty() => {
+            Some(Kind::StringValue(gtin)) if gtin.is_empty() => {
                 data.insert(column_name.clone(), null_value());
             }
             Some(Kind::StringValue(gtin)) if gtin_format.check(gtin) => {}
@@ -134,11 +134,18 @@ mod tests {
     }
 
     #[test]
-    fn converts_a_blank_gtin_to_null() {
-        let mut data = HashMap::from([("product_code".to_string(), string_value("  "))]);
+    fn converts_an_empty_gtin_to_null() {
+        let mut data = HashMap::from([("product_code".to_string(), string_value(""))]);
 
         validate_gtin_values(&mut data, &logical_types("gtin_14")).unwrap();
 
         assert_eq!(data["product_code"].kind, Some(Kind::NullValue(0)));
+    }
+
+    #[test]
+    fn a_whitespace_only_gtin_is_rejected_rather_than_nulled() {
+        let mut data = HashMap::from([("product_code".to_string(), string_value("  "))]);
+
+        assert!(validate_gtin_values(&mut data, &logical_types("gtin_14")).is_err());
     }
 }

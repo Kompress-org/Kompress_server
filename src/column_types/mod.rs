@@ -17,7 +17,7 @@ pub use money::{
     subtract_money,
 };
 pub use phone_number::{
-    NormalizedPhoneNumber, enrich_phone_values, normalize_phone_extension,
+    NormalizedPhoneNumber, enrich_phone_values, validate_phone_extension,
     normalize_phone_number, validate_phone_country,
 };
 pub use temporal::{

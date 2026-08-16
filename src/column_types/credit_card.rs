@@ -16,7 +16,7 @@ pub fn validate_credit_card_values(
         };
 
         match &value.kind {
-            Some(Kind::StringValue(card_number)) if card_number.trim().is_empty() => {
+            Some(Kind::StringValue(card_number)) if card_number.is_empty() => {
                 data.insert(column_name.clone(), null_value());
             }
             Some(Kind::StringValue(card_number)) if card_number.validate_credit_card() => {}
@@ -83,13 +83,22 @@ mod tests {
     }
 
     #[test]
-    fn converts_a_blank_credit_card_number_to_null() {
-        let mut data = HashMap::from([("payment_card".to_string(), string_value("  "))]);
+    fn converts_an_empty_credit_card_number_to_null() {
+        let mut data = HashMap::from([("payment_card".to_string(), string_value(""))]);
         let logical_types =
             HashMap::from([("payment_card".to_string(), "credit_card".to_string())]);
 
         validate_credit_card_values(&mut data, &logical_types).unwrap();
 
         assert_eq!(data["payment_card"].kind, Some(Kind::NullValue(0)));
+    }
+
+    #[test]
+    fn a_whitespace_only_credit_card_number_is_rejected_rather_than_nulled() {
+        let mut data = HashMap::from([("payment_card".to_string(), string_value("  "))]);
+        let logical_types =
+            HashMap::from([("payment_card".to_string(), "credit_card".to_string())]);
+
+        assert!(validate_credit_card_values(&mut data, &logical_types).is_err());
     }
 }
