@@ -202,7 +202,13 @@ async fn load_links(
 fn proto_i64(value: &ProtoValue, column: &str) -> Result<Option<i64>, Status> {
     match &value.kind {
         Some(Kind::NullValue(_)) | None => Ok(None),
-        Some(Kind::NumberValue(value)) if value.fract() == 0.0 => Ok(Some(*value as i64)),
+        Some(Kind::NumberValue(value))
+            if value.is_finite()
+                && value.fract() == 0.0
+                && value.abs() <= 9_007_199_254_740_991.0 =>
+        {
+            Ok(Some(*value as i64))
+        }
         Some(Kind::StringValue(value)) if value.trim().is_empty() => Ok(None),
         Some(Kind::StringValue(value)) => value.parse::<i64>().map(Some).map_err(|_| {
             Status::invalid_argument(format!("Link '{column}' must contain a row id"))
@@ -219,4 +225,46 @@ pub(crate) fn quote(identifier: &str) -> String {
 
 fn row_error(error: sqlx::Error) -> Status {
     crate::error::internal(format!("Invalid link projection metadata: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn value(kind: Kind) -> ProtoValue {
+        ProtoValue { kind: Some(kind) }
+    }
+
+    #[test]
+    fn link_row_ids_reject_inexact_or_non_finite_numbers() {
+        assert_eq!(
+            proto_i64(&value(Kind::NumberValue(42.0)), "customer").unwrap(),
+            Some(42)
+        );
+        for number in [9_007_199_254_740_992.0, f64::NAN, f64::INFINITY, 1.5] {
+            assert!(
+                proto_i64(&value(Kind::NumberValue(number)), "customer").is_err(),
+                "unexpectedly accepted {number}"
+            );
+        }
+    }
+
+    #[test]
+    fn link_row_ids_accept_the_full_i64_range_as_strings() {
+        assert_eq!(
+            proto_i64(
+                &value(Kind::StringValue(i64::MAX.to_string())),
+                "customer",
+            )
+            .unwrap(),
+            Some(i64::MAX)
+        );
+        assert!(
+            proto_i64(
+                &value(Kind::StringValue("9223372036854775808".to_string())),
+                "customer",
+            )
+            .is_err()
+        );
+    }
 }

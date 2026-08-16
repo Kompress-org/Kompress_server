@@ -12,8 +12,108 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`server dump` / `server restore` command-line administration** — the binary
+  now parses its arguments with clap and exposes `server server`, `server
+  migrate`, `server psql`, `server dump`, `server restore`, `server sync-ecb`
+  and `server backfill-ecb`. `server dump` writes a verified custom-format dump
+  of the database selected by `RUST_DB_NAME` into `PG_DUMP_DIR`; `server
+  restore` verifies the archive first and restores it into the configured
+  database, refusing a target that already holds data.
+- **Import and export are distinct grant actions** — the policy now models
+  `import` and `export` as their own actions instead of folding them into
+  `insert` and `read`. A data role can be granted either; a structural role may
+  be handed `read` or `export` but never `import`. The one carve-out is
+  superadmin `insert`: a deployment is filled by CSV import before any data
+  role exists, and the role that can take a backup out already holds every
+  row — rewriting data that is already there stays off the structural plane.
+- **Table-script operations enforce their own checks** — posting and reading
+  table scripts now run through the structural policy instead of relying on
+  the caller's role name.
+
+### Changed
+
+- **Aliasing can also move column position** — `SetColumnPresentation` now
+  applies alias renames and column reordering as one operation, and the
+  presentation order is applied everywhere a table's columns are listed.
+  Search results consume the same alias mapping as the rest of the server; the
+  redundant second mapping pass over full-text hits was removed.
+- **Column behavior is computed in one place** — the rules that describe a
+  column to clients (generated, read-only, renameable, provenance) moved into a
+  single `column_semantics` computation keyed by field type and provenance,
+  removing a client-visible `column_id` placeholder that could drift from the
+  stored identity.
+
+## [v0.8.43] — 2026-08-14
+
+### Added
+
 - **Self-contained PostgreSQL runtime** — the default server build bundles PostgreSQL 17.10, initializes a persistent local cluster on first start, compiles and applies SQLx migrations before serving, exposes the bundled terminal through `server psql`, and uses the bundled `pg_dump` and `pg_restore`. `RUST_DB_MODE=external` retains separately managed PostgreSQL support, while `--no-default-features` produces an external-only build.
 - **Portable musl server artifact** — a Nix build compiles the Rust server statically and embeds a minimal musl PostgreSQL distribution with its own loader and timezone data. The build verifies startup, `btree_gist`, UTC timezone handling, and absence of a host ELF interpreter before exporting the single executable.
+
+### Fixed
+
+- **Links resolve by stored id, not by display value** — `GetTableData` looked
+  up a link's target through its display text, which after aliasing is no
+  longer the numeric id; it now reads the stored row id directly, and the
+  account path is formatted for the client the way the ledger preview renders
+  it.
+
+## [v0.8.42] — 2026-08-13
+
+### Added
+
+- **Form catalog** — a new `TableDefinition.GetTableCatalog` endpoint returns
+  the tables of a profile (or the global scope alone) under the same RBAC
+  filter as the profile tree, so a data role is handed exactly the tables it
+  may work with. The client drives its form menus from it.
+- **Global tables in the profile tree** — `GetProfileTree` now lists global
+  tables, and global content is reachable from profile-scoped views.
+- **FK columns can be directly referenced** — a link column now projects the
+  target table's identifying columns onto the linking table, so a row can
+  carry a link's display data without a second round-trip; projections are
+  created for every link and expanded when the target table changes shape.
+- **Accounting columns use the shared alias table** — accounting tables no
+  longer hardcode their real column names: `account`, the journal fields and
+  the transfer connectors resolve through the same lookup table as every other
+  column, the `account_id` reference is aliased to a public `account` path, and
+  the backwards-compatible fallbacks were removed.
+- **ECB rate export** — the ECB module gained status tracking and an export
+  surface for reference rates, including corrections to previously imported
+  rates and journal-line correction records.
+- **Account creation on the client side** — when a posted account path does not
+  resolve, the error now names the offending field so the client can offer to
+  create the account; the server surfaces the missing-account reason
+  explicitly.
+- **Search on the new alias architecture** — the full-text indexer indexes and
+  searches through the alias mapping instead of physical names, with structured
+  search following the same resolution.
+
+### Changed
+
+- **Legacy accounting fallbacks removed** — the old account-to-link promotion
+  migration and the provisional exchange-rate tables were dropped in favour of
+  the correction-aware schema; generated columns record their provenance.
+
+## [v0.8.41] — 2026-08-12
+
+### Added
+
+- **Row versioning for archiving** — every data row now carries a version that
+  is frozen when the row is archived, so a soft-deleted row keeps its foreign
+  keys pointing at the values they referenced at deletion time. Archived data
+  (including global-table archives) reads back through the versioned mapping,
+  and scripts operating on archived snapshots see the versioned references.
+- **Link access is filtered by permission** — when a row resolves linked
+  tables, the server first computes which link targets the caller may read and
+  omits the rest, so a data role never receives rows it cannot see through a
+  link it does hold.
+- **FK resolution is batched** — `GetTableData` resolves foreign keys in bulk
+  instead of per row, cutting the query count for wide tables dramatically.
+
+### Changed
+
+- **Project structure reorganized** — the auth and table-definition modules were
+  regrouped to match their growing surface.
 
 ## [v0.8.40] — 2026-08-10
 

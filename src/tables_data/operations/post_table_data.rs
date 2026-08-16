@@ -53,6 +53,7 @@ use super::{
     wait_before_transaction_retry,
 };
 use super::{computed_value_mismatch_status, row_id_conflict_status};
+use super::computed_value::{ComparedValueSource, values_match};
 
 const MAX_BULK_POST_TABLE_DATA_ROWS: usize = 10_000;
 const BULK_POST_PROGRESS_LOG_ROWS: usize = 1_000;
@@ -605,6 +606,18 @@ async fn post_table_data_attempt(
     for script_record in scripts {
         let script_id = script_record.id;
         let target_column = script_record.target_column;
+        let target_sql_type = column_types.get(&target_column).ok_or_else(|| {
+            crate::error::internal(format!(
+                "Script target column '{}' has no SQL type",
+                target_column
+            ))
+        })?;
+        let target_mapping = money_mappings.get(target_column.as_str()).ok_or_else(|| {
+            crate::error::internal(format!(
+                "Script target column '{}' has no column mapping",
+                target_column
+            ))
+        })?;
 
         // All script target columns are required for INSERT operations
         let user_value = string_data_for_scripts.get(&target_column).ok_or_else(|| {
@@ -666,60 +679,13 @@ async fn post_table_data_attempt(
             .pop()
             .ok_or_else(|| crate::error::internal("Script returned no values"))?;
 
-        if user_value.is_empty() || expected_value.is_empty() {
-            if user_value != &expected_value {
-                return Err(computed_value_mismatch_status(format!(
-                    "Validation failed for column '{}': Script calculated '{}', but user provided '{}'",
-                    target_column, expected_value, user_value
-                )));
-            }
-            continue;
-        }
-
-        // Perform numeric comparison for decimal values to handle equivalent representations
-        // (e.g., "76.5" should equal "76.50")
-        let user_decimal = parse_decimal_exact(user_value).map_err(|_| {
-            Status::invalid_argument(format!(
-                "Invalid decimal format provided for column '{}': {}",
-                target_column, user_value
-            ))
-        })?;
-
-        let expected_decimal = parse_decimal_exact(&expected_value).map_err(|_| {
-            crate::error::internal(format!(
-                "Script for column '{}' produced an invalid decimal format: {}",
-                target_column, expected_value
-            ))
-        })?;
-
-        let (user_decimal, expected_decimal) = if let Some(mapping) = money_mappings
-            .get(target_column.as_str())
-            .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
-        {
-            let currency = mapping.currency.as_deref().ok_or_else(|| {
-                crate::error::internal(format!(
-                    "MONEY column '{}' is missing its currency",
-                    target_column
-                ))
-            })?;
-            let rounding = stored_rounding(&mapping.rounding)?;
-            (
-                *round_money(
-                    money_from_decimal(user_decimal, currency).map_err(crate::error::internal)?,
-                    rounding,
-                )
-                .amount(),
-                *round_money(
-                    money_from_decimal(expected_decimal, currency).map_err(crate::error::internal)?,
-                    rounding,
-                )
-                .amount(),
-            )
-        } else {
-            (user_decimal, expected_decimal)
-        };
-
-        if user_decimal != expected_decimal {
+        if !values_match(
+            user_value,
+            &expected_value,
+            target_sql_type,
+            target_mapping,
+            ComparedValueSource::Request,
+        )? {
             return Err(computed_value_mismatch_status(format!(
                 "Validation failed for column '{}': Script calculated '{}', but user provided '{}'",
                 target_column, expected_value, user_value

@@ -46,6 +46,7 @@ use super::{
     wait_before_transaction_retry,
 };
 use super::{computed_value_mismatch_status, row_stale_status};
+use super::computed_value::{ComparedValueSource, values_match};
 
 #[derive(sqlx::FromRow)]
 struct ScriptValidationRecord {
@@ -598,13 +599,25 @@ async fn put_table_data_attempt(
         let script_id = script_record.id;
         let target_column = script_record.target_column;
 
-        // Determine SQL type for type-aware validation
-        let target_sql_type =
-            if let Some((_, stype)) = columns.iter().find(|(name, _)| name == &target_column) {
-                stype.as_str()
-            } else {
-                "TEXT" // Default fallback for system columns
-            };
+        let target_sql_type = columns
+            .iter()
+            .find(|(name, _)| name == &target_column)
+            .map(|(_, sql_type)| sql_type.as_str())
+            .ok_or_else(|| {
+                crate::error::internal(format!(
+                    "Script target column '{}' has no SQL type",
+                    target_column
+                ))
+            })?;
+        let target_mapping = column_mappings
+            .iter()
+            .find(|mapping| mapping.display_name == target_column)
+            .ok_or_else(|| {
+                crate::error::internal(format!(
+                    "Script target column '{}' has no column mapping",
+                    target_column
+                ))
+            })?;
 
         // Execute script with current context
         let script_context = crate::steel::snapshot::prepare_script_context(
@@ -648,84 +661,13 @@ async fn put_table_data_attempt(
                 ))
             })?;
 
-            // Perform type-aware comparison based on SQL column type
-            let values_match = if user_value.is_empty() || script_output.is_empty() {
-                user_value == &script_output
-            } else {
-                match target_sql_type {
-                    s if s.starts_with("NUMERIC") => {
-                        let user_decimal = parse_decimal_exact(user_value).map_err(|_| {
-                            Status::invalid_argument(format!(
-                                "Invalid decimal format for column '{}'",
-                                target_column
-                            ))
-                        })?;
-                        let script_decimal = parse_decimal_exact(&script_output).map_err(|_| {
-                            crate::error::internal(format!(
-                                "Script for '{}' produced invalid decimal",
-                                target_column
-                            ))
-                        })?;
-                        if let Some(mapping) = column_mappings
-                            .iter()
-                            .find(|mapping| mapping.display_name == target_column)
-                            .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
-                        {
-                            let currency = mapping.currency.as_deref().ok_or_else(|| {
-                                crate::error::internal(format!(
-                                    "MONEY column '{}' is missing its currency",
-                                    target_column
-                                ))
-                            })?;
-                            let rounding = stored_rounding(&mapping.rounding)?;
-                            round_money(
-                                money_from_decimal(user_decimal, currency)
-                                    .map_err(crate::error::internal)?,
-                                rounding,
-                            ) == round_money(
-                                money_from_decimal(script_decimal, currency)
-                                    .map_err(crate::error::internal)?,
-                                rounding,
-                            )
-                        } else {
-                            user_decimal == script_decimal
-                        }
-                    }
-                    "INTEGER" | "BIGINT" => {
-                        let user_int: i64 = user_value.parse().map_err(|_| {
-                            Status::invalid_argument(format!(
-                                "Invalid integer format for column '{}'",
-                                target_column
-                            ))
-                        })?;
-                        let script_int: i64 = script_output.parse().map_err(|_| {
-                            crate::error::internal(format!(
-                                "Script for '{}' produced invalid integer",
-                                target_column
-                            ))
-                        })?;
-                        user_int == script_int
-                    }
-                    "BOOLEAN" => {
-                        let user_bool: bool = user_value.parse().map_err(|_| {
-                            Status::invalid_argument(format!(
-                                "Invalid boolean format for column '{}'",
-                                target_column
-                            ))
-                        })?;
-                        let script_bool: bool = script_output.parse().map_err(|_| {
-                            crate::error::internal(format!(
-                                "Script for '{}' produced invalid boolean",
-                                target_column
-                            ))
-                        })?;
-                        user_bool == script_bool
-                    }
-                    _ => user_value == &script_output,
-                }
-            };
-
-            if !values_match {
+            if !values_match(
+                user_value,
+                &script_output,
+                target_sql_type,
+                target_mapping,
+                ComparedValueSource::Request,
+            )? {
                 return Err(computed_value_mismatch_status(format!(
                     "Validation failed for column '{}': Script calculated '{}', but user provided '{}'",
                     target_column, script_output, user_value
@@ -742,84 +684,13 @@ async fn put_table_data_attempt(
                     ))
                 })?;
 
-            let values_match = if current_value.is_empty() || script_output.is_empty() {
-                current_value == script_output
-            } else {
-                match target_sql_type {
-                    s if s.starts_with("NUMERIC") => {
-                        let current_decimal =
-                            parse_decimal_exact(&current_value).map_err(|_| {
-                                crate::error::internal(format!(
-                                    "Current value for '{}' is not a valid decimal",
-                                    target_column
-                                ))
-                            })?;
-                        let script_decimal = parse_decimal_exact(&script_output).map_err(|_| {
-                            crate::error::internal(format!(
-                                "Script for '{}' produced invalid decimal",
-                                target_column
-                            ))
-                        })?;
-                        if let Some(mapping) = column_mappings
-                            .iter()
-                            .find(|mapping| mapping.display_name == target_column)
-                            .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
-                        {
-                            let currency = mapping.currency.as_deref().ok_or_else(|| {
-                                crate::error::internal(format!(
-                                    "MONEY column '{}' is missing its currency",
-                                    target_column
-                                ))
-                            })?;
-                            let rounding = stored_rounding(&mapping.rounding)?;
-                            round_money(
-                                money_from_decimal(current_decimal, currency)
-                                    .map_err(crate::error::internal)?,
-                                rounding,
-                            ) == round_money(
-                                money_from_decimal(script_decimal, currency)
-                                    .map_err(crate::error::internal)?,
-                                rounding,
-                            )
-                        } else {
-                            current_decimal == script_decimal
-                        }
-                    }
-                    "INTEGER" | "BIGINT" => {
-                        let current_int: i64 = current_value.parse().map_err(|_| {
-                            crate::error::internal(format!(
-                                "Current value for '{}' is not a valid integer",
-                                target_column
-                            ))
-                        })?;
-                        let script_int: i64 = script_output.parse().map_err(|_| {
-                            crate::error::internal(format!(
-                                "Script for '{}' produced invalid integer",
-                                target_column
-                            ))
-                        })?;
-                        current_int == script_int
-                    }
-                    "BOOLEAN" => {
-                        let current_bool: bool = current_value.parse().map_err(|_| {
-                            crate::error::internal(format!(
-                                "Current value for '{}' is not a valid boolean",
-                                target_column
-                            ))
-                        })?;
-                        let script_bool: bool = script_output.parse().map_err(|_| {
-                            crate::error::internal(format!(
-                                "Script for '{}' produced invalid boolean",
-                                target_column
-                            ))
-                        })?;
-                        current_bool == script_bool
-                    }
-                    _ => current_value == script_output,
-                }
-            };
-
-            if !values_match {
+            if !values_match(
+                &current_value,
+                &script_output,
+                target_sql_type,
+                target_mapping,
+                ComparedValueSource::StoredRow,
+            )? {
                 return Err(computed_value_mismatch_status(format!(
                     "Script for column '{}' was triggered and would change its value from '{}' to '{}'. To apply this change, please include '{}' in your update request.",
                     target_column, current_value, script_output, target_column

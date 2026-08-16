@@ -1,4 +1,5 @@
 // server/src/tables_data/operations/mod.rs
+pub(crate) mod computed_value;
 pub mod delete_table_data;
 pub mod get_ecb_conversion_evidence;
 pub mod get_table_data;
