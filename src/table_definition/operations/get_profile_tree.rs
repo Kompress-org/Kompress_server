@@ -41,6 +41,7 @@ pub async fn get_profile_tree(
                 td.row_display_columns,
                 td.table_kind,
                 td.is_global,
+                owner_schema.name as owner_profile,
                 COALESCE(
                     json_agg(
                         json_build_object(
@@ -57,7 +58,7 @@ pub async fn get_profile_tree(
             LEFT JOIN table_definition_columns tdc ON tdc.id = tdl.column_id
             WHERE td.schema_id = $1 OR td.is_global = TRUE
             GROUP BY td.id, td.table_name, td.row_display_columns, td.table_kind,
-                     td.is_global
+                     td.is_global, owner_schema.name
             "#,
         )
         .bind(schema.0)
@@ -124,6 +125,9 @@ pub async fn get_profile_tree(
                     })?,
                     global: record.try_get("is_global").map_err(|e| {
                         crate::error::internal(format!("Failed to read table scope: {}", e))
+                    })?,
+                    profile_name: record.try_get("owner_profile").map_err(|e| {
+                        crate::error::internal(format!("Failed to read owning profile: {}", e))
                     })?,
                 })
             })

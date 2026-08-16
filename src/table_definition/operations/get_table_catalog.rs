@@ -50,6 +50,7 @@ pub async fn get_table_catalog(
             definition.row_display_columns,
             definition.table_kind,
             definition.is_global,
+            owner_schema.name AS owner_profile,
             COALESCE(
                 json_agg(
                     json_build_object(
@@ -60,6 +61,8 @@ pub async fn get_table_catalog(
                 '[]'::json
             ) AS dependencies
         FROM table_definitions definition
+        JOIN schemas owner_schema
+          ON owner_schema.id = definition.schema_id
         LEFT JOIN table_definition_links link
           ON definition.id = link.source_table_id
         LEFT JOIN table_definitions linked
@@ -72,7 +75,7 @@ pub async fn get_table_catalog(
             OR ($1::bigint IS NOT NULL AND (definition.schema_id = $1 OR definition.is_global = TRUE))
           )
         GROUP BY definition.id, definition.table_name, definition.row_display_columns,
-                 definition.table_kind, definition.is_global
+                 definition.table_kind, definition.is_global, owner_schema.name
         "#,
     )
     .bind(profile_id)
@@ -123,6 +126,9 @@ pub async fn get_table_catalog(
                 .map_err(|error| crate::error::internal(format!("Failed to read table kind: {error}")))?,
             global: record.try_get("is_global").map_err(|error| {
                 crate::error::internal(format!("Failed to read table scope: {error}"))
+            })?,
+            profile_name: record.try_get("owner_profile").map_err(|error| {
+                crate::error::internal(format!("Failed to read owning profile: {error}"))
             })?,
         });
     }

@@ -24,6 +24,7 @@ struct TableRecord {
     table_kind: String,
     schema_id: i64,
     is_global: bool,
+    owner_profile: String,
 }
 
 pub async fn get_profile_details(
@@ -53,7 +54,8 @@ pub async fn get_profile_details(
         r#"
         SELECT definition.id, definition.row_revision, definition.table_name, definition.columns,
                definition.row_display_columns, definition.table_kind,
-               definition.schema_id, definition.is_global
+               definition.schema_id, definition.is_global,
+               owner_schema.name AS owner_profile
         FROM table_definitions definition
         JOIN schemas owner_schema ON owner_schema.id = definition.schema_id
         WHERE definition.schema_id = $1
@@ -321,6 +323,7 @@ pub async fn get_profile_details(
                 column_behaviors,
                 table_kind: rec.table_kind,
                 global: rec.is_global,
+                profile_name: rec.owner_profile,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
