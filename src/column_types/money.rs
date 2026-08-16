@@ -3,23 +3,12 @@ use rust_decimal::Decimal;
 use rusty_money::{Money, Round, iso};
 use tonic::Status;
 
-/// The canonical decimal parser lives in `common` so the client rejects exactly
-/// what this server rejects.
+/// The canonical decimal parser and currency validator live in `common` so the
+/// client rejects exactly what this server rejects.
 pub use common::decimal::parse_decimal_exact;
+pub use common::money::require_iso_currency_code;
 
 pub type IsoMoney = Money<'static, iso::Currency>;
-
-pub fn require_iso_currency_code(currency_code: &str) -> Result<&'static iso::Currency, String> {
-    if currency_code.len() != 3
-        || !currency_code
-            .chars()
-            .all(|character| character.is_ascii_uppercase())
-    {
-        return Err("Currency must be a canonical uppercase ISO-4217 code".to_string());
-    }
-
-    iso::find(currency_code).ok_or_else(|| format!("Unknown ISO-4217 currency: {}", currency_code))
-}
 
 pub fn money_from_decimal(amount: Decimal, currency_code: &str) -> Result<IsoMoney, String> {
     Ok(Money::from_decimal(
@@ -60,26 +49,9 @@ pub fn divide_money(money: IsoMoney, scalar: Decimal) -> Result<IsoMoney, String
 }
 
 pub fn normalize_currency_code(currency_code: &str) -> Result<String, Status> {
-    if currency_code != currency_code.trim() {
-        return Err(Status::invalid_argument(
-            "Currency cannot have leading or trailing whitespace",
-        ));
-    }
-
-    if currency_code.len() != 3
-        || !currency_code
-            .chars()
-            .all(|character| character.is_ascii_uppercase())
-    {
-        return Err(Status::invalid_argument(
-            "Currency must be a canonical uppercase ISO-4217 code",
-        ));
-    }
-
-    iso::find(currency_code).ok_or_else(|| {
-        Status::invalid_argument(format!("Unknown ISO-4217 currency: {}", currency_code))
-    })?;
-    Ok(currency_code.to_string())
+    require_iso_currency_code(currency_code)
+        .map(|currency| currency.iso_alpha_code.to_string())
+        .map_err(Status::invalid_argument)
 }
 
 pub fn round_money(money: IsoMoney, rounding: MoneyRounding) -> IsoMoney {

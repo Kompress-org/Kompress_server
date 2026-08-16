@@ -3,7 +3,7 @@ use std::fmt;
 use rusty_money::{Money, iso};
 
 use super::EcbError;
-use crate::column_types::money::{IsoMoney, divide_money};
+use crate::column_types::money::{IsoMoney, divide_money, require_iso_currency_code};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EcbCurrency(&'static iso::Currency);
@@ -17,16 +17,9 @@ impl EcbCurrency {
     }
 
     pub fn from_stored_code(value: &str) -> Result<Self, EcbError> {
-        if value.len() != 3
-            || !value
-                .chars()
-                .all(|character| character.is_ascii_uppercase())
-        {
-            return Err(EcbError::InvalidCurrency(value.to_string()));
-        }
-        iso::find(value)
+        require_iso_currency_code(value)
             .map(Self)
-            .ok_or_else(|| EcbError::InvalidCurrency(value.to_string()))
+            .map_err(|_| EcbError::InvalidCurrency(value.to_string()))
     }
 
     pub fn code(self) -> &'static str {
