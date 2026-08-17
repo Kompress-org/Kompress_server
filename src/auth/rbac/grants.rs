@@ -6,15 +6,18 @@
 
 use tonic::Status;
 
-use crate::auth::rbac::objects::{DATA_ACTIONS, action, is_ecb_object, is_grantable_object};
+use crate::auth::rbac::objects::{
+    DATA_ACTIONS, STRUCTURAL_ACTIONS, action, is_ecb_object, is_grantable_object,
+};
 use crate::auth::rbac::roles::{RoleKind, outranks};
 
 /// Every rule a proposed grant must satisfy, with no database involved. The
 /// caller still has to check that the profile and table named actually exist.
 ///
 /// Together these keep the two planes apart: a structural role can be handed
-/// read access (that is how a superadmin lets an admin see data) but never a
-/// write, and nobody can grant at or above their own authority.
+/// read access (that is how a superadmin lets an admin see data) and either
+/// bulk transfer, but never a bare row write, and nobody can grant at or above
+/// their own authority.
 pub fn validate_grant_rules(
     actor: &str,
     target: &str,
@@ -44,13 +47,15 @@ pub fn validate_grant_rules(
             "Role '{actor}' may not edit the permissions of '{target}'"
         )));
     }
-    // A structural role may be handed what only looks at data -- reading it,
-    // and taking a copy out -- and nothing that puts rows in.
-    if target_kind == RoleKind::Structural
-        && !matches!(action, action::READ | action::EXPORT)
-    {
+    // A structural role may be handed what looks at data, what takes a copy
+    // out, and the bulk load that fills a deployment -- but never the bare row
+    // actions. Rewriting rows that are already there stays off the structural
+    // plane, and `insert` on its own is not grantable either: it arrives only
+    // as the write an `import` grant carries, scoped to that grant's object.
+    if target_kind == RoleKind::Structural && !STRUCTURAL_ACTIONS.contains(&action) {
         return Err(Status::permission_denied(format!(
-            "Role '{target}' designs the system and may never write row data"
+            "Role '{target}' designs the system; it may be granted {STRUCTURAL_ACTIONS:?} on row \
+             data and nothing else"
         )));
     }
     Ok(())
@@ -63,7 +68,7 @@ mod tests {
     use crate::auth::rbac::roles::{ADMIN, SUPERADMIN};
 
     #[test]
-    fn a_superadmin_may_let_an_admin_read_data_but_not_write_it() {
+    fn a_superadmin_may_let_an_admin_read_data_but_never_hand_it_a_bare_row_write() {
         assert!(
             validate_grant_rules(
                 SUPERADMIN,
@@ -75,6 +80,8 @@ mod tests {
             .is_ok()
         );
 
+        // Including `insert`: a structural role only ever gets the insert an
+        // import carries, never the row action by itself.
         for act in WRITE_ACTIONS {
             let error = validate_grant_rules(
                 SUPERADMIN,
@@ -83,16 +90,17 @@ mod tests {
                 "data:acme/*",
                 act,
             )
-            .expect_err("a structural role must never receive a write grant");
+            .expect_err("a structural role must never receive a bare row write");
             assert_eq!(error.code(), tonic::Code::PermissionDenied, "{act}");
         }
     }
 
-    /// Bulk transfer is grantable like any other data action, and which half a
-    /// structural role may receive follows the same line as everything else:
-    /// taking a copy out is looking at data, loading a file in is writing it.
+    /// Bulk transfer is grantable like any other data action, and a structural
+    /// role may receive either half: taking a copy out is looking at data, and
+    /// loading a file in is the act that fills a deployment, which is system
+    /// work rather than day-to-day row editing.
     #[test]
-    fn transfer_is_granted_on_its_own_and_import_never_to_a_structural_role() {
+    fn transfer_is_granted_on_its_own_and_either_half_may_reach_a_structural_role() {
         for action in [action::EXPORT, action::IMPORT] {
             assert!(
                 validate_grant_rules(
@@ -105,27 +113,18 @@ mod tests {
                 .is_ok(),
                 "{action}"
             );
+            assert!(
+                validate_grant_rules(
+                    SUPERADMIN,
+                    ADMIN,
+                    RoleKind::Structural,
+                    "data:acme/*",
+                    action
+                )
+                .is_ok(),
+                "{action}"
+            );
         }
-
-        assert!(
-            validate_grant_rules(
-                SUPERADMIN,
-                ADMIN,
-                RoleKind::Structural,
-                "data:acme/*",
-                action::EXPORT
-            )
-            .is_ok()
-        );
-        let error = validate_grant_rules(
-            SUPERADMIN,
-            ADMIN,
-            RoleKind::Structural,
-            "data:acme/*",
-            action::IMPORT,
-        )
-        .expect_err("a structural role may not be handed an import");
-        assert_eq!(error.code(), tonic::Code::PermissionDenied);
     }
 
     #[test]

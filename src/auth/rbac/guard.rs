@@ -76,11 +76,15 @@ pub async fn authorize_area<T>(
 /// invariant that makes the two planes real, so it is checked in code rather
 /// than expressed as policy.
 ///
-/// Superadmin inserting rows is the one carve-out: a deployment is filled by
-/// CSV import before any data role exists, and the role that can take a backup
-/// out already holds every row. Updating and deleting stay refused for both
-/// structural roles -- rewriting data that is already there is what the two
-/// planes exist to keep apart.
+/// The transfer actions are not row writes and never reach this check: a bulk
+/// import authorizes `import` and nothing else, which is how an admin can be
+/// granted one without ever holding `insert`.
+///
+/// Superadmin inserting rows is the one carve-out, and it is now only about
+/// creating rows one at a time: the bulk load it was written for no longer
+/// asks for `insert`. Updating and deleting stay refused for both structural
+/// roles -- rewriting data that is already there is what the two planes exist
+/// to keep apart.
 pub(super) fn reject_structural_write(role: &str, action: &str) -> Result<(), Status> {
     if role == SUPERADMIN && action == action::INSERT {
         return Ok(());

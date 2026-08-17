@@ -148,11 +148,11 @@ pub async fn list_grantable_objects(
 
     let target_kind =
         RoleKind::parse(&target_role.kind).map_err(|e| crate::error::internal(e.to_string()))?;
-    let allowed_actions = match target_kind {
-        RoleKind::Structural => vec![
-            rbac::action::READ.to_string(),
-            rbac::action::EXPORT.to_string(),
-        ],
+    let allowed_actions: Vec<String> = match target_kind {
+        RoleKind::Structural => rbac::STRUCTURAL_ACTIONS
+            .iter()
+            .map(|action| (*action).to_string())
+            .collect(),
         RoleKind::Data => rbac::DATA_ACTIONS
             .iter()
             .map(|action| (*action).to_string())

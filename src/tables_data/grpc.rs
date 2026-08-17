@@ -263,8 +263,11 @@ impl TablesData for TablesDataService {
         Ok(Response::new(response))
     }
 
-    // Bulk import is the same act as posting rows, just many at once, so it
-    // takes the same grant rather than a privilege of its own.
+    // Loading a whole file's worth of rows is its own act, so it takes its own
+    // grant: `import`, checked here and nowhere else. Everything past this
+    // boundary runs under that authorization -- the rows go in through the same
+    // machinery `post_table_data` uses, but the caller is never asked for
+    // `insert` on top, which stays what ordinary one-row creation takes.
     async fn post_table_data_bulk(
         &self,
         request: Request<PostTableDataBulkRequest>,
@@ -274,7 +277,7 @@ impl TablesData for TablesDataService {
             &request,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
-            action::INSERT,
+            action::IMPORT,
         )
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;

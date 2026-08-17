@@ -10,7 +10,8 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::auth::error::AuthError;
 use crate::auth::rbac::objects::{
-    ALL_DATA, ALL_ECB, ALL_JOURNALS, DATA_ACTIONS, MANAGE, action, area, is_grantable_object,
+    ALL_DATA, ALL_ECB, ALL_JOURNALS, DATA_ACTIONS, MANAGE, STRUCTURAL_ACTIONS, action, area,
+    is_grantable_object,
 };
 use crate::auth::rbac::roles::{ADMIN, RoleKind, SUPERADMIN, is_structural, kind_of};
 
@@ -79,12 +80,11 @@ fn base_policies() -> Vec<Vec<String>> {
     ]);
     // Loading a CSV is how a deployment is filled before any data role exists,
     // and superadmin is the role that already holds the whole dataset through
-    // backup and restore. So it may insert rows -- and only insert: changing
-    // or removing rows that are already there stays off the structural plane,
-    // for admin and superadmin alike.
-    //
-    // The transfer actions come with it, and superadmin holds them from the
-    // start so that it is the role that can hand them to anyone else.
+    // backup and restore. So it holds `import` everywhere -- which is also what
+    // lets it hand either transfer action to anyone else -- plus `insert` for
+    // creating a row by hand. Only those two: changing or removing rows that
+    // are already there stays off the structural plane, for admin and
+    // superadmin alike.
     for action in [action::INSERT, action::EXPORT, action::IMPORT] {
         policies.push(vec![
             SUPERADMIN.to_string(),
@@ -190,13 +190,11 @@ async fn build(pool: &PgPool) -> Result<Policy, AuthError> {
             );
             continue;
         }
-        if is_structural(&grant.role)
-            && !matches!(grant.action.as_str(), action::READ | action::EXPORT)
-        {
+        if is_structural(&grant.role) && !STRUCTURAL_ACTIONS.contains(&grant.action.as_str()) {
             tracing::warn!(
                 role = grant.role,
                 action = grant.action,
-                "ignoring write grant on a structural role"
+                "ignoring row-write grant on a structural role"
             );
             continue;
         }
@@ -305,6 +303,7 @@ pub fn effective_permissions(role: &str) -> Result<Vec<(String, String)>, AuthEr
 mod tests {
     use super::*;
     use crate::auth::rbac::guard::reject_structural_write;
+    use crate::auth::rbac::objects::WRITE_ACTIONS;
     use crate::auth::rbac::roles::GUEST;
 
     /// Builds an enforcer from the base policy alone, with the given stored
@@ -346,6 +345,49 @@ mod tests {
         );
     }
 
+    /// An admin granted `import` may run the bulk load and nothing else. The
+    /// grant covers the rows the import writes, because the bulk endpoint
+    /// authorizes `import` rather than the inserts underneath -- so no `insert`
+    /// appears anywhere, and the ordinary one-row path stays shut.
+    #[tokio::test]
+    async fn an_import_grant_opens_the_bulk_load_and_no_row_action() {
+        let e = enforcer_with(&[(ADMIN, "data:acme/*", action::IMPORT)], &[]).await;
+
+        assert!(e.enforce((ADMIN, "data:acme/invoices", action::IMPORT)).unwrap());
+        // The grant is scoped: another profile is untouched.
+        assert!(
+            !e.enforce((ADMIN, "data:other/invoices", action::IMPORT))
+                .unwrap()
+        );
+
+        for act in WRITE_ACTIONS {
+            assert!(
+                !e.enforce((ADMIN, "data:acme/invoices", act)).unwrap(),
+                "an import grant must not imply {act}"
+            );
+            assert!(reject_structural_write(ADMIN, act).is_err(), "{act}");
+        }
+    }
+
+    /// The same rule on the data plane: the two are separate grants, and one
+    /// never stands in for the other in either direction.
+    #[tokio::test]
+    async fn import_and_insert_do_not_imply_each_other_for_a_data_role() {
+        let e = enforcer_with(&[(GUEST, "data:acme/*", action::IMPORT)], &[]).await;
+        assert!(e.enforce((GUEST, "data:acme/invoices", action::IMPORT)).unwrap());
+        assert!(
+            !e.enforce((GUEST, "data:acme/invoices", action::INSERT))
+                .unwrap()
+        );
+
+        let e = enforcer_with(&[(GUEST, "data:acme/*", action::INSERT)], &[]).await;
+        assert!(e.enforce((GUEST, "data:acme/invoices", action::INSERT)).unwrap());
+        assert!(
+            !e.enforce((GUEST, "data:acme/invoices", action::IMPORT))
+                .unwrap()
+        );
+    }
+
     #[tokio::test]
     async fn admin_cannot_back_up_because_a_dump_is_all_the_data() {
         let e = enforcer_with(&[], &[]).await;
@@ -353,9 +395,10 @@ mod tests {
         assert!(e.enforce((SUPERADMIN, area::BACKUP, MANAGE)).unwrap());
     }
 
-    /// Superadmin fills a deployment from a CSV, so it reads and inserts row
-    /// data. It still may not rewrite what is already there: update and delete
-    /// stay on the data plane.
+    /// Superadmin fills a deployment from a CSV, which it does through
+    /// `import`, and it also holds `insert` for creating a row by hand. It
+    /// still may not rewrite what is already there: update and delete stay on
+    /// the data plane.
     #[tokio::test]
     async fn superadmin_reads_and_inserts_data_but_cannot_rewrite_it() {
         let e = enforcer_with(&[], &[]).await;
@@ -384,7 +427,8 @@ mod tests {
             assert!(reject_structural_write(SUPERADMIN, action).is_err());
         }
         // Admin designs the system and is not the restore path, so it stays
-        // read-only on every row.
+        // read-only on every row. An import grant would open the bulk load
+        // without changing that.
         assert!(reject_structural_write(ADMIN, action::INSERT).is_err());
     }
 

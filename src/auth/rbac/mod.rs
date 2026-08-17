@@ -9,8 +9,14 @@
 //                      assignments. They can never write row data -- that is a
 //                      Rust-level invariant, not a policy row, so no amount of
 //                      grant editing can produce a structural role that posts
-//                      data. superadmin additionally reads all data and owns
-//                      backups (a dump is every row, so admin cannot take one).
+//                      data. Bulk transfer is the exception, and it is not a
+//                      row write: an import authorizes `import` alone, so a
+//                      structural role can be handed one without ever holding
+//                      `insert`. superadmin holds `import` on everything from
+//                      the base policy; an admin holds it wherever a superadmin
+//                      granted it. superadmin additionally reads all data and
+//                      owns backups (a dump is every row, so admin cannot take
+//                      one).
 //
 //   data plane         guest, accountant and every role an admin creates. All
 //                      of their grants live in `role_permissions` and are
@@ -51,9 +57,9 @@ pub use guard::{
     may_read_table, may_read_table_definition, resolve_table_object, role_of,
 };
 pub use objects::{
-    ALL_DATA, ALL_ECB, ALL_JOURNALS, DATA_ACTIONS, ECB_ACTIONS, MANAGE, WRITE_ACTIONS, action,
-    area, ecb_object, is_ecb_object, is_grantable_object, journal_object, object_profile,
-    object_table, profile_object, table_object,
+    ALL_DATA, ALL_ECB, ALL_JOURNALS, DATA_ACTIONS, ECB_ACTIONS, MANAGE, STRUCTURAL_ACTIONS,
+    WRITE_ACTIONS, action, area, ecb_object, is_ecb_object, is_grantable_object, journal_object,
+    object_profile, object_table, profile_object, table_object,
 };
 pub use policy::{effective_permissions, enforce, init_rbac, reload};
 pub use roles::{

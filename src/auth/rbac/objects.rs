@@ -45,13 +45,25 @@ pub const DATA_ACTIONS: [&str; 6] = [
 ///
 /// Reading one row at a time and downloading the table are the same rows, but
 /// not the same act: the second is what leaves a copy of the dataset outside
-/// the system. So it is granted separately, and it does not replace the row
-/// action underneath -- an export still reads and an import still inserts, so
-/// a role needs both halves before either transfer page will offer it a table.
+/// the system. Loading a file in is the mirror of that, and it is the whole
+/// authorization for the bulk endpoint -- `import` covers the rows it writes,
+/// so a role that may import need not also hold `insert`, which stays what
+/// creating a row by hand takes.
 pub const TRANSFER_ACTIONS: [&str; 2] = [action::EXPORT, action::IMPORT];
 
-/// Actions that write. A structural role may never hold one of these.
+/// Actions that write rows one at a time. A structural role may never hold one
+/// of these (superadmin's `insert` carve-out aside; see
+/// `guard::reject_structural_write`). Bulk transfer is not in the set: an
+/// import is authorized as `import`, not as the inserts it performs.
 pub const WRITE_ACTIONS: [&str; 3] = [action::INSERT, action::UPDATE, action::DELETE];
+
+/// What a structural role may be handed. Looking at data (`read`), taking a
+/// copy out (`export`), and loading a file in (`import`): filling a deployment
+/// from a CSV is the system-shaping act superadmin already did, so admin can be
+/// handed it too. The row actions are all absent, and `import` does not smuggle
+/// one in -- it authorizes the bulk load itself and grants nothing on the
+/// ordinary one-row path.
+pub const STRUCTURAL_ACTIONS: [&str; 3] = [action::READ, action::EXPORT, action::IMPORT];
 
 pub const ALL_DATA: &str = "data:*";
 pub const ALL_JOURNALS: &str = "journal:*";
