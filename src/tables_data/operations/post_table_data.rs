@@ -1075,10 +1075,12 @@ async fn post_table_data_attempt(
                     _ => {}
                 }
             }
-            // A database error names columns physically, so it is logged for
-            // the operator and summarised for the caller.
-            tracing::error!(error = %e, table = %table_name, "Row insert failed");
-            return Err(crate::error::internal("Failed to insert the row"));
+            // A database error names columns physically, so it is recorded
+            // under the reference returned to the caller, but never returned
+            // to the caller itself.
+            return Err(crate::error::internal(format!(
+                "Row insert failed for table '{table_name}': {e}"
+            )));
         }
     };
 
@@ -1401,15 +1403,7 @@ async fn post_table_data_bulk_with_actor_for_timezone(
                     error = %status.message(),
                     "Bulk table data insert failed"
                 );
-                return Err(Status::new(
-                    status.code(),
-                    format!(
-                        "Bulk insert failed at row {} after inserting {} rows: {}",
-                        row_index,
-                        responses.len(),
-                        status.message()
-                    ),
-                ));
+                return Err(bulk_row_failure(status, row_index, responses.len()));
             }
         }
     }
@@ -1450,6 +1444,22 @@ async fn post_table_data_bulk_with_actor_for_timezone(
     })
 }
 
+fn bulk_row_failure(mut status: Status, row_index: usize, inserted_rows: usize) -> Status {
+    if let Ok(value) = row_index.to_string().parse() {
+        status.metadata_mut().insert(
+            common::grpc_error::BULK_FAILED_ROW_INDEX_METADATA_KEY,
+            value,
+        );
+    }
+    if let Ok(value) = inserted_rows.to_string().parse() {
+        status.metadata_mut().insert(
+            common::grpc_error::BULK_INSERTED_ROWS_METADATA_KEY,
+            value,
+        );
+    }
+    status
+}
+
 async fn queue_bulk_index_update(
     indexer_tx: &mpsc::Sender<IndexCommand>,
     profile_name: &str,
@@ -1466,4 +1476,30 @@ async fn queue_bulk_index_update(
         row_ids,
     });
     notify_indexer(indexer_tx, command);
+}
+
+#[cfg(test)]
+mod bulk_failure_tests {
+    use super::*;
+
+    #[test]
+    fn bulk_failure_preserves_backend_message_and_attaches_progress() {
+        let status = bulk_row_failure(Status::internal("reference: example"), 7, 7);
+
+        assert_eq!(status.message(), "reference: example");
+        assert_eq!(
+            status
+                .metadata()
+                .get(common::grpc_error::BULK_FAILED_ROW_INDEX_METADATA_KEY)
+                .and_then(|value| value.to_str().ok()),
+            Some("7")
+        );
+        assert_eq!(
+            status
+                .metadata()
+                .get(common::grpc_error::BULK_INSERTED_ROWS_METADATA_KEY)
+                .and_then(|value| value.to_str().ok()),
+            Some("7")
+        );
+    }
 }
