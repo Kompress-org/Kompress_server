@@ -140,5 +140,8 @@ pub async fn get_profile_tree(
         });
     }
 
-    Ok(Response::new(ProfileTreeResponse { profiles }))
+    Ok(Response::new(ProfileTreeResponse {
+        profiles,
+        shared_profile_name: GLOBAL_SCHEMA_NAME.to_string(),
+    }))
 }
