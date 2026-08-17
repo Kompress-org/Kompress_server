@@ -1,11 +1,13 @@
 use common::proto::komp_ac::auth::{
-    ChangePasswordRequest, LoginRequest, RegisterRequest, ResetUserPasswordRequest,
+    ChangePasswordRequest, LoginRequest, LogoutRequest, RegisterRequest, ResetUserPasswordRequest,
+    RevokeUserSessionsRequest,
 };
 use server::auth::audit::{self, AuthEvent, AuthEventRecord};
 use server::auth::handlers::login::login;
 use server::auth::handlers::password::{change_password, reset_user_password};
 use server::auth::handlers::register::register;
-use server::auth::{jwt::Claims, rbac};
+use server::auth::handlers::sessions::{logout as logout_handler, revoke_user_sessions};
+use server::auth::{jwt::Claims, rbac, sessions};
 use tonic::{Code, Request};
 use uuid::Uuid;
 
@@ -17,6 +19,7 @@ fn authenticated_request<T>(user_id: Uuid, message: T) -> Request<T> {
         sub: user_id,
         exp: i64::MAX,
         iat: 0,
+        epoch: 0,
     });
     request
 }
@@ -62,6 +65,7 @@ async fn one_identity_token_uses_the_users_current_role() {
         sub: user_id,
         exp: i64::MAX,
         iat: 0,
+        epoch: 0,
     });
 
     assert_eq!(rbac::role_of(&pool, &request).await.unwrap(), "guest");
@@ -422,4 +426,233 @@ async fn an_audit_record_outlives_the_user_it_names() {
     assert_eq!(events[0].event, AuthEvent::UserRoleAssigned.as_str());
     assert_eq!(events[0].actor_user_id, Some(user_id));
     assert_eq!(events[0].subject_name.as_deref(), Some(username.as_str()));
+}
+
+/// Installs signing material for the one test that needs to read a minted
+/// token. `init_jwt` is a `OnceLock`, so whichever test gets there first wins
+/// and the rest are no-ops.
+fn ensure_jwt() {
+    if std::env::var("JWT_SECRET").is_err() {
+        // Safe here: this is the only writer of this variable in the test
+        // binary, and it always writes the same value.
+        unsafe { std::env::set_var("JWT_SECRET", "integration-test-secret") };
+    }
+    let _ = server::auth::jwt::init_jwt();
+}
+
+async fn epoch_of(pool: &sqlx::PgPool, user_id: Uuid) -> i32 {
+    sqlx::query_scalar::<_, i32>("SELECT token_epoch FROM users WHERE id = $1")
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+        .expect("the user's session epoch must be readable")
+}
+
+fn claims_at(user_id: Uuid, epoch: i32) -> Claims {
+    Claims {
+        sub: user_id,
+        exp: i64::MAX,
+        iat: 0,
+        epoch,
+    }
+}
+
+/// The scenario password changes exist for: the account is believed to be
+/// compromised, so a session opened with the old password must not survive the
+/// change. Without this, whoever holds a stolen token keeps it for the rest of
+/// the token's life.
+#[tokio::test]
+async fn changing_a_password_ends_the_sessions_opened_with_the_old_one() {
+    let pool = setup_isolated_db().await;
+    // The seeded superadmin starts without a password, so the current-password
+    // check passes on an empty string and the test spends no bcrypt capacity
+    // setting a fixture up.
+    let user_id = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM users WHERE username = 'superadmin'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("seeded superadmin must exist");
+
+    let live = claims_at(user_id, epoch_of(&pool, user_id).await);
+    sessions::ensure_current(&pool, &live)
+        .await
+        .expect("a token minted at the current epoch must be accepted");
+
+    change_password(
+        &pool,
+        authenticated_request(
+            user_id,
+            ChangePasswordRequest {
+                current_password: String::new(),
+                new_password: "new password".to_string(),
+                new_password_confirmation: "new password".to_string(),
+            },
+        ),
+    )
+    .await
+    .expect("the current password must be accepted");
+
+    let error = sessions::ensure_current(&pool, &live)
+        .await
+        .expect_err("a token from before the password change must be refused");
+    assert_eq!(error.code(), Code::Unauthenticated);
+}
+
+/// An administrator resetting a password is locking someone out, so the sessions
+/// they already hold have to go with the old password.
+#[tokio::test]
+async fn resetting_a_password_evicts_the_target_user() {
+    let pool = setup_isolated_db().await;
+    let _ = rbac::init_rbac(&pool).await;
+    let admin_id = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'admin'")
+        .fetch_one(&pool)
+        .await
+        .expect("seeded admin must exist");
+    let target_id = Uuid::new_v4();
+    let target_username = format!("evicted-{target_id}");
+    // A reset never reads the old hash, so the fixture does not need a real one.
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, role, timezone, phone_country)
+         VALUES ($1, $2, 'not-a-real-hash', 'guest', 'UTC', 'SK')",
+    )
+    .bind(target_id)
+    .bind(&target_username)
+    .execute(&pool)
+    .await
+    .expect("target user must be created");
+
+    let target_session = claims_at(target_id, epoch_of(&pool, target_id).await);
+    let admin_session = claims_at(admin_id, epoch_of(&pool, admin_id).await);
+
+    reset_user_password(
+        &pool,
+        authenticated_request(
+            admin_id,
+            ResetUserPasswordRequest {
+                username: target_username,
+                new_password: "reset password".to_string(),
+                new_password_confirmation: "reset password".to_string(),
+            },
+        ),
+    )
+    .await
+    .expect("admin must be able to reset a guest password");
+
+    let error = sessions::ensure_current(&pool, &target_session)
+        .await
+        .expect_err("the target's existing session must be refused");
+    assert_eq!(error.code(), Code::Unauthenticated);
+
+    // Revocation is per user: evicting someone must not sign out the
+    // administrator who did it.
+    sessions::ensure_current(&pool, &admin_session)
+        .await
+        .expect("the acting admin's own session must survive");
+}
+
+/// Logout is the server ending the session, not the client forgetting it. The
+/// caller's own token goes too, which is why they have to log in again.
+#[tokio::test]
+async fn logging_out_ends_every_session_and_is_recorded() {
+    let pool = setup_isolated_db().await;
+    let _ = rbac::init_rbac(&pool).await;
+    let user_id = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'admin'")
+        .fetch_one(&pool)
+        .await
+        .expect("seeded admin must exist");
+
+    // Two tokens for the same user, standing in for two devices.
+    let phone = claims_at(user_id, epoch_of(&pool, user_id).await);
+    let laptop = phone.clone();
+
+    logout_handler(&pool, authenticated_request(user_id, LogoutRequest {}))
+        .await
+        .expect("an authenticated user must be able to log out");
+
+    for session in [&phone, &laptop] {
+        let error = sessions::ensure_current(&pool, session)
+            .await
+            .expect_err("every token held before the logout must be refused");
+        assert_eq!(error.code(), Code::Unauthenticated);
+    }
+
+    let events = auth_events(&pool).await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].event, AuthEvent::LoggedOut.as_str());
+    assert!(events[0].succeeded);
+    assert_eq!(events[0].actor_user_id, Some(user_id));
+}
+
+/// Evicting a user is administering them, so it follows the same ranking rule as
+/// a password reset: nobody revokes at their own level or above.
+#[tokio::test]
+async fn an_admin_cannot_revoke_a_superadmins_sessions() {
+    let pool = setup_isolated_db().await;
+    let _ = rbac::init_rbac(&pool).await;
+    let admin_id = sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'admin'")
+        .fetch_one(&pool)
+        .await
+        .expect("seeded admin must exist");
+    let superadmin_id =
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM users WHERE username = 'superadmin'")
+            .fetch_one(&pool)
+            .await
+            .expect("seeded superadmin must exist");
+    let superadmin_session = claims_at(superadmin_id, epoch_of(&pool, superadmin_id).await);
+
+    let error = revoke_user_sessions(
+        &pool,
+        authenticated_request(
+            admin_id,
+            RevokeUserSessionsRequest {
+                username: "superadmin".to_string(),
+            },
+        ),
+    )
+    .await
+    .expect_err("admin must not revoke a superadmin's sessions");
+    assert_eq!(error.code(), Code::PermissionDenied);
+
+    sessions::ensure_current(&pool, &superadmin_session)
+        .await
+        .expect("the refused revocation must not have taken effect");
+}
+
+/// The other half of revocation: a token minted after the bump has to be
+/// accepted, or logout would lock the user out permanently rather than once.
+#[tokio::test]
+async fn a_token_minted_after_a_revocation_is_accepted() {
+    let pool = setup_isolated_db().await;
+    ensure_jwt();
+    // The passwordless seeded superadmin logs in without bcrypt work, which is
+    // beside the point of this test.
+    let user_id = sqlx::query_scalar::<_, Uuid>(
+        "SELECT id FROM users WHERE username = 'superadmin'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("seeded superadmin must exist");
+    let _ = rbac::init_rbac(&pool).await;
+
+    sessions::revoke_all(&pool, user_id)
+        .await
+        .expect("sessions must be revocable");
+
+    let response = login(
+        &pool,
+        LoginRequest {
+            identifier: "superadmin".to_string(),
+            password: String::new(),
+        },
+    )
+    .await
+    .expect("the user must be able to log in again after a revocation");
+
+    let claims = server::auth::jwt::validate_token(&response.into_inner().access_token)
+        .expect("the minted token must verify");
+    assert_eq!(claims.epoch, epoch_of(&pool, user_id).await);
+    sessions::ensure_current(&pool, &claims)
+        .await
+        .expect("a freshly minted token must be accepted");
 }

@@ -84,6 +84,7 @@ pub fn superadmin_request<T>(message: T) -> Request<T> {
         sub: Uuid::nil(),
         exp: i64::MAX,
         iat: 0,
+        epoch: 0,
     });
     request.extensions_mut().insert(AuthenticatedUser {
         id: Uuid::nil(),

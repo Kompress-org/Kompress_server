@@ -1,0 +1,73 @@
+// src/auth/handlers/sessions.rs
+//
+// Logout, and its administrative counterpart.
+
+use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
+use crate::auth::{rbac, sessions};
+use common::proto::komp_ac::auth::{
+    LogoutRequest, LogoutResponse, RevokeUserSessionsRequest, RevokeUserSessionsResponse,
+};
+use sqlx::PgPool;
+use tonic::{Request, Response, Status};
+
+pub async fn logout(
+    pool: &PgPool,
+    request: Request<LogoutRequest>,
+) -> Result<Response<LogoutResponse>, Status> {
+    let user_id = rbac::claims(&request)?.sub;
+    // Read before revoking: afterwards the caller's token no longer
+    // authenticates, and the record should say which role was signed out.
+    let role = rbac::role_of(pool, &request).await?;
+
+    sessions::revoke_all(pool, user_id).await?;
+
+    audit::succeeded(
+        pool,
+        AuthEvent::LoggedOut,
+        AuthEventRecord::new().actor(user_id, role.as_str()),
+    )
+    .await;
+
+    Ok(Response::new(LogoutResponse {}))
+}
+
+pub async fn revoke_user_sessions(
+    pool: &PgPool,
+    request: Request<RevokeUserSessionsRequest>,
+) -> Result<Response<RevokeUserSessionsResponse>, Status> {
+    rbac::authorize_area(pool, &request, rbac::area::USER).await?;
+    let actor_role = rbac::role_of(pool, &request).await?;
+    let actor_id = rbac::claims(&request)?.sub;
+    let username = request.into_inner().username;
+
+    let target = sqlx::query_as::<_, (uuid::Uuid, String)>(
+        "SELECT id, role FROM users WHERE username = $1",
+    )
+    .bind(&username)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load target user: {error}")))?
+    .ok_or_else(|| Status::not_found(format!("User '{username}' not found")))?;
+    let (target_id, target_role) = target;
+
+    // Same ranking rule as a password reset: evicting a user is administering
+    // them, and nobody administers their own level or above.
+    if !rbac::outranks(&actor_role, &target_role) {
+        return Err(Status::permission_denied(format!(
+            "Role '{actor_role}' may not revoke the sessions of a user who holds the role '{target_role}'"
+        )));
+    }
+
+    sessions::revoke_all(pool, target_id).await?;
+
+    audit::succeeded(
+        pool,
+        AuthEvent::SessionsRevoked,
+        AuthEventRecord::new()
+            .actor(actor_id, actor_role.as_str())
+            .subject_user(target_id, username.as_str()),
+    )
+    .await;
+
+    Ok(Response::new(RevokeUserSessionsResponse {}))
+}

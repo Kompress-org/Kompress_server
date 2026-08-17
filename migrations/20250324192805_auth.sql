@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL DEFAULT 'guest' REFERENCES roles(name) ON DELETE RESTRICT,
     timezone TEXT NOT NULL DEFAULT 'UTC',
     phone_country TEXT NOT NULL,
+    token_epoch INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT users_phone_country_format CHECK (phone_country ~ '^[A-Z]{2}$')
 );

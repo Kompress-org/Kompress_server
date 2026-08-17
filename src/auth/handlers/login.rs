@@ -16,6 +16,7 @@ struct LoginUser {
     role: String,
     timezone: String,
     phone_country: String,
+    token_epoch: i32,
 }
 
 pub(super) fn passwordless_builtin_matches(
@@ -43,7 +44,7 @@ pub async fn login(
 
     let mut users = sqlx::query_as::<_, LoginUser>(
         r#"
-        SELECT id, username, password_hash, role, timezone, phone_country
+        SELECT id, username, password_hash, role, timezone, phone_country, token_epoch
         FROM users
         WHERE username = $1 OR email = $1
         "#,
@@ -91,7 +92,7 @@ pub async fn login(
         return Err(Status::unauthenticated("Invalid credentials"));
     }
 
-    let token = jwt::generate_token(user.id)
+    let token = jwt::generate_token(user.id, user.token_epoch)
         .map_err(|e| crate::error::internal(e.to_string()))?;
 
     audit::succeeded(
@@ -132,6 +133,7 @@ mod tests {
             role: role.to_string(),
             timezone: "UTC".to_string(),
             phone_country: "SK".to_string(),
+            token_epoch: 0,
         }
     }
 

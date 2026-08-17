@@ -4,6 +4,7 @@ pub mod login;
 pub mod password;
 pub mod register;
 pub mod roles;
+pub mod sessions;
 pub mod timezone;
 pub mod users;
 

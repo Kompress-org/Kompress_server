@@ -54,6 +54,7 @@ impl Interceptor for TestAuthInterceptor {
             sub: Uuid::nil(),
             exp: i64::MAX,
             iat: 0,
+            epoch: 0,
         });
         request.extensions_mut().insert(AuthenticatedUser {
             id: Uuid::nil(),

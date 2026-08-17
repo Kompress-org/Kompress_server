@@ -1,13 +1,14 @@
 // src/auth/grpc.rs
 //
-// AuthService deliberately does not sit behind AuthInterceptor: Register and
-// Login have to be reachable without a token. Authenticated calls
-// authenticate themselves with `authenticate` and are then authorized inside
-// the handlers.
+// AuthService deliberately does not sit behind AuthLayer: Register and Login
+// have to be reachable without a token. Authenticated calls authenticate
+// themselves with `authenticate`, which runs the same checks the layer does,
+// and are then authorized inside the handlers.
 use crate::auth::handlers::{
     login::{authorization_snapshot, login},
     password::{change_password, reset_user_password},
     register::register,
+    sessions::{logout, revoke_user_sessions},
     roles::{
         add_role, grant_permission, list_grantable_objects, list_role_permissions, list_roles,
         remove_role, revoke_permission,
@@ -22,9 +23,10 @@ use common::proto::komp_ac::auth::{
     ChangePasswordRequest, GetAuthorizationRequest, GrantPermissionRequest,
     ListGrantableObjectsRequest, ListGrantableObjectsResponse, ListRolePermissionsRequest,
     ListRolesRequest, ListRolesResponse, ListUsersRequest, ListUsersResponse, LoginRequest,
-    LoginResponse, PasswordOperationResponse, RegisterRequest, RemoveRoleRequest,
-    ResetUserPasswordRequest, RevokePermissionRequest, Role, RolePermissions, SetTimezoneRequest,
-    UserPreferences, UserSummary,
+    LoginResponse, LogoutRequest, LogoutResponse, PasswordOperationResponse, RegisterRequest,
+    RemoveRoleRequest, ResetUserPasswordRequest, RevokePermissionRequest,
+    RevokeUserSessionsRequest, RevokeUserSessionsResponse, Role, RolePermissions,
+    SetTimezoneRequest, UserPreferences, UserSummary,
     auth_service_server::AuthService,
 };
 use sqlx::PgPool;
@@ -57,7 +59,7 @@ impl AuthService for AuthServiceImpl {
         &self,
         mut request: Request<ChangePasswordRequest>,
     ) -> Result<Response<PasswordOperationResponse>, Status> {
-        authenticate(&mut request)?;
+        authenticate(&self.db_pool, &mut request).await?;
         change_password(&self.db_pool, request).await
     }
 
@@ -65,28 +67,45 @@ impl AuthService for AuthServiceImpl {
         &self,
         mut request: Request<GetAuthorizationRequest>,
     ) -> Result<Response<AuthorizationSnapshot>, Status> {
-        authenticate(&mut request)?;
+        authenticate(&self.db_pool, &mut request).await?;
         let role = crate::auth::rbac::role_of(&self.db_pool, &request).await?;
         Ok(Response::new(authorization_snapshot(&role)?))
     }
 
     async fn set_timezone(
         &self,
-        request: Request<SetTimezoneRequest>,
+        mut request: Request<SetTimezoneRequest>,
     ) -> Result<Response<UserPreferences>, Status> {
+        authenticate(&self.db_pool, &mut request).await?;
         save_timezone(&self.db_pool, request).await
+    }
+
+    async fn logout(
+        &self,
+        mut request: Request<LogoutRequest>,
+    ) -> Result<Response<LogoutResponse>, Status> {
+        authenticate(&self.db_pool, &mut request).await?;
+        logout(&self.db_pool, request).await
+    }
+
+    async fn revoke_user_sessions(
+        &self,
+        mut request: Request<RevokeUserSessionsRequest>,
+    ) -> Result<Response<RevokeUserSessionsResponse>, Status> {
+        authenticate(&self.db_pool, &mut request).await?;
+        revoke_user_sessions(&self.db_pool, request).await
     }
 
     async fn list_roles(
         &self,
         mut request: Request<ListRolesRequest>,
     ) -> Result<Response<ListRolesResponse>, Status> {
-        authenticate(&mut request)?;
+        authenticate(&self.db_pool, &mut request).await?;
         list_roles(&self.db_pool, request).await
     }
 
     async fn add_role(&self, mut request: Request<AddRoleRequest>) -> Result<Response<Role>, Status> {
-        authenticate(&mut request)?;
+        authenticate(&self.db_pool, &mut request).await?;
         add_role(&self.db_pool, request).await
     }
 
@@ -94,7 +113,7 @@ impl AuthService for AuthServiceImpl {
         &self,
         mut request: Request<RemoveRoleRequest>,
     ) -> Result<Response<Role>, Status> {
-        authenticate(&mut request)?;
+        authenticate(&self.db_pool, &mut request).await?;
         remove_role(&self.db_pool, request).await
     }
 
@@ -102,7 +121,7 @@ impl AuthService for AuthServiceImpl {
         &self,
         mut request: Request<GrantPermissionRequest>,
     ) -> Result<Response<RolePermissions>, Status> {
-        authenticate(&mut request)?;
+        authenticate(&self.db_pool, &mut request).await?;
         grant_permission(&self.db_pool, request).await
     }
 
@@ -110,7 +129,7 @@ impl AuthService for AuthServiceImpl {
         &self,
         mut request: Request<RevokePermissionRequest>,
     ) -> Result<Response<RolePermissions>, Status> {
-        authenticate(&mut request)?;
+        authenticate(&self.db_pool, &mut request).await?;
         revoke_permission(&self.db_pool, request).await
     }
 
@@ -118,7 +137,7 @@ impl AuthService for AuthServiceImpl {
         &self,
         mut request: Request<ListRolePermissionsRequest>,
     ) -> Result<Response<RolePermissions>, Status> {
-        authenticate(&mut request)?;
+        authenticate(&self.db_pool, &mut request).await?;
         list_role_permissions(&self.db_pool, request).await
     }
 
@@ -126,7 +145,7 @@ impl AuthService for AuthServiceImpl {
         &self,
         mut request: Request<ListGrantableObjectsRequest>,
     ) -> Result<Response<ListGrantableObjectsResponse>, Status> {
-        authenticate(&mut request)?;
+        authenticate(&self.db_pool, &mut request).await?;
         list_grantable_objects(&self.db_pool, request).await
     }
 
@@ -134,7 +153,7 @@ impl AuthService for AuthServiceImpl {
         &self,
         mut request: Request<AssignUserRoleRequest>,
     ) -> Result<Response<UserSummary>, Status> {
-        authenticate(&mut request)?;
+        authenticate(&self.db_pool, &mut request).await?;
         assign_user_role(&self.db_pool, request).await
     }
 
@@ -142,7 +161,7 @@ impl AuthService for AuthServiceImpl {
         &self,
         mut request: Request<ResetUserPasswordRequest>,
     ) -> Result<Response<PasswordOperationResponse>, Status> {
-        authenticate(&mut request)?;
+        authenticate(&self.db_pool, &mut request).await?;
         reset_user_password(&self.db_pool, request).await
     }
 
@@ -150,7 +169,7 @@ impl AuthService for AuthServiceImpl {
         &self,
         mut request: Request<ListUsersRequest>,
     ) -> Result<Response<ListUsersResponse>, Status> {
-        authenticate(&mut request)?;
+        authenticate(&self.db_pool, &mut request).await?;
         list_users(&self.db_pool, request).await
     }
 }

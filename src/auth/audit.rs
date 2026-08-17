@@ -26,9 +26,17 @@ pub enum AuthEvent {
     LoginSucceeded,
     /// A login was refused, for any reason. The reason is in `detail`.
     LoginFailed,
-    /// A user changed their own password.
+    /// A user ended their own sessions. Recorded because a trail of logins with
+    /// no logouts cannot answer the question an incident actually asks: was
+    /// that session still live at the time?
+    LoggedOut,
+    /// Every token of one user was revoked by someone else -- an administrator
+    /// evicting a leaked token or a departing account.
+    SessionsRevoked,
+    /// A user changed their own password. Also revokes every token they hold.
     PasswordChanged,
-    /// An administrator reset another user's password.
+    /// An administrator reset another user's password. Also revokes every token
+    /// the target holds.
     PasswordReset,
     /// Someone self-registered.
     UserRegistered,
@@ -49,6 +57,8 @@ impl AuthEvent {
         match self {
             AuthEvent::LoginSucceeded => "login_succeeded",
             AuthEvent::LoginFailed => "login_failed",
+            AuthEvent::LoggedOut => "logged_out",
+            AuthEvent::SessionsRevoked => "sessions_revoked",
             AuthEvent::PasswordChanged => "password_changed",
             AuthEvent::PasswordReset => "password_reset",
             AuthEvent::UserRegistered => "user_registered",

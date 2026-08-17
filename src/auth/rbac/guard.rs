@@ -22,8 +22,12 @@ pub fn claims<T>(request: &Request<T>) -> Result<&Claims, Status> {
         .ok_or_else(|| Status::unauthenticated("Missing authentication claims"))
 }
 
+/// The role the caller holds *now*, read from the row rather than from the
+/// token, so a demotion takes effect on the caller's next request.
 pub async fn role_of<T>(pool: &PgPool, request: &Request<T>) -> Result<String, Status> {
     let claims = claims(request)?;
+    // Only the integration tests put an AuthenticatedUser on a request; see its
+    // definition. In a running server this branch is never taken.
     if let Some(user) = request.extensions().get::<AuthenticatedUser>() {
         return (user.id == claims.sub)
             .then(|| user.role.clone())

@@ -1,49 +1,146 @@
 // src/auth/middleware.rs
-use crate::auth::jwt;
-use tonic::{Status, service::Interceptor};
-use uuid::Uuid;
+//
+// The one place a token becomes request state.
+//
+// [`AuthLayer`] is a tower layer rather than a `tonic::service::Interceptor` for
+// a single reason: deciding whether a token is still live requires reading the
+// user's session epoch, `Interceptor::call` is synchronous, and a check that
+// cannot await cannot ask the database anything. Every authenticated service is
+// wrapped in the layer, so no handler has to remember the check -- which is not
+// a hypothetical concern: while authentication was a per-handler call,
+// `SetTimezone` shipped without one and rejected every request it received.
+//
+// `AuthService` is the one service that cannot sit behind the layer, because
+// Register and Login must be reachable without a token. Its authenticated calls
+// use [`authenticate`] instead, which performs exactly the same two checks.
 
+use std::convert::Infallible;
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+use sqlx::PgPool;
+use tonic::body::Body;
+use tonic::{Status, service::LayerExt};
+use tower::{Layer, Service};
+
+use crate::auth::jwt::{self, Claims};
+use crate::auth::sessions;
+
+/// A role asserted directly on a request, bypassing the lookup in
+/// [`crate::auth::rbac::role_of`].
+///
+/// Nothing in the server inserts this: [`AuthLayer`] and [`authenticate`] insert
+/// [`Claims`] and nothing else, so in a running server the role always comes
+/// from the user's row. It exists for the integration tests, which need a
+/// request that holds a role without a `users` row behind it.
 #[derive(Clone, Debug)]
 pub struct AuthenticatedUser {
-    pub id: Uuid,
+    pub id: uuid::Uuid,
     pub role: String,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct AuthInterceptor;
+/// Verifies the bearer token of every request reaching the wrapped service and
+/// puts the resulting [`Claims`] in the request extensions.
+#[derive(Clone, Debug)]
+pub struct AuthLayer {
+    pool: PgPool,
+}
 
-/// Authenticates a request in place. AuthService cannot sit behind
-/// [`AuthInterceptor`] because Register and Login must stay reachable without
-/// a token, so its authenticated calls authenticate themselves through this
-/// instead.
-pub fn authenticate<T>(request: &mut tonic::Request<T>) -> Result<(), Status> {
-    let token = request
-        .metadata()
-        .get("authorization")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .ok_or_else(|| Status::unauthenticated("Missing authorization header"))?;
+impl AuthLayer {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
 
-    let claims = jwt::validate_token(token).map_err(|e| Status::unauthenticated(e.to_string()))?;
+    /// Wraps a generated gRPC service, keeping its `NamedService` name so the
+    /// router still knows where to route it.
+    pub fn wrap<S>(&self, service: S) -> tonic::service::Layered<Authenticated<S>, S> {
+        self.named_layer(service)
+    }
+}
 
+impl<S> Layer<S> for AuthLayer {
+    type Service = Authenticated<S>;
+
+    fn layer(&self, inner: S) -> Self::Service {
+        Authenticated {
+            inner,
+            pool: self.pool.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Authenticated<S> {
+    inner: S,
+    pool: PgPool,
+}
+
+impl<S> Service<http::Request<Body>> for Authenticated<S>
+where
+    S: Service<http::Request<Body>, Response = http::Response<Body>, Error = Infallible>
+        + Clone
+        + Send
+        + 'static,
+    S::Future: Send + 'static,
+{
+    type Response = http::Response<Body>;
+    type Error = Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Infallible>> + Send>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        self.inner.poll_ready(cx)
+    }
+
+    fn call(&mut self, mut request: http::Request<Body>) -> Self::Future {
+        // `poll_ready` above reported on `self.inner`, so the call has to run on
+        // that same value; the fresh clone takes its place for the next request.
+        let next = self.inner.clone();
+        let mut ready = std::mem::replace(&mut self.inner, next);
+        let pool = self.pool.clone();
+
+        Box::pin(async move {
+            let claims = match verify(&pool, request.headers()).await {
+                Ok(claims) => claims,
+                // A refusal is returned as a gRPC status rather than an HTTP
+                // error so the client sees `Unauthenticated`, not a transport
+                // failure it might retry.
+                Err(status) => return Ok(status.into_http()),
+            };
+            request.extensions_mut().insert(claims);
+            ready.call(request).await
+        })
+    }
+}
+
+/// Authenticates a request in place, for the calls that cannot sit behind
+/// [`AuthLayer`]. See the module header.
+pub async fn authenticate<T>(
+    pool: &PgPool,
+    request: &mut tonic::Request<T>,
+) -> Result<(), Status> {
+    let claims = verify(pool, headers(request)).await?;
     request.extensions_mut().insert(claims);
     Ok(())
 }
 
-impl Interceptor for AuthInterceptor {
-    fn call(&mut self, mut request: tonic::Request<()>) -> Result<tonic::Request<()>, Status> {
-        let metadata = request.metadata();
-        let token = metadata
-            .get("authorization")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|s| s.strip_prefix("Bearer "))
-            .ok_or(Status::unauthenticated("Missing authorization header"))?;
+fn headers<T>(request: &tonic::Request<T>) -> &http::HeaderMap {
+    // MetadataMap is a HeaderMap underneath; the borrow avoids rebuilding it.
+    request.metadata().as_ref()
+}
 
-        let claims =
-            jwt::validate_token(token).map_err(|e| Status::unauthenticated(e.to_string()))?;
+/// The two questions asked of every authenticated request: is the token
+/// genuine, and has it since been revoked?
+async fn verify(pool: &PgPool, headers: &http::HeaderMap) -> Result<Claims, Status> {
+    let token = headers
+        .get(http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .ok_or_else(|| Status::unauthenticated("Missing authorization header"))?;
 
-        // Store claims in request extensions
-        request.extensions_mut().insert(claims);
-        Ok(request)
-    }
+    let claims =
+        jwt::validate_token(token).map_err(|error| Status::unauthenticated(error.to_string()))?;
+    sessions::ensure_current(pool, &claims).await?;
+
+    Ok(claims)
 }

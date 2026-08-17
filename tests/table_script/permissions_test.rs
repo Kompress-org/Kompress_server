@@ -20,6 +20,7 @@ fn read_only_request<T>(user_id: Uuid, message: T) -> Request<T> {
         sub: user_id,
         exp: i64::MAX,
         iat: 0,
+        epoch: 0,
     });
     request.extensions_mut().insert(AuthenticatedUser {
         id: user_id,

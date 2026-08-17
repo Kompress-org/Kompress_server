@@ -1,6 +1,6 @@
 use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::identity::{hash_password, verify_password};
-use crate::auth::rbac;
+use crate::auth::{rbac, sessions};
 use common::proto::komp_ac::auth::{
     ChangePasswordRequest, PasswordOperationResponse, ResetUserPasswordRequest,
 };
@@ -70,6 +70,13 @@ pub async fn change_password(
         ));
     }
 
+    // The point of changing a password is usually that the old one, or a
+    // session opened with it, is no longer trusted. Leaving already-issued
+    // tokens alive would keep whoever holds one signed in for the rest of the
+    // token's life. The caller's own token goes with them, so the client has to
+    // log in again -- that is the intended cost.
+    sessions::revoke_all(pool, user.id).await?;
+
     audit::succeeded(
         pool,
         AuthEvent::PasswordChanged,
@@ -117,6 +124,10 @@ pub async fn reset_user_password(
             "The target user's role changed concurrently; retry the reset",
         ));
     }
+
+    // An administrator resetting a password is locking someone out, so the
+    // sessions they already hold have to go with the old password.
+    sessions::revoke_all(pool, target.id).await?;
 
     audit::succeeded(
         pool,

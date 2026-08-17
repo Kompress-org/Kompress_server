@@ -8,7 +8,8 @@
 //   audit       the append-only record of what was attempted and by whom
 //   identity    how a caller proves who they are
 //   jwt         minting and verifying access tokens
-//   middleware  the tonic interceptor that turns a token into request state
+//   sessions    revoking tokens that have already been handed out
+//   middleware  the tower layer that turns a token into request state
 //   rbac        what an authenticated caller is allowed to do
 //   handlers    feature operations used by the transport adapter
 //   grpc        the gRPC transport adapter
@@ -22,3 +23,4 @@ pub mod jwt;
 pub mod middleware;
 pub mod models;
 pub mod rbac;
+pub mod sessions;

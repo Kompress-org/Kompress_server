@@ -1,11 +1,10 @@
-use tonic::service::interceptor::InterceptedService;
 use tonic::transport::Server;
 use tonic_reflection::server::Builder as ReflectionBuilder;
 
 use crate::accounting::grpc::AccountingServiceImpl;
 use crate::analytics::{AnalyticsEngine, AnalyticsRuntime, AnalyticsServiceImpl};
 use crate::auth::grpc::AuthServiceImpl;
-use crate::auth::middleware::AuthInterceptor;
+use crate::auth::middleware::AuthLayer;
 use crate::db::DatabaseConfig;
 use crate::document_data::grpc::DocumentDataServiceImpl;
 use crate::dump::grpc::BackupServiceImpl;
@@ -105,6 +104,10 @@ pub async fn run_server(
         db_pool: db_pool.clone(),
     };
     let analytics_service = AnalyticsServiceImpl::new(analytics_runtime);
+    // Every service below AuthService is wrapped in this. It verifies the bearer
+    // token and rejects one whose session has been revoked, so authentication is
+    // a property of being routed to rather than something each handler repeats.
+    let auth_layer = AuthLayer::new(db_pool.clone());
     let _web = web::spawn();
     let _ecb_importer = if std::env::var_os("DISABLE_ECB_IMPORTER").is_some() {
         None
@@ -113,58 +116,31 @@ pub async fn run_server(
     };
 
     Server::builder()
-        .add_service(InterceptedService::new(
-            TableStructureServiceServer::new(TableStructureHandler {
+        .add_service(auth_layer.wrap(TableStructureServiceServer::new(
+            TableStructureHandler {
                 db_pool: db_pool.clone(),
-            }),
-            AuthInterceptor,
-        ))
-        .add_service(InterceptedService::new(
-            TableDefinitionServer::new(table_definition_service),
-            AuthInterceptor,
-        ))
-        .add_service(InterceptedService::new(
-            TableValidationServiceServer::new(table_validation_service),
-            AuthInterceptor,
-        ))
-        .add_service(InterceptedService::new(
+            },
+        )))
+        .add_service(auth_layer.wrap(TableDefinitionServer::new(table_definition_service)))
+        .add_service(auth_layer.wrap(TableValidationServiceServer::new(
+            table_validation_service,
+        )))
+        .add_service(auth_layer.wrap(
             TablesDataServer::new(tables_data_service)
                 .max_decoding_message_size(TABLES_DATA_MAX_DECODING_MESSAGE_SIZE),
-            AuthInterceptor,
         ))
-        .add_service(InterceptedService::new(
-            AccountingServer::new(accounting_service),
-            AuthInterceptor,
-        ))
-        .add_service(InterceptedService::new(
-            TableScriptServer::new(table_script_service),
-            AuthInterceptor,
-        ))
+        .add_service(auth_layer.wrap(AccountingServer::new(accounting_service)))
+        .add_service(auth_layer.wrap(TableScriptServer::new(table_script_service)))
+        // The one service without the layer: Register and Login must be
+        // reachable without a token, so its authenticated calls authenticate
+        // themselves. See auth::grpc.
         .add_service(AuthServiceServer::new(auth_service))
-        .add_service(InterceptedService::new(
-            BackupServiceServer::new(backup_service),
-            AuthInterceptor,
-        ))
-        .add_service(InterceptedService::new(
-            DocumentDataServiceServer::new(document_data_service),
-            AuthInterceptor,
-        ))
-        .add_service(InterceptedService::new(
-            EcbServiceServer::new(ecb_service),
-            AuthInterceptor,
-        ))
-        .add_service(InterceptedService::new(
-            SearcherServer::new(search_service),
-            AuthInterceptor,
-        ))
-        .add_service(InterceptedService::new(
-            Search2Server::new(search2_service),
-            AuthInterceptor,
-        ))
-        .add_service(InterceptedService::new(
-            AnalyticsServiceServer::new(analytics_service),
-            AuthInterceptor,
-        ))
+        .add_service(auth_layer.wrap(BackupServiceServer::new(backup_service)))
+        .add_service(auth_layer.wrap(DocumentDataServiceServer::new(document_data_service)))
+        .add_service(auth_layer.wrap(EcbServiceServer::new(ecb_service)))
+        .add_service(auth_layer.wrap(SearcherServer::new(search_service)))
+        .add_service(auth_layer.wrap(Search2Server::new(search2_service)))
+        .add_service(auth_layer.wrap(AnalyticsServiceServer::new(analytics_service)))
         .add_service(reflection_service)
         .serve_with_shutdown(addr, shutdown_signal())
         .await?;

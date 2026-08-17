@@ -42,6 +42,11 @@ sqlx = { version = "0.9.0", features = ["postgres", "runtime-tokio", "rust_decim
 tokio = { version = "1.52.3", features = ["full", "macros"] }
 tonic = "0.14.6"
 tonic-reflection = "0.14.6"
+# Authentication is a tower layer rather than a tonic interceptor, because
+# checking whether a token has been revoked needs to await a query and
+# `Interceptor::call` is synchronous. See auth::layer.
+tower = { version = "0.5.3", default-features = false }
+http = "1.4.2"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["ansi", "env-filter", "fmt"] }
 time = { version = "0.3.47", features = ["local-offset"] }
