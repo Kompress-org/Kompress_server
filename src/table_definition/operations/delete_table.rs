@@ -59,6 +59,19 @@ pub async fn delete_table(
         None => return Err(Status::not_found("Table not found in profile")),
     };
 
+    let is_account_catalog = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE table_definition_id = $1)",
+    )
+    .bind(table_def_id)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|error| crate::error::internal(format!("Account catalogue lookup failed: {error}")))?;
+    if is_account_catalog {
+        return Err(Status::failed_precondition(
+            "The profile's ACCOUNT table cannot be deleted while accounting is enabled",
+        ));
+    }
+
     reject_if_table_has_rows(
         table_has_rows_in_tx(&mut transaction, &schema_name, &table_name).await?,
         "Deleting tables",

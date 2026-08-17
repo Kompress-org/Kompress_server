@@ -10,6 +10,7 @@ use crate::accounting::JOURNAL_LINES_TABLE_NAME;
 pub(super) struct AccountBinding {
     public_name: String,
     mapped_name: String,
+    defines_account: bool,
 }
 
 impl AccountBinding {
@@ -26,15 +27,15 @@ pub(super) async fn load_account_binding(
     db_pool: &PgPool,
     table_definition_id: i64,
 ) -> Result<Option<AccountBinding>, Status> {
-    sqlx::query_as::<_, (String, String)>(
-        r#"SELECT column_definition.display_name, column_definition.display_name
+    sqlx::query_as::<_, (String, String, bool)>(
+        r#"SELECT column_definition.display_name, column_definition.display_name, FALSE
            FROM table_accounting_definitions accounting
            JOIN table_definition_columns column_definition
              ON column_definition.table_definition_id = accounting.table_definition_id
             AND column_definition.physical_name = accounting.account_physical_column
            WHERE accounting.table_definition_id = $1
            UNION ALL
-           SELECT 'account', column_definition.display_name
+           SELECT 'account', column_definition.display_name, FALSE
            FROM table_definitions definition
            JOIN table_definition_columns column_definition
              ON column_definition.table_definition_id = definition.id
@@ -42,6 +43,12 @@ pub(super) async fn load_account_binding(
            WHERE definition.id = $1
              AND definition.table_kind = 'system'
              AND definition.table_name = $2
+           UNION ALL
+           SELECT column_definition.display_name, column_definition.display_name, TRUE
+           FROM profile_account_definitions account_definition
+           JOIN table_definition_columns column_definition
+             ON column_definition.id = account_definition.account_column_id
+           WHERE account_definition.table_definition_id = $1
            LIMIT 1"#,
     )
     .bind(table_definition_id)
@@ -49,9 +56,10 @@ pub(super) async fn load_account_binding(
     .fetch_optional(db_pool)
     .await
     .map(|binding| {
-        binding.map(|(public_name, mapped_name)| AccountBinding {
+        binding.map(|(public_name, mapped_name, defines_account)| AccountBinding {
             public_name,
             mapped_name,
+            defines_account,
         })
     })
     .map_err(|error| crate::error::internal(format!("Failed to load account binding: {error}")))
@@ -68,6 +76,9 @@ pub(crate) async fn resolve_account_input(
     let Some(binding) = binding else {
         return Ok(());
     };
+    if binding.defines_account {
+        return Ok(());
+    }
     let Some(value) = data.remove(&binding.public_name) else {
         if account_required {
             return Err(Status::invalid_argument(format!(

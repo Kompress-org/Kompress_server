@@ -139,9 +139,21 @@ mod tests {
     async fn reports_the_sql_mapping_of_every_simple_type() {
         let types = column_types().await;
         assert_eq!(find(&types, "text").sql_type, "TEXT");
+        assert_eq!(find(&types, "account").sql_type, "BIGINT");
         assert_eq!(find(&types, "money").sql_type, "NUMERIC");
         assert_eq!(find(&types, "instant").sql_type, "TIMESTAMPTZ(0)");
         assert_eq!(find(&types, "phone_calling_code").sql_type, "INTEGER");
+    }
+
+    #[tokio::test]
+    async fn account_is_a_creation_only_public_column() {
+        let types = column_types().await;
+        let account = find(&types, "account");
+
+        assert!(account.declarable);
+        assert!(account.creation_only);
+        assert!(!account.compound);
+        assert!(!account.requires_currency);
     }
 
     /// `decimal(p,s)` is parameterised, so the catalog carries the head and says
@@ -237,6 +249,7 @@ mod tests {
                 // row, which is the only reason ACCOUNTING declares one.
                 ("debit", "money", true),
                 ("credit", "money", true),
+                ("account", "link(ledger_accounts)", false),
             ]
         );
 

@@ -29,7 +29,7 @@ use crate::column_types::money::{
 };
 
 use crate::accounting::accounts::tracking::{
-    ensure_account_path, load_account_paths, resolve_account_tracking_relation,
+    load_account_paths, resolve_account_path_id, resolve_account_tracking_relation,
 };
 use crate::accounting::periods::lifecycle::{
     ensure_accounting_date_mutable, ensure_journal_period_mutable, resolve_create_accounting_date,
@@ -199,7 +199,7 @@ async fn post_journal_with_actor(
             actor,
         )
         .await?;
-        let account_id = crate::accounting::accounts::tracking::ensure_account_path(
+        let account_id = crate::accounting::accounts::tracking::resolve_account_path_id(
             &mut tx,
             &relations,
             line.account(),
@@ -823,7 +823,7 @@ pub async fn correct_journal(
         let line_number = first_line_number
             .checked_add(line_offset)
             .ok_or_else(|| Status::out_of_range("Journal line number overflow"))?;
-        let account_id = ensure_account_path(
+        let account_id = resolve_account_path_id(
             &mut tx,
             &relations,
             replacement.account(),

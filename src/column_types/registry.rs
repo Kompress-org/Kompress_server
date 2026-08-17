@@ -6,7 +6,7 @@
 use tonic::Status;
 
 use crate::table_definition::models::{
-    ACCOUNTING_FIELD_TYPE, ACCOUNTING_TRANSFER_FIELD_TYPE, DECIMAL_SQL_TYPE,
+    ACCOUNTING_FIELD_TYPE, ACCOUNTING_TRANSFER_FIELD_TYPE, ACCOUNT_FIELD_TYPE, DECIMAL_SQL_TYPE,
     TRANSFER_SOURCE_ACCOUNT_TYPE, TRANSFER_SOURCE_CURRENCY_TYPE, TRANSFER_SOURCE_NUMBER_TYPE,
     TRANSFER_SOURCE_PERIOD_TYPE, TRANSFER_TARGET_ACCOUNT_TYPE, TRANSFER_TARGET_CURRENCY_TYPE,
     LINK_FIELD_TYPE, LINK_SQL_TYPE, TRANSFER_TARGET_NUMBER_TYPE, TRANSFER_TARGET_PERIOD_TYPE,
@@ -85,6 +85,13 @@ impl ColumnTypeSpec {
         }
     }
 
+    const fn creation_only(self) -> Self {
+        Self {
+            creation_only: true,
+            ..self
+        }
+    }
+
     const fn compound(name: &'static str) -> Self {
         Self {
             compound: true,
@@ -131,6 +138,7 @@ impl ColumnTypeSpec {
 /// The complete vocabulary returned by `ListColumnTypes`.
 pub const COLUMN_TYPE_CATALOG: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::declarable("text").projection_atomic(),
+    ColumnTypeSpec::declarable(ACCOUNT_FIELD_TYPE).creation_only(),
     ColumnTypeSpec::declarable("boolean").projection_atomic(),
     ColumnTypeSpec::declarable("phone"),
     ColumnTypeSpec::declarable("iban"),

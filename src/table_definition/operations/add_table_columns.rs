@@ -6,6 +6,7 @@ use crate::table_definition::operations::post_table_definition::{
     validate_exact_identifier, validate_profile_scope, validate_table_identifier,
 };
 use crate::table_definition::models::{
+    ACCOUNT_FIELD_TYPE,
     GeneratedAliases, expand_generated_columns, link_target, map_field_type,
     validate_quantity_ledger_column,
 };
@@ -118,14 +119,15 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
         .columns
         .iter()
         .any(|column| {
-            column.field_type.eq_ignore_ascii_case("accounting")
+            column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)
+                || column.field_type.eq_ignore_ascii_case("accounting")
                 || column
                     .field_type
                     .eq_ignore_ascii_case("accounting_transfer")
         })
     {
         return Err(Status::invalid_argument(
-            "ACCOUNTING and ACCOUNTING_TRANSFER must be selected when the table is created",
+            "ACCOUNT, ACCOUNTING, and ACCOUNTING_TRANSFER must be selected when the table is created",
         ));
     }
     for column in &request.columns {

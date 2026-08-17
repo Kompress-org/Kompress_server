@@ -233,6 +233,15 @@ async fn put_table_data_attempt(
     .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
+    if let Some(account_column) =
+        crate::accounting::account_column_display_name(db_pool, table_def.id).await?
+        && request.data.contains_key(&account_column)
+    {
+        return Err(Status::failed_precondition(
+            "An ACCOUNT value cannot be changed after its row has been created",
+        ));
+    }
+
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| crate::error::internal(format!("Column parsing error: {}", e)))?;

@@ -1,0 +1,235 @@
+use std::collections::HashMap;
+
+use prost_types::{Value, value::Kind};
+use sqlx::{Postgres, Row, Transaction};
+use tonic::Status;
+
+use crate::accounting::accounts::AccountPath;
+use super::LEDGER_ACCOUNTS_TABLE_NAME;
+
+fn quote(identifier: &str) -> String {
+    format!(r#""{}""#, identifier.replace('"', "\"\""))
+}
+
+pub(crate) async fn require_account_catalog(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+) -> Result<(), Status> {
+    let exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM profile_account_definitions WHERE schema_id = $1)",
+    )
+    .bind(schema_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Account catalogue lookup failed: {error}")))?;
+    if !exists {
+        return Err(Status::failed_precondition(
+            "Create a dynamic table with an ACCOUNT column before using ACCOUNTING",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn register_account_catalog(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    profile_name: &str,
+    table_definition_id: i64,
+    table_name: &str,
+    account_display_name: &str,
+) -> Result<(), Status> {
+    let row = sqlx::query(
+        r#"SELECT id, physical_name
+           FROM table_definition_columns
+           WHERE table_definition_id = $1 AND display_name = $2"#,
+    )
+    .bind(table_definition_id)
+    .bind(account_display_name)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Account column lookup failed: {error}")))?
+    .ok_or_else(|| crate::error::internal("ACCOUNT column mapping is missing"))?;
+    let account_column_id: i64 = row
+        .try_get("id")
+        .map_err(|error| crate::error::internal(format!("Invalid account column id: {error}")))?;
+    let physical_name: String = row.try_get("physical_name").map_err(|error| {
+        crate::error::internal(format!("Invalid account physical column: {error}"))
+    })?;
+
+    sqlx::query(
+        r#"INSERT INTO profile_account_definitions
+           (schema_id, table_definition_id, account_column_id)
+           VALUES ($1, $2, $3)"#,
+    )
+    .bind(schema_id)
+    .bind(table_definition_id)
+    .bind(account_column_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| {
+        if error.as_database_error().is_some_and(|database_error| {
+            database_error.constraint() == Some("profile_account_definitions_pkey")
+        }) {
+            return Status::already_exists("A profile can contain only one ACCOUNT column");
+        }
+        crate::error::internal(format!("Failed to register account catalogue: {error}"))
+    })?;
+
+    let account_table = format!("{}.{}", quote(profile_name), quote(table_name));
+    let ledger_table = format!(
+        "{}.{}",
+        quote(profile_name),
+        quote(LEDGER_ACCOUNTS_TABLE_NAME)
+    );
+    let account_ddl = format!(
+        "ALTER TABLE {account_table} ALTER COLUMN {column} SET NOT NULL, \
+         ADD CONSTRAINT account_catalog_account_unique UNIQUE ({column}), \
+         ADD CONSTRAINT account_catalog_ledger_account_fk \
+         FOREIGN KEY ({column}) REFERENCES {ledger_table}(id)",
+        column = quote(&physical_name),
+    );
+    sqlx::query(sqlx::AssertSqlSafe(account_ddl))
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to constrain ACCOUNT column: {error}")))?;
+    Ok(())
+}
+
+pub(crate) async fn account_column_display_name(
+    executor: impl sqlx::PgExecutor<'_>,
+    table_definition_id: i64,
+) -> Result<Option<String>, Status> {
+    sqlx::query_scalar(
+        r#"SELECT column_definition.display_name
+           FROM profile_account_definitions account_definition
+           JOIN table_definition_columns column_definition
+             ON column_definition.id = account_definition.account_column_id
+           WHERE account_definition.table_definition_id = $1"#,
+    )
+    .bind(table_definition_id)
+    .fetch_optional(executor)
+    .await
+    .map_err(|error| crate::error::internal(format!("Account column lookup failed: {error}")))
+}
+
+pub(crate) async fn resolve_account_definition_input(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_definition_id: i64,
+    data: &mut HashMap<String, Value>,
+) -> Result<(), Status> {
+    let metadata = sqlx::query(
+        r#"SELECT column_definition.display_name, profile.accounting_currency
+           FROM profile_account_definitions account_definition
+           JOIN schemas profile ON profile.id = account_definition.schema_id
+           JOIN table_definition_columns column_definition
+             ON column_definition.id = account_definition.account_column_id
+           WHERE account_definition.table_definition_id = $1"#,
+    )
+    .bind(table_definition_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Account catalogue metadata lookup failed: {error}")))?;
+    let Some(metadata) = metadata else {
+        return Ok(());
+    };
+    let display_name: String = metadata.try_get("display_name").map_err(row_error)?;
+    let currency: Option<String> = metadata.try_get("accounting_currency").map_err(row_error)?;
+    let currency = currency.ok_or_else(|| crate::error::internal("Profile accounting currency is missing"))?;
+    let value = data.get(&display_name).ok_or_else(|| {
+        Status::invalid_argument(format!("'{}' is required", display_name))
+    })?;
+    let path = match &value.kind {
+        Some(Kind::StringValue(value)) => {
+            AccountPath::parse(value).map_err(Status::invalid_argument)?
+        }
+        _ => return Err(Status::invalid_argument(format!("'{}' must be an account path string", display_name))),
+    };
+    let accounting = crate::accounting::relations::resolve_accounting_relations_in_transaction(
+        tx,
+        profile_name,
+    )
+    .await?;
+    let account_id = super::ensure_account_path(tx, &accounting, &path, &currency).await?;
+    data.insert(
+        display_name,
+        Value { kind: Some(Kind::StringValue(account_id.to_string())) },
+    );
+    Ok(())
+}
+
+pub(crate) async fn account_source_for_profile(
+    executor: impl sqlx::PgExecutor<'_>,
+    profile_name: &str,
+) -> Result<Option<(String, String)>, Status> {
+    sqlx::query_as(
+        r#"SELECT definition.table_name, column_definition.physical_name
+           FROM profile_account_definitions account_definition
+           JOIN schemas profile ON profile.id = account_definition.schema_id
+           JOIN table_definitions definition
+             ON definition.id = account_definition.table_definition_id
+           JOIN table_definition_columns column_definition
+             ON column_definition.id = account_definition.account_column_id
+           WHERE profile.name = $1 AND definition.deleted = FALSE"#,
+    )
+    .bind(profile_name)
+    .fetch_optional(executor)
+    .await
+    .map_err(|error| crate::error::internal(format!("Account source lookup failed: {error}")))
+}
+
+pub(crate) async fn remove_account_row(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_definition_id: i64,
+    row_id: i64,
+) -> Result<(), Status> {
+    let metadata = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT definition.table_name, column_definition.physical_name
+           FROM profile_account_definitions account_definition
+           JOIN table_definitions definition
+             ON definition.id = account_definition.table_definition_id
+           JOIN table_definition_columns column_definition
+             ON column_definition.id = account_definition.account_column_id
+           WHERE account_definition.table_definition_id = $1"#,
+    )
+    .bind(table_definition_id)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Account source lookup failed: {error}")))?;
+    let Some((table_name, physical_name)) = metadata else {
+        return Ok(());
+    };
+    let source = format!("{}.{}", quote(profile_name), quote(&table_name));
+    let account_id_sql = format!(
+        "SELECT {} FROM {} WHERE id = $1 AND deleted = FALSE FOR UPDATE",
+        quote(&physical_name), source,
+    );
+    let account_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(account_id_sql))
+        .bind(row_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to load account source row: {error}")))?
+        .ok_or_else(|| Status::not_found("Account source row was not found"))?;
+    let ledger = format!("{}.{}", quote(profile_name), quote(LEDGER_ACCOUNTS_TABLE_NAME));
+    let sql = format!(
+        "SELECT NOT EXISTS (SELECT 1 FROM {ledger} child WHERE child.parent_account_id = $1) \
+                AND NOT EXISTS (SELECT 1 FROM {journal_lines} line WHERE line.account_id = $1)",
+        journal_lines = format!("{}.{}", quote(profile_name), quote(crate::accounting::JOURNAL_LINES_TABLE_NAME)),
+    );
+    let removable = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+        .bind(account_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to validate ledger account removal: {error}")))?;
+    if !removable {
+        return Err(Status::failed_precondition(
+            "An account with journal activity or child accounts cannot be deleted",
+        ));
+    }
+    Ok(())
+}
+
+fn row_error(error: sqlx::Error) -> Status {
+    crate::error::internal(format!("Invalid account catalogue metadata: {error}"))
+}

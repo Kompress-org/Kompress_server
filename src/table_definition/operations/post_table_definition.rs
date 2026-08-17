@@ -16,7 +16,7 @@ use crate::table_definition::models::{
     ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN, ACCOUNTING_NAME_COLUMN,
     ACCOUNTING_TAX_POINT_DATE_COLUMN, ACCOUNTING_TRANSFER_COLUMNS,
     ACCOUNTING_TRANSFER_FIELD_TYPE, GeneratedAliases, expand_generated_columns,
-    has_accounting_column,
+    ACCOUNT_FIELD_TYPE, has_account_column, has_accounting_column,
     has_accounting_transfer_column, is_accounting_transfer_generated_type, link_target,
     map_field_type, validate_quantity_ledger_column,
 };
@@ -54,6 +54,8 @@ pub(crate) struct PreparedTableDefinition {
     /// request aliased them.
     accounting_columns: AccountingColumnNames,
     accounting_transfer: bool,
+    /// The user-owned column whose text value defines an account path.
+    account_column: Option<String>,
 }
 
 /// The names ACCOUNTING's generated columns carry in this table.
@@ -276,16 +278,34 @@ fn prepare_table_definition_with_scope(
     let table_name = validate_table_identifier(&request.table_name, "Table name")?;
 
     let accounting = has_accounting_column(&request.columns);
+    let account = has_account_column(&request.columns);
     let accounting_transfer = has_accounting_transfer_column(&request.columns);
     if global
-        && (accounting
+        && (account
+            || accounting
             || accounting_transfer
             || request.columns.iter().any(|column| column.quantity_ledger))
     {
         return Err(Status::invalid_argument(
-            "Global tables cannot use accounting or quantity-ledger columns",
+            "Global tables cannot use account, accounting, or quantity-ledger columns",
         ));
     }
+    if account && accounting {
+        return Err(Status::invalid_argument(
+            "ACCOUNTING can only be used after the profile's ACCOUNT table has been created",
+        ));
+    }
+    let account_columns = request
+        .columns
+        .iter()
+        .filter(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
+        .collect::<Vec<_>>();
+    if account_columns.len() > 1 {
+        return Err(Status::invalid_argument(
+            "A table can contain only one ACCOUNT column",
+        ));
+    }
+    let account_column = account_columns.first().map(|column| column.name.clone());
     if accounting {
         // Asking for the definition row as a display column means asking for
         // the column it generates to stand for it -- under whatever that column
@@ -334,6 +354,13 @@ fn prepare_table_definition_with_scope(
                 definition_name
             )));
         }
+    }
+    if let Some(account_column) = &account_column
+        && request.indexes.iter().any(|index| index == account_column)
+    {
+        return Err(Status::invalid_argument(
+            "The ACCOUNT column is unique and indexed automatically",
+        ));
     }
     for column in &request.columns {
         validate_quantity_ledger_column(column)?;
@@ -438,6 +465,7 @@ fn prepare_table_definition_with_scope(
             None
         };
         let required = col_def.required
+            || col_def.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)
             || (accounting
                 && (col_name == aliases.of(ACCOUNTING_TAX_POINT_DATE_COLUMN)
                     || col_name == aliases.of(ACCOUNT_API_COLUMN)));
@@ -541,6 +569,7 @@ fn prepare_table_definition_with_scope(
         accounting,
         accounting_columns: AccountingColumnNames::resolve(&aliases),
         accounting_transfer,
+        account_column,
     })
 }
 
@@ -600,6 +629,7 @@ pub(crate) async fn execute_table_definition(
         accounting,
         accounting_columns,
         accounting_transfer,
+        account_column,
     } = prepared;
 
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
@@ -674,6 +704,32 @@ pub(crate) async fn execute_table_definition(
         provision_quantity_ledger_system_table(tx, schema_id, &profile_name).await?;
         provision_accounts_system_table(tx, schema_id, &profile_name).await?;
     }
+    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
+        .bind(TABLE_SCOPE_LOCK_NAMESPACE + 1)
+        .bind(&profile_name)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to lock profile accounting definition: {error}")))?;
+    if accounting {
+        crate::accounting::require_account_catalog(tx, schema_id).await?;
+        let exists = sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS (
+                   SELECT 1 FROM table_accounting_definitions accounting_definition
+                   JOIN table_definitions definition
+                     ON definition.id = accounting_definition.table_definition_id
+                   WHERE definition.schema_id = $1
+               )"#,
+        )
+        .bind(schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Accounting definition lookup failed: {error}")))?;
+        if exists {
+            return Err(Status::already_exists(
+                "A profile can contain only one ACCOUNTING definition",
+            ));
+        }
+    }
     // ACCOUNTING's account link targets the managed accounts table provisioned
     // just above, so links are resolved only after profile capabilities exist.
     let mut resolved_links = Vec::new();
@@ -712,6 +768,18 @@ pub(crate) async fn execute_table_definition(
         table_kind: ManagedTableKind::Dynamic,
     };
     let created_table = create_managed_table(tx, &managed_table).await?;
+
+    if let Some(account_column) = &account_column {
+        crate::accounting::register_account_catalog(
+            tx,
+            schema_id,
+            &managed_table.profile_name,
+            created_table.table_definition_id,
+            &managed_table.table_name,
+            account_column,
+        )
+        .await?;
+    }
 
     if accounting {
         let physical_column = |display_name: &str| {
@@ -845,6 +913,56 @@ mod tests {
 
         assert!(prepared.sql_columns[0].required);
         assert!(prepared.stored_columns[0].required);
+    }
+
+    #[test]
+    fn account_is_a_required_bigint_reference_with_a_public_name() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "chart".into(),
+            columns: vec![ColumnDefinition {
+                name: "c_uctu".into(),
+                field_type: ACCOUNT_FIELD_TYPE.into(),
+                rounding: MoneyRounding::None.into(),
+                quantity_ledger: false,
+                currency: String::new(),
+                required: false,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(prepared.account_column.as_deref(), Some("c_uctu"));
+        assert_eq!(prepared.sql_columns[0].field_type, ACCOUNT_FIELD_TYPE);
+        assert_eq!(map_field_type(&prepared.sql_columns[0].field_type).unwrap(), "BIGINT");
+        assert!(prepared.sql_columns[0].required);
+        assert!(prepared.stored_columns[0].required);
+    }
+
+    #[test]
+    fn account_and_accounting_cannot_be_bootstrapped_in_one_table() {
+        let error = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: "chart".into(),
+            columns: vec![
+                ColumnDefinition {
+                    name: "code".into(),
+                    field_type: ACCOUNT_FIELD_TYPE.into(),
+                    ..Default::default()
+                },
+                ColumnDefinition {
+                    name: "accounting".into(),
+                    field_type: "accounting".into(),
+                    currency: "EUR".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        })
+        .unwrap_err();
+
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(error.message().contains("after the profile's ACCOUNT table"));
     }
 
     #[test]

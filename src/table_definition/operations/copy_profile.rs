@@ -1,6 +1,7 @@
 use crate::accounting::{
     clone_accounting_definitions, clone_accounting_transfer_definitions,
-    provision_accounts_system_table, provision_journal_system_table,
+    provision_accounts_system_table, provision_journal_system_table, register_account_catalog,
+    require_account_catalog,
 };
 use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::table_definition::operations::post_table_definition::{
@@ -10,7 +11,7 @@ use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, f
 use crate::table_definition::managed_table::{
     accounting_transfer_index_sql, link_version_column_name, managed_system_ddl,
 };
-use crate::table_definition::models::map_field_type;
+use crate::table_definition::models::{ACCOUNT_FIELD_TYPE, map_field_type};
 use crate::table_script::DependencyAnalyzer;
 use common::proto::komp_ac::table_definition::{CopyProfileRequest, CopyProfileResponse};
 use serde_json::Value;
@@ -27,6 +28,7 @@ struct SourceTable {
     indexes: Value,
     deleted: bool,
     row_display_columns: Vec<String>,
+    accounting: bool,
     accounting_transfer: bool,
 }
 
@@ -139,6 +141,37 @@ async fn execute_copy_profile(
         load_source_tables(tx, source_schema_id).await?,
         selected_table_names,
     )?;
+    let copied_accounting_definitions = source_tables
+        .iter()
+        .filter(|table| table.accounting)
+        .count();
+    if copied_accounting_definitions > 1 {
+        return Err(Status::failed_precondition(
+            "The selected tables contain more than one ACCOUNTING definition",
+        ));
+    }
+    if copied_accounting_definitions == 1 {
+        let target_has_accounting = sqlx::query_scalar::<_, bool>(
+            r#"SELECT EXISTS (
+                   SELECT 1
+                   FROM table_accounting_definitions accounting
+                   JOIN table_definitions definition
+                     ON definition.id = accounting.table_definition_id
+                   WHERE definition.schema_id = $1
+               )"#,
+        )
+        .bind(target_schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Target ACCOUNTING definition lookup failed: {error}"))
+        })?;
+        if target_has_accounting {
+            return Err(Status::already_exists(
+                "The target profile already contains an ACCOUNTING definition",
+            ));
+        }
+    }
     let mut table_id_map = HashMap::with_capacity(source_tables.len());
     let target_existing_tables = load_target_table_ids(tx, target_schema_id).await?;
     ensure_selected_tables_do_not_exist(&source_tables, &target_existing_tables)?;
@@ -204,6 +237,21 @@ async fn execute_copy_profile(
             &columns,
         )
         .await?;
+
+        if let Some(account_column) = columns
+            .iter()
+            .find(|column| column.field_type == ACCOUNT_FIELD_TYPE)
+        {
+            register_account_catalog(
+                tx,
+                target_schema_id,
+                target_profile_name,
+                target_table_id,
+                &table.table_name,
+                &account_column.display_name,
+            )
+            .await?;
+        }
     }
 
     for link in &links {
@@ -264,6 +312,9 @@ async fn execute_copy_profile(
     }
 
     copy_validation_rules(tx, &table_id_map).await?;
+    if source_tables.iter().any(|table| table.accounting) {
+        require_account_catalog(tx, target_schema_id).await?;
+    }
     clone_accounting_definitions(tx, &table_id_map).await?;
     clone_accounting_transfer_definitions(tx, &table_id_map).await?;
     let scripts_copied =
@@ -535,6 +586,11 @@ async fn load_source_tables(
                definition.root_table_definition_id,
                EXISTS (
                    SELECT 1
+                   FROM table_accounting_definitions accounting
+                   WHERE accounting.table_definition_id = definition.id
+               ) AS accounting,
+               EXISTS (
+                   SELECT 1
                    FROM table_accounting_transfer_definitions transfer
                    WHERE transfer.table_definition_id = definition.id
                ) AS accounting_transfer
@@ -558,6 +614,7 @@ async fn load_source_tables(
             indexes: row.get("indexes"),
             deleted: row.get("deleted"),
             row_display_columns: row.get("row_display_columns"),
+            accounting: row.get("accounting"),
             accounting_transfer: row.get("accounting_transfer"),
         })
         .collect())

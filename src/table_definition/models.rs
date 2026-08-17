@@ -14,6 +14,7 @@ use common::system_column::ACCOUNT_API_COLUMN;
 /// Predefined static field mappings
 pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("text", "TEXT"),
+    (ACCOUNT_FIELD_TYPE, "BIGINT"),
     ("boolean", "BOOLEAN"),
     ("instant", "TIMESTAMPTZ(0)"),
     // ("user_datetime", "TIMESTAMPTZ(0)"),
@@ -55,6 +56,10 @@ pub const LINK_FIELD_TYPE: &str = "link";
 /// The type `link(<table>)` maps to.
 pub(crate) const LINK_SQL_TYPE: &str = "BIGINT";
 
+/// A user-owned account path. The value is stored as text in the dynamic
+/// account catalogue and materialized into the internal ledger hierarchy.
+pub const ACCOUNT_FIELD_TYPE: &str = "account";
+
 /// The table a `link(<table>)` column points at, or `None` for anything else.
 ///
 /// Only the spelling is checked here. Whether the table exists is settled where
@@ -68,6 +73,12 @@ pub fn link_target(field_type: &str) -> Option<String> {
 }
 
 pub const ACCOUNTING_FIELD_TYPE: &str = "accounting";
+
+pub fn has_account_column(columns: &[ColumnDefinition]) -> bool {
+    columns
+        .iter()
+        .any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
+}
 pub const ACCOUNTING_NAME_COLUMN: &str = "name";
 pub const ACCOUNTING_TAX_POINT_DATE_COLUMN: &str = "tax_point_date";
 pub const ACCOUNTING_DEBIT_COLUMN: &str = "debit";

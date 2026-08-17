@@ -96,50 +96,56 @@ pub(crate) async fn ensure_account_path(
 }
 
 pub async fn ensure_account(
-    db_pool: &PgPool,
-    request: EnsureAccountRequest,
+    _db_pool: &PgPool,
+    _request: EnsureAccountRequest,
 ) -> Result<Account, Status> {
-    let path = AccountPath::parse(&request.account).map_err(Status::invalid_argument)?;
-    let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start account transaction: {error}"))
-    })?;
-    let accounting = crate::accounting::relations::resolve_accounting_relations_in_transaction(
-        &mut tx,
-        &request.profile_name,
+    Err(Status::failed_precondition(
+        "Accounts must be created as rows in the profile's dynamic ACCOUNT table",
+    ))
+}
+
+pub(crate) async fn resolve_account_path_id(
+    tx: &mut Transaction<'_, Postgres>,
+    accounting: &AccountingRelations,
+    account: &AccountPath,
+    denomination_currency: &str,
+) -> Result<i64, Status> {
+    let denomination_currency = normalize_currency_code(denomination_currency)?;
+    let accounts = resolve_account_tracking_relation(&mut **tx, accounting.profile_name()).await?;
+    let paths = load_account_paths(&mut **tx, &accounts).await?;
+    let ids = paths
+        .into_iter()
+        .filter_map(|(id, segments)| (segments == account.segments()).then_some(id))
+        .collect::<Vec<_>>();
+    let (source_table, source_column) = crate::accounting::account_source_for_profile(
+        &mut **tx,
+        accounting.profile_name(),
     )
-    .await?;
-    let accounting_currency = accounting_currency(&mut tx, &accounting).await?;
-    let denomination_currency = if request.denomination_currency.is_empty() {
-        accounting_currency
-    } else {
-        normalize_currency_code(&request.denomination_currency)?
-    };
-    let account_id =
-        ensure_account_path(&mut tx, &accounting, &path, &denomination_currency).await?;
-    let accounts = resolve_account_tracking_relation(&mut *tx, &request.profile_name).await?;
-    let parent_account_id = sqlx::query_scalar::<_, Option<i64>>(sqlx::AssertSqlSafe(format!(
-        "SELECT parent_account_id FROM {} WHERE id = $1",
-        accounts.table()
-    )))
-    .bind(account_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to load ensured account: {error}")))?;
-    let segments = path.segments().to_vec();
-    let account = Account {
-        id: account_id,
-        parent_account_id,
-        segment: segments
-            .last()
-            .cloned()
-            .ok_or_else(|| crate::error::internal("Validated account path was empty"))?,
-        account: path.as_external(),
-        denomination_currency,
-    };
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit account transaction: {error}"))
-    })?;
-    Ok(account)
+    .await?
+    .ok_or_else(|| Status::failed_precondition("The profile has no dynamic ACCOUNT table"))?;
+    let source = format!(
+        "{}.{}",
+        quote_identifier(accounting.profile_name()),
+        quote_identifier(&source_table),
+    );
+    let sql = format!(
+        "SELECT account.id FROM {} account \
+         JOIN {source} source ON source.{} = account.id AND source.deleted = FALSE \
+         WHERE account.id = ANY($1) AND account.denomination_currency = $2 \
+           AND account.deleted = FALSE",
+        accounts.table(),
+        quote_identifier(&source_column),
+    );
+    sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql))
+        .bind(&ids)
+        .bind(&denomination_currency)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to resolve account: {error}")))?
+        .ok_or_else(|| Status::failed_precondition(format!(
+            "Account '{}' is not defined by an active dynamic ACCOUNT row for {}",
+            account.as_external(), denomination_currency
+        )))
 }
 
 pub async fn resolve_external_account_id(
@@ -172,9 +178,24 @@ pub async fn resolve_external_account_id(
             &denomination_currency,
         ));
     }
+    let (source_table, source_column) = crate::accounting::account_source_for_profile(
+        db_pool,
+        profile_name,
+    )
+    .await?
+    .ok_or_else(|| Status::failed_precondition("The profile has no dynamic ACCOUNT table"))?;
+    let source = format!(
+        "{}.{}",
+        quote_identifier(profile_name),
+        quote_identifier(&source_table),
+    );
     let account_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT id FROM {} WHERE id = ANY($1) AND denomination_currency = $2 AND deleted = FALSE",
-        accounts.table()
+        "SELECT account.id FROM {} account \
+         JOIN {source} source ON source.{} = account.id AND source.deleted = FALSE \
+         WHERE account.id = ANY($1) AND account.denomination_currency = $2 \
+           AND account.deleted = FALSE",
+        accounts.table(),
+        quote_identifier(&source_column),
     )))
     .bind(&ids)
     .bind(&denomination_currency)

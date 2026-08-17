@@ -143,6 +143,14 @@ async fn delete_table_data_attempt(
     )
     .await?;
 
+    crate::accounting::remove_account_row(
+        &mut tx,
+        &request.profile_name,
+        resolved.table_definition_id,
+        request.record_id,
+    )
+    .await?;
+
     // Perform soft delete using qualified table name
     let query = format!(
         "UPDATE {}

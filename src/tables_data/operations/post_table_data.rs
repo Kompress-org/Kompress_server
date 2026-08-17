@@ -420,6 +420,20 @@ async fn post_table_data_attempt(
         columns.push((col_name, sql_type));
     }
     let column_types: HashMap<String, String> = columns.iter().cloned().collect();
+    let validation_column_types = column_types
+        .iter()
+        .map(|(name, sql_type)| {
+            let validation_type = if logical_types
+                .get(name)
+                .is_some_and(|field_type| field_type.eq_ignore_ascii_case("account"))
+            {
+                "TEXT".to_string()
+            } else {
+                sql_type.clone()
+            };
+            (name.clone(), validation_type)
+        })
+        .collect::<HashMap<_, _>>();
     let mut raw_temporal_values: Vec<(String, String, Option<String>)> = Vec::new();
     // Which column is a phone's country, or an IBAN's BBAN, is what the table
     // recorded when the columns were created -- so a renamed companion, or a
@@ -484,7 +498,7 @@ async fn post_table_data_attempt(
         metrics.validation_load_ms += phase_start.elapsed().as_millis();
     }
     let phase_start = Instant::now();
-    validate_post_input(&validations, &column_types, &request.data)?;
+    validate_post_input(&validations, &validation_column_types, &request.data)?;
     if let Some(metrics) = bulk_metrics.as_deref_mut() {
         metrics.validation_run_ms += phase_start.elapsed().as_millis();
     }
@@ -531,6 +545,13 @@ async fn post_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to isolate data transaction: {}", error))
         })?;
+    crate::accounting::resolve_account_definition_input(
+        &mut tx,
+        &profile_name,
+        table_def.id,
+        &mut request.data,
+    )
+    .await?;
     let link_writes = super::link_projections::resolve_writes(
         &mut tx,
         table_def.id,
