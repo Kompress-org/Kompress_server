@@ -13,7 +13,9 @@ use crate::table_definition::managed_table::{
 };
 use crate::table_definition::models::{ACCOUNT_FIELD_TYPE, map_field_type};
 use crate::table_script::DependencyAnalyzer;
-use common::proto::komp_ac::table_definition::{CopyProfileRequest, CopyProfileResponse};
+use common::proto::komp_ac::table_definition::{
+    ColumnDefinition, CopyProfileRequest, CopyProfileResponse,
+};
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
@@ -141,6 +143,43 @@ async fn execute_copy_profile(
         load_source_tables(tx, source_schema_id).await?,
         selected_table_names,
     )?;
+    let mut copies_account_catalog = false;
+    let mut copies_quantity_ledger = false;
+    for table in &source_tables {
+        let columns = serde_json::from_value::<Vec<ColumnDefinition>>(table.columns.clone())
+            .map_err(|error| {
+                crate::error::internal(format!(
+                    "Failed to inspect copied table '{}': {error}",
+                    table.table_name
+                ))
+            })?;
+        copies_account_catalog |= columns
+            .iter()
+            .any(|column| column.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE));
+        copies_quantity_ledger |= columns.iter().any(|column| column.quantity_ledger);
+    }
+    if copies_account_catalog {
+        let accounting_currency = sqlx::query_scalar::<_, Option<String>>(
+            "SELECT accounting_currency FROM schemas WHERE id = $1",
+        )
+        .bind(target_schema_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to read target accounting currency: {error}"))
+        })?;
+        provision_journal_system_table(
+            tx,
+            target_schema_id,
+            target_profile_name,
+            accounting_currency.as_deref(),
+        )
+        .await?;
+        provision_accounts_system_table(tx, target_schema_id, target_profile_name).await?;
+    }
+    if copies_quantity_ledger {
+        provision_quantity_ledger_system_table(tx, target_schema_id, target_profile_name).await?;
+    }
     let copied_accounting_definitions = source_tables
         .iter()
         .filter(|table| table.accounting)
@@ -441,8 +480,6 @@ async fn get_or_create_target_schema(
 ) -> Result<i64, Status> {
     if let Some(target_schema_id) = get_schema_id(tx, target_profile_name).await? {
         ensure_physical_schema(tx, target_profile_name).await?;
-        provision_quantity_ledger_system_table(tx, target_schema_id, target_profile_name).await?;
-        provision_accounts_system_table(tx, target_schema_id, target_profile_name).await?;
         return Ok(target_schema_id);
     }
 
@@ -463,29 +500,6 @@ async fn get_or_create_target_schema(
     .get::<i64, _>("id");
 
     ensure_physical_schema(tx, target_profile_name).await?;
-    // A copied profile keeps the books of the profile it was copied from.
-    let source_accounting_currency = sqlx::query_scalar::<_, Option<String>>(
-        r#"SELECT accounting_currency FROM schemas WHERE id = $1"#,
-    )
-    .bind(source_schema_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to read source accounting currency: {error}"
-        ))
-    })?
-    .flatten();
-    provision_journal_system_table(
-        tx,
-        target_schema_id,
-        target_profile_name,
-        source_accounting_currency.as_deref(),
-    )
-    .await?;
-    provision_quantity_ledger_system_table(tx, target_schema_id, target_profile_name).await?;
-    provision_accounts_system_table(tx, target_schema_id, target_profile_name).await?;
-
     Ok(target_schema_id)
 }
 

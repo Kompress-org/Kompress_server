@@ -1022,7 +1022,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
 
 #[tokio::test]
 #[serial]
-async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference() {
+async fn account_catalog_provisions_books_before_accounting_uses_them() {
     let pool = setup_isolated_db().await;
     let profile_name = format!("fresh_{}", Uuid::new_v4().simple());
 
@@ -1031,6 +1031,24 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
         PostTableDefinitionRequest {
             global: false,
             accounting_currency: "EUR".into(),
+            profile_name: profile_name.clone(),
+            table_name: "chart_of_accounts".into(),
+            columns: vec![ColumnDefinition {
+                name: "code".into(),
+                field_type: "account".into(),
+                ..Default::default()
+            }],
+            row_display_columns: vec!["code".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("the account catalogue must provision the profile's books");
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            global: false,
             profile_name: profile_name.clone(),
             table_name: "journal_rows".into(),
             columns: vec![ColumnDefinition { required: false,
@@ -1045,13 +1063,14 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
         },
     )
     .await
-    .expect("the first accounting table must provision its profile");
+    .expect("accounting must reuse the account catalogue's books");
 
     for required_table in [
         "general_ledger",
         "journal_lines",
-        "quantity_ledger",
+        "custom_exchange_rates",
         "ledger_accounts",
+        "chart_of_accounts",
         "journal_rows",
     ] {
         let exists = sqlx::query_scalar::<_, bool>(
@@ -1104,13 +1123,15 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
     assert_eq!(account_target, "ledger_accounts");
 
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
-    ensure_account(
+    post_table_data(
         &pool,
-        EnsureAccountRequest {
+        PostTableDataRequest {
             profile_name: profile_name.clone(),
-            account: ["311".to_string()].join("/"),
-            denomination_currency: String::new(),
+            table_name: "chart_of_accounts".into(),
+            data: std::collections::HashMap::from([("code".into(), text_value("311"))]),
+            ..Default::default()
         },
+        &indexer_tx,
     )
     .await
     .expect("account must be created");

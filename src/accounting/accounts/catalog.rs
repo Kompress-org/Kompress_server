@@ -24,7 +24,7 @@ pub(crate) async fn require_account_catalog(
     .map_err(|error| crate::error::internal(format!("Account catalogue lookup failed: {error}")))?;
     if !exists {
         return Err(Status::failed_precondition(
-            "Create a dynamic table with an ACCOUNT column before using ACCOUNTING",
+            "Create a dynamic table with an ACCOUNT column before using accounting features",
         ));
     }
     Ok(())

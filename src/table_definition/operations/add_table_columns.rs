@@ -1,4 +1,5 @@
 use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
+use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::column_types::money::normalize_currency_code;
 use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::operations::post_table_definition::{
@@ -240,6 +241,14 @@ pub(crate) async fn execute_add_columns(
         return Err(Status::invalid_argument(
             "Global tables cannot use quantity-ledger columns",
         ));
+    }
+    if prepared.columns.iter().any(|column| column.quantity_ledger) {
+        provision_quantity_ledger_system_table(
+            tx,
+            resolved.schema_id,
+            &resolved.schema_name,
+        )
+        .await?;
     }
 
     let table_def = sqlx::query_as::<_, ExistingTableDefinition>(

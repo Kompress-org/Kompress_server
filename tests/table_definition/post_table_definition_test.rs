@@ -178,6 +178,24 @@ async fn assert_table_structure_is_correct(
     }
 }
 
+async fn accounting_system_table_count(pool: &PgPool, profile_name: &str) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        r#"SELECT COUNT(*)
+           FROM table_definitions definition
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1
+             AND definition.table_kind = 'system'
+             AND definition.table_name IN (
+                 'general_ledger', 'journal_lines',
+                 'custom_exchange_rates', 'ledger_accounts'
+             )"#,
+    )
+    .bind(profile_name)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 async fn assert_table_does_not_exist(pool: &PgPool, schema_name: &str, table_name: &str) {
     let table_exists = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (
@@ -849,6 +867,71 @@ async fn concurrent_local_and_global_creation_cannot_claim_the_same_name(
     assert_ne!(local_result.is_ok(), global_result.is_ok());
     let rejected = local_result.err().or_else(|| global_result.err()).unwrap();
     assert_eq!(rejected.code(), Code::AlreadyExists);
+}
+
+#[rstest]
+#[tokio::test]
+#[parallel(db)]
+async fn accounting_system_tables_are_provisioned_only_by_an_account_catalog(
+    #[future] pool: PgPool,
+) {
+    let pool = pool.await;
+    let profile_name = unique_profile_name();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "ordinary_rows".into(),
+            accounting_currency: "EUR".into(),
+            columns: vec![ColumnDefinition {
+                name: "name".into(),
+                field_type: "text".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 0);
+
+    let accounting_error = post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "posting_rows".into(),
+            columns: vec![ColumnDefinition {
+                name: "accounting".into(),
+                field_type: "accounting".into(),
+                currency: "EUR".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(accounting_error.code(), Code::FailedPrecondition);
+    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 0);
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "chart_of_accounts".into(),
+            columns: vec![ColumnDefinition {
+                name: "code".into(),
+                field_type: "account".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 4);
 }
 
 include!("post_table_definition_test2.rs");

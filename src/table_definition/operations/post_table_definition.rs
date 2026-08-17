@@ -290,9 +290,9 @@ fn prepare_table_definition_with_scope(
             "Global tables cannot use account, accounting, or quantity-ledger columns",
         ));
     }
-    if account && accounting {
+    if account && (accounting || accounting_transfer) {
         return Err(Status::invalid_argument(
-            "ACCOUNTING can only be used after the profile's ACCOUNT table has been created",
+            "ACCOUNTING features can only be used after the profile's ACCOUNT table has been created",
         ));
     }
     let account_columns = request
@@ -631,6 +631,7 @@ pub(crate) async fn execute_table_definition(
         accounting_transfer,
         account_column,
     } = prepared;
+    let uses_quantity_ledger = sql_columns.iter().any(|column| column.quantity_ledger);
 
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
         .bind(TABLE_SCOPE_LOCK_NAMESPACE)
@@ -689,20 +690,21 @@ pub(crate) async fn execute_table_definition(
             schema_id
         }
     };
-    // Opening a profile opens its books, so the call that creates the profile is the
-    // one that must state the currency they are kept in. Later calls find the bundle
-    // already provisioned and the currency is ignored.
+    // Record the future books' currency with the profile so accounting can be
+    // provisioned lazily when its ACCOUNT catalogue is eventually created.
     if !global && profile_is_new && accounting_currency.is_none() {
         return Err(Status::invalid_argument(format!(
             "Creating profile '{profile_name}' requires accounting_currency, the currency \
              its books are kept in"
         )));
     }
-    if !global {
+    if !global && account_column.is_some() {
         provision_journal_system_table(tx, schema_id, &profile_name, accounting_currency.as_deref())
             .await?;
-        provision_quantity_ledger_system_table(tx, schema_id, &profile_name).await?;
         provision_accounts_system_table(tx, schema_id, &profile_name).await?;
+    }
+    if !global && uses_quantity_ledger {
+        provision_quantity_ledger_system_table(tx, schema_id, &profile_name).await?;
     }
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
         .bind(TABLE_SCOPE_LOCK_NAMESPACE + 1)
@@ -710,8 +712,10 @@ pub(crate) async fn execute_table_definition(
         .execute(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock profile accounting definition: {error}")))?;
-    if accounting {
+    if accounting || accounting_transfer {
         crate::accounting::require_account_catalog(tx, schema_id).await?;
+    }
+    if accounting {
         let exists = sqlx::query_scalar::<_, bool>(
             r#"SELECT EXISTS (
                    SELECT 1 FROM table_accounting_definitions accounting_definition
@@ -731,7 +735,7 @@ pub(crate) async fn execute_table_definition(
         }
     }
     // ACCOUNTING's account link targets the managed accounts table provisioned
-    // just above, so links are resolved only after profile capabilities exist.
+    // when the profile's ACCOUNT catalogue was created.
     let mut resolved_links = Vec::new();
     for (linked_table_name, link_name) in links {
         let linked_table = sqlx::query_scalar::<_, i64>(

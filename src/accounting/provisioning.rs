@@ -86,8 +86,8 @@ pub async fn provision_journal_system_table(
     profile_name: &str,
     accounting_currency: Option<&str>,
 ) -> Result<(), Status> {
-    let profile = sqlx::query_as::<_, (String, String)>(
-        r#"SELECT profile.name, namespace.nspname
+    let profile = sqlx::query_as::<_, (String, String, Option<String>)>(
+        r#"SELECT profile.name, namespace.nspname, profile.accounting_currency
            FROM schemas profile
            JOIN pg_class relation ON relation.oid = profile.tableoid
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
@@ -131,8 +131,10 @@ pub async fn provision_journal_system_table(
             "Profile '{profile_name}' contains an incomplete or conflicting accounting bundle"
         )));
     }
-    let accounting_currency =
-        require_supported_accounting_currency(accounting_currency, profile_name)?;
+    let accounting_currency = require_supported_accounting_currency(
+        accounting_currency.or(profile.2.as_deref()),
+        profile_name,
+    )?;
     sqlx::query("UPDATE schemas SET accounting_currency = $1 WHERE id = $2")
         .bind(&accounting_currency)
         .bind(schema_id)
