@@ -10,5 +10,5 @@ pub(crate) use projection::{
     record_journal_reopened, record_removed_journal_lines,
 };
 pub use provisioning::provision_accounts_system_table;
-pub use relations::ACCOUNTS_TABLE_NAME;
+pub use relations::LEDGER_ACCOUNTS_TABLE_NAME;
 pub(crate) use relations::resolve_account_tracking_relation;

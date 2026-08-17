@@ -33,7 +33,7 @@ async fn expose_managed_account_path(
     account_id: i64,
     data: &mut HashMap<String, String>,
 ) -> Result<(), Status> {
-    if table_name == crate::accounting::ACCOUNTS_TABLE_NAME {
+    if table_name == crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME {
         let account = crate::accounting::external_account_for_id(
             db_pool,
             profile_name,

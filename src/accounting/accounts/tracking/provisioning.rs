@@ -6,7 +6,7 @@ use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
 };
 
-use super::relations::ACCOUNTS_TABLE_NAME;
+use super::relations::LEDGER_ACCOUNTS_TABLE_NAME;
 
 const ACCOUNT_COLUMNS: [(&str, &str); 11] = [
     ("segment", "TEXT"),
@@ -46,7 +46,7 @@ pub async fn provision_accounts_system_table(
            WHERE schema_id = $1 AND table_name = $2"#,
     )
     .bind(schema_id)
-    .bind(ACCOUNTS_TABLE_NAME)
+    .bind(LEDGER_ACCOUNTS_TABLE_NAME)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to inspect account metadata: {error}")))?;
@@ -55,7 +55,7 @@ pub async fn provision_accounts_system_table(
             return Ok(());
         }
         return Err(Status::failed_precondition(format!(
-            "Profile '{profile_name}' contains a conflicting '{ACCOUNTS_TABLE_NAME}' table"
+            "Profile '{profile_name}' contains a conflicting '{LEDGER_ACCOUNTS_TABLE_NAME}' table"
         )));
     }
 
@@ -64,7 +64,7 @@ pub async fn provision_accounts_system_table(
     let table = format!(
         "{}.{}",
         quote_identifier(profile_name),
-        quote_identifier(ACCOUNTS_TABLE_NAME)
+        quote_identifier(LEDGER_ACCOUNTS_TABLE_NAME)
     );
     let journal_lines = format!(
         "{}.{}",
@@ -102,21 +102,21 @@ pub async fn provision_accounts_system_table(
                    ALTER COLUMN total SET NOT NULL,
                    ALTER COLUMN denomination_balance SET DEFAULT 0,
                    ALTER COLUMN denomination_balance SET NOT NULL,
-                   ADD CONSTRAINT accounts_deleted_false CHECK (deleted = FALSE),
-                   ADD CONSTRAINT accounts_segment_present CHECK (
+                   ADD CONSTRAINT ledger_accounts_deleted_false CHECK (deleted = FALSE),
+                   ADD CONSTRAINT ledger_accounts_segment_present CHECK (
                        length(segment) > 0
                    ),
-                   ADD CONSTRAINT accounts_parent_fk
+                   ADD CONSTRAINT ledger_accounts_parent_fk
                        FOREIGN KEY (parent_account_id) REFERENCES {table}(id),
-                   ADD CONSTRAINT accounts_denomination_currency_format
+                   ADD CONSTRAINT ledger_accounts_denomination_currency_format
                        CHECK (denomination_currency ~ '^[A-Z]{{3}}$'),
-                   ADD CONSTRAINT accounts_debit_nonnegative CHECK (debit >= 0),
-                   ADD CONSTRAINT accounts_credit_nonnegative CHECK (credit >= 0),
-                   ADD CONSTRAINT accounts_subaccount_debit_nonnegative
+                   ADD CONSTRAINT ledger_accounts_debit_nonnegative CHECK (debit >= 0),
+                   ADD CONSTRAINT ledger_accounts_credit_nonnegative CHECK (credit >= 0),
+                   ADD CONSTRAINT ledger_accounts_subaccount_debit_nonnegative
                        CHECK (subaccount_debit >= 0),
-                   ADD CONSTRAINT accounts_subaccount_credit_nonnegative
+                   ADD CONSTRAINT ledger_accounts_subaccount_credit_nonnegative
                        CHECK (subaccount_credit >= 0),
-                   ADD CONSTRAINT accounts_sibling_unique
+                   ADD CONSTRAINT ledger_accounts_sibling_unique
                        UNIQUE NULLS NOT DISTINCT (
                            parent_account_id, segment
                        )"#,
@@ -204,7 +204,7 @@ fn managed_accounts_table(
         schema_id,
         global: false,
         profile_name: profile_name.to_string(),
-        table_name: ACCOUNTS_TABLE_NAME.to_string(),
+        table_name: LEDGER_ACCOUNTS_TABLE_NAME.to_string(),
         stored_columns,
         columns,
         indexes: vec![

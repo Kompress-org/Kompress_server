@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tonic::Status;
 use uuid::Uuid;
 
-use crate::accounting::accounts::tracking::ACCOUNTS_TABLE_NAME;
+use crate::accounting::accounts::tracking::LEDGER_ACCOUNTS_TABLE_NAME;
 use crate::accounting::relations::{AccountingRelations, resolve_accounting_relations_for_schema_id};
 use crate::accounting::AccountPath;
 use crate::column_types::money::parse_decimal_exact;
@@ -2511,7 +2511,7 @@ fn accounts_table(profile_name: &str) -> String {
     format!(
         "{}.{}",
         quote_identifier(profile_name),
-        quote_identifier(ACCOUNTS_TABLE_NAME)
+        quote_identifier(LEDGER_ACCOUNTS_TABLE_NAME)
     )
 }
 

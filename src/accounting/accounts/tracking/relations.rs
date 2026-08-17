@@ -3,7 +3,7 @@
 use sqlx::Postgres;
 use tonic::Status;
 
-pub const ACCOUNTS_TABLE_NAME: &str = "accounts";
+pub const LEDGER_ACCOUNTS_TABLE_NAME: &str = "ledger_accounts";
 
 #[derive(Clone, Debug)]
 pub(crate) struct AccountTrackingRelation {
@@ -16,7 +16,7 @@ impl AccountTrackingRelation {
         let table = format!(
             "{}.{}",
             quote_identifier(&profile_name),
-            quote_identifier(ACCOUNTS_TABLE_NAME)
+            quote_identifier(LEDGER_ACCOUNTS_TABLE_NAME)
         );
         Self {
             profile_name,
@@ -49,7 +49,7 @@ where
              AND definition.table_kind = 'system'"#,
     )
     .bind(profile_name)
-    .bind(ACCOUNTS_TABLE_NAME)
+    .bind(LEDGER_ACCOUNTS_TABLE_NAME)
     .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Account tracking lookup failed: {error}")))?

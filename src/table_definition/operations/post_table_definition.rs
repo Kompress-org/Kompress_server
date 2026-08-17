@@ -1,7 +1,7 @@
 // src/table_definition/operations/post_table_definition.rs
 
 use crate::accounting::{
-    ACCOUNTS_TABLE_NAME, CUSTOM_EXCHANGE_RATES_TABLE_NAME, JOURNAL_LINES_TABLE_NAME,
+    CUSTOM_EXCHANGE_RATES_TABLE_NAME, JOURNAL_LINES_TABLE_NAME, LEDGER_ACCOUNTS_TABLE_NAME,
     provision_accounts_system_table, provision_journal_system_table,
     register_accounting_definition, register_accounting_transfer_definition,
 };
@@ -224,7 +224,7 @@ pub(crate) fn validate_table_identifier(
             JOURNAL_TABLE_NAME
                 | JOURNAL_LINES_TABLE_NAME
                 | QUANTITY_LEDGER_TABLE_NAME
-                | ACCOUNTS_TABLE_NAME
+                | LEDGER_ACCOUNTS_TABLE_NAME
                 | CUSTOM_EXCHANGE_RATES_TABLE_NAME
         )
     {
@@ -403,7 +403,7 @@ fn prepare_table_definition_with_scope(
                     col_name
                 )));
             }
-            if linked_table_name == ACCOUNTS_TABLE_NAME && !accounting_account {
+            if linked_table_name == LEDGER_ACCOUNTS_TABLE_NAME && !accounting_account {
                 return Err(Status::invalid_argument(
                     "The account relationship is built into ACCOUNTING and cannot be declared as a link",
                 ));
@@ -983,7 +983,7 @@ mod tests {
         // what it is rather than what it is called.
         assert_eq!(
             prepared.links,
-            vec![(ACCOUNTS_TABLE_NAME.to_string(), "ucet".to_string())]
+            vec![(LEDGER_ACCOUNTS_TABLE_NAME.to_string(), "ucet".to_string())]
         );
         let account = prepared
             .sql_columns
@@ -991,7 +991,7 @@ mod tests {
             .find(|column| column.display_name == "ucet")
             .expect("the account link is created under its alias");
         assert_eq!(account.physical_name, "account_id");
-        assert_eq!(account.field_type, "link(accounts)");
+        assert_eq!(account.field_type, "link(ledger_accounts)");
         assert!(account.required, "a row must still name its account");
 
         // Required-ness follows the column, not the default name.
@@ -1056,7 +1056,7 @@ mod tests {
         assert!(prepared.accounting);
         assert_eq!(
             prepared.links,
-            vec![(ACCOUNTS_TABLE_NAME.to_string(), ACCOUNT_API_COLUMN.to_string())]
+            vec![(LEDGER_ACCOUNTS_TABLE_NAME.to_string(), ACCOUNT_API_COLUMN.to_string())]
         );
         let account = prepared
             .sql_columns
@@ -1064,7 +1064,7 @@ mod tests {
             .find(|column| column.display_name == ACCOUNT_API_COLUMN)
             .expect("ACCOUNTING must generate an account link");
         assert_eq!(account.physical_name, "account_id");
-        assert_eq!(account.field_type, "link(accounts)");
+        assert_eq!(account.field_type, "link(ledger_accounts)");
         assert!(account.required);
         let tax_point_date = prepared
             .sql_columns
@@ -1150,7 +1150,7 @@ mod tests {
                 },
                 ColumnDefinition {
                     name: "ucet".into(),
-                    field_type: "link(accounts)".into(),
+                    field_type: "link(ledger_accounts)".into(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: String::new(),

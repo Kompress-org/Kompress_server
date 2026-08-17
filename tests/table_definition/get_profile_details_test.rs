@@ -102,7 +102,7 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
     assert_eq!(
         table_names,
         vec![
-            "accounts",
+            "ledger_accounts",
             "customers",
             "custom_exchange_rates",
             "general_ledger",
@@ -125,7 +125,7 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
     assert!(
         managed_tables
             .iter()
-            .filter(|table| !matches!(table.name.as_str(), "accounts" | "custom_exchange_rates"))
+            .filter(|table| !matches!(table.name.as_str(), "ledger_accounts" | "custom_exchange_rates"))
             .all(|table| table
                 .column_behaviors
                 .values()
@@ -133,7 +133,7 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
     );
     let accounts = managed_tables
         .iter()
-        .find(|table| table.name == "accounts")
+        .find(|table| table.name == "ledger_accounts")
         .expect("the canonical accounts table belongs to the accounting bundle");
     assert!(
         accounts
@@ -158,7 +158,7 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
            WHERE namespace.nspname = $1
              AND relation.relname IN (
-                 'accounts', 'custom_exchange_rates', 'general_ledger',
+                 'ledger_accounts', 'custom_exchange_rates', 'general_ledger',
                  'journal_lines', 'quantity_ledger'
              )
            ORDER BY relation.relname"#,
@@ -170,7 +170,7 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
     assert_eq!(
         physical_tables,
         vec![
-            ("accounts".to_string(), "r".to_string()),
+            ("ledger_accounts".to_string(), "r".to_string()),
             ("custom_exchange_rates".to_string(), "r".to_string()),
             ("general_ledger".to_string(), "r".to_string()),
             ("journal_lines".to_string(), "r".to_string()),
@@ -250,7 +250,7 @@ async fn managed_accounting_table_names_are_reserved() {
     let profile_name = unique_profile_name("managed_accounting_shape");
 
     for table_name in [
-        "accounts",
+        "ledger_accounts",
         "custom_exchange_rates",
         "general_ledger",
         "journal_lines",
@@ -330,7 +330,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
     assert!(!table.scripts[0].script.is_empty());
 
     for managed_name in [
-        "accounts",
+        "ledger_accounts",
         "custom_exchange_rates",
         "general_ledger",
         "journal_lines",

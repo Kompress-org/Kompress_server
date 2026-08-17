@@ -201,7 +201,7 @@ async fn create_accounting_table(
     .fetch_one(pool)
     .await
     .expect("dedicated account reference must exist");
-    assert_eq!(account_target, "accounts");
+    assert_eq!(account_target, "ledger_accounts");
 
 }
 
@@ -316,7 +316,7 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
     let posted = sqlx::query_as::<_, (String, String, Decimal)>(sqlx::AssertSqlSafe(format!(
         r#"SELECT account.segment, line.side, line.amount
            FROM "{profile_name}".journal_lines line
-           JOIN "{profile_name}".accounts account ON account.id = line.account_id
+           JOIN "{profile_name}".ledger_accounts account ON account.id = line.account_id
            JOIN "{profile_name}".general_ledger journal ON journal.id = line.journal_entry_id
            WHERE journal.journal_name = 'RENAMED-1' AND line.deleted = FALSE"#
     )))
@@ -348,7 +348,7 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
         &pool,
         GetTableDataRequest {
             profile_name: profile_name.clone(),
-            table_name: "accounts".to_string(),
+            table_name: "ledger_accounts".to_string(),
             id: created.id,
         },
     )
@@ -358,7 +358,7 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
 
     let account = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT segment, denomination_currency, debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
-           FROM "{}".accounts
+           FROM "{}".ledger_accounts
            WHERE segment = '311' AND parent_account_id IS NULL"#,
         profile_name
     )))
@@ -374,7 +374,7 @@ async fn accounts_are_created_from_segments_while_balances_remain_server_owned()
         &pool,
         PostTableDataRequest {
             profile_name,
-            table_name: "accounts".to_string(),
+            table_name: "ledger_accounts".to_string(),
             data: std::collections::HashMap::from([("segment".to_string(), text_value("604"))]),
         },
         &indexer_tx,
@@ -414,8 +414,8 @@ async fn an_account_path_cannot_be_recreated_in_another_currency() {
 
     let leaf_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*)
-           FROM "{}".accounts leaf
-           JOIN "{}".accounts parent ON parent.id = leaf.parent_account_id
+           FROM "{}".ledger_accounts leaf
+           JOIN "{}".ledger_accounts parent ON parent.id = leaf.parent_account_id
            WHERE parent.segment = '311' AND leaf.segment = '1'"#,
         profile_name, profile_name
     )))
@@ -480,7 +480,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
     );
 
     let accidentally_created = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        r#"SELECT COUNT(*) FROM "{}".accounts WHERE segment IN ('30', '01')"#,
+        r#"SELECT COUNT(*) FROM "{}".ledger_accounts WHERE segment IN ('30', '01')"#,
         profile_name,
     )))
     .fetch_one(&pool)
@@ -752,7 +752,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     let projections = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT segment, denomination_currency, debit, subaccount_debit,
                   denomination_balance
-           FROM "{profile_name}".accounts
+           FROM "{profile_name}".ledger_accounts
            WHERE segment IN ('221', 'CZK')
            ORDER BY parent_account_id NULLS FIRST"#
     )))
@@ -1051,7 +1051,7 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
         "general_ledger",
         "journal_lines",
         "quantity_ledger",
-        "accounts",
+        "ledger_accounts",
         "journal_rows",
     ] {
         let exists = sqlx::query_scalar::<_, bool>(
@@ -1101,7 +1101,7 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
     .fetch_one(&pool)
     .await
     .expect("hardwired account reference must exist");
-    assert_eq!(account_target, "accounts");
+    assert_eq!(account_target, "ledger_accounts");
 
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
     ensure_account(
@@ -1147,7 +1147,7 @@ async fn first_accounting_table_in_a_new_profile_hardwires_its_account_reference
     let posted_line = sqlx::query_as::<_, (String, String)>(sqlx::AssertSqlSafe(format!(
         r#"SELECT account.segment, journal.accounting_date::TEXT
                FROM "{}".journal_lines line
-               JOIN "{}".accounts account ON account.id = line.account_id
+               JOIN "{}".ledger_accounts account ON account.id = line.account_id
                JOIN "{}".general_ledger journal ON journal.id = line.journal_entry_id
                WHERE journal.journal_name = 'OPENING'"#,
         profile_name, profile_name, profile_name
@@ -1434,7 +1434,7 @@ async fn journals_are_registered_read_only_system_tables() {
     let stored_account = sqlx::query_as::<_, (i64, String)>(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_id, account.segment
            FROM "{}".journal_lines line
-           JOIN "{}".accounts account ON account.id = line.account_id
+           JOIN "{}".ledger_accounts account ON account.id = line.account_id
            WHERE line.id = $1"#,
         test_profile_name(&pool).await,
         test_profile_name(&pool).await,
@@ -2103,7 +2103,7 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
         r#"SELECT debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
            FROM {}
            WHERE segment = '311' AND parent_account_id IS NULL AND denomination_currency = 'EUR'"#,
-        profile_table(&profile_name, "accounts")
+        profile_table(&profile_name, "ledger_accounts")
     )))
     .fetch_one(&pool)
     .await
@@ -2118,7 +2118,7 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
         r#"SELECT debit::TEXT, credit::TEXT, closed::TEXT, open::TEXT, total::TEXT
            FROM {}
            WHERE segment = '604' AND parent_account_id IS NULL AND denomination_currency = 'EUR'"#,
-        profile_table(&profile_name, "accounts")
+        profile_table(&profile_name, "ledger_accounts")
     )))
     .fetch_one(&pool)
     .await
@@ -2144,7 +2144,7 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
         r#"SELECT segment, closed::TEXT, open::TEXT, total::TEXT
            FROM {}
            ORDER BY segment"#,
-        profile_table(&profile_name, "accounts")
+        profile_table(&profile_name, "ledger_accounts")
     )))
     .fetch_all(&pool)
     .await
@@ -2223,7 +2223,7 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
            FROM {}
            WHERE segment IN ('311', '105', '11')
            ORDER BY id"#,
-        profile_table(&profile_name, "accounts")
+        profile_table(&profile_name, "ledger_accounts")
     )))
     .fetch_all(&pool)
     .await

@@ -8,7 +8,7 @@ use sqlx::{PgPool, Row};
 use std::collections::HashMap;
 use tonic::{Request, Response, Status};
 
-use crate::accounting::ACCOUNTS_TABLE_NAME;
+use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
 use crate::catalog::system_table::is_user_maintained_system_table;
 use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::table_definition::operations::post_table_definition::validate_profile_scope;
@@ -280,7 +280,7 @@ pub async fn get_profile_details(
                 for semantics in column_semantics_by_name.values_mut() {
                     semantics.read_only = true;
                 }
-            } else if table_name == ACCOUNTS_TABLE_NAME {
+            } else if table_name == LEDGER_ACCOUNTS_TABLE_NAME {
                 for semantics in column_semantics_by_name.values_mut() {
                     semantics.read_only = true;
                 }

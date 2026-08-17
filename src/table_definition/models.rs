@@ -444,7 +444,7 @@ pub fn expand_generated_columns(
                 ),
                 (ACCOUNTING_DEBIT_COLUMN, "money", column.rounding),
                 (ACCOUNTING_CREDIT_COLUMN, "money", column.rounding),
-                (ACCOUNT_API_COLUMN, "link(accounts)", MoneyRounding::None.into()),
+                (ACCOUNT_API_COLUMN, "link(ledger_accounts)", MoneyRounding::None.into()),
             ] {
                 claimed.insert(generated_name.to_string());
                 // Two names, and which one is meant differs per line below: the
@@ -771,7 +771,7 @@ mod tests {
         // What a column *is* does not move with its name: the account link is
         // still the link, and is still the one companion a row must have.
         let account = &expanded.last().unwrap().definition;
-        assert_eq!(account.field_type, "link(accounts)");
+        assert_eq!(account.field_type, "link(ledger_accounts)");
         assert!(account.required, "the account link stays required");
         assert!(
             !expanded[0].definition.required,
@@ -999,7 +999,7 @@ mod tests {
                 ("tax_point_date", "date"),
                 ("debit", "money"),
                 ("credit", "money"),
-                ("account", "link(accounts)"),
+                ("account", "link(ledger_accounts)"),
             ]
         );
     }

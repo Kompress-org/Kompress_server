@@ -57,7 +57,7 @@ pub(crate) async fn ensure_account_path(
     let accounts = resolve_account_tracking_relation(&mut **tx, accounting.profile_name()).await?;
     let mut parent_account_id = None;
     // One upsert per level, carrying the resolved id down as the next parent.
-    // accounts_sibling_unique is the account's identity, so conflicting on it
+    // ledger_accounts_sibling_unique is the account's identity, so conflicting on it
     // resolves an existing node and inserts a missing one in the same step.
     let leaf_index = account.segments().len() - 1;
     for (index, segment) in account.segments().iter().enumerate() {
@@ -70,7 +70,7 @@ pub(crate) async fn ensure_account_path(
             sqlx::AssertSqlSafe(format!(
                 r#"INSERT INTO {} (segment, parent_account_id, denomination_currency)
                    VALUES ($1, $2, $3)
-                   ON CONFLICT ON CONSTRAINT accounts_sibling_unique DO UPDATE
+                   ON CONFLICT ON CONSTRAINT ledger_accounts_sibling_unique DO UPDATE
                    SET segment = EXCLUDED.segment
                    RETURNING id, denomination_currency"#,
                 accounts.table()

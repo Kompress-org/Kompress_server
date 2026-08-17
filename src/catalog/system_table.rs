@@ -1,7 +1,7 @@
 use sqlx::PgPool;
 use tonic::Status;
 
-use crate::accounting::{ACCOUNTS_TABLE_NAME, CUSTOM_EXCHANGE_RATES_TABLE_NAME};
+use crate::accounting::{CUSTOM_EXCHANGE_RATES_TABLE_NAME, LEDGER_ACCOUNTS_TABLE_NAME};
 
 const SYSTEM_TABLE_KIND: &str = "system";
 
@@ -9,7 +9,7 @@ const SYSTEM_TABLE_KIND: &str = "system";
 /// backend-owned. Their shape is still fixed, so they remain undeletable and
 /// unalterable like any other system table.
 const USER_MAINTAINED_SYSTEM_TABLES: [&str; 2] =
-    [ACCOUNTS_TABLE_NAME, CUSTOM_EXCHANGE_RATES_TABLE_NAME];
+    [LEDGER_ACCOUNTS_TABLE_NAME, CUSTOM_EXCHANGE_RATES_TABLE_NAME];
 
 pub fn is_user_maintained_system_table(table_name: &str) -> bool {
     USER_MAINTAINED_SYSTEM_TABLES.contains(&table_name)
@@ -20,7 +20,7 @@ pub fn validate_user_maintained_system_table_write<'a>(
     _columns: impl Iterator<Item = &'a str>,
     _inserting: bool,
 ) -> Result<(), Status> {
-    if table_name != ACCOUNTS_TABLE_NAME {
+    if table_name != LEDGER_ACCOUNTS_TABLE_NAME {
         return Ok(());
     }
     Err(Status::failed_precondition(
@@ -99,7 +99,7 @@ pub async fn reject_system_table_rows_by_id(
     .map_err(|error| crate::error::internal(format!("Table kind lookup failed: {}", error)))?
     .ok_or_else(|| Status::not_found("Table definition not found"))?;
 
-    if table.1 == ACCOUNTS_TABLE_NAME {
+    if table.1 == LEDGER_ACCOUNTS_TABLE_NAME {
         return Err(Status::failed_precondition(
             "Account rows cannot be deleted",
         ));

@@ -1306,7 +1306,7 @@ async fn load_journal(
         format!(
             "{}.{}",
             quote_identifier(profile_name),
-            quote_identifier(crate::accounting::accounts::tracking::ACCOUNTS_TABLE_NAME)
+            quote_identifier(crate::accounting::accounts::tracking::LEDGER_ACCOUNTS_TABLE_NAME)
         )
     )))
     .bind(journal_id)

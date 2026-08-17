@@ -1,5 +1,5 @@
 // src/table_structure/handlers/table_structure.rs
-use crate::accounting::ACCOUNTS_TABLE_NAME;
+use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
 use crate::catalog::column_mapping::{load_table_column_mappings, physical_to_display_map};
 use common::system_column::{ACCOUNT_REFERENCE_COLUMN, is_internal_column, is_system_column};
 use crate::catalog::system_table::is_user_maintained_system_table;
@@ -344,7 +344,7 @@ pub async fn get_table_structure(
             .copied()
             .unwrap_or(false);
         let read_only = system_tables.contains(&table_name)
-            || (table_name == ACCOUNTS_TABLE_NAME && display_name != "account")
+            || (table_name == LEDGER_ACCOUNTS_TABLE_NAME && display_name != "account")
             || quantity_ledger
             || behavior.is_some_and(|behavior| behavior.read_only);
         columns_by_table

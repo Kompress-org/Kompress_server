@@ -7,7 +7,7 @@ mod provisioning;
 mod relations;
 
 pub use accounts::{
-    ACCOUNTS_TABLE_NAME, AccountPath, ensure_account, external_account_for_id,
+    LEDGER_ACCOUNTS_TABLE_NAME, AccountPath, ensure_account, external_account_for_id,
     provision_accounts_system_table, resolve_external_account_id,
 };
 pub use definition::{

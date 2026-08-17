@@ -275,7 +275,7 @@ async fn accounting_account_link_alias_is_renameable() {
     .fetch_one(&pool)
     .await
     .expect("renamed accounting link metadata must remain readable");
-    assert_eq!(link, ("ledger_account".to_string(), "accounts".to_string()));
+    assert_eq!(link, ("ledger_account".to_string(), "ledger_accounts".to_string()));
 }
 
 #[tokio::test]
@@ -1109,7 +1109,7 @@ async fn a_late_link_is_validated_before_the_table_is_altered() {
     assert_eq!(error.code(), Code::InvalidArgument);
     assert!(error.message().contains("cannot point at the table"));
 
-    let error = add_table_columns(&pool, add("ucet", "link(accounts)"))
+    let error = add_table_columns(&pool, add("ucet", "link(ledger_accounts)"))
         .await
         .expect_err("the account relationship is not a table link");
     assert_eq!(error.code(), Code::InvalidArgument);

@@ -1,4 +1,4 @@
-use crate::accounting::ACCOUNTS_TABLE_NAME;
+use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
 use crate::column_types::money::normalize_currency_code;
 use crate::catalog::object_naming::{column_index_name, foreign_key_index_name, foreign_key_name};
 use crate::table_definition::operations::post_table_definition::{
@@ -338,7 +338,7 @@ pub(crate) async fn execute_add_columns(
             )));
         }
 
-        if linked_table == ACCOUNTS_TABLE_NAME {
+        if linked_table == LEDGER_ACCOUNTS_TABLE_NAME {
             return Err(Status::invalid_argument(
                 "The account relationship is built into ACCOUNTING and cannot be declared as a link",
             ));

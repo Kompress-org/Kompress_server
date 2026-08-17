@@ -207,7 +207,7 @@ async fn load_source_posting(
     let account_table = format!(
         "{}.{}",
         quote_identifier(profile_name),
-        quote_identifier("accounts")
+        quote_identifier(crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME)
     );
     let account_join = format!(
         "LEFT JOIN {account_table} account_row ON account_row.id = source.{} AND account_row.deleted = FALSE",
