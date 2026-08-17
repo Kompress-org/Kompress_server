@@ -58,7 +58,7 @@ pub async fn revoke_user_sessions(
         )));
     }
 
-    sessions::revoke_all(pool, target_id).await?;
+    sessions::revoke_all_if_role(pool, target_id, &target_role).await?;
 
     audit::succeeded(
         pool,

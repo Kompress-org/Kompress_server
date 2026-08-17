@@ -49,6 +49,28 @@ pub async fn revoke_all(pool: &PgPool, user_id: Uuid) -> Result<i32, Status> {
     .ok_or_else(|| Status::not_found("User not found"))
 }
 
+/// Revokes every token for `user_id` only if their role still matches the role
+/// used by the caller's authorization decision.
+pub async fn revoke_all_if_role(
+    pool: &PgPool,
+    user_id: Uuid,
+    expected_role: &str,
+) -> Result<i32, Status> {
+    sqlx::query_scalar::<_, i32>(
+        "UPDATE users SET token_epoch = token_epoch + 1
+         WHERE id = $1 AND role = $2
+         RETURNING token_epoch",
+    )
+    .bind(user_id)
+    .bind(expected_role)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to revoke sessions: {error}")))?
+    .ok_or_else(|| {
+        Status::aborted("The target user's role changed concurrently; retry session revocation")
+    })
+}
+
 /// Rejects a token whose epoch a revocation has left behind.
 ///
 /// Every authenticated request runs this, so it is one indexed primary-key

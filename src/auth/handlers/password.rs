@@ -1,6 +1,6 @@
 use crate::auth::audit::{self, AuthEvent, AuthEventRecord};
 use crate::auth::identity::{hash_password, verify_password};
-use crate::auth::{rbac, sessions};
+use crate::auth::rbac;
 use common::proto::komp_ac::auth::{
     ChangePasswordRequest, PasswordOperationResponse, ResetUserPasswordRequest,
 };
@@ -54,8 +54,10 @@ pub async fn change_password(
     let password_hash = hash_password(&payload.new_password)
         .await
         .map_err(super::password_error)?;
+    // Changing the password and revoking every existing token are one mutation:
+    // neither may succeed without the other.
     let update = sqlx::query(
-        "UPDATE users SET password_hash = $2
+        "UPDATE users SET password_hash = $2, token_epoch = token_epoch + 1
          WHERE id = $1 AND password_hash IS NOT DISTINCT FROM $3",
     )
     .bind(user.id)
@@ -69,13 +71,6 @@ pub async fn change_password(
             "Password changed concurrently; retry with the current password",
         ));
     }
-
-    // The point of changing a password is usually that the old one, or a
-    // session opened with it, is no longer trusted. Leaving already-issued
-    // tokens alive would keep whoever holds one signed in for the rest of the
-    // token's life. The caller's own token goes with them, so the client has to
-    // log in again -- that is the intended cost.
-    sessions::revoke_all(pool, user.id).await?;
 
     audit::succeeded(
         pool,
@@ -110,8 +105,11 @@ pub async fn reset_user_password(
     let password_hash = hash_password(&payload.new_password)
         .await
         .map_err(super::password_error)?;
+    // The expected role makes the authorization decision above concurrency
+    // safe, while the single update makes password reset and revocation atomic.
     let update = sqlx::query(
-        "UPDATE users SET password_hash = $2 WHERE id = $1 AND role = $3",
+        "UPDATE users SET password_hash = $2, token_epoch = token_epoch + 1
+         WHERE id = $1 AND role = $3",
     )
     .bind(target.id)
     .bind(password_hash)
@@ -124,10 +122,6 @@ pub async fn reset_user_password(
             "The target user's role changed concurrently; retry the reset",
         ));
     }
-
-    // An administrator resetting a password is locking someone out, so the
-    // sessions they already hold have to go with the old password.
-    sessions::revoke_all(pool, target.id).await?;
 
     audit::succeeded(
         pool,

@@ -619,6 +619,29 @@ async fn an_admin_cannot_revoke_a_superadmins_sessions() {
         .expect("the refused revocation must not have taken effect");
 }
 
+#[tokio::test]
+async fn session_revocation_aborts_if_the_checked_role_is_stale() {
+    let pool = setup_isolated_db().await;
+    let target_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, role, timezone, phone_country)
+         VALUES ($1, $2, 'not-a-real-hash', 'guest', 'UTC', 'SK')",
+    )
+    .bind(target_id)
+    .bind(format!("role-race-{target_id}"))
+    .execute(&pool)
+    .await
+    .expect("target user must be created");
+
+    let epoch = epoch_of(&pool, target_id).await;
+    let error = sessions::revoke_all_if_role(&pool, target_id, "admin")
+        .await
+        .expect_err("a stale role check must not revoke sessions");
+
+    assert_eq!(error.code(), Code::Aborted);
+    assert_eq!(epoch_of(&pool, target_id).await, epoch);
+}
+
 /// The other half of revocation: a token minted after the bump has to be
 /// accepted, or logout would lock the user out permanently rather than once.
 #[tokio::test]
