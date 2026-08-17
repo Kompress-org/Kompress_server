@@ -70,11 +70,12 @@ pub async fn get_profile_details(
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch tables: {}", e)))?;
 
-    // Same rule as the profile tree: a data role sees only what it may read.
+    // Same rule as the profile tree: a data role sees what it may read or bulk
+    // transfer, and nothing else.
     let mut visible_records = Vec::with_capacity(table_records.len());
     for record in table_records {
         if sees_every_table
-            || crate::auth::rbac::may_read_table_definition(db_pool, &role, record.id).await?
+            || crate::auth::rbac::may_see_table_definition(db_pool, &role, record.id).await?
         {
             visible_records.push(record);
         }
@@ -85,7 +86,7 @@ pub async fn get_profile_details(
     // merely out of reach.
     if !sees_every_table && visible_records.is_empty() {
         return Err(Status::permission_denied(format!(
-            "Role '{}' may not read any table in profile '{}'",
+            "Role '{}' may not see any table in profile '{}'",
             role, profile_name
         )));
     }

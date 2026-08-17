@@ -13,8 +13,10 @@ use sqlx::{PgPool, Row};
 use tonic::{Request, Response, Status};
 
 /// The profile tree is the map a client navigates by, so it is filtered rather
-/// than refused: a data role sees exactly the tables it may read, and a
-/// structural role sees every table because shaping them is its job.
+/// than refused: a data role sees exactly the tables it may read or bulk
+/// transfer, and a structural role sees every table because shaping them is its
+/// job. Nothing here keys on a role's *name* -- a role created this morning
+/// with one export grant navigates by the same rule as any other.
 pub async fn get_profile_tree(
     db_pool: &PgPool,
     request: Request<Empty>,
@@ -75,7 +77,7 @@ pub async fn get_profile_tree(
             let table_id: i64 = record.try_get("table_id").map_err(|e| {
                 crate::error::internal(format!("Failed to read table id: {}", e))
             })?;
-            if rbac::may_read_table_definition(db_pool, &role, table_id).await? {
+            if rbac::may_see_table_definition(db_pool, &role, table_id).await? {
                 visible_tables.push(record);
             }
         }

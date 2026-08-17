@@ -142,6 +142,31 @@ pub async fn may_read_table_definition(
     enforce(role, &object, action::READ).map_err(|error| crate::error::internal(error.to_string()))
 }
 
+/// Whether a role may see that a table exists, which is what the maps a client
+/// navigates by are filtered on: the profile tree, the table catalog, and a
+/// profile's details.
+///
+/// Reading rows is one reason to be shown a table, and holding a bulk transfer
+/// on it is another -- nobody can pick an export target, or map CSV columns
+/// onto a destination, that they are never shown. Being listed is all this
+/// grants: the row data behind the table still takes `read`, checked where it
+/// is served.
+pub async fn may_see_table_definition(
+    pool: &PgPool,
+    role: &str,
+    table_definition_id: i64,
+) -> Result<bool, Status> {
+    let Some(object) = table_definition_object(pool, table_definition_id).await? else {
+        return Ok(false);
+    };
+    for act in [action::READ, action::EXPORT, action::IMPORT] {
+        if enforce(role, &object, act).map_err(|error| crate::error::internal(error.to_string()))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Resolves an arbitrary table to the permission object of its family root, or
 /// `None` when no such table exists. A child of a template family answers with
 /// its root, so one grant covers the header and every line-item table beneath

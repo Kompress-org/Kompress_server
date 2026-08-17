@@ -13,10 +13,11 @@ pub async fn get_table_catalog(
 ) -> Result<Response<GetTableCatalogResponse>, Status> {
     let role = rbac::role_of(db_pool, &request).await?;
     // The catalog is a map, so it is filtered rather than refused, on the same
-    // rule the profile tree uses: a data role sees the tables it may read, and
-    // a structural role sees every table because shaping them is its job. The
-    // two must agree -- a role that navigates by the tree and then asks the
-    // catalog for one scope would otherwise be handed an empty list.
+    // rule the profile tree uses: a data role sees the tables it may read or
+    // bulk transfer, and a structural role sees every table because shaping
+    // them is its job. The two must agree -- a role that navigates by the tree
+    // and then asks the catalog for one scope would otherwise be handed an
+    // empty list.
     let sees_every_table = rbac::enforce(&role, rbac::area::TABLE, rbac::MANAGE)
         .map_err(|error| crate::error::internal(error.to_string()))?;
     let requested_profile = validate_profile_scope(&request.into_inner().profile_name)?;
@@ -73,7 +74,7 @@ pub async fn get_table_catalog(
         let table_id: i64 = record
             .try_get("table_id")
             .map_err(|error| crate::error::internal(format!("Failed to read table id: {error}")))?;
-        if !sees_every_table && !rbac::may_read_table_definition(db_pool, &role, table_id).await? {
+        if !sees_every_table && !rbac::may_see_table_definition(db_pool, &role, table_id).await? {
             continue;
         }
 

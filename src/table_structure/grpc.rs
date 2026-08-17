@@ -27,7 +27,10 @@ impl TableStructureService for TableStructureHandler {
     ) -> Result<Response<GetTableStructureResponse>, Status> {
         // A table's shape is what a data role needs in order to enter rows, so
         // read access to the table is enough; structural roles get it through
-        // their own area.
+        // their own area. A bulk transfer needs the shape for the same reason
+        // -- the columns a CSV is mapped onto, and the columns an export writes
+        // out -- so either transfer grant answers here too, on the table it was
+        // granted on.
         // Only a plain denial falls through to the per-table check; anything
         // else (an uninitialized policy, a poisoned lock) is a real fault and
         // must not be reported as a permission problem.
@@ -35,14 +38,15 @@ impl TableStructureService for TableStructureHandler {
             if error.code() != tonic::Code::PermissionDenied {
                 return Err(error);
             }
+            let role = rbac::role_of(&self.db_pool, &request).await?;
             let profile_name = request.get_ref().profile_name.clone();
             for table_name in request.get_ref().table_names.clone() {
-                rbac::authorize_table(
+                rbac::authorize_table_for_role_any(
                     &self.db_pool,
-                    &request,
+                    &role,
                     &profile_name,
                     &table_name,
-                    rbac::action::READ,
+                    &[rbac::action::READ, rbac::action::EXPORT, rbac::action::IMPORT],
                 )
                 .await?;
             }
