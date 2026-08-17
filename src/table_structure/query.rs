@@ -3,7 +3,7 @@ use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
 use crate::catalog::column_mapping::{load_table_column_mappings, physical_to_display_map};
 use common::system_column::{ACCOUNT_REFERENCE_COLUMN, is_internal_column, is_system_column};
 use crate::catalog::system_table::is_user_maintained_system_table;
-use crate::table_definition::models::column_semantics;
+use crate::table_definition::models::{ACCOUNT_FIELD_TYPE, column_semantics};
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_structure::{
     GetTableStructureRequest, GetTableStructureResponse, TableColumn, TableStructureResponse,
@@ -20,6 +20,16 @@ struct DbColumnInfo {
     formatted_data_type: String,
     is_nullable: bool,
     is_primary_key: bool,
+}
+
+fn client_data_type(storage_type: &str, physical_name: &str, logical_type: Option<&str>) -> String {
+    if physical_name == ACCOUNT_REFERENCE_COLUMN
+        || logical_type.is_some_and(|field_type| field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE))
+    {
+        "TEXT".to_string()
+    } else {
+        storage_type.to_string()
+    }
 }
 
 fn is_valid_identifier(value: &str) -> bool {
@@ -132,6 +142,7 @@ pub async fn get_table_structure(
     let mut column_ids_by_table = HashMap::<String, HashMap<String, i64>>::new();
     let mut column_order_by_table = HashMap::<String, HashMap<String, i32>>::new();
     let mut quantity_ledger_by_table = HashMap::<String, HashMap<String, bool>>::new();
+    let mut logical_types_by_table = HashMap::<String, HashMap<String, String>>::new();
     let mut behavior_by_table = HashMap::new();
     let mut system_tables = HashSet::new();
     for row in mapping_rows {
@@ -159,6 +170,13 @@ pub async fn get_table_structure(
             stored_columns
                 .iter()
                 .map(|column| (column.name.clone(), column.quantity_ledger))
+                .collect(),
+        );
+        logical_types_by_table.insert(
+            table_name.clone(),
+            stored_columns
+                .iter()
+                .map(|column| (column.name.clone(), column.field_type.clone()))
                 .collect(),
         );
         let generated_from = generated_from_by_table.get(&table_definition_id);
@@ -347,17 +365,21 @@ pub async fn get_table_structure(
             || (table_name == LEDGER_ACCOUNTS_TABLE_NAME && display_name != "account")
             || quantity_ledger
             || behavior.is_some_and(|behavior| behavior.read_only);
+        let data_type = client_data_type(
+            &db_col.formatted_data_type,
+            &db_col.column_name,
+            logical_types_by_table
+                .get(&table_name)
+                .and_then(|columns| columns.get(&display_name))
+                .map(String::as_str),
+        );
         columns_by_table
             .entry(table_name.clone())
             .or_default()
             .push(TableColumn {
                 column_id,
                 name: display_name,
-                data_type: if db_col.column_name == ACCOUNT_REFERENCE_COLUMN {
-                    "TEXT".to_string()
-                } else {
-                    db_col.formatted_data_type
-                },
+                data_type,
                 is_nullable: db_col.is_nullable,
                 is_primary_key: db_col.is_primary_key,
                 quantity_ledger,
@@ -415,4 +437,15 @@ pub async fn get_table_structure(
         .collect();
 
     Ok(GetTableStructureResponse { table_structures })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::client_data_type;
+
+    #[test]
+    fn account_columns_expose_their_string_input_instead_of_bigint_storage() {
+        assert_eq!(client_data_type("BIGINT", "1", Some("account")), "TEXT");
+        assert_eq!(client_data_type("BIGINT", "2", Some("bigint")), "BIGINT");
+    }
 }
