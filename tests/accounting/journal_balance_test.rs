@@ -1068,7 +1068,6 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
     for required_table in [
         "general_ledger",
         "journal_lines",
-        "custom_exchange_rates",
         "ledger_accounts",
         "chart_of_accounts",
         "journal_rows",

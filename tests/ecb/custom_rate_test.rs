@@ -48,12 +48,57 @@ fn ordinary(transaction_date: Date) -> EcbConversionContext {
     EcbConversionContext::OrdinaryTransaction { transaction_date }
 }
 
-/// A profile with the accounting bundle, which is what carries the custom rate table.
+/// A profile whose administrator explicitly created the custom-rate table.
 async fn setup_profile_with_custom_rates() -> (PgPool, String) {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_accounting(&pool, &profile_name).await;
     (pool, profile_name)
+}
+
+#[tokio::test]
+async fn administrator_created_dynamic_columns_drive_custom_rate_lookup() {
+    let (pool, profile_name) = setup_profile_with_custom_rates().await;
+    let metadata = sqlx::query_as::<_, (String, Vec<String>)>(
+        r#"SELECT definition.table_kind,
+                  array_agg(column_definition.physical_name ORDER BY column_definition.ordinal)
+           FROM table_definitions definition
+           JOIN schemas profile ON profile.id = definition.schema_id
+           JOIN table_definition_columns column_definition
+             ON column_definition.table_definition_id = definition.id
+           WHERE profile.name = $1 AND definition.table_name = 'custom_exchange_rates'
+           GROUP BY definition.table_kind"#,
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(metadata.0, "dynamic");
+    assert_eq!(
+        metadata.1,
+        vec!["1".to_string(), "2".to_string(), "3".to_string(), "4".to_string()]
+    );
+
+    enter_custom_rate(
+        &pool,
+        &profile_name,
+        date(FRIDAY),
+        "USD",
+        dec!(4),
+        "administrator supplied",
+    )
+    .await;
+    let conversion = convert_to_eur_with_custom_rate(
+        &pool,
+        &profile_name,
+        usd(dec!(100)),
+        ordinary(date(MONDAY)),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(*conversion.eur_money().amount(), dec!(25));
+    assert_eq!(conversion.determination_method(), "custom_rate");
 }
 
 fn string_value(value: impl Into<String>) -> Value {

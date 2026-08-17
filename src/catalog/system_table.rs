@@ -1,15 +1,13 @@
 use sqlx::PgPool;
 use tonic::Status;
 
-use crate::accounting::{CUSTOM_EXCHANGE_RATES_TABLE_NAME, LEDGER_ACCOUNTS_TABLE_NAME};
+use crate::accounting::LEDGER_ACCOUNTS_TABLE_NAME;
 
 const SYSTEM_TABLE_KIND: &str = "system";
 
-/// System tables whose *rows* are the user's own data even though their structure stays
-/// backend-owned. Their shape is still fixed, so they remain undeletable and
-/// unalterable like any other system table.
-const USER_MAINTAINED_SYSTEM_TABLES: [&str; 2] =
-    [LEDGER_ACCOUNTS_TABLE_NAME, CUSTOM_EXCHANGE_RATES_TABLE_NAME];
+/// A system table whose rows represent user-defined identities while its structure
+/// remains backend-owned.
+const USER_MAINTAINED_SYSTEM_TABLES: [&str; 1] = [LEDGER_ACCOUNTS_TABLE_NAME];
 
 pub fn is_user_maintained_system_table(table_name: &str) -> bool {
     USER_MAINTAINED_SYSTEM_TABLES.contains(&table_name)

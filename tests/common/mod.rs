@@ -276,9 +276,7 @@ pub async fn resolve_db_column_names(
         .collect()
 }
 
-/// Provision the accounting bundle for `profile_name`, which is what gives a profile its
-/// `custom_exchange_rates` table. Conversion of a foreign amount requires it, so any test
-/// that converts must set the profile up the way a real one is.
+/// Provision accounting and explicitly add the administrator-owned custom-rate table.
 pub async fn provision_accounting(pool: &PgPool, profile_name: &str) {
     use server::accounting::{
         SUPPORTED_ACCOUNTING_CURRENCY, provision_accounts_system_table,
@@ -317,4 +315,25 @@ pub async fn provision_accounting(pool: &PgPool, profile_name: &str) {
     tx.commit()
         .await
         .expect("accounting provisioning must commit");
+
+    use common::proto::komp_ac::table_definition::{
+        ColumnDefinition, PostTableDefinitionRequest,
+    };
+    server::table_definition::post_table_definition(
+        pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.to_string(),
+            table_name: "custom_exchange_rates".to_string(),
+            columns: vec![
+                ColumnDefinition { name: "rate_date".into(), field_type: "date".into(), ..Default::default() },
+                ColumnDefinition { name: "currency".into(), field_type: "text".into(), ..Default::default() },
+                ColumnDefinition { name: "units_per_eur".into(), field_type: "numeric".into(), ..Default::default() },
+                ColumnDefinition { name: "note".into(), field_type: "text".into(), ..Default::default() },
+            ],
+            row_display_columns: vec!["currency".into(), "rate_date".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("admin custom-rate table must be created");
 }

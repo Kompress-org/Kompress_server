@@ -277,6 +277,15 @@ async fn execute_copy_profile(
         )
         .await?;
 
+        if table.table_name == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+            crate::ecb::constrain_custom_rate_table(
+                tx,
+                target_profile_name,
+                target_table_id,
+            )
+            .await?;
+        }
+
         if let Some(account_column) = columns
             .iter()
             .find(|column| column.field_type == ACCOUNT_FIELD_TYPE)

@@ -27,6 +27,7 @@ pub use custom_rate::{
     ACTIVE_RATE_INDEX, CUSTOM_DETERMINATION_METHOD, CustomRateObservation, convert_to_eur_with_custom_rate,
     custom_rate_on,
 };
+pub(crate) use custom_rate::constrain_custom_rate_table;
 pub(crate) use custom_rate::{
     duplicate_custom_rate_status, validate_custom_rate_post_input, validate_custom_rate_put_input,
 };

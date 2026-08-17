@@ -171,6 +171,17 @@ async fn execute_set_column_presentation(
                 "Generated accounting transfer columns cannot be renamed",
             ));
         }
+        if table_name == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME
+            && matches!(
+                stored.display_name.as_str(),
+                "rate_date" | "currency" | "units_per_eur" | "note"
+            )
+            && stored.display_name != alias
+        {
+            return Err(Status::failed_precondition(
+                "Core custom_exchange_rates columns cannot be renamed",
+            ));
+        }
         normalized.push(ColumnPresentation {
             column_id: column.column_id,
             alias,

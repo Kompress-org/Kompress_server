@@ -227,7 +227,6 @@ pub(crate) fn validate_table_identifier(
                 | JOURNAL_LINES_TABLE_NAME
                 | QUANTITY_LEDGER_TABLE_NAME
                 | LEDGER_ACCOUNTS_TABLE_NAME
-                | CUSTOM_EXCHANGE_RATES_TABLE_NAME
         )
     {
         return Err(Status::invalid_argument(format!(
@@ -276,6 +275,14 @@ fn prepare_table_definition_with_scope(
     }
 
     let table_name = validate_table_identifier(&request.table_name, "Table name")?;
+    if table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+        if global {
+            return Err(Status::invalid_argument(
+                "custom_exchange_rates must belong to one profile",
+            ));
+        }
+        validate_custom_exchange_rate_columns(&request.columns)?;
+    }
 
     let accounting = has_accounting_column(&request.columns);
     let account = has_account_column(&request.columns);
@@ -466,6 +473,7 @@ fn prepare_table_definition_with_scope(
         };
         let required = col_def.required
             || col_def.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)
+            || (table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME && col_name != "note")
             || (accounting
                 && (col_name == aliases.of(ACCOUNTING_TAX_POINT_DATE_COLUMN)
                     || col_name == aliases.of(ACCOUNT_API_COLUMN)));
@@ -773,6 +781,15 @@ pub(crate) async fn execute_table_definition(
     };
     let created_table = create_managed_table(tx, &managed_table).await?;
 
+    if managed_table.table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+        crate::ecb::constrain_custom_rate_table(
+            tx,
+            &managed_table.profile_name,
+            created_table.table_definition_id,
+        )
+        .await?;
+    }
+
     if let Some(account_column) = &account_column {
         crate::accounting::register_account_catalog(
             tx,
@@ -844,6 +861,27 @@ pub(crate) async fn execute_table_definition(
             created_table.index_sql.join("\n")
         ),
     })
+}
+
+fn validate_custom_exchange_rate_columns(columns: &[ColumnDefinition]) -> Result<(), Status> {
+    const REQUIRED_COLUMNS: [(&str, &str); 4] = [
+        ("rate_date", "date"),
+        ("currency", "text"),
+        ("units_per_eur", "numeric"),
+        ("note", "text"),
+    ];
+    if columns.len() != REQUIRED_COLUMNS.len()
+        || REQUIRED_COLUMNS.iter().any(|(name, field_type)| {
+            !columns.iter().any(|column| {
+                column.name == *name && column.field_type.eq_ignore_ascii_case(field_type)
+            })
+        })
+    {
+        return Err(Status::invalid_argument(
+            "custom_exchange_rates must define exactly: rate_date DATE, currency TEXT, units_per_eur NUMERIC, note TEXT",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -967,6 +1005,60 @@ mod tests {
 
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
         assert!(error.message().contains("after the profile's ACCOUNT table"));
+    }
+
+    fn custom_rate_columns() -> Vec<ColumnDefinition> {
+        vec![
+            ColumnDefinition { name: "rate_date".into(), field_type: "date".into(), ..Default::default() },
+            ColumnDefinition { name: "currency".into(), field_type: "text".into(), ..Default::default() },
+            ColumnDefinition { name: "units_per_eur".into(), field_type: "numeric".into(), ..Default::default() },
+            ColumnDefinition { name: "note".into(), field_type: "text".into(), ..Default::default() },
+        ]
+    }
+
+    #[test]
+    fn administrator_defined_custom_rates_have_the_fixed_public_shape() {
+        let prepared = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: CUSTOM_EXCHANGE_RATES_TABLE_NAME.into(),
+            columns: custom_rate_columns(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        assert_eq!(prepared.sql_columns.len(), 4);
+        for column in &prepared.sql_columns[..3] {
+            assert!(column.required, "{} must be required", column.display_name);
+        }
+        assert!(!prepared.sql_columns[3].required);
+    }
+
+    #[test]
+    fn custom_rates_reject_the_wrong_shape_and_global_scope() {
+        let malformed = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: "default".into(),
+            table_name: CUSTOM_EXCHANGE_RATES_TABLE_NAME.into(),
+            columns: vec![ColumnDefinition {
+                name: "currency".into(),
+                field_type: "text".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert_eq!(malformed.code(), tonic::Code::InvalidArgument);
+        assert!(malformed.message().contains("must define exactly"));
+
+        let global = prepare_table_definition(PostTableDefinitionRequest {
+            profile_name: GLOBAL_SCHEMA_NAME.into(),
+            table_name: CUSTOM_EXCHANGE_RATES_TABLE_NAME.into(),
+            columns: custom_rate_columns(),
+            global: true,
+            ..Default::default()
+        })
+        .unwrap_err();
+        assert_eq!(global.code(), tonic::Code::InvalidArgument);
+        assert!(global.message().contains("must belong to one profile"));
     }
 
     #[test]

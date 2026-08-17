@@ -2,7 +2,7 @@ use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::collections::HashMap;
 use tonic::Status;
 
@@ -22,6 +22,29 @@ pub const CUSTOM_DETERMINATION_METHOD: &str = "custom_rate";
 /// concurrent posts would each read no conflicting rate and then each insert
 /// one; only the index sees both.
 pub const ACTIVE_RATE_INDEX: &str = "custom_exchange_rates_active_rate";
+
+pub(crate) async fn constrain_custom_rate_table(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    table_definition_id: i64,
+) -> Result<(), Status> {
+    let columns = custom_rate_physical_columns(&mut **tx, table_definition_id).await?;
+    let table = format!(
+        "{}.{}",
+        quote_identifier(profile_name),
+        quote_identifier(CUSTOM_EXCHANGE_RATES_TABLE_NAME),
+    );
+    let sql = format!(
+        "CREATE UNIQUE INDEX {ACTIVE_RATE_INDEX} ON {table} ({}, {}) WHERE deleted = FALSE",
+        quote_identifier(&columns.rate_date),
+        quote_identifier(&columns.currency),
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to constrain custom exchange rates: {error}")))?;
+    Ok(())
+}
 
 /// Postgres's `unique_violation`.
 const UNIQUE_VIOLATION: &str = "23505";
@@ -178,13 +201,25 @@ pub async fn custom_rate_on(
     rate_date: Date,
 ) -> Result<Option<CustomRateObservation>, EcbError> {
     let table_definition_id = custom_rate_definition_id(pool, profile_name).await?;
+    let columns = custom_rate_physical_columns(pool, table_definition_id)
+        .await
+        .map_err(|status| EcbError::InvalidCustomRate {
+            currency: currency.code().to_string(),
+            date: rate_date,
+            reason: status.message().to_string(),
+        })?;
 
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id, row_revision, units_per_eur, note
+        r#"SELECT id, row_revision, {units_per_eur} AS units_per_eur,
+                  COALESCE({note}, '') AS note
            FROM {}.{}
-           WHERE rate_date = $1 AND currency = $2 AND deleted = FALSE"#,
+           WHERE {rate_date} = $1 AND {currency} = $2 AND deleted = FALSE"#,
         quote_identifier(profile_name),
         quote_identifier(CUSTOM_EXCHANGE_RATES_TABLE_NAME),
+        rate_date = quote_identifier(&columns.rate_date),
+        currency = quote_identifier(&columns.currency),
+        units_per_eur = quote_identifier(&columns.units_per_eur),
+        note = quote_identifier(&columns.note),
     )))
     .bind(rate_date.to_sqlx())
     .bind(currency.code())
@@ -228,7 +263,7 @@ async fn custom_rate_definition_id(pool: &PgPool, profile_name: &str) -> Result<
            FROM table_definitions
            WHERE schema_id = $1
              AND table_name = $2
-             AND table_kind = 'system'
+             AND table_kind = 'dynamic'
              AND deleted = FALSE"#,
     )
     .bind(schema_id)
@@ -237,6 +272,44 @@ async fn custom_rate_definition_id(pool: &PgPool, profile_name: &str) -> Result<
     .await?
     .ok_or_else(|| EcbError::CustomRateTableMissing {
         profile: profile_name.to_string(),
+    })
+}
+
+struct CustomRatePhysicalColumns {
+    rate_date: String,
+    currency: String,
+    units_per_eur: String,
+    note: String,
+}
+
+async fn custom_rate_physical_columns<'e, E>(
+    executor: E,
+    table_definition_id: i64,
+) -> Result<CustomRatePhysicalColumns, Status>
+where
+    E: sqlx::Executor<'e, Database = Postgres>,
+{
+    let rows = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT display_name, physical_name
+           FROM table_definition_columns
+           WHERE table_definition_id = $1
+             AND display_name IN ('rate_date', 'currency', 'units_per_eur', 'note')"#,
+    )
+    .bind(table_definition_id)
+    .fetch_all(executor)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to resolve custom-rate columns: {error}")))?;
+    let physical = |display_name: &str| {
+        rows.iter()
+            .find(|(display, _)| display == display_name)
+            .map(|(_, physical)| physical.clone())
+            .ok_or_else(|| crate::error::internal(format!("Custom exchange-rate column '{display_name}' is missing")))
+    };
+    Ok(CustomRatePhysicalColumns {
+        rate_date: physical("rate_date")?,
+        currency: physical("currency")?,
+        units_per_eur: physical("units_per_eur")?,
+        note: physical("note")?,
     })
 }
 

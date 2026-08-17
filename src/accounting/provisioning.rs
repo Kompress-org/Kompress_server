@@ -4,15 +4,12 @@ use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
-use crate::ecb::ACTIVE_RATE_INDEX;
 use crate::column_types::money::normalize_currency_code;
 use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
 };
 
-use super::relations::{
-    CUSTOM_EXCHANGE_RATES_TABLE_NAME, GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME,
-};
+use super::relations::{GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME};
 
 const LEDGER_COLUMNS: [(&str, &str); 10] = [
     ("journal_name", "TEXT"),
@@ -25,15 +22,6 @@ const LEDGER_COLUMNS: [(&str, &str); 10] = [
     ("balance", "NUMERIC"),
     ("closed", "BOOLEAN"),
     ("closed_at", "INSTANT"),
-];
-
-/// A hand-entered rate is quoted exactly the way an ECB observation is, so that the same
-/// publication-date rule can select either one without a second convention to remember.
-const CUSTOM_RATE_COLUMNS: [(&str, &str); 4] = [
-    ("rate_date", "DATE"),
-    ("currency", "TEXT"),
-    ("units_per_eur", "NUMERIC"),
-    ("note", "TEXT"),
 ];
 
 const LINE_COLUMNS: [(&str, &str); 13] = [
@@ -109,18 +97,17 @@ pub async fn provision_journal_system_table(
     let existing = sqlx::query_as::<_, (String, String)>(
         r#"SELECT table_name, table_kind
            FROM table_definitions
-           WHERE schema_id = $1 AND table_name IN ($2, $3, $4)
+           WHERE schema_id = $1 AND table_name IN ($2, $3)
            ORDER BY table_name"#,
     )
     .bind(schema_id)
     .bind(GENERAL_LEDGER_TABLE_NAME)
     .bind(JOURNAL_LINES_TABLE_NAME)
-    .bind(CUSTOM_EXCHANGE_RATES_TABLE_NAME)
     .fetch_all(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to inspect accounting metadata: {error}")))?;
     if !existing.is_empty() {
-        let complete = existing.len() == 3
+        let complete = existing.len() == 2
             && existing
                 .iter()
                 .all(|(_, table_kind)| table_kind == "system");
@@ -162,11 +149,6 @@ pub async fn provision_journal_system_table(
         "{profile_schema}.{}",
         quote_identifier(JOURNAL_LINES_TABLE_NAME)
     );
-    let custom_rates = format!(
-        "{profile_schema}.{}",
-        quote_identifier(CUSTOM_EXCHANGE_RATES_TABLE_NAME)
-    );
-
     create_managed_table(
         tx,
         &managed_accounting_table(
@@ -189,18 +171,6 @@ pub async fn provision_journal_system_table(
         )?,
     )
     .await?;
-    create_managed_table(
-        tx,
-        &managed_accounting_table(
-            schema_id,
-            profile_name,
-            CUSTOM_EXCHANGE_RATES_TABLE_NAME,
-            &["currency".to_string()],
-            &CUSTOM_RATE_COLUMNS,
-        )?,
-    )
-    .await?;
-
     execute_ddl(
         tx,
         format!(
@@ -299,21 +269,6 @@ pub async fn provision_journal_system_table(
         "apply journal line accounting behavior",
     )
     .await?;
-    execute_ddl(
-        tx,
-        format!(
-            r#"ALTER TABLE {custom_rates}
-                   ALTER COLUMN rate_date SET NOT NULL,
-                   ALTER COLUMN currency SET NOT NULL,
-                   ALTER COLUMN units_per_eur SET NOT NULL,
-                   ALTER COLUMN note SET DEFAULT '',
-                   ALTER COLUMN note SET NOT NULL,
-                   ALTER COLUMN created_at SET NOT NULL"#
-        ),
-        "apply custom exchange rate behavior",
-    )
-    .await?;
-
     for (sql, action) in [
         (
             format!("CREATE INDEX general_ledger_created_at ON {ledger} (created_at, id)"),
@@ -348,15 +303,6 @@ pub async fn provision_journal_system_table(
                 "CREATE UNIQUE INDEX journal_lines_active_source_record ON {lines} (source_table_definition_id, source_record_id) WHERE source_table_definition_id IS NOT NULL AND deleted = FALSE"
             ),
             "protect active source journal lines",
-        ),
-        // Two active rows for the same day and currency would make the selected rate
-        // depend on row order. Uniqueness is left to the database because concurrent
-        // inserts through the data API cannot be serialized in Rust.
-        (
-            format!(
-                "CREATE UNIQUE INDEX {ACTIVE_RATE_INDEX} ON {custom_rates} (rate_date, currency) WHERE deleted = FALSE"
-            ),
-            "protect duplicate custom exchange rates",
         ),
         (
             format!(
@@ -404,7 +350,7 @@ fn managed_accounting_table(
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
             currency: String::new(),
-            required: table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME && *name != "note",
+            required: false,
         })
         .collect::<Vec<_>>();
     let columns = columns
@@ -419,7 +365,7 @@ fn managed_accounting_table(
                 field_type: (*field_type).to_string(),
                 rounding: MoneyRounding::None,
                 currency: None,
-                required: table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME && *name != "note",
+                required: false,
                 quantity_ledger: false,
                             // A system table's columns are declared, not generated.
                 generated_from_display_name: None,

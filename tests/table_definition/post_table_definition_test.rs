@@ -931,7 +931,48 @@ async fn accounting_system_tables_are_provisioned_only_by_an_account_catalog(
     .await
     .unwrap();
 
-    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 4);
+    assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 3);
+
+    let custom_rate_kind = sqlx::query_scalar::<_, String>(
+        r#"SELECT definition.table_kind
+           FROM table_definitions definition
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1 AND definition.table_name = 'custom_exchange_rates'"#,
+    )
+    .bind(&profile_name)
+    .fetch_optional(&pool)
+    .await
+    .unwrap();
+    assert_eq!(custom_rate_kind, None);
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "custom_exchange_rates".into(),
+            columns: vec![
+                ColumnDefinition { name: "rate_date".into(), field_type: "date".into(), ..Default::default() },
+                ColumnDefinition { name: "currency".into(), field_type: "text".into(), ..Default::default() },
+                ColumnDefinition { name: "units_per_eur".into(), field_type: "numeric".into(), ..Default::default() },
+                ColumnDefinition { name: "note".into(), field_type: "text".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+
+    let custom_rate_kind = sqlx::query_scalar::<_, String>(
+        r#"SELECT definition.table_kind
+           FROM table_definitions definition
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1 AND definition.table_name = 'custom_exchange_rates'"#,
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(custom_rate_kind, "dynamic");
 }
 
 include!("post_table_definition_test2.rs");
