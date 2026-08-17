@@ -46,6 +46,22 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
     .await
     .expect("accounting table must be copied");
 
+    let quantity_ledger_exists = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM table_definitions definition
+               JOIN schemas profile ON profile.id = definition.schema_id
+               WHERE profile.name = $1
+                 AND definition.table_name = 'quantity_ledger'
+                 AND definition.table_kind = 'system'
+           )"#,
+    )
+    .bind(&target_profile)
+    .fetch_one(&pool)
+    .await
+    .expect("target profile metadata must be inspectable");
+    assert!(quantity_ledger_exists, "new target profile must contain a quantity ledger");
+
     let account_column_exists = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1

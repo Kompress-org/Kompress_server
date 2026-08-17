@@ -196,6 +196,21 @@ async fn accounting_system_table_count(pool: &PgPool, profile_name: &str) -> i64
     .unwrap()
 }
 
+async fn quantity_ledger_table_count(pool: &PgPool, profile_name: &str) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        r#"SELECT COUNT(*)
+           FROM table_definitions definition
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1
+             AND definition.table_kind = 'system'
+             AND definition.table_name = 'quantity_ledger'"#,
+    )
+    .bind(profile_name)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
 async fn assert_table_does_not_exist(pool: &PgPool, schema_name: &str, table_name: &str) {
     let table_exists = sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (
@@ -905,6 +920,7 @@ async fn accounting_system_tables_are_provisioned_only_by_an_account_catalog(
     .unwrap();
 
     assert_eq!(accounting_system_table_count(&pool, &profile_name).await, 0);
+    assert_eq!(quantity_ledger_table_count(&pool, &profile_name).await, 1);
 
     let accounting_error = post_table_definition(
         &pool,

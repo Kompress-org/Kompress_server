@@ -716,7 +716,7 @@ pub(crate) async fn execute_table_definition(
             .await?;
         provision_accounts_system_table(tx, schema_id, &profile_name).await?;
     }
-    if !global && uses_quantity_ledger {
+    if !global && (profile_is_new || uses_quantity_ledger) {
         provision_quantity_ledger_system_table(tx, schema_id, &profile_name).await?;
     }
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")

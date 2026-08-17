@@ -136,7 +136,7 @@ async fn execute_copy_profile(
         .await?
         .ok_or_else(|| Status::not_found("Source profile not found"))?;
 
-    let target_schema_id =
+    let (target_schema_id, target_profile_is_new) =
         get_or_create_target_schema(tx, source_schema_id, target_profile_name).await?;
 
     let source_tables = select_source_tables(
@@ -177,7 +177,7 @@ async fn execute_copy_profile(
         .await?;
         provision_accounts_system_table(tx, target_schema_id, target_profile_name).await?;
     }
-    if copies_quantity_ledger {
+    if target_profile_is_new || copies_quantity_ledger {
         provision_quantity_ledger_system_table(tx, target_schema_id, target_profile_name).await?;
     }
     let copied_accounting_definitions = source_tables
@@ -486,10 +486,10 @@ async fn get_or_create_target_schema(
     tx: &mut Transaction<'_, Postgres>,
     source_schema_id: i64,
     target_profile_name: &str,
-) -> Result<i64, Status> {
+) -> Result<(i64, bool), Status> {
     if let Some(target_schema_id) = get_schema_id(tx, target_profile_name).await? {
         ensure_physical_schema(tx, target_profile_name).await?;
-        return Ok(target_schema_id);
+        return Ok((target_schema_id, false));
     }
 
     let target_schema_id = sqlx::query(
@@ -509,7 +509,7 @@ async fn get_or_create_target_schema(
     .get::<i64, _>("id");
 
     ensure_physical_schema(tx, target_profile_name).await?;
-    Ok(target_schema_id)
+    Ok((target_schema_id, true))
 }
 
 async fn ensure_physical_schema(
