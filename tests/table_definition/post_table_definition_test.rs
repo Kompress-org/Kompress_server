@@ -5,10 +5,10 @@ use crate::common::{
     create_test_profile, resolve_db_column_name, test_profile_name, unique_profile_name,
 };
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, PostTableDefinitionRequest,
+    ColumnDefinition, CreateCustomExchangeRatesTableRequest, PostTableDefinitionRequest,
 };
 use rstest::{fixture, rstest};
-use server::table_definition::post_table_definition;
+use server::table_definition::{create_custom_exchange_rates_table, post_table_definition};
 use sqlx::{Connection, Executor, PgConnection, PgPool, Row, postgres::PgPoolOptions}; // Add PgConnection etc.
 use tonic::Code;
 // Add these two new use statements for the isolation logic
@@ -877,6 +877,16 @@ async fn accounting_system_tables_are_provisioned_only_by_an_account_catalog(
 ) {
     let pool = pool.await;
     let profile_name = unique_profile_name();
+    let missing_profile_error = create_custom_exchange_rates_table(
+        &pool,
+        CreateCustomExchangeRatesTableRequest {
+            profile_name: profile_name.clone(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing_profile_error.code(), Code::NotFound);
+
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
@@ -945,7 +955,7 @@ async fn accounting_system_tables_are_provisioned_only_by_an_account_catalog(
     .unwrap();
     assert_eq!(custom_rate_kind, None);
 
-    post_table_definition(
+    let generic_creation_error = post_table_definition(
         &pool,
         PostTableDefinitionRequest {
             profile_name: profile_name.clone(),
@@ -960,7 +970,29 @@ async fn accounting_system_tables_are_provisioned_only_by_an_account_catalog(
         },
     )
     .await
+    .unwrap_err();
+    assert_eq!(generic_creation_error.code(), Code::FailedPrecondition);
+
+    let creation = create_custom_exchange_rates_table(
+        &pool,
+        CreateCustomExchangeRatesTableRequest {
+            profile_name: profile_name.clone(),
+        },
+    )
+    .await
     .unwrap();
+    assert!(creation.created);
+    assert!(creation.table_definition_id > 0);
+
+    let duplicate_error = create_custom_exchange_rates_table(
+        &pool,
+        CreateCustomExchangeRatesTableRequest {
+            profile_name: profile_name.clone(),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(duplicate_error.code(), Code::AlreadyExists);
 
     let custom_rate_kind = sqlx::query_scalar::<_, String>(
         r#"SELECT definition.table_kind

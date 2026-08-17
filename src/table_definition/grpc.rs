@@ -1,6 +1,7 @@
 // src/table_definition/grpc.rs
 use crate::table_definition::operations::{
-    add_table_columns, copy_profile, create_invoice_template_table, delete_table,
+    add_table_columns, copy_profile, create_custom_exchange_rates_table,
+    create_invoice_template_table, delete_table,
     get_column_alias_rename_history, get_profile_details, get_profile_tree, get_table_catalog, list_column_types,
     post_table_definition, set_column_presentation,
 };
@@ -8,6 +9,7 @@ use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
         AddTableColumnsRequest, CopyProfileRequest, CopyProfileResponse,
+        CreateCustomExchangeRatesTableRequest, CreateCustomExchangeRatesTableResponse,
         CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse, DeleteTableRequest,
         DeleteTableResponse, GetColumnAliasRenameHistoryRequest,
         GetColumnAliasRenameHistoryResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
@@ -40,6 +42,16 @@ impl TableDefinition for TableDefinitionService {
     ) -> Result<Response<TableDefinitionResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = post_table_definition(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn create_custom_exchange_rates_table(
+        &self,
+        request: Request<CreateCustomExchangeRatesTableRequest>,
+    ) -> Result<Response<CreateCustomExchangeRatesTableResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let response =
+            create_custom_exchange_rates_table(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

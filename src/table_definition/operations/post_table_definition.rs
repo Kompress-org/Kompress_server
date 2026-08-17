@@ -585,6 +585,11 @@ pub async fn post_table_definition(
     db_pool: &PgPool,
     request: PostTableDefinitionRequest,
 ) -> Result<TableDefinitionResponse, Status> {
+    if request.table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+        return Err(Status::failed_precondition(
+            "custom_exchange_rates must be created with CreateCustomExchangeRatesTable",
+        ));
+    }
     if request
         .columns
         .iter()

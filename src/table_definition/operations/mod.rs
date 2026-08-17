@@ -1,6 +1,7 @@
 // server/src/table_definition/operations/mod.rs
 pub mod add_table_columns;
 pub mod copy_profile;
+pub mod create_custom_exchange_rates_table;
 pub mod create_invoice_template_table;
 pub mod delete_table;
 pub mod get_column_alias_rename_history;
@@ -14,6 +15,7 @@ pub mod set_column_presentation;
 
 pub use add_table_columns::add_table_columns;
 pub use copy_profile::copy_profile;
+pub use create_custom_exchange_rates_table::create_custom_exchange_rates_table;
 pub use create_invoice_template_table::create_invoice_template_table;
 pub use delete_table::delete_table;
 pub use get_column_alias_rename_history::get_column_alias_rename_history;

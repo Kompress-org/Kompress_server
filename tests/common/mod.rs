@@ -316,22 +316,11 @@ pub async fn provision_accounting(pool: &PgPool, profile_name: &str) {
         .await
         .expect("accounting provisioning must commit");
 
-    use common::proto::komp_ac::table_definition::{
-        ColumnDefinition, PostTableDefinitionRequest,
-    };
-    server::table_definition::post_table_definition(
+    use common::proto::komp_ac::table_definition::CreateCustomExchangeRatesTableRequest;
+    server::table_definition::create_custom_exchange_rates_table(
         pool,
-        PostTableDefinitionRequest {
+        CreateCustomExchangeRatesTableRequest {
             profile_name: profile_name.to_string(),
-            table_name: "custom_exchange_rates".to_string(),
-            columns: vec![
-                ColumnDefinition { name: "rate_date".into(), field_type: "date".into(), ..Default::default() },
-                ColumnDefinition { name: "currency".into(), field_type: "text".into(), ..Default::default() },
-                ColumnDefinition { name: "units_per_eur".into(), field_type: "numeric".into(), ..Default::default() },
-                ColumnDefinition { name: "note".into(), field_type: "text".into(), ..Default::default() },
-            ],
-            row_display_columns: vec!["currency".into(), "rate_date".into()],
-            ..Default::default()
         },
     )
     .await
