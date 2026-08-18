@@ -12,7 +12,9 @@ use crate::ecb::grpc::EcbServiceImpl;
 use crate::ecb::spawn_ecb_importer;
 use crate::search::fulltext::AuthorizedSearchService;
 use crate::search::structured::Search2Service;
-use crate::search::{IndexCommand, indexer_task, initialize_search_indexes};
+use crate::search::{
+    IndexCommand, indexer_task, initialize_search_indexes, synchronize_search_index,
+};
 use crate::table_definition::grpc::TableDefinitionService;
 use crate::table_script::grpc::TableScriptService;
 use crate::table_structure::grpc::TableStructureHandler;
@@ -36,8 +38,10 @@ use common::proto::komp_ac::{
 use search::SearcherServer;
 use std::path::Path;
 use tokio::sync::mpsc;
+use tokio::time::{Duration, sleep};
 
 const TABLES_DATA_MAX_DECODING_MESSAGE_SIZE: usize = 128 * 1024 * 1024;
+const SEARCH_INITIALIZATION_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 pub async fn run_server(
     db_pool: sqlx::PgPool,
@@ -63,14 +67,30 @@ pub async fn run_server(
     let initialization_pool = db_pool.clone();
     let indexer_pool = db_pool.clone();
     tokio::spawn(async move {
-        match initialize_search_indexes(&initialization_pool).await {
-            Ok(()) => {
-                search_ready_for_init.store(true, std::sync::atomic::Ordering::Release);
-                indexer_task(indexer_pool, indexer_rx).await;
+        loop {
+            if let Err(error) = initialize_search_indexes(&initialization_pool).await {
+                tracing::error!(
+                    %error,
+                    retry_delay_seconds = SEARCH_INITIALIZATION_RETRY_DELAY.as_secs(),
+                    "Failed to initialize search indexes; retrying"
+                );
+                sleep(SEARCH_INITIALIZATION_RETRY_DELAY).await;
+                continue;
             }
-            Err(error) => {
-                tracing::error!(%error, "Failed to initialize search indexes");
+
+            if let Err(error) = synchronize_search_index(&initialization_pool).await {
+                tracing::error!(
+                    %error,
+                    retry_delay_seconds = SEARCH_INITIALIZATION_RETRY_DELAY.as_secs(),
+                    "Failed to catch up the search index; retrying"
+                );
+                sleep(SEARCH_INITIALIZATION_RETRY_DELAY).await;
+                continue;
             }
+
+            search_ready_for_init.store(true, std::sync::atomic::Ordering::Release);
+            indexer_task(indexer_pool, indexer_rx).await;
+            break;
         }
     });
     let _post_idempotency_cleanup = spawn_post_idempotency_cleanup(db_pool.clone());
