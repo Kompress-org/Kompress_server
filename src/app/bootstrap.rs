@@ -10,16 +10,14 @@ use crate::document_data::grpc::DocumentDataServiceImpl;
 use crate::dump::grpc::BackupServiceImpl;
 use crate::ecb::grpc::EcbServiceImpl;
 use crate::ecb::spawn_ecb_importer;
-use crate::search::{IndexCommand, indexer_task, initialize_search_indexes};
 use crate::search::fulltext::AuthorizedSearchService;
 use crate::search::structured::Search2Service;
+use crate::search::{IndexCommand, indexer_task, initialize_search_indexes};
 use crate::table_definition::grpc::TableDefinitionService;
 use crate::table_script::grpc::TableScriptService;
 use crate::table_structure::grpc::TableStructureHandler;
-use crate::tables_data::grpc::TablesDataService;
-use tokio::sync::mpsc;
-use std::path::Path;
 use crate::table_validation::grpc::TableValidationSvc;
+use crate::tables_data::grpc::TablesDataService;
 use crate::tables_data::idempotency_cleanup::spawn_post_idempotency_cleanup;
 use common::proto::komp_ac::FILE_DESCRIPTOR_SET;
 use common::proto::komp_ac::{
@@ -36,6 +34,8 @@ use common::proto::komp_ac::{
     tables_data::tables_data_server::TablesDataServer,
 };
 use search::SearcherServer;
+use std::path::Path;
+use tokio::sync::mpsc;
 
 const TABLES_DATA_MAX_DECODING_MESSAGE_SIZE: usize = 128 * 1024 * 1024;
 
@@ -56,11 +56,23 @@ pub async fn run_server(
     let addr = listen_address.parse()?;
     tracing::info!("Unified Server listening on {}", addr);
 
-    initialize_search_indexes(&db_pool).await?;
     let (indexer_tx, indexer_rx) = mpsc::channel::<IndexCommand>(100); // Buffer of 100 messages
 
+    let search_ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let search_ready_for_init = search_ready.clone();
+    let initialization_pool = db_pool.clone();
     let indexer_pool = db_pool.clone();
-    tokio::spawn(indexer_task(indexer_pool, indexer_rx));
+    tokio::spawn(async move {
+        match initialize_search_indexes(&initialization_pool).await {
+            Ok(()) => {
+                search_ready_for_init.store(true, std::sync::atomic::Ordering::Release);
+                indexer_task(indexer_pool, indexer_rx).await;
+            }
+            Err(error) => {
+                tracing::error!(%error, "Failed to initialize search indexes");
+            }
+        }
+    });
     let _post_idempotency_cleanup = spawn_post_idempotency_cleanup(db_pool.clone());
 
     let reflection_service = ReflectionBuilder::configure()
@@ -84,15 +96,14 @@ pub async fn run_server(
     let auth_service = AuthServiceImpl {
         db_pool: db_pool.clone(),
     };
-    let backup_service =
-        BackupServiceImpl::new(db_pool.clone(), db_config, postgres_binary_dir);
+    let backup_service = BackupServiceImpl::new(db_pool.clone(), db_config, postgres_binary_dir);
     let document_data_service = DocumentDataServiceImpl {
         db_pool: db_pool.clone(),
     };
     let ecb_service = EcbServiceImpl {
         db_pool: db_pool.clone(),
     };
-    let search_service = AuthorizedSearchService::new(db_pool.clone());
+    let search_service = AuthorizedSearchService::with_readiness(db_pool.clone(), search_ready);
     let search2_service = Search2Service {
         db_pool: db_pool.clone(),
     };
@@ -116,19 +127,19 @@ pub async fn run_server(
     };
 
     Server::builder()
-        .add_service(auth_layer.wrap(TableStructureServiceServer::new(
-            TableStructureHandler {
+        .add_service(
+            auth_layer.wrap(TableStructureServiceServer::new(TableStructureHandler {
                 db_pool: db_pool.clone(),
-            },
-        )))
+            })),
+        )
         .add_service(auth_layer.wrap(TableDefinitionServer::new(table_definition_service)))
-        .add_service(auth_layer.wrap(TableValidationServiceServer::new(
-            table_validation_service,
-        )))
-        .add_service(auth_layer.wrap(
-            TablesDataServer::new(tables_data_service)
-                .max_decoding_message_size(TABLES_DATA_MAX_DECODING_MESSAGE_SIZE),
-        ))
+        .add_service(auth_layer.wrap(TableValidationServiceServer::new(table_validation_service)))
+        .add_service(
+            auth_layer.wrap(
+                TablesDataServer::new(tables_data_service)
+                    .max_decoding_message_size(TABLES_DATA_MAX_DECODING_MESSAGE_SIZE),
+            ),
+        )
         .add_service(auth_layer.wrap(AccountingServer::new(accounting_service)))
         .add_service(auth_layer.wrap(TableScriptServer::new(table_script_service)))
         // The one service without the layer: Register and Login must be

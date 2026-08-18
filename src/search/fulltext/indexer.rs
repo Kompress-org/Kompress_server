@@ -21,7 +21,7 @@ use tokio::sync::mpsc::Receiver;
 use tokio::time::{Duration, MissedTickBehavior};
 use tracing::{debug, error, info, warn};
 
-const MAX_OUTBOX_BATCH_ROWS: i64 = 256;
+const MAX_OUTBOX_BATCH_ROWS: i64 = 1024;
 const OUTBOX_POLL_INTERVAL: Duration = Duration::from_secs(1);
 const OUTBOX_HEALTH_INTERVAL: Duration = Duration::from_secs(60);
 const OUTBOX_WORKER_LOCK_ID: i64 = 20_260_720_183_409;
@@ -101,15 +101,17 @@ pub async fn initialize_search_indexes(pool: &PgPool) -> anyhow::Result<()> {
             );
             row_ids.sort_unstable();
             row_ids.dedup();
-            handle_bulk_add_or_update(
-                &mut *connection,
-                BulkIndexCommandData {
-                    profile_name: profile_name.clone(),
-                    table_name,
-                    row_ids,
-                },
-            )
-            .await?;
+            for row_id_chunk in row_ids.chunks(MAX_OUTBOX_BATCH_ROWS as usize) {
+                handle_bulk_add_or_update(
+                    &mut *connection,
+                    BulkIndexCommandData {
+                        profile_name: profile_name.clone(),
+                        table_name: table_name.clone(),
+                        row_ids: row_id_chunk.to_vec(),
+                    },
+                )
+                .await?;
+            }
         }
         std::fs::write(ready_marker, expected_marker)?;
         info!(%profile_name, "Initialized search index from PostgreSQL");
@@ -814,19 +816,17 @@ async fn handle_bulk_add_or_update(
         }
     }
 
-    for row_id in &data.row_ids {
-        synchronize_archived_rows(
-            &mut *connection,
-            &mut writer,
-            &fields,
-            resolved.table_definition_id,
-            &data.table_name,
-            *row_id,
-            &public_columns,
-            &account_paths,
-        )
-        .await?;
-    }
+    synchronize_archived_rows_bulk(
+        &mut *connection,
+        &mut writer,
+        &fields,
+        resolved.table_definition_id,
+        &data.table_name,
+        &data.row_ids,
+        &public_columns,
+        &account_paths,
+    )
+    .await?;
 
     writer.commit()?;
 
@@ -978,6 +978,54 @@ async fn synchronize_archived_rows(
             fields,
             table_name,
             row_id,
+            &row_key,
+            &snapshot,
+            public_columns,
+        )?;
+    }
+    Ok(())
+}
+
+async fn synchronize_archived_rows_bulk(
+    connection: &mut PgConnection,
+    writer: &mut IndexWriter,
+    fields: &SchemaFields,
+    table_definition_id: i64,
+    table_name: &str,
+    row_ids: &[i64],
+    public_columns: &HashSet<String>,
+    account_paths: &HashMap<i64, String>,
+) -> anyhow::Result<()> {
+    for row_id in row_ids {
+        writer.delete_query(Box::new(RegexQuery::from_pattern(
+            &format!("__archive__:{table_definition_id}:{row_id}:.*"),
+            fields.row_key,
+        )?))?;
+    }
+
+    let archives = sqlx::query(
+        r#"SELECT source_row_id, version_number, snapshot
+           FROM table_row_archives
+           WHERE table_definition_id = $1 AND source_row_id = ANY($2)
+           ORDER BY source_row_id, version_number"#,
+    )
+    .bind(table_definition_id)
+    .bind(row_ids)
+    .fetch_all(&mut *connection)
+    .await?;
+
+    for archive in archives {
+        let source_row_id: i64 = archive.try_get("source_row_id")?;
+        let version_number: i64 = archive.try_get("version_number")?;
+        let snapshot: Value = archive.try_get("snapshot")?;
+        let snapshot = project_account_path(snapshot, account_paths);
+        let row_key = archived_search_row_key(table_definition_id, source_row_id, version_number);
+        writer.delete_term(Term::from_field_text(fields.row_key, &row_key));
+        add_document_to_writer(
+            writer,
+            fields,
+            table_name,
+            source_row_id,
             &row_key,
             &snapshot,
             public_columns,

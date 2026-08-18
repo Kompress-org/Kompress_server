@@ -545,7 +545,7 @@ async fn post_table_data_attempt(
         .map_err(|error| {
             crate::error::internal(format!("Failed to isolate data transaction: {}", error))
         })?;
-    crate::accounting::resolve_account_definition_input(
+    let account_definition_path = crate::accounting::resolve_account_definition_input(
         &mut tx,
         &profile_name,
         table_def.id,
@@ -1047,6 +1047,15 @@ async fn post_table_data_attempt(
                 return Err(status);
             }
             if let Some(db_err) = e.as_database_error() {
+                if db_err.code().as_deref() == Some("23505")
+                    && db_err.constraint() == Some("account_catalog_account_unique")
+                    && let Some(path) = &account_definition_path
+                {
+                    return Err(Status::already_exists(format!(
+                        "Account path '{}' already exists",
+                        path
+                    )));
+                }
                 match db_err.code().as_deref() {
                     // Says what the caller's own value was wrong about and
                     // names no column, so its wording is safe to pass on.

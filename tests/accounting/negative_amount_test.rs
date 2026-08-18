@@ -72,6 +72,34 @@ async fn setup_accounting_db(accounts: &[&str]) -> (PgPool, String) {
     (pool, profile_name)
 }
 
+#[tokio::test]
+#[serial]
+async fn duplicate_account_path_returns_already_exists() {
+    let (pool, profile_name) = setup_accounting_db(&["501/100"]).await;
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+
+    let duplicate = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name,
+            table_name: "chart_of_accounts".into(),
+            data: std::collections::HashMap::from([(
+                "code".into(),
+                text_value("501/100"),
+            )]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect_err("a duplicate account path must be rejected");
+
+    assert_eq!(duplicate.code(), Code::AlreadyExists);
+    assert_eq!(
+        duplicate.message(),
+        "Account path '501/100' already exists"
+    );
+}
+
 async fn create_accountant(pool: &PgPool, username: &str) -> Uuid {
     sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)

@@ -345,12 +345,7 @@ async fn resolve_mutable_journal(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to create accounting journal: {error}")))?;
     if let Some(journal_id) = inserted_id {
-        let accounting_date = ensure_journal_period_mutable(tx, relations, journal_id).await?;
-        if accounting_date != tax_point_date {
-            return Err(crate::error::internal(
-                "Created journal accounting date differs from its tax point date",
-            ));
-        }
+        ensure_journal_period_mutable(tx, relations, journal_id).await?;
         return Ok(journal_id);
     }
 
@@ -387,13 +382,7 @@ async fn resolve_mutable_journal(
             journal_name, stored_currency, accounting_currency
         )));
     }
-    let accounting_date = ensure_journal_period_mutable(tx, relations, journal_id).await?;
-    if accounting_date != tax_point_date {
-        return Err(Status::failed_precondition(format!(
-            "Journal '{}' has accounting date {}, but the source row has tax point date {}",
-            journal_name, accounting_date, tax_point_date
-        )));
-    }
+    ensure_journal_period_mutable(tx, relations, journal_id).await?;
     Ok(journal_id)
 }
 

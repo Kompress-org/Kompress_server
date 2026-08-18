@@ -117,7 +117,7 @@ pub(crate) async fn resolve_account_definition_input(
     profile_name: &str,
     table_definition_id: i64,
     data: &mut HashMap<String, Value>,
-) -> Result<(), Status> {
+) -> Result<Option<String>, Status> {
     let metadata = sqlx::query(
         r#"SELECT column_definition.display_name, profile.accounting_currency
            FROM profile_account_definitions account_definition
@@ -131,7 +131,7 @@ pub(crate) async fn resolve_account_definition_input(
     .await
     .map_err(|error| crate::error::internal(format!("Account catalogue metadata lookup failed: {error}")))?;
     let Some(metadata) = metadata else {
-        return Ok(());
+        return Ok(None);
     };
     let display_name: String = metadata.try_get("display_name").map_err(row_error)?;
     let currency: Option<String> = metadata.try_get("accounting_currency").map_err(row_error)?;
@@ -151,11 +151,12 @@ pub(crate) async fn resolve_account_definition_input(
     )
     .await?;
     let account_id = super::ensure_account_path(tx, &accounting, &path, &currency).await?;
+    let external_path = path.as_external();
     data.insert(
         display_name,
         Value { kind: Some(Kind::StringValue(account_id.to_string())) },
     );
-    Ok(())
+    Ok(Some(external_path))
 }
 
 pub(crate) async fn account_source_for_profile(

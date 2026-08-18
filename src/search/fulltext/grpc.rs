@@ -9,6 +9,7 @@
 // merely on their contents.
 
 use std::collections::HashMap;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 use common::proto::komp_ac::search::{
     SearchCountResponse, SearchRequest, SearchResponse, searcher_server::Searcher,
@@ -22,6 +23,7 @@ use crate::auth::rbac;
 pub struct AuthorizedSearchService {
     inner: SearcherService,
     db_pool: PgPool,
+    search_ready: Arc<AtomicBool>,
 }
 
 impl AuthorizedSearchService {
@@ -29,6 +31,25 @@ impl AuthorizedSearchService {
         Self {
             inner: SearcherService::new(db_pool.clone()),
             db_pool,
+            search_ready: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    pub fn with_readiness(db_pool: PgPool, search_ready: Arc<AtomicBool>) -> Self {
+        Self {
+            inner: SearcherService::new(db_pool.clone()),
+            db_pool,
+            search_ready,
+        }
+    }
+
+    fn require_ready(&self) -> Result<(), Status> {
+        if self.search_ready.load(Ordering::Acquire) {
+            Ok(())
+        } else {
+            Err(Status::unavailable(
+                "Full-text search index is still initializing",
+            ))
         }
     }
 }
@@ -54,9 +75,13 @@ impl Searcher for AuthorizedSearchService {
                 rbac::action::READ,
             )
             .await?;
+            if !request.get_ref().free_query.is_empty() || !request.get_ref().must.is_empty() {
+                self.require_ready()?;
+            }
             return self.inner.search(request).await;
         }
 
+        self.require_ready()?;
         let mut response = self.inner.search(request).await?;
 
         let mut decisions: HashMap<String, bool> = HashMap::new();
@@ -100,6 +125,7 @@ impl Searcher for AuthorizedSearchService {
             rbac::action::READ,
         )
         .await?;
+        self.require_ready()?;
         self.inner.count(request).await
     }
 }
