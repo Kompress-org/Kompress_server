@@ -110,12 +110,6 @@ pub async fn provision_accounts_system_table(
                        FOREIGN KEY (parent_account_id) REFERENCES {table}(id),
                    ADD CONSTRAINT ledger_accounts_denomination_currency_format
                        CHECK (denomination_currency ~ '^[A-Z]{{3}}$'),
-                   ADD CONSTRAINT ledger_accounts_debit_nonnegative CHECK (debit >= 0),
-                   ADD CONSTRAINT ledger_accounts_credit_nonnegative CHECK (credit >= 0),
-                   ADD CONSTRAINT ledger_accounts_subaccount_debit_nonnegative
-                       CHECK (subaccount_debit >= 0),
-                   ADD CONSTRAINT ledger_accounts_subaccount_credit_nonnegative
-                       CHECK (subaccount_credit >= 0),
                    ADD CONSTRAINT ledger_accounts_sibling_unique
                        UNIQUE NULLS NOT DISTINCT (
                            parent_account_id, segment

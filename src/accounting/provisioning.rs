@@ -199,8 +199,6 @@ pub async fn provision_journal_system_table(
                        AND char_length(journal_name) <= 10
                    ),
                    ADD CONSTRAINT general_ledger_currency_format CHECK (currency ~ '^[A-Z]{{3}}$'),
-                   ADD CONSTRAINT general_ledger_total_debit_nonnegative CHECK (total_debit >= 0),
-                   ADD CONSTRAINT general_ledger_total_credit_nonnegative CHECK (total_credit >= 0),
                    ADD CONSTRAINT general_ledger_active_line_count_nonnegative CHECK (active_line_count >= 0),
                    ADD CONSTRAINT general_ledger_close_metadata_consistent CHECK (
                        (closed_at IS NULL AND closed_by_user_id IS NULL)
@@ -244,9 +242,6 @@ pub async fn provision_journal_system_table(
                            AND original_currency IS NOT NULL
                            AND conversion_evidence_id IS NOT NULL)
                    ),
-                   ADD CONSTRAINT journal_lines_original_amount_positive CHECK (
-                       original_amount IS NULL OR original_amount > 0
-                   ),
                    ADD CONSTRAINT journal_lines_original_currency_format CHECK (
                        original_currency IS NULL OR original_currency ~ '^[A-Z]{{3}}$'
                    ),
@@ -254,7 +249,6 @@ pub async fn provision_journal_system_table(
                    ADD CONSTRAINT journal_lines_source_record_positive CHECK (source_record_id > 0),
                    ADD CONSTRAINT journal_lines_source_revision_positive CHECK (source_row_revision > 0),
                    ADD CONSTRAINT journal_lines_side_valid CHECK (side IN ('debit', 'credit')),
-                   ADD CONSTRAINT journal_lines_amount_positive CHECK (amount > 0),
                    ADD CONSTRAINT journal_lines_number_unique UNIQUE (journal_entry_id, line_number),
                    ADD CONSTRAINT journal_lines_source_complete CHECK (
                        (source_table_definition_id IS NULL

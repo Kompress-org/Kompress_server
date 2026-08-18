@@ -1,0 +1,542 @@
+//! Debit and credit amounts are signed: a line keeps the side the caller chose
+//! and may carry a negative amount, which is a contra movement on that side.
+//! Only zero is rejected, because it moves nothing.
+
+use crate::common::setup_isolated_db;
+use common::proto::komp_ac::accounting::{
+    AccountingPeriodStatus, AccountingPeriodType, CloseAccountingPeriodRequest, CloseJournalRequest,
+    ConfigureAccountingPeriodRequest, JournalLineInput, JournalSide, ListPeriodBalancesRequest,
+    PostJournalRequest,
+};
+use common::proto::komp_ac::table_definition::{
+    ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
+};
+use common::proto::komp_ac::tables_data::PostTableDataRequest;
+use prost_types::Value;
+use prost_types::value::Kind;
+use server::accounting::{
+    close_accounting_period, close_journal, configure_accounting_period, list_period_balances,
+    post_journal,
+};
+use server::search::IndexCommand;
+use server::table_definition::post_table_definition;
+use server::tables_data::post_table_data;
+use sqlx::{PgPool, Row};
+use tonic::Code;
+use uuid::Uuid;
+
+fn text_value(value: &str) -> Value {
+    Value {
+        kind: Some(Kind::StringValue(value.to_string())),
+    }
+}
+
+/// The account catalogue is a dynamic table, so defining one provisions the
+/// profile's books and the accounts themselves are rows in it.
+async fn setup_accounting_db(accounts: &[&str]) -> (PgPool, String) {
+    let pool = setup_isolated_db().await;
+    let profile_name = format!("neg_{}", Uuid::new_v4().simple());
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            global: false,
+            accounting_currency: "EUR".into(),
+            profile_name: profile_name.clone(),
+            table_name: "chart_of_accounts".into(),
+            columns: vec![ColumnDefinition {
+                name: "code".into(),
+                field_type: "account".into(),
+                ..Default::default()
+            }],
+            row_display_columns: vec!["code".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("the account catalogue must provision the profile's books");
+
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    for account in accounts {
+        post_table_data(
+            &pool,
+            PostTableDataRequest {
+                profile_name: profile_name.clone(),
+                table_name: "chart_of_accounts".into(),
+                data: std::collections::HashMap::from([("code".into(), text_value(account))]),
+            },
+            &indexer_tx,
+        )
+        .await
+        .expect("test account must be created");
+    }
+    (pool, profile_name)
+}
+
+async fn create_accountant(pool: &PgPool, username: &str) -> Uuid {
+    sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .bind(username)
+    .fetch_one(pool)
+    .await
+    .expect("accountant must be created")
+}
+
+fn line(side: JournalSide, account: &str, amount: &str) -> JournalLineInput {
+    JournalLineInput {
+        side: side.into(),
+        account: account.to_string(),
+        amount: amount.to_string(),
+        description: String::new(),
+        exchange_rate_selection: None,
+    }
+}
+
+async fn journal_totals(
+    pool: &PgPool,
+    profile_name: &str,
+    journal_id: i64,
+) -> (String, String, String) {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT total_debit::TEXT AS total_debit,
+                  total_credit::TEXT AS total_credit,
+                  balance::TEXT AS balance
+           FROM "{profile_name}".general_ledger
+           WHERE id = $1"#
+    )))
+    .bind(journal_id)
+    .fetch_one(pool)
+    .await
+    .expect("journal totals must be readable");
+    (
+        row.get::<String, _>("total_debit"),
+        row.get::<String, _>("total_credit"),
+        row.get::<String, _>("balance"),
+    )
+}
+
+async fn root_account_sides(pool: &PgPool, profile_name: &str, segment: &str) -> (String, String) {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT debit::TEXT AS debit, credit::TEXT AS credit
+           FROM "{profile_name}".ledger_accounts
+           WHERE segment = $1 AND parent_account_id IS NULL"#
+    )))
+    .bind(segment)
+    .fetch_one(pool)
+    .await
+    .expect("tracked account must be readable");
+    (row.get::<String, _>("debit"), row.get::<String, _>("credit"))
+}
+
+#[tokio::test]
+#[serial]
+async fn negative_lines_keep_their_side_and_close_when_the_signed_totals_match() {
+    let (pool, profile_name) = setup_accounting_db(&["221", "311"]).await;
+    let accountant_id = create_accountant(&pool, "negative-line-closer").await;
+
+    let journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: "Reversal of a cash receipt".to_string(),
+            journal_name: "NEG01".to_string(),
+            lines: vec![
+                line(JournalSide::Debit, "221", "-1000"),
+                line(JournalSide::Credit, "311", "-1000"),
+            ],
+            accounting_date: String::new(),
+        },
+    )
+    .await
+    .expect("a wholly negative posting must be accepted");
+
+    assert_eq!(
+        journal_totals(&pool, &profile_name, journal.id).await,
+        ("-1000".to_string(), "-1000".to_string(), "0".to_string())
+    );
+
+    let stored = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT side, amount::TEXT AS amount
+           FROM "{profile_name}".journal_lines
+           WHERE journal_entry_id = $1
+           ORDER BY line_number"#
+    )))
+    .bind(journal.id)
+    .fetch_all(&pool)
+    .await
+    .expect("journal lines must be readable");
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].get::<String, _>("side"), "debit");
+    assert_eq!(stored[0].get::<String, _>("amount"), "-1000");
+    assert_eq!(stored[1].get::<String, _>("side"), "credit");
+    assert_eq!(stored[1].get::<String, _>("amount"), "-1000");
+
+    // A negative debit stays a debit movement: it lands in the debit column of
+    // the tracked account with a negative sign, not in the credit column.
+    assert_eq!(
+        root_account_sides(&pool, &profile_name, "221").await,
+        ("-1000".to_string(), "0".to_string())
+    );
+    assert_eq!(
+        root_account_sides(&pool, &profile_name, "311").await,
+        ("0".to_string(), "-1000".to_string())
+    );
+
+    let closed = close_journal(
+        &pool,
+        CloseJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: journal.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("equal negative totals are balanced and must close");
+    assert!(closed.closed);
+
+    pool.close().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_contra_line_reduces_the_total_of_its_own_side() {
+    let (pool, profile_name) = setup_accounting_db(&["311", "604"]).await;
+    let accountant_id = create_accountant(&pool, "contra-line-closer").await;
+
+    let journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: "Invoice with a debit correction".to_string(),
+            journal_name: "NEG02".to_string(),
+            lines: vec![
+                line(JournalSide::Debit, "311", "120"),
+                line(JournalSide::Debit, "311", "-20"),
+                line(JournalSide::Credit, "604", "100"),
+            ],
+            accounting_date: String::new(),
+        },
+    )
+    .await
+    .expect("a contra debit must be accepted alongside positive lines");
+
+    assert_eq!(
+        journal_totals(&pool, &profile_name, journal.id).await,
+        ("100".to_string(), "100".to_string(), "0".to_string())
+    );
+    assert_eq!(
+        root_account_sides(&pool, &profile_name, "311").await,
+        ("100".to_string(), "0".to_string())
+    );
+
+    let closed = close_journal(
+        &pool,
+        CloseJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: journal.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("the contra line leaves the journal balanced");
+    assert!(closed.closed);
+
+    pool.close().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_zero_line_posts_beside_a_line_that_moves_value() {
+    let (pool, profile_name) = setup_accounting_db(&["311", "604"]).await;
+    let accountant_id = create_accountant(&pool, "zero-line-closer").await;
+
+    let journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: "Invoice with an unused line".to_string(),
+            journal_name: "NEG03".to_string(),
+            lines: vec![
+                line(JournalSide::Debit, "311", "120"),
+                line(JournalSide::Credit, "604", "0"),
+                line(JournalSide::Credit, "604", "120"),
+            ],
+            accounting_date: String::new(),
+        },
+    )
+    .await
+    .expect("a zero line is valid while another line moves value");
+
+    assert_eq!(journal.lines.len(), 3);
+    let amounts = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT amount::TEXT
+           FROM "{profile_name}".journal_lines
+           WHERE journal_entry_id = $1
+           ORDER BY line_number"#
+    )))
+    .bind(journal.id)
+    .fetch_all(&pool)
+    .await
+    .expect("journal lines must be readable");
+    assert_eq!(amounts, vec!["120", "0", "120"]);
+    assert_eq!(
+        journal_totals(&pool, &profile_name, journal.id).await,
+        ("120".to_string(), "120".to_string(), "0".to_string())
+    );
+
+    let closed = close_journal(
+        &pool,
+        CloseJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: journal.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("the zero line does not unbalance the journal");
+    assert!(closed.closed);
+
+    pool.close().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_posting_that_moves_nothing_is_rejected() {
+    let (pool, profile_name) = setup_accounting_db(&["311", "604"]).await;
+
+    let error = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: "Empty movement".to_string(),
+            journal_name: "NEG07".to_string(),
+            lines: vec![
+                line(JournalSide::Debit, "311", "0"),
+                line(JournalSide::Credit, "604", "0"),
+            ],
+            accounting_date: String::new(),
+        },
+    )
+    .await
+    .expect_err("a posting whose every line is zero must fail");
+    assert_eq!(error.code(), Code::InvalidArgument);
+    assert!(
+        error.message().contains("must move a nonzero amount"),
+        "unexpected message: {}",
+        error.message()
+    );
+
+    pool.close().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_entered_in() {
+    let (pool, profile_name) = setup_accounting_db(&["311", "604"]).await;
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            global: false,
+            accounting_currency: "EUR".into(),
+            profile_name: profile_name.clone(),
+            table_name: "journal_rows".to_string(),
+            columns: vec![ColumnDefinition {
+                required: false,
+                quantity_ledger: false,
+                name: "accounting".to_string(),
+                field_type: "accounting".to_string(),
+                rounding: MoneyRounding::None.into(),
+                currency: "EUR".to_string(),
+            }],
+            row_display_columns: vec!["name".to_string()],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("accounting table must be created");
+
+    for (account, side) in [("311", "debit"), ("604", "credit")] {
+        post_table_data(
+            &pool,
+            PostTableDataRequest {
+                profile_name: profile_name.clone(),
+                table_name: "journal_rows".to_string(),
+                data: std::collections::HashMap::from([
+                    ("name".to_string(), text_value("NEG04")),
+                    ("tax_point_date".to_string(), text_value("2026-01-15")),
+                    ("account".to_string(), text_value(account)),
+                    (side.to_string(), text_value("-120.00")),
+                ]),
+            },
+            &indexer_tx,
+        )
+        .await
+        .expect("a negative accounting row must create one journal line");
+    }
+
+    let journal_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT id FROM "{profile_name}".general_ledger WHERE journal_name = $1"#
+    )))
+    .bind("NEG04")
+    .fetch_one(&pool)
+    .await
+    .expect("journal must exist");
+    assert_eq!(
+        journal_totals(&pool, &profile_name, journal_id).await,
+        (
+            "-120.00".to_string(),
+            "-120.00".to_string(),
+            "0.00".to_string()
+        )
+    );
+
+    // A zero typed in the column the row does not use is not a posting on that
+    // side: the nonzero column still decides the line's side.
+    post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "journal_rows".to_string(),
+            data: std::collections::HashMap::from([
+                ("name".to_string(), text_value("NEG08")),
+                ("tax_point_date".to_string(), text_value("2026-01-15")),
+                ("account".to_string(), text_value("604")),
+                ("debit".to_string(), text_value("0")),
+                ("credit".to_string(), text_value("-120.00")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("a zero beside a nonzero amount must post the nonzero side");
+    let mixed_line = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT line.side, line.amount::TEXT AS amount
+           FROM "{profile_name}".journal_lines line
+           JOIN "{profile_name}".general_ledger journal
+             ON journal.id = line.journal_entry_id
+           WHERE journal.journal_name = 'NEG08'"#
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("the mixed row must post exactly one line");
+    assert_eq!(mixed_line.get::<String, _>("side"), "credit");
+    assert_eq!(mixed_line.get::<String, _>("amount"), "-120.00");
+
+    let zero_row = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "journal_rows".to_string(),
+            data: std::collections::HashMap::from([
+                ("name".to_string(), text_value("NEG05")),
+                ("tax_point_date".to_string(), text_value("2026-01-15")),
+                ("account".to_string(), text_value("311")),
+                ("debit".to_string(), text_value("0")),
+                ("credit".to_string(), text_value("0")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect_err("a row that is zero on both sides must not post a journal line");
+    assert_eq!(zero_row.code(), Code::InvalidArgument);
+
+    let rolled_back = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*) FROM "{profile_name}".general_ledger WHERE journal_name = $1"#
+    )))
+    .bind("NEG05")
+    .fetch_one(&pool)
+    .await
+    .expect("journal count must be readable");
+    assert_eq!(rolled_back, 0);
+
+    pool.close().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_closed_period_freezes_negative_activity_totals() {
+    let (pool, profile_name) = setup_accounting_db(&["221", "311"]).await;
+    let accountant_id = create_accountant(&pool, "negative-period-closer").await;
+
+    let journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: "January reversal".to_string(),
+            journal_name: "NEG06".to_string(),
+            lines: vec![
+                line(JournalSide::Debit, "221", "-1000"),
+                line(JournalSide::Credit, "311", "-1000"),
+            ],
+            accounting_date: "2027-01-15".to_string(),
+        },
+    )
+    .await
+    .expect("negative journal must post into the open period");
+    close_journal(
+        &pool,
+        CloseJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: journal.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("balanced negative journal must close");
+
+    let period = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
+            period_type: AccountingPeriodType::Month as i32,
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .expect("period must configure");
+    let closed = close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: period.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("a period whose activity is negative must still close");
+    assert_eq!(closed.status, AccountingPeriodStatus::Closed as i32);
+
+    let balances = list_period_balances(
+        &pool,
+        ListPeriodBalancesRequest {
+            period_id: period.id,
+        },
+    )
+    .await
+    .expect("frozen balances must load");
+    let cash = balances
+        .balances
+        .iter()
+        .find(|balance| balance.account == "221")
+        .expect("cash balance must exist");
+    assert_eq!(cash.period_debit, "-1000");
+    assert_eq!(cash.period_credit, "0");
+    assert_eq!(cash.closing_balance, "-1000");
+
+    pool.close().await;
+}

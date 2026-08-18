@@ -51,8 +51,10 @@ CREATE TABLE accounting_period_balances (
     account_segments TEXT[] NOT NULL,
     currency TEXT NOT NULL,
     opening_balance NUMERIC NOT NULL,
-    period_debit NUMERIC NOT NULL CHECK (period_debit >= 0),
-    period_credit NUMERIC NOT NULL CHECK (period_credit >= 0),
+    -- Journal lines carry a side plus a signed amount, so a period's debit or
+    -- credit total can be negative once contra lines are posted.
+    period_debit NUMERIC NOT NULL,
+    period_credit NUMERIC NOT NULL,
     closing_balance NUMERIC NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (period_id, account_segments, currency),

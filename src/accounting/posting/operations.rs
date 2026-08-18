@@ -289,6 +289,12 @@ async fn load_source_posting(
         .try_get::<Option<Decimal>, _>("credit")
         .map_err(|error| crate::error::internal(format!("Failed to read accounting credit: {error}")))?;
 
+    // A row's debit and credit are two columns of one movement, so a zero typed
+    // beside the amount that carries the row is not a posting on that side. Only
+    // a row that is zero or blank on both sides moves nothing.
+    let debit = debit.filter(|amount| !amount.is_zero());
+    let credit = credit.filter(|amount| !amount.is_zero());
+
     let line = match (debit, credit) {
         (Some(amount), None) => PostingLine::debit(
             account.clone(),
@@ -307,7 +313,7 @@ async fn load_source_posting(
         }
         (None, None) => {
             return Err(Status::invalid_argument(
-                "Exactly one of debit or credit must be supplied",
+                "Exactly one of debit or credit must be supplied as a nonzero amount",
             ));
         }
     }

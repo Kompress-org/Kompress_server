@@ -6,8 +6,10 @@ CREATE TABLE accounting_period_denomination_balances (
     account_segments TEXT[] NOT NULL,
     denomination_currency TEXT NOT NULL,
     opening_quantity NUMERIC NOT NULL,
-    period_debit_quantity NUMERIC NOT NULL CHECK (period_debit_quantity >= 0),
-    period_credit_quantity NUMERIC NOT NULL CHECK (period_credit_quantity >= 0),
+    -- Signed line amounts mean a period's denominated debit or credit quantity
+    -- can be negative once contra lines are posted.
+    period_debit_quantity NUMERIC NOT NULL,
+    period_credit_quantity NUMERIC NOT NULL,
     closing_quantity NUMERIC NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (period_id, account_segments, denomination_currency),

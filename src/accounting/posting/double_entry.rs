@@ -64,9 +64,11 @@ impl PostingLine {
                 MAX_LINE_DESCRIPTION_LENGTH
             ));
         }
-        if *money.amount() <= Decimal::ZERO {
-            return Err("Posting amount must be greater than zero".to_string());
-        }
+        // A line carries a side plus a signed amount. A negative amount is a
+        // contra movement on its own side, not a movement on the opposite side,
+        // so it stays on the side the caller chose. Zero is allowed here because
+        // a single line is not the unit that has to move value; the posting it
+        // belongs to is, and `PostingPlan::validate` enforces that.
         if money.round(money.currency().exponent, Round::HalfUp) != money {
             return Err(format!(
                 "Posting amount cannot contain more than {} decimal places for {}",
@@ -121,6 +123,11 @@ impl PostingPlan {
     pub fn validate(self) -> Result<ValidatedPosting, String> {
         if self.lines.is_empty() {
             return Err("A posting must contain at least one journal line".to_string());
+        }
+        // A zero line is meaningful next to a line that moves value, so zero is
+        // only rejected when the whole posting moves nothing.
+        if self.lines.iter().all(|line| line.amount().is_zero()) {
+            return Err("A posting must move a nonzero amount".to_string());
         }
 
         let currency = self.lines[0].money().currency();
@@ -236,11 +243,108 @@ mod tests {
     }
 
     #[test]
-    fn non_positive_line_is_rejected_at_construction() {
-        let error = PostingLine::debit(account("311"), eur("0"), String::new())
-            .expect_err("zero posting line must fail");
+    fn a_zero_line_is_accepted_beside_a_line_that_moves_value() {
+        let posting = PostingPlan::new(vec![
+            PostingLine::debit(account("311"), eur("120"), String::new()).unwrap(),
+            PostingLine::credit(account("604"), eur("0"), String::new()).unwrap(),
+            PostingLine::credit(account("343"), eur("120"), String::new()).unwrap(),
+        ])
+        .validate()
+        .expect("a zero line is meaningful next to lines that move value");
 
-        assert_eq!(error, "Posting amount must be greater than zero");
+        assert_eq!(posting.lines().len(), 3);
+        assert_eq!(posting.lines()[1].amount(), Decimal::ZERO);
+        assert_eq!(*posting.total_debit().amount(), Decimal::from(120));
+        assert_eq!(*posting.total_credit().amount(), Decimal::from(120));
+        assert_eq!(*posting.balance().unwrap().amount(), Decimal::ZERO);
+    }
+
+    #[test]
+    fn a_posting_that_moves_nothing_is_rejected() {
+        let error = PostingPlan::new(vec![
+            PostingLine::debit(account("311"), eur("0"), String::new()).unwrap(),
+            PostingLine::credit(account("604"), eur("0"), String::new()).unwrap(),
+        ])
+        .validate()
+        .expect_err("an all-zero posting must fail");
+
+        assert_eq!(error, "A posting must move a nonzero amount");
+
+        let single = PostingPlan::new(vec![
+            PostingLine::debit(account("311"), eur("0"), String::new()).unwrap(),
+        ])
+        .validate()
+        .expect_err("a lone zero line must fail");
+
+        assert_eq!(single, "A posting must move a nonzero amount");
+    }
+
+    #[test]
+    fn negative_line_keeps_its_side_and_amount() {
+        let debit = PostingLine::debit(account("311"), eur("-25.50"), String::new())
+            .expect("a negative debit is a contra debit");
+        assert_eq!(debit.side(), AccountSide::Debit);
+        assert_eq!(debit.amount(), Decimal::new(-2550, 2));
+
+        let credit = PostingLine::credit(account("604"), eur("-25.50"), String::new())
+            .expect("a negative credit is a contra credit");
+        assert_eq!(credit.side(), AccountSide::Credit);
+        assert_eq!(credit.amount(), Decimal::new(-2550, 2));
+    }
+
+    #[test]
+    fn negative_lines_reduce_their_own_side_total() {
+        let posting = PostingPlan::new(vec![
+            PostingLine::debit(account("311"), eur("120"), String::new()).unwrap(),
+            PostingLine::debit(account("311"), eur("-20"), String::new()).unwrap(),
+            PostingLine::credit(account("604"), eur("100"), String::new()).unwrap(),
+        ])
+        .validate()
+        .expect("a contra debit balances against a smaller credit");
+
+        assert_eq!(*posting.total_debit().amount(), Decimal::from(100));
+        assert_eq!(*posting.total_credit().amount(), Decimal::from(100));
+        assert_eq!(*posting.balance().unwrap().amount(), Decimal::ZERO);
+    }
+
+    #[test]
+    fn a_negative_debit_equals_the_matching_positive_credit() {
+        let contra_debit = PostingPlan::new(vec![
+            PostingLine::debit(account("311"), eur("-40"), String::new()).unwrap(),
+        ])
+        .validate()
+        .unwrap();
+        let credit = PostingPlan::new(vec![
+            PostingLine::credit(account("311"), eur("40"), String::new()).unwrap(),
+        ])
+        .validate()
+        .unwrap();
+
+        assert_eq!(
+            *contra_debit.balance().unwrap().amount(),
+            *credit.balance().unwrap().amount()
+        );
+        assert_eq!(*contra_debit.balance().unwrap().amount(), Decimal::from(40));
+    }
+
+    #[test]
+    fn a_wholly_negative_posting_still_validates() {
+        let posting = PostingPlan::new(vec![
+            PostingLine::debit(account("311"), eur("-120"), String::new()).unwrap(),
+            PostingLine::credit(account("604"), eur("-120"), String::new()).unwrap(),
+        ])
+        .validate()
+        .expect("a full reversal of a balanced posting is balanced");
+
+        assert_eq!(*posting.total_debit().amount(), Decimal::from(-120));
+        assert_eq!(*posting.total_credit().amount(), Decimal::from(-120));
+        assert_eq!(*posting.balance().unwrap().amount(), Decimal::ZERO);
+    }
+
+    #[test]
+    fn negative_amounts_still_obey_currency_precision() {
+        assert!(PostingLine::debit(account("311"), eur("-10.001"), String::new()).is_err());
+        assert!(PostingLine::debit(account("311"), eur("-10.00"), String::new()).is_ok());
     }
 
     #[test]
