@@ -1,10 +1,21 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT table_name, columns FROM table_definitions\n               WHERE schema_id = $1 AND table_name = $2",
+  "query": "SELECT id, table_name, columns FROM table_definitions\n               WHERE schema_id = $1 AND table_name = $2",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "table_definitions",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
         "name": "table_name",
         "type_info": "Text",
         "origin": {
@@ -15,7 +26,7 @@
         }
       },
       {
-        "ordinal": 1,
+        "ordinal": 2,
         "name": "columns",
         "type_info": "Jsonb",
         "origin": {
@@ -34,8 +45,9 @@
     },
     "nullable": [
       false,
+      false,
       false
     ]
   },
-  "hash": "41684b9a5ca676dbd21f469c8078ea175c1d61308b52e77fcc7eb1d923baf337"
+  "hash": "e3538ce682101997bccffca14b82df99350fb6d88990067b637af85c209c7568"
 }
