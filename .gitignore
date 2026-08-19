@@ -11,3 +11,4 @@ benchmark-results/
 scripts/__pycache__/
 .mutants-run/
 dumps/
+.postgres-data/
