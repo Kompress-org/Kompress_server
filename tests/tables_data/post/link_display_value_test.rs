@@ -10,14 +10,13 @@ use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefini
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
 use common::proto::komp_ac::tables_data::{
     AbortTableDataImportRequest, BeginTableDataImportRequest, CommitTableDataImportRequest,
-    GetTableDataRequest, PostTableDataBulkRequest, PostTableDataBulkRow, PostTableDataRequest,
-    StageTableDataImportRequest,
+    GetTableDataRequest, PostTableDataRequest, StageTableDataImportRequest, TableDataImportRow,
 };
 use prost_types::Value;
 use prost_types::value::Kind;
 use server::table_definition::post_table_definition;
 use server::tables_data::grpc::TablesDataService;
-use server::tables_data::{get_table_data, post_table_data, post_table_data_bulk};
+use server::tables_data::{get_table_data, post_table_data};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 use tonic::Request;
@@ -305,109 +304,6 @@ async fn a_deleted_row_cannot_be_linked_to_by_name() {
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
 }
 
-#[tokio::test]
-#[parallel(db)]
-async fn a_bulk_import_resolves_names_row_by_row() {
-    // The shape an import actually arrives in: many rows, each naming its
-    // target, several of them naming the same one.
-    let context = tables_displayed_by_name().await;
-    let first_id = insert_parent(&context, &[("name", "aaa")]).await;
-    let second_id = insert_parent(&context, &[("name", "bbb")]).await;
-    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
-
-    let row = |label: &str, link: &str| {
-        let mut data = HashMap::new();
-        data.insert("label".to_string(), text(label));
-        data.insert(LINK_ALIAS.to_string(), text(link));
-        PostTableDataBulkRow { data }
-    };
-
-    let response = post_table_data_bulk(
-        &context.pool,
-        PostTableDataBulkRequest {
-            profile_name: context.profile_name.clone(),
-            table_name: CHILD_TABLE.to_string(),
-            rows: vec![
-                row("first", "aaa"),
-                row("second", "bbb"),
-                row("third", "aaa"),
-            ],
-        },
-        &indexer_tx,
-    )
-    .await
-    .expect("a bulk insert naming its links must be accepted");
-
-    let mut stored = Vec::new();
-    for inserted in &response.responses {
-        let data = get_table_data(
-            &context.pool,
-            GetTableDataRequest {
-                profile_name: context.profile_name.clone(),
-                table_name: CHILD_TABLE.to_string(),
-                id: inserted.inserted_id,
-            },
-        )
-        .await
-        .expect("each inserted row must be readable")
-        .data;
-        stored.push((data["label"].clone(), data[LINK_ALIAS].clone()));
-    }
-
-    assert_eq!(
-        stored,
-        vec![
-            ("first".to_string(), first_id.to_string()),
-            ("second".to_string(), second_id.to_string()),
-            ("third".to_string(), first_id.to_string()),
-        ]
-    );
-}
-
-#[tokio::test]
-#[parallel(db)]
-async fn a_bulk_import_rolls_back_every_row_when_a_later_row_fails() {
-    let context = tables_displayed_by_name().await;
-    insert_parent(&context, &[("name", "aaa")]).await;
-    let (indexer_tx, mut indexer_rx) = mpsc::channel(16);
-
-    let row = |label: &str, link: &str| {
-        let mut data = HashMap::new();
-        data.insert("label".to_string(), text(label));
-        data.insert(LINK_ALIAS.to_string(), text(link));
-        PostTableDataBulkRow { data }
-    };
-    let error = post_table_data_bulk(
-        &context.pool,
-        PostTableDataBulkRequest {
-            profile_name: context.profile_name.clone(),
-            table_name: CHILD_TABLE.to_string(),
-            rows: vec![row("would have succeeded", "aaa"), row("fails", "missing")],
-        },
-        &indexer_tx,
-    )
-    .await
-    .expect_err("one invalid row must reject the complete bulk import");
-
-    assert_eq!(error.code(), tonic::Code::InvalidArgument);
-    assert_eq!(
-        error
-            .metadata()
-            .get(common::grpc_error::BULK_INSERTED_ROWS_METADATA_KEY)
-            .and_then(|value| value.to_str().ok()),
-        Some("0")
-    );
-    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        "SELECT COUNT(*)::BIGINT FROM \"{}\".\"{}\"",
-        context.profile_name, CHILD_TABLE
-    )))
-    .fetch_one(&context.pool)
-    .await
-    .expect("child rows must be countable");
-    assert_eq!(count, 0);
-    assert!(indexer_rx.try_recv().is_err());
-}
-
 fn import_request<T>(actor_id: Uuid, message: T) -> Request<T> {
     let mut request = Request::new(message);
     request.extensions_mut().insert(server::auth::jwt::Claims {
@@ -429,6 +325,7 @@ fn import_request<T>(actor_id: Uuid, message: T) -> Request<T> {
 #[parallel(db)]
 async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
     let context = tables_displayed_by_name().await;
+    let _ = server::auth::rbac::init_rbac(&context.pool).await;
     insert_parent(&context, &[("name", "aaa")]).await;
     let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
         .fetch_one(&context.pool)
@@ -443,7 +340,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
         let mut data = HashMap::new();
         data.insert("label".to_string(), text(label));
         data.insert(LINK_ALIAS.to_string(), text(link));
-        PostTableDataBulkRow { data }
+        TableDataImportRow { data }
     };
 
     let import_id = service

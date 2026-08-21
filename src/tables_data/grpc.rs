@@ -13,10 +13,9 @@ use crate::tables_data::operations::{
     get_table_data_by_position_for_timezone_with_link_access, get_table_data_count,
     get_table_data_for_timezone_with_link_access,
     get_table_data_version_for_timezone_with_link_access,
-    post_accounting_table_data_idempotent_for_timezone, post_table_data_bulk_for_actor_timezone,
-    post_table_data_idempotent_for_timezone, put_accounting_table_data_for_actor_timezone,
-    put_table_data_confirmed_for_actor_timezone, put_table_data_for_actor_timezone,
-    table_update_impact,
+    post_accounting_table_data_idempotent_for_timezone, post_table_data_idempotent_for_timezone,
+    put_accounting_table_data_for_actor_timezone, put_table_data_confirmed_for_actor_timezone,
+    put_table_data_for_actor_timezone, table_update_impact,
 };
 use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
@@ -26,11 +25,10 @@ use common::proto::komp_ac::tables_data::{
     CommitTableDataImportRequest, CommitTableDataImportResponse, DeleteTableDataRequest,
     DeleteTableDataResponse, GetTableDataByPositionRequest, GetTableDataCountRequest,
     GetTableDataRequest, GetTableDataResponse, GetTableDataVersionRequest,
-    PostAccountingTableDataRequest, PostTableDataBulkRequest, PostTableDataBulkResponse,
-    PostTableDataRequest, PostTableDataResponse, PutAccountingTableDataRequest,
-    PutTableDataConfirmedRequest, PutTableDataRequest, PutTableDataResponse,
-    StageTableDataImportRequest, StageTableDataImportResponse, TableUpdateImpactRequest,
-    TableUpdateImpactResponse,
+    PostAccountingTableDataRequest, PostTableDataRequest, PostTableDataResponse,
+    PutAccountingTableDataRequest, PutTableDataConfirmedRequest, PutTableDataRequest,
+    PutTableDataResponse, StageTableDataImportRequest, StageTableDataImportResponse,
+    TableUpdateImpactRequest, TableUpdateImpactResponse,
 };
 use jiff::{SignedDuration, Timestamp};
 use sqlx::{PgPool, Row};
@@ -255,37 +253,6 @@ impl TablesData for TablesDataService {
             selection,
             actor_id,
             idempotency_key,
-            &self.indexer_tx,
-            &preferences.timezone,
-            Some(&preferences.phone_country),
-        )
-        .await?;
-        Ok(Response::new(response))
-    }
-
-    // Loading a whole file's worth of rows is its own act, so it takes its own
-    // grant: `import`, checked here and nowhere else. Everything past this
-    // boundary runs under that authorization -- the rows go in through the same
-    // machinery `post_table_data` uses, but the caller is never asked for
-    // `insert` on top, which stays what ordinary one-row creation takes.
-    async fn post_table_data_bulk(
-        &self,
-        request: Request<PostTableDataBulkRequest>,
-    ) -> Result<Response<PostTableDataBulkResponse>, Status> {
-        let actor_id = authorize_table_action(
-            &self.db_pool,
-            &request,
-            &request.get_ref().profile_name,
-            &request.get_ref().table_name,
-            action::IMPORT,
-        )
-        .await?;
-        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
-        let request = request.into_inner();
-        let response = post_table_data_bulk_for_actor_timezone(
-            &self.db_pool,
-            request,
-            actor_id,
             &self.indexer_tx,
             &preferences.timezone,
             Some(&preferences.phone_country),

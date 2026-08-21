@@ -3,10 +3,7 @@
 use crate::table_definition::models::{is_accounting_transfer_source_type, map_field_type};
 use common::proto::komp_ac::ecb::ExchangeRateSelection;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::proto::komp_ac::tables_data::{
-    PostTableDataBulkRequest, PostTableDataBulkResponse, PostTableDataRequest,
-    PostTableDataResponse,
-};
+use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
 use prost::Message;
 use prost_types::value::Kind;
 use rust_decimal::Decimal;
@@ -41,11 +38,10 @@ use crate::column_types::temporal::{
 };
 use crate::ecb::{duplicate_custom_rate_status, validate_custom_rate_post_input};
 use crate::search::{
-    BulkIndexCommandData, IndexCommand, IndexCommandData, SearchIndexOperation,
-    enqueue_search_index_job, notify_indexer,
+    IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };
 use tokio::sync::mpsc;
-use tracing::{info, warn};
+use tracing::warn;
 
 use super::computed_value::{ComparedValueSource, values_match};
 use super::link_display::LinkDisplayCache;
@@ -54,8 +50,6 @@ use super::{
     resolve_account_input, wait_before_transaction_retry,
 };
 use super::{computed_value_mismatch_status, row_id_conflict_status};
-
-const MAX_BULK_POST_TABLE_DATA_ROWS: usize = 10_000;
 
 enum TransactionScope<'pool, 'borrow> {
     Owned(Transaction<'pool, Postgres>),
@@ -84,19 +78,6 @@ struct ScriptValidationRecord {
     script: String,
 }
 
-#[derive(Clone, Copy, Default)]
-struct BulkPostPerformanceMetrics {
-    schema_lookup_ms: u128,
-    table_lookup_ms: u128,
-    column_mapping_ms: u128,
-    validation_load_ms: u128,
-    validation_run_ms: u128,
-    script_fetch_ms: u128,
-    script_exec_ms: u128,
-    insert_ms: u128,
-    index_queue_ms: u128,
-}
-
 /// Inserts new record into a table with validation through associated scripts.
 ///
 /// This function handles creating new records in dynamically defined tables while:
@@ -123,7 +104,6 @@ pub async fn post_table_data_for_timezone(
         db_pool,
         request,
         indexer_tx,
-        None,
         None,
         true,
         user_timezone,
@@ -196,7 +176,6 @@ async fn post_table_data_idempotent_with_selection_for_timezone(
         db_pool,
         request,
         indexer_tx,
-        None,
         None,
         true,
         user_timezone,
@@ -275,7 +254,6 @@ async fn post_table_data_with_script_engine(
     request: PostTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     mut script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
-    mut bulk_metrics: Option<&mut BulkPostPerformanceMetrics>,
     queue_index_update: bool,
     user_timezone: &str,
     phone_country: Option<&str>,
@@ -290,7 +268,6 @@ async fn post_table_data_with_script_engine(
             request.clone(),
             indexer_tx,
             script_engine_caches.as_deref_mut(),
-            bulk_metrics.as_deref_mut(),
             queue_index_update,
             user_timezone,
             phone_country,
@@ -317,13 +294,12 @@ async fn post_table_data_with_script_engine(
     ))
 }
 
-async fn post_table_data_with_script_engine_in_transaction(
+pub(crate) async fn insert_table_data_row_in_transaction(
     db_pool: &PgPool,
     transaction: &mut Transaction<'_, Postgres>,
     request: PostTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
-    bulk_metrics: Option<&mut BulkPostPerformanceMetrics>,
     user_timezone: &str,
     phone_country: Option<&str>,
     selected_by_user_id: Option<Uuid>,
@@ -334,7 +310,6 @@ async fn post_table_data_with_script_engine_in_transaction(
         request,
         indexer_tx,
         script_engine_caches,
-        bulk_metrics,
         false,
         user_timezone,
         phone_country,
@@ -352,7 +327,6 @@ async fn post_table_data_attempt(
     mut request: PostTableDataRequest,
     indexer_tx: &mpsc::Sender<IndexCommand>,
     mut script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
-    mut bulk_metrics: Option<&mut BulkPostPerformanceMetrics>,
     queue_index_update: bool,
     user_timezone: &str,
     phone_country: Option<&str>,
@@ -367,7 +341,6 @@ async fn post_table_data_attempt(
     let table_name = request.table_name;
 
     // Fetch schema and table metadata
-    let phase_start = Instant::now();
     crate::catalog::table_resolution::require_data_scope(db_pool, &profile_name).await?;
     let resolved = crate::catalog::table_resolution::resolve_visible_table(
         db_pool,
@@ -375,10 +348,6 @@ async fn post_table_data_attempt(
         &table_name,
     )
     .await?;
-    if let Some(metrics) = bulk_metrics.as_deref_mut() {
-        metrics.schema_lookup_ms += phase_start.elapsed().as_millis();
-    }
-
     let schema_id = resolved.schema_id;
     let storage_schema_name = resolved.schema_name.clone();
 
@@ -389,7 +358,6 @@ async fn post_table_data_attempt(
         true,
     )?;
 
-    let phase_start = Instant::now();
     let table_def = sqlx::query_as::<_, TableDefinitionDataRecord>(
         r#"SELECT id, columns FROM table_definitions WHERE id = $1"#,
     )
@@ -397,10 +365,6 @@ async fn post_table_data_attempt(
     .fetch_optional(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?;
-    if let Some(metrics) = bulk_metrics.as_deref_mut() {
-        metrics.table_lookup_ms += phase_start.elapsed().as_millis();
-    }
-
     let table_def = table_def.ok_or_else(|| Status::not_found("Table not found"))?;
 
     let stored_columns: Vec<ColumnDefinition> =
@@ -425,13 +389,9 @@ async fn post_table_data_attempt(
         )));
     }
 
-    let phase_start = Instant::now();
     let column_mappings = load_table_column_mappings(db_pool, table_def.id, &stored_columns)
         .await
         .map_err(|e| crate::error::internal(format!("Column mapping lookup error: {}", e)))?;
-    if let Some(metrics) = bulk_metrics.as_deref_mut() {
-        metrics.column_mapping_ms += phase_start.elapsed().as_millis();
-    }
     let display_to_physical = display_to_physical_map(&column_mappings);
     let money_mappings = column_mappings
         .iter()
@@ -521,16 +481,8 @@ async fn post_table_data_attempt(
         }
     }
 
-    let phase_start = Instant::now();
     let validations = load_runtime_validations(db_pool, table_def.id).await?;
-    if let Some(metrics) = bulk_metrics.as_deref_mut() {
-        metrics.validation_load_ms += phase_start.elapsed().as_millis();
-    }
-    let phase_start = Instant::now();
     validate_post_input(&validations, &validation_column_types, &request.data)?;
-    if let Some(metrics) = bulk_metrics.as_deref_mut() {
-        metrics.validation_run_ms += phase_start.elapsed().as_millis();
-    }
 
     let mut string_data_for_scripts = HashMap::new();
     for (key, proto_value) in &request.data {
@@ -549,17 +501,12 @@ async fn post_table_data_attempt(
         string_data_for_scripts.insert(key.clone(), str_val);
     }
 
-    let phase_start = Instant::now();
     let qualified_table = crate::catalog::schema_qualifier::qualify_table_name_for_data(
         db_pool,
         &profile_name,
         &table_name,
     )
     .await?;
-    if let Some(metrics) = bulk_metrics.as_deref_mut() {
-        metrics.table_lookup_ms += phase_start.elapsed().as_millis();
-    }
-
     // Execute validation scripts and every resulting write in one transaction. Bulk/import
     // callers lend us their transaction; ordinary single-row posts own and commit one here.
     let owns_transaction = external_transaction.is_none();
@@ -668,9 +615,6 @@ async fn post_table_data_attempt(
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch scripts: {}", e)))?;
     let script_fetch_ms = phase_start.elapsed().as_millis();
-    if let Some(metrics) = bulk_metrics.as_deref_mut() {
-        metrics.script_fetch_ms += script_fetch_ms;
-    }
 
     let mut quantity_effects_by_script = Vec::new();
     let mut script_execution_ms = 0;
@@ -740,9 +684,6 @@ async fn post_table_data_attempt(
         let elapsed_ms = phase_start.elapsed().as_millis();
         script_engine_ms += script_engine_started.elapsed().as_millis();
         script_execution_ms += elapsed_ms;
-        if let Some(metrics) = bulk_metrics.as_deref_mut() {
-            metrics.script_exec_ms += elapsed_ms;
-        }
 
         let (mut script_output, quantity_effects) =
             script_result.into_strings_and_quantity_effects();
@@ -1070,9 +1011,6 @@ async fn post_table_data_attempt(
         .fetch_one(&mut **tx)
         .await;
     let insert_ms = phase_start.elapsed().as_millis();
-    if let Some(metrics) = bulk_metrics.as_deref_mut() {
-        metrics.insert_ms += insert_ms;
-    }
 
     let inserted_id = match result {
         Ok(id) => id,
@@ -1246,11 +1184,7 @@ async fn post_table_data_attempt(
             row_id: inserted_id,
         });
 
-        let phase_start = Instant::now();
         notify_indexer(indexer_tx, command);
-        if let Some(metrics) = bulk_metrics.as_deref_mut() {
-            metrics.index_queue_ms += phase_start.elapsed().as_millis();
-        }
     }
 
     Ok(PostTableDataResponse {
@@ -1260,332 +1194,4 @@ async fn post_table_data_attempt(
         row_revision,
         journal_id,
     })
-}
-
-pub async fn post_table_data_bulk(
-    db_pool: &PgPool,
-    request: PostTableDataBulkRequest,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-) -> Result<PostTableDataBulkResponse, Status> {
-    post_table_data_bulk_for_timezone(db_pool, request, indexer_tx, "UTC", None).await
-}
-
-pub async fn post_table_data_bulk_for_timezone(
-    db_pool: &PgPool,
-    request: PostTableDataBulkRequest,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    user_timezone: &str,
-    phone_country: Option<&str>,
-) -> Result<PostTableDataBulkResponse, Status> {
-    post_table_data_bulk_with_actor_for_timezone(
-        db_pool,
-        request,
-        indexer_tx,
-        user_timezone,
-        phone_country,
-        None,
-    )
-    .await
-}
-
-pub async fn post_table_data_bulk_for_actor_timezone(
-    db_pool: &PgPool,
-    request: PostTableDataBulkRequest,
-    actor_id: Uuid,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    user_timezone: &str,
-    phone_country: Option<&str>,
-) -> Result<PostTableDataBulkResponse, Status> {
-    post_table_data_bulk_with_actor_for_timezone(
-        db_pool,
-        request,
-        indexer_tx,
-        user_timezone,
-        phone_country,
-        Some(actor_id),
-    )
-    .await
-}
-
-async fn post_table_data_bulk_with_actor_for_timezone(
-    db_pool: &PgPool,
-    request: PostTableDataBulkRequest,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    user_timezone: &str,
-    phone_country: Option<&str>,
-    selected_by_user_id: Option<Uuid>,
-) -> Result<PostTableDataBulkResponse, Status> {
-    let row_count = request.rows.len();
-    let bulk_start = Instant::now();
-
-    if row_count == 0 {
-        return Err(Status::invalid_argument(
-            "Bulk insert requires at least one row",
-        ));
-    }
-
-    if row_count > MAX_BULK_POST_TABLE_DATA_ROWS {
-        return Err(Status::invalid_argument(format!(
-            "Bulk insert supports at most {} rows per request, got {}",
-            MAX_BULK_POST_TABLE_DATA_ROWS, row_count
-        )));
-    }
-
-    let profile_name = request.profile_name;
-    let table_name = request.table_name;
-    info!(
-        profile_name = %profile_name,
-        table_name = %table_name,
-        row_count,
-        "Bulk table data insert started"
-    );
-
-    let rows: Vec<_> = request
-        .rows
-        .into_iter()
-        .map(|row| (table_name.clone(), row))
-        .collect();
-    let responses = apply_staged_rows_atomically(
-        db_pool,
-        &profile_name,
-        &rows,
-        selected_by_user_id,
-        indexer_tx,
-        user_timezone,
-        phone_country,
-    )
-    .await?
-    .into_iter()
-    .map(|(_, response)| response)
-    .collect::<Vec<_>>();
-
-    let total_elapsed = bulk_start.elapsed();
-    let total_elapsed_secs = total_elapsed.as_secs_f64();
-    let rows_per_second = if total_elapsed_secs > 0.0 {
-        row_count as f64 / total_elapsed_secs
-    } else {
-        row_count as f64
-    };
-    info!(
-        profile_name = %profile_name,
-        table_name = %table_name,
-        row_count,
-        elapsed_ms = total_elapsed.as_millis(),
-        rows_per_second,
-        "Bulk table data insert completed"
-    );
-
-    Ok(PostTableDataBulkResponse {
-        success: true,
-        message: format!("{} rows inserted successfully", row_count),
-        responses,
-    })
-}
-
-/// Applies rows from one or more staged chunks in one database transaction.
-/// The returned table names preserve staging order and are used only after commit
-/// to wake the search worker; the durable outbox rows are part of the transaction.
-pub(crate) async fn apply_staged_rows_atomically(
-    db_pool: &PgPool,
-    profile_name: &str,
-    rows: &[(
-        String,
-        common::proto::komp_ac::tables_data::PostTableDataBulkRow,
-    )],
-    actor_id: Option<Uuid>,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    user_timezone: &str,
-    phone_country: Option<&str>,
-) -> Result<Vec<(String, PostTableDataResponse)>, Status> {
-    for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
-        let result = apply_staged_rows_attempt(
-            db_pool,
-            profile_name,
-            rows,
-            actor_id,
-            indexer_tx,
-            user_timezone,
-            phone_country,
-        )
-        .await;
-        match result {
-            Err(status)
-                if attempt < TRANSACTION_MAX_ATTEMPTS
-                    && is_retryable_transaction_failure(&status) =>
-            {
-                warn!(attempt, "Retrying complete atomic import transaction");
-                wait_before_transaction_retry(attempt).await;
-            }
-            result => return result,
-        }
-    }
-    Err(crate::error::internal(
-        "Import transaction retry loop exhausted",
-    ))
-}
-
-async fn apply_staged_rows_attempt(
-    db_pool: &PgPool,
-    profile_name: &str,
-    rows: &[(
-        String,
-        common::proto::komp_ac::tables_data::PostTableDataBulkRow,
-    )],
-    actor_id: Option<Uuid>,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    user_timezone: &str,
-    phone_country: Option<&str>,
-) -> Result<Vec<(String, PostTableDataResponse)>, Status> {
-    let mut transaction = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start import transaction: {error}"))
-    })?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-        .execute(&mut *transaction)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to isolate import transaction: {error}"))
-        })?;
-
-    let responses = apply_staged_rows_in_transaction(
-        db_pool,
-        &mut transaction,
-        profile_name,
-        rows,
-        actor_id,
-        indexer_tx,
-        user_timezone,
-        phone_country,
-    )
-    .await?;
-
-    transaction.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit import transaction: {error}"))
-    })?;
-    notify_committed_import_rows(indexer_tx, profile_name, &responses).await;
-    Ok(responses)
-}
-
-pub(crate) async fn apply_staged_rows_in_transaction(
-    db_pool: &PgPool,
-    transaction: &mut Transaction<'_, Postgres>,
-    profile_name: &str,
-    rows: &[(
-        String,
-        common::proto::komp_ac::tables_data::PostTableDataBulkRow,
-    )],
-    actor_id: Option<Uuid>,
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    user_timezone: &str,
-    phone_country: Option<&str>,
-) -> Result<Vec<(String, PostTableDataResponse)>, Status> {
-    let mut responses = Vec::with_capacity(rows.len());
-    let mut script_engine_caches = execution::ScriptEngineCacheSet::new();
-    let mut link_display_cache = LinkDisplayCache::new();
-    let mut metrics = BulkPostPerformanceMetrics::default();
-
-    for (row_index, (table_name, row)) in rows.iter().enumerate() {
-        let request = PostTableDataRequest {
-            profile_name: profile_name.to_string(),
-            table_name: table_name.clone(),
-            data: row.data.clone(),
-        };
-        let response = match post_table_data_with_script_engine_in_transaction(
-            db_pool,
-            &mut *transaction,
-            request,
-            indexer_tx,
-            Some(&mut script_engine_caches),
-            Some(&mut metrics),
-            user_timezone,
-            phone_country,
-            actor_id,
-            Some(&mut link_display_cache),
-        )
-        .await
-        {
-            Ok(response) => response,
-            Err(status) => {
-                return Err(bulk_row_failure(status, row_index, 0));
-            }
-        };
-        responses.push((table_name.clone(), response));
-    }
-
-    Ok(responses)
-}
-
-pub(crate) async fn notify_committed_import_rows(
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    profile_name: &str,
-    responses: &[(String, PostTableDataResponse)],
-) {
-    let mut ids_by_table: HashMap<String, Vec<i64>> = HashMap::new();
-    for (table_name, response) in responses {
-        ids_by_table
-            .entry(table_name.clone())
-            .or_default()
-            .push(response.inserted_id);
-    }
-    for (table_name, ids) in ids_by_table {
-        queue_bulk_index_update(indexer_tx, profile_name, &table_name, ids).await;
-    }
-}
-
-fn bulk_row_failure(mut status: Status, row_index: usize, inserted_rows: usize) -> Status {
-    if let Ok(value) = row_index.to_string().parse() {
-        status.metadata_mut().insert(
-            common::grpc_error::BULK_FAILED_ROW_INDEX_METADATA_KEY,
-            value,
-        );
-    }
-    if let Ok(value) = inserted_rows.to_string().parse() {
-        status
-            .metadata_mut()
-            .insert(common::grpc_error::BULK_INSERTED_ROWS_METADATA_KEY, value);
-    }
-    status
-}
-
-async fn queue_bulk_index_update(
-    indexer_tx: &mpsc::Sender<IndexCommand>,
-    profile_name: &str,
-    table_name: &str,
-    row_ids: Vec<i64>,
-) {
-    if row_ids.is_empty() {
-        return;
-    }
-
-    let command = IndexCommand::BulkAddOrUpdate(BulkIndexCommandData {
-        profile_name: profile_name.to_string(),
-        table_name: table_name.to_string(),
-        row_ids,
-    });
-    notify_indexer(indexer_tx, command);
-}
-
-#[cfg(test)]
-mod bulk_failure_tests {
-    use super::*;
-
-    #[test]
-    fn bulk_failure_preserves_backend_message_and_reports_no_committed_rows() {
-        let status = bulk_row_failure(Status::internal("reference: example"), 7, 0);
-
-        assert_eq!(status.message(), "reference: example");
-        assert_eq!(
-            status
-                .metadata()
-                .get(common::grpc_error::BULK_FAILED_ROW_INDEX_METADATA_KEY)
-                .and_then(|value| value.to_str().ok()),
-            Some("7")
-        );
-        assert_eq!(
-            status
-                .metadata()
-                .get(common::grpc_error::BULK_INSERTED_ROWS_METADATA_KEY)
-                .and_then(|value| value.to_str().ok()),
-            Some("0")
-        );
-    }
 }

@@ -4,15 +4,17 @@
 
 use crate::common::setup_isolated_db;
 use common::proto::komp_ac::accounting::{
-    AccountingPeriodStatus, AccountingPeriodType, CloseAccountingPeriodRequest, CloseJournalRequest,
-    ConfigureAccountingPeriodRequest, JournalLineInput, JournalSide, ListPeriodBalancesRequest,
-    PostJournalRequest,
+    AccountingPeriodStatus, AccountingPeriodType, CloseAccountingPeriodRequest,
+    CloseJournalRequest, ConfigureAccountingPeriodRequest, JournalLineInput, JournalSide,
+    ListPeriodBalancesRequest, PostJournalRequest,
 };
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
+use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
 use common::proto::komp_ac::tables_data::{
-    PostTableDataBulkRequest, PostTableDataBulkRow, PostTableDataRequest,
+    BeginTableDataImportRequest, CommitTableDataImportRequest, PostTableDataRequest,
+    StageTableDataImportRequest, TableDataImportRow,
 };
 use prost_types::Value;
 use prost_types::value::Kind;
@@ -22,15 +24,33 @@ use server::accounting::{
 };
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
-use server::tables_data::{post_table_data, post_table_data_bulk};
+use server::tables_data::grpc::TablesDataService;
+use server::tables_data::post_table_data;
 use sqlx::{PgPool, Row};
-use tonic::Code;
+use tonic::{Code, Request};
 use uuid::Uuid;
 
 fn text_value(value: &str) -> Value {
     Value {
         kind: Some(Kind::StringValue(value.to_string())),
     }
+}
+
+fn import_request<T>(actor_id: Uuid, message: T) -> Request<T> {
+    let mut request = Request::new(message);
+    request.extensions_mut().insert(server::auth::jwt::Claims {
+        sub: actor_id,
+        exp: i64::MAX,
+        iat: 0,
+        epoch: 0,
+    });
+    request
+        .extensions_mut()
+        .insert(server::auth::middleware::AuthenticatedUser {
+            id: actor_id,
+            role: server::auth::rbac::SUPERADMIN.to_string(),
+        });
+    request
 }
 
 /// The account catalogue is a dynamic table, so defining one provisions the
@@ -85,10 +105,7 @@ async fn duplicate_account_path_returns_already_exists() {
         PostTableDataRequest {
             profile_name,
             table_name: "chart_of_accounts".into(),
-            data: std::collections::HashMap::from([(
-                "code".into(),
-                text_value("501/100"),
-            )]),
+            data: std::collections::HashMap::from([("code".into(), text_value("501/100"))]),
         },
         &indexer_tx,
     )
@@ -96,10 +113,7 @@ async fn duplicate_account_path_returns_already_exists() {
     .expect_err("a duplicate account path must be rejected");
 
     assert_eq!(duplicate.code(), Code::AlreadyExists);
-    assert_eq!(
-        duplicate.message(),
-        "Account path '501/100' already exists"
-    );
+    assert_eq!(duplicate.message(), "Account path '501/100' already exists");
 }
 
 async fn create_accountant(pool: &PgPool, username: &str) -> Uuid {
@@ -157,7 +171,10 @@ async fn root_account_sides(pool: &PgPool, profile_name: &str, segment: &str) ->
     .fetch_one(pool)
     .await
     .expect("tracked account must be readable");
-    (row.get::<String, _>("debit"), row.get::<String, _>("credit"))
+    (
+        row.get::<String, _>("debit"),
+        row.get::<String, _>("credit"),
+    )
 }
 
 #[tokio::test]
@@ -496,7 +513,7 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
 
 #[tokio::test]
 #[serial]
-async fn a_failed_bulk_import_rolls_back_source_rows_journals_and_ledger_lines() {
+async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
     let (pool, profile_name) = setup_accounting_db(&["311"]).await;
     let (indexer_tx, mut indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
     post_table_definition(
@@ -521,7 +538,7 @@ async fn a_failed_bulk_import_rolls_back_source_rows_journals_and_ledger_lines()
     .await
     .expect("accounting table must be created");
 
-    let row = |name: &str, debit: &str, credit: &str| PostTableDataBulkRow {
+    let row = |name: &str, debit: &str, credit: &str| TableDataImportRow {
         data: std::collections::HashMap::from([
             ("name".to_string(), text_value(name)),
             ("tax_point_date".to_string(), text_value("2026-01-15")),
@@ -530,17 +547,44 @@ async fn a_failed_bulk_import_rolls_back_source_rows_journals_and_ledger_lines()
             ("credit".to_string(), text_value(credit)),
         ]),
     };
-    post_table_data_bulk(
-        &pool,
-        PostTableDataBulkRequest {
-            profile_name: profile_name.clone(),
-            table_name: "atomic_journal_rows".to_string(),
-            rows: vec![row("ATOMIC01", "10.00", "0"), row("ATOMIC02", "0", "0")],
-        },
-        &indexer_tx,
-    )
-    .await
-    .expect_err("the zero-value second row must reject the complete import");
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
+        .fetch_one(&pool)
+        .await
+        .expect("test superadmin must exist");
+    let service = TablesDataService {
+        db_pool: pool.clone(),
+        indexer_tx,
+    };
+    let import_id = service
+        .begin_table_data_import(import_request(
+            actor_id,
+            BeginTableDataImportRequest {
+                profile_name: profile_name.clone(),
+            },
+        ))
+        .await
+        .expect("import session must begin")
+        .into_inner()
+        .import_id;
+    service
+        .stage_table_data_import(import_request(
+            actor_id,
+            StageTableDataImportRequest {
+                import_id: import_id.clone(),
+                table_name: "atomic_journal_rows".to_string(),
+                rows: vec![row("ATOMIC01", "10.00", "0"), row("ATOMIC02", "0", "0")],
+            },
+        ))
+        .await
+        .expect("rows must stage without changing profile data");
+    service
+        .commit_table_data_import(import_request(
+            actor_id,
+            CommitTableDataImportRequest { import_id },
+        ))
+        .await
+        .expect_err("the zero-value second row must reject the complete import");
 
     let source_rows = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
         r#"SELECT COUNT(*) FROM "{profile_name}"."atomic_journal_rows""#
