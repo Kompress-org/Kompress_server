@@ -7,15 +7,21 @@
 
 use crate::common::{setup_isolated_db, unique_profile_name};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
 use common::proto::komp_ac::tables_data::{
+    AbortTableDataImportRequest, BeginTableDataImportRequest, CommitTableDataImportRequest,
     GetTableDataRequest, PostTableDataBulkRequest, PostTableDataBulkRow, PostTableDataRequest,
+    StageTableDataImportRequest,
 };
 use prost_types::Value;
 use prost_types::value::Kind;
 use server::table_definition::post_table_definition;
+use server::tables_data::grpc::TablesDataService;
 use server::tables_data::{get_table_data, post_table_data, post_table_data_bulk};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
+use tonic::Request;
+use uuid::Uuid;
 
 const LINK_ALIAS: &str = "category";
 const PARENT_TABLE: &str = "categories";
@@ -355,5 +361,192 @@ async fn a_bulk_import_resolves_names_row_by_row() {
             ("second".to_string(), second_id.to_string()),
             ("third".to_string(), first_id.to_string()),
         ]
+    );
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn a_bulk_import_rolls_back_every_row_when_a_later_row_fails() {
+    let context = tables_displayed_by_name().await;
+    insert_parent(&context, &[("name", "aaa")]).await;
+    let (indexer_tx, mut indexer_rx) = mpsc::channel(16);
+
+    let row = |label: &str, link: &str| {
+        let mut data = HashMap::new();
+        data.insert("label".to_string(), text(label));
+        data.insert(LINK_ALIAS.to_string(), text(link));
+        PostTableDataBulkRow { data }
+    };
+    let error = post_table_data_bulk(
+        &context.pool,
+        PostTableDataBulkRequest {
+            profile_name: context.profile_name.clone(),
+            table_name: CHILD_TABLE.to_string(),
+            rows: vec![row("would have succeeded", "aaa"), row("fails", "missing")],
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect_err("one invalid row must reject the complete bulk import");
+
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert_eq!(
+        error
+            .metadata()
+            .get(common::grpc_error::BULK_INSERTED_ROWS_METADATA_KEY)
+            .and_then(|value| value.to_str().ok()),
+        Some("0")
+    );
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*)::BIGINT FROM \"{}\".\"{}\"",
+        context.profile_name, CHILD_TABLE
+    )))
+    .fetch_one(&context.pool)
+    .await
+    .expect("child rows must be countable");
+    assert_eq!(count, 0);
+    assert!(indexer_rx.try_recv().is_err());
+}
+
+fn import_request<T>(actor_id: Uuid, message: T) -> Request<T> {
+    let mut request = Request::new(message);
+    request.extensions_mut().insert(server::auth::jwt::Claims {
+        sub: actor_id,
+        exp: i64::MAX,
+        iat: 0,
+        epoch: 0,
+    });
+    request
+        .extensions_mut()
+        .insert(server::auth::middleware::AuthenticatedUser {
+            id: actor_id,
+            role: server::auth::rbac::SUPERADMIN.to_string(),
+        });
+    request
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
+    let context = tables_displayed_by_name().await;
+    insert_parent(&context, &[("name", "aaa")]).await;
+    let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
+        .fetch_one(&context.pool)
+        .await
+        .expect("test superadmin must exist");
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let service = TablesDataService {
+        db_pool: context.pool.clone(),
+        indexer_tx,
+    };
+    let row = |label: &str, link: &str| {
+        let mut data = HashMap::new();
+        data.insert("label".to_string(), text(label));
+        data.insert(LINK_ALIAS.to_string(), text(link));
+        PostTableDataBulkRow { data }
+    };
+
+    let import_id = service
+        .begin_table_data_import(import_request(
+            actor_id,
+            BeginTableDataImportRequest {
+                profile_name: context.profile_name.clone(),
+            },
+        ))
+        .await
+        .expect("import session must begin")
+        .into_inner()
+        .import_id;
+    service
+        .stage_table_data_import(import_request(
+            actor_id,
+            StageTableDataImportRequest {
+                import_id: import_id.clone(),
+                table_name: CHILD_TABLE.to_string(),
+                rows: vec![row("valid", "aaa"), row("invalid", "missing")],
+            },
+        ))
+        .await
+        .expect("invalid application data may be staged");
+    service
+        .commit_table_data_import(import_request(
+            actor_id,
+            CommitTableDataImportRequest {
+                import_id: import_id.clone(),
+            },
+        ))
+        .await
+        .expect_err("commit must fail on the invalid second row");
+
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*)::BIGINT FROM \"{}\".\"{}\"",
+        context.profile_name, CHILD_TABLE
+    )))
+    .fetch_one(&context.pool)
+    .await
+    .expect("child rows must be countable");
+    assert_eq!(count, 0);
+    service
+        .abort_table_data_import(import_request(
+            actor_id,
+            AbortTableDataImportRequest { import_id },
+        ))
+        .await
+        .expect("failed staged import must remain abortable");
+
+    let import_id = service
+        .begin_table_data_import(import_request(
+            actor_id,
+            BeginTableDataImportRequest {
+                profile_name: context.profile_name.clone(),
+            },
+        ))
+        .await
+        .expect("replacement import session must begin")
+        .into_inner()
+        .import_id;
+    service
+        .stage_table_data_import(import_request(
+            actor_id,
+            StageTableDataImportRequest {
+                import_id: import_id.clone(),
+                table_name: CHILD_TABLE.to_string(),
+                rows: vec![row("first", "aaa"), row("second", "aaa")],
+            },
+        ))
+        .await
+        .expect("valid rows must stage");
+    let committed = service
+        .commit_table_data_import(import_request(
+            actor_id,
+            CommitTableDataImportRequest {
+                import_id: import_id.clone(),
+            },
+        ))
+        .await
+        .expect("valid staged import must commit")
+        .into_inner();
+    assert_eq!(committed.inserted_rows, 2);
+    let repeated = service
+        .commit_table_data_import(import_request(
+            actor_id,
+            CommitTableDataImportRequest {
+                import_id: import_id.clone(),
+            },
+        ))
+        .await
+        .expect("a lost commit response must be safely retryable")
+        .into_inner();
+    assert_eq!(repeated.inserted_rows, 2);
+    assert!(
+        !service
+            .abort_table_data_import(import_request(
+                actor_id,
+                AbortTableDataImportRequest { import_id },
+            ))
+            .await
+            .expect("post-commit abort lookup must succeed")
+            .into_inner()
+            .success
     );
 }

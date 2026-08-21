@@ -11,7 +11,9 @@ use common::proto::komp_ac::accounting::{
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::tables_data::PostTableDataRequest;
+use common::proto::komp_ac::tables_data::{
+    PostTableDataBulkRequest, PostTableDataBulkRow, PostTableDataRequest,
+};
 use prost_types::Value;
 use prost_types::value::Kind;
 use server::accounting::{
@@ -20,7 +22,7 @@ use server::accounting::{
 };
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
-use server::tables_data::post_table_data;
+use server::tables_data::{post_table_data, post_table_data_bulk};
 use sqlx::{PgPool, Row};
 use tonic::Code;
 use uuid::Uuid;
@@ -489,6 +491,83 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
     .expect("journal count must be readable");
     assert_eq!(rolled_back, 0);
 
+    pool.close().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn a_failed_bulk_import_rolls_back_source_rows_journals_and_ledger_lines() {
+    let (pool, profile_name) = setup_accounting_db(&["311"]).await;
+    let (indexer_tx, mut indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            global: false,
+            accounting_currency: "EUR".into(),
+            profile_name: profile_name.clone(),
+            table_name: "atomic_journal_rows".to_string(),
+            columns: vec![ColumnDefinition {
+                required: false,
+                quantity_ledger: false,
+                name: "accounting".to_string(),
+                field_type: "accounting".to_string(),
+                rounding: MoneyRounding::None.into(),
+                currency: "EUR".to_string(),
+            }],
+            row_display_columns: vec!["name".to_string()],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("accounting table must be created");
+
+    let row = |name: &str, debit: &str, credit: &str| PostTableDataBulkRow {
+        data: std::collections::HashMap::from([
+            ("name".to_string(), text_value(name)),
+            ("tax_point_date".to_string(), text_value("2026-01-15")),
+            ("account".to_string(), text_value("311")),
+            ("debit".to_string(), text_value(debit)),
+            ("credit".to_string(), text_value(credit)),
+        ]),
+    };
+    post_table_data_bulk(
+        &pool,
+        PostTableDataBulkRequest {
+            profile_name: profile_name.clone(),
+            table_name: "atomic_journal_rows".to_string(),
+            rows: vec![row("ATOMIC01", "10.00", "0"), row("ATOMIC02", "0", "0")],
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect_err("the zero-value second row must reject the complete import");
+
+    let source_rows = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*) FROM "{profile_name}"."atomic_journal_rows""#
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("source rows must be countable");
+    let journals = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*) FROM "{profile_name}".general_ledger
+           WHERE journal_name IN ('ATOMIC01', 'ATOMIC02')"#
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("journals must be countable");
+    let lines = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*) FROM "{profile_name}".journal_lines line
+           JOIN "{profile_name}".general_ledger journal ON journal.id = line.journal_entry_id
+           WHERE journal.journal_name IN ('ATOMIC01', 'ATOMIC02')"#
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("ledger lines must be countable");
+
+    assert_eq!(source_rows, 0);
+    assert_eq!(journals, 0);
+    assert_eq!(lines, 0);
+    assert!(indexer_rx.try_recv().is_err());
     pool.close().await;
 }
 

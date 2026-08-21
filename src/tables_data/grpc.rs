@@ -9,25 +9,28 @@ use crate::auth::rbac::{self, action};
 use crate::column_types::phone_number::validate_phone_country;
 use crate::column_types::temporal::validate_timezone;
 use crate::tables_data::operations::{
-    delete_table_data, get_table_data_by_position_for_timezone_with_link_access,
-    get_table_data_count, get_table_data_for_timezone_with_link_access,
+    archive_table_data, delete_table_data,
+    get_table_data_by_position_for_timezone_with_link_access, get_table_data_count,
+    get_table_data_for_timezone_with_link_access,
     get_table_data_version_for_timezone_with_link_access,
-    post_table_data_bulk_for_actor_timezone,
-    post_accounting_table_data_idempotent_for_timezone,
+    post_accounting_table_data_idempotent_for_timezone, post_table_data_bulk_for_actor_timezone,
     post_table_data_idempotent_for_timezone, put_accounting_table_data_for_actor_timezone,
-    put_table_data_for_actor_timezone,
-    put_table_data_confirmed_for_actor_timezone, archive_table_data, table_update_impact,
+    put_table_data_confirmed_for_actor_timezone, put_table_data_for_actor_timezone,
+    table_update_impact,
 };
 use common::proto::komp_ac::common::CountResponse;
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
 use common::proto::komp_ac::tables_data::{
-    DeleteTableDataRequest, DeleteTableDataResponse, GetTableDataByPositionRequest,
-    GetTableDataCountRequest, GetTableDataRequest, GetTableDataResponse, PostTableDataBulkRequest,
-    PostTableDataBulkResponse, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
-    PutTableDataResponse, PutTableDataConfirmedRequest, PostAccountingTableDataRequest,
-    PutAccountingTableDataRequest, ArchiveTableDataRequest, ArchiveTableDataResponse,
-    TableUpdateImpactRequest, TableUpdateImpactResponse,
-    GetTableDataVersionRequest,
+    AbortTableDataImportRequest, AbortTableDataImportResponse, ArchiveTableDataRequest,
+    ArchiveTableDataResponse, BeginTableDataImportRequest, BeginTableDataImportResponse,
+    CommitTableDataImportRequest, CommitTableDataImportResponse, DeleteTableDataRequest,
+    DeleteTableDataResponse, GetTableDataByPositionRequest, GetTableDataCountRequest,
+    GetTableDataRequest, GetTableDataResponse, GetTableDataVersionRequest,
+    PostAccountingTableDataRequest, PostTableDataBulkRequest, PostTableDataBulkResponse,
+    PostTableDataRequest, PostTableDataResponse, PutAccountingTableDataRequest,
+    PutTableDataConfirmedRequest, PutTableDataRequest, PutTableDataResponse,
+    StageTableDataImportRequest, StageTableDataImportResponse, TableUpdateImpactRequest,
+    TableUpdateImpactResponse,
 };
 use jiff::{SignedDuration, Timestamp};
 use sqlx::{PgPool, Row};
@@ -69,12 +72,9 @@ async fn readable_link_targets(
     profile_name: &str,
     table_name: &str,
 ) -> Result<HashSet<i64>, Status> {
-    let source = crate::catalog::table_resolution::resolve_visible_table(
-        db_pool,
-        profile_name,
-        table_name,
-    )
-    .await?;
+    let source =
+        crate::catalog::table_resolution::resolve_visible_table(db_pool, profile_name, table_name)
+            .await?;
     let targets = sqlx::query(
         r#"SELECT DISTINCT target.id AS target_table_id
            FROM table_definition_links link
@@ -246,9 +246,9 @@ impl TablesData for TablesDataService {
         let row = request
             .row
             .ok_or_else(|| Status::invalid_argument("Accounting source row is required"))?;
-        let selection = request.exchange_rate_selection.ok_or_else(|| {
-            Status::invalid_argument("exchange_rate_selection is required")
-        })?;
+        let selection = request
+            .exchange_rate_selection
+            .ok_or_else(|| Status::invalid_argument("exchange_rate_selection is required"))?;
         let response = post_accounting_table_data_idempotent_for_timezone(
             &self.db_pool,
             row,
@@ -292,6 +292,121 @@ impl TablesData for TablesDataService {
         )
         .await?;
         Ok(Response::new(response))
+    }
+
+    async fn begin_table_data_import(
+        &self,
+        request: Request<BeginTableDataImportRequest>,
+    ) -> Result<Response<BeginTableDataImportResponse>, Status> {
+        let actor_id = request
+            .extensions()
+            .get::<Claims>()
+            .ok_or(Status::unauthenticated("Missing authentication claims"))?
+            .sub;
+        let import_id = crate::tables_data::import::begin(
+            &self.db_pool,
+            actor_id,
+            &request.get_ref().profile_name,
+        )
+        .await?;
+        Ok(Response::new(BeginTableDataImportResponse {
+            import_id: import_id.to_string(),
+        }))
+    }
+
+    async fn stage_table_data_import(
+        &self,
+        request: Request<StageTableDataImportRequest>,
+    ) -> Result<Response<StageTableDataImportResponse>, Status> {
+        let actor_id = request
+            .extensions()
+            .get::<Claims>()
+            .ok_or(Status::unauthenticated("Missing authentication claims"))?
+            .sub;
+        let import_id = parse_import_id(&request.get_ref().import_id)?;
+        let profile_name =
+            crate::tables_data::import::profile_for_actor(&self.db_pool, import_id, actor_id)
+                .await?;
+        authorize_table_action(
+            &self.db_pool,
+            &request,
+            &profile_name,
+            &request.get_ref().table_name,
+            action::IMPORT,
+        )
+        .await?;
+        let request = request.into_inner();
+        let (staged_rows, total_staged_rows) = crate::tables_data::import::stage(
+            &self.db_pool,
+            import_id,
+            actor_id,
+            &request.table_name,
+            request.rows,
+        )
+        .await?;
+        Ok(Response::new(StageTableDataImportResponse {
+            staged_rows,
+            total_staged_rows,
+        }))
+    }
+
+    async fn commit_table_data_import(
+        &self,
+        request: Request<CommitTableDataImportRequest>,
+    ) -> Result<Response<CommitTableDataImportResponse>, Status> {
+        let actor_id = request
+            .extensions()
+            .get::<Claims>()
+            .ok_or(Status::unauthenticated("Missing authentication claims"))?
+            .sub;
+        let import_id = parse_import_id(&request.get_ref().import_id)?;
+        let (profile_name, tables, committed_rows) =
+            crate::tables_data::import::staged_tables_for_actor(&self.db_pool, import_id, actor_id)
+                .await?;
+        if tables.is_empty() && committed_rows.is_none() {
+            return Err(Status::failed_precondition(
+                "Import contains no staged rows",
+            ));
+        }
+        for table_name in &tables {
+            authorize_table_action(
+                &self.db_pool,
+                &request,
+                &profile_name,
+                table_name,
+                action::IMPORT,
+            )
+            .await?;
+        }
+        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        let inserted_rows = crate::tables_data::import::commit(
+            &self.db_pool,
+            import_id,
+            actor_id,
+            &tables,
+            &self.indexer_tx,
+            &preferences.timezone,
+            Some(&preferences.phone_country),
+        )
+        .await?;
+        Ok(Response::new(CommitTableDataImportResponse {
+            success: true,
+            inserted_rows,
+        }))
+    }
+
+    async fn abort_table_data_import(
+        &self,
+        request: Request<AbortTableDataImportRequest>,
+    ) -> Result<Response<AbortTableDataImportResponse>, Status> {
+        let actor_id = request
+            .extensions()
+            .get::<Claims>()
+            .ok_or(Status::unauthenticated("Missing authentication claims"))?
+            .sub;
+        let import_id = parse_import_id(&request.get_ref().import_id)?;
+        let success = crate::tables_data::import::abort(&self.db_pool, import_id, actor_id).await?;
+        Ok(Response::new(AbortTableDataImportResponse { success }))
     }
 
     async fn put_table_data(
@@ -342,9 +457,9 @@ impl TablesData for TablesDataService {
         let update = request
             .update
             .ok_or_else(|| Status::invalid_argument("Accounting source update is required"))?;
-        let selection = request.exchange_rate_selection.ok_or_else(|| {
-            Status::invalid_argument("exchange_rate_selection is required")
-        })?;
+        let selection = request
+            .exchange_rate_selection
+            .ok_or_else(|| Status::invalid_argument("exchange_rate_selection is required"))?;
         let response = put_accounting_table_data_for_actor_timezone(
             &self.db_pool,
             update,
@@ -364,7 +479,10 @@ impl TablesData for TablesDataService {
         &self,
         request: Request<PutTableDataConfirmedRequest>,
     ) -> Result<Response<PutTableDataResponse>, Status> {
-        let update = request.get_ref().update.as_ref()
+        let update = request
+            .get_ref()
+            .update
+            .as_ref()
             .ok_or_else(|| Status::invalid_argument("Confirmed update is required"))?;
         let actor_id = authorize_table_action(
             &self.db_pool,
@@ -376,7 +494,8 @@ impl TablesData for TablesDataService {
         .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let update = request.update
+        let update = request
+            .update
             .ok_or_else(|| Status::invalid_argument("Confirmed update is required"))?;
         let response = put_table_data_confirmed_for_actor_timezone(
             &self.db_pool,
@@ -403,7 +522,9 @@ impl TablesData for TablesDataService {
             action::UPDATE,
         )
         .await?;
-        Ok(Response::new(table_update_impact(&self.db_pool, request.into_inner()).await?))
+        Ok(Response::new(
+            table_update_impact(&self.db_pool, request.into_inner()).await?,
+        ))
     }
 
     async fn archive_table_data(
@@ -458,16 +579,17 @@ impl TablesData for TablesDataService {
             &role,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
-        ).await?;
+        )
+        .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let response =
-            get_table_data_for_timezone_with_link_access(
-                &self.db_pool,
-                request,
-                &preferences.timezone,
-                Some(&readable_link_targets),
-            ).await?;
+        let response = get_table_data_for_timezone_with_link_access(
+            &self.db_pool,
+            request,
+            &preferences.timezone,
+            Some(&readable_link_targets),
+        )
+        .await?;
         Ok(Response::new(response))
     }
 
@@ -489,14 +611,16 @@ impl TablesData for TablesDataService {
             &role,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
-        ).await?;
+        )
+        .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let response = get_table_data_version_for_timezone_with_link_access(
             &self.db_pool,
             request.into_inner(),
             &preferences.timezone,
             Some(&readable_link_targets),
-        ).await?;
+        )
+        .await?;
         Ok(Response::new(response))
     }
 
@@ -535,18 +659,23 @@ impl TablesData for TablesDataService {
             &role,
             &request.get_ref().profile_name,
             &request.get_ref().table_name,
-        ).await?;
+        )
+        .await?;
         let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let response =
-            get_table_data_by_position_for_timezone_with_link_access(
-                &self.db_pool,
-                request,
-                &preferences.timezone,
-                Some(&readable_link_targets),
-            ).await?;
+        let response = get_table_data_by_position_for_timezone_with_link_access(
+            &self.db_pool,
+            request,
+            &preferences.timezone,
+            Some(&readable_link_targets),
+        )
+        .await?;
         Ok(Response::new(response))
     }
+}
+
+fn parse_import_id(value: &str) -> Result<Uuid, Status> {
+    Uuid::parse_str(value).map_err(|_| Status::invalid_argument("Import id must be a valid UUID"))
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 // src/tables_data/mod.rs
 
 mod account_binding;
+pub(crate) mod import;
 pub mod grpc;
 pub(crate) mod operations;
 pub mod idempotency_cleanup;

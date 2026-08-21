@@ -1,20 +1,18 @@
 // src/tables_data/operations/post_table_data.rs
 
-use crate::table_definition::models::{
-    is_accounting_transfer_source_type, map_field_type,
-};
-use common::proto::komp_ac::table_definition::ColumnDefinition;
+use crate::table_definition::models::{is_accounting_transfer_source_type, map_field_type};
 use common::proto::komp_ac::ecb::ExchangeRateSelection;
+use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{
     PostTableDataBulkRequest, PostTableDataBulkResponse, PostTableDataRequest,
     PostTableDataResponse,
 };
-use prost_types::value::Kind;
 use prost::Message;
+use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use sha2::{Digest, Sha256};
 use sqlx::postgres::PgArguments;
-use sqlx::{Arguments, PgPool};
+use sqlx::{Arguments, PgPool, Postgres, Transaction};
 use std::collections::HashMap;
 use std::time::Instant;
 use tonic::Status;
@@ -24,41 +22,54 @@ use crate::steel::execution;
 use crate::table_validation::runtime::{load_runtime_validations, validate_post_input};
 
 use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
-use crate::ecb::{duplicate_custom_rate_status, validate_custom_rate_post_input};
-use crate::search::{
-    BulkIndexCommandData, IndexCommand, IndexCommandData, SearchIndexOperation,
-    enqueue_search_index_job, notify_indexer,
-};
 use crate::catalog::column_mapping::{
     CompanionColumns, dangling_link_status, display_to_physical_map, load_table_column_mappings,
+};
+use crate::catalog::system_table::{
+    reject_system_table_rows_by_name, validate_user_maintained_system_table_write,
 };
 use crate::column_types::credit_card::validate_credit_card_values;
 use crate::column_types::email_address::validate_email_address_values;
 use crate::column_types::gtin::validate_gtin_values;
 use crate::column_types::iban::enrich_iban_values;
-use crate::column_types::money::{money_from_decimal, parse_decimal_exact, round_money, stored_rounding};
-use crate::column_types::phone_number::enrich_phone_values;
-use crate::catalog::system_table::{
-    reject_system_table_rows_by_name, validate_user_maintained_system_table_write,
+use crate::column_types::money::{
+    money_from_decimal, parse_decimal_exact, round_money, stored_rounding,
 };
+use crate::column_types::phone_number::enrich_phone_values;
 use crate::column_types::temporal::{
     TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx,
+};
+use crate::ecb::{duplicate_custom_rate_status, validate_custom_rate_post_input};
+use crate::search::{
+    BulkIndexCommandData, IndexCommand, IndexCommandData, SearchIndexOperation,
+    enqueue_search_index_job, notify_indexer,
 };
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
+use super::computed_value::{ComparedValueSource, values_match};
+use super::link_display::LinkDisplayCache;
 use super::{
     TRANSACTION_MAX_ATTEMPTS, is_retryable_transaction_failure, load_account_binding,
-    resolve_account_input,
-    wait_before_transaction_retry,
+    resolve_account_input, wait_before_transaction_retry,
 };
-use super::link_display::LinkDisplayCache;
 use super::{computed_value_mismatch_status, row_id_conflict_status};
-use super::computed_value::{ComparedValueSource, values_match};
 
 const MAX_BULK_POST_TABLE_DATA_ROWS: usize = 10_000;
-const BULK_POST_PROGRESS_LOG_ROWS: usize = 1_000;
-const BULK_POST_SLOW_ROW_LOG_MS: u128 = 250;
+
+enum TransactionScope<'pool, 'borrow> {
+    Owned(Transaction<'pool, Postgres>),
+    Borrowed(&'borrow mut Transaction<'pool, Postgres>),
+}
+
+impl<'pool, 'borrow> TransactionScope<'pool, 'borrow> {
+    fn as_mut(&mut self) -> &mut Transaction<'pool, Postgres> {
+        match self {
+            Self::Owned(transaction) => transaction,
+            Self::Borrowed(transaction) => transaction,
+        }
+    }
+}
 
 #[derive(sqlx::FromRow)]
 struct TableDefinitionDataRecord {
@@ -84,34 +95,6 @@ struct BulkPostPerformanceMetrics {
     script_exec_ms: u128,
     insert_ms: u128,
     index_queue_ms: u128,
-}
-
-impl BulkPostPerformanceMetrics {
-    fn diff(self, previous: Self) -> Self {
-        Self {
-            schema_lookup_ms: self
-                .schema_lookup_ms
-                .saturating_sub(previous.schema_lookup_ms),
-            table_lookup_ms: self
-                .table_lookup_ms
-                .saturating_sub(previous.table_lookup_ms),
-            column_mapping_ms: self
-                .column_mapping_ms
-                .saturating_sub(previous.column_mapping_ms),
-            validation_load_ms: self
-                .validation_load_ms
-                .saturating_sub(previous.validation_load_ms),
-            validation_run_ms: self
-                .validation_run_ms
-                .saturating_sub(previous.validation_run_ms),
-            script_fetch_ms: self
-                .script_fetch_ms
-                .saturating_sub(previous.script_fetch_ms),
-            script_exec_ms: self.script_exec_ms.saturating_sub(previous.script_exec_ms),
-            insert_ms: self.insert_ms.saturating_sub(previous.insert_ms),
-            index_queue_ms: self.index_queue_ms.saturating_sub(previous.index_queue_ms),
-        }
-    }
 }
 
 /// Inserts new record into a table with validation through associated scripts.
@@ -163,7 +146,13 @@ pub async fn post_table_data_idempotent_for_timezone(
     phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
     post_table_data_idempotent_with_selection_for_timezone(
-        db_pool, request, None, actor_id, idempotency_key, indexer_tx, user_timezone,
+        db_pool,
+        request,
+        None,
+        actor_id,
+        idempotency_key,
+        indexer_tx,
+        user_timezone,
         phone_country,
     )
     .await
@@ -180,8 +169,14 @@ pub async fn post_accounting_table_data_idempotent_for_timezone(
     phone_country: Option<&str>,
 ) -> Result<PostTableDataResponse, Status> {
     post_table_data_idempotent_with_selection_for_timezone(
-        db_pool, request, Some(exchange_rate_selection), actor_id, idempotency_key, indexer_tx,
-        user_timezone, phone_country,
+        db_pool,
+        request,
+        Some(exchange_rate_selection),
+        actor_id,
+        idempotency_key,
+        indexer_tx,
+        user_timezone,
+        phone_country,
     )
     .await
 }
@@ -303,6 +298,7 @@ async fn post_table_data_with_script_engine(
             selected_by_user_id,
             idempotency.clone(),
             link_display_cache.as_deref_mut(),
+            None,
         )
         .await;
         match result {
@@ -316,7 +312,39 @@ async fn post_table_data_with_script_engine(
             result => return result,
         }
     }
-    Err(crate::error::internal("Insert transaction retry loop exhausted"))
+    Err(crate::error::internal(
+        "Insert transaction retry loop exhausted",
+    ))
+}
+
+async fn post_table_data_with_script_engine_in_transaction(
+    db_pool: &PgPool,
+    transaction: &mut Transaction<'_, Postgres>,
+    request: PostTableDataRequest,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    script_engine_caches: Option<&mut execution::ScriptEngineCacheSet>,
+    bulk_metrics: Option<&mut BulkPostPerformanceMetrics>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+    selected_by_user_id: Option<Uuid>,
+    link_display_cache: Option<&mut LinkDisplayCache>,
+) -> Result<PostTableDataResponse, Status> {
+    post_table_data_attempt(
+        db_pool,
+        request,
+        indexer_tx,
+        script_engine_caches,
+        bulk_metrics,
+        false,
+        user_timezone,
+        phone_country,
+        None,
+        selected_by_user_id,
+        None,
+        link_display_cache,
+        Some(transaction),
+    )
+    .await
 }
 
 async fn post_table_data_attempt(
@@ -332,6 +360,7 @@ async fn post_table_data_attempt(
     selected_by_user_id: Option<Uuid>,
     idempotency: Option<PostIdempotency>,
     link_display_cache: Option<&mut LinkDisplayCache>,
+    external_transaction: Option<&mut Transaction<'_, Postgres>>,
 ) -> Result<PostTableDataResponse, Status> {
     let request_started = Instant::now();
     let profile_name = request.profile_name;
@@ -531,34 +560,38 @@ async fn post_table_data_attempt(
         metrics.table_lookup_ms += phase_start.elapsed().as_millis();
     }
 
-    // Execute validation scripts for computed columns
-    let mut tx = db_pool.begin().await.map_err(|error| {
-        crate::error::internal(format!("Failed to start data transaction: {}", error))
-    })?;
+    // Execute validation scripts and every resulting write in one transaction. Bulk/import
+    // callers lend us their transaction; ordinary single-row posts own and commit one here.
+    let owns_transaction = external_transaction.is_none();
+    let mut transaction = match external_transaction {
+        Some(transaction) => TransactionScope::Borrowed(transaction),
+        None => TransactionScope::Owned(db_pool.begin().await.map_err(|error| {
+            crate::error::internal(format!("Failed to start data transaction: {}", error))
+        })?),
+    };
     let transaction_started = Instant::now();
     let pre_transaction_ms = request_started.elapsed().as_millis();
     // Quantity projections use explicit target-row and per-ledger locks. READ COMMITTED lets a
     // waiter see the balance committed by the lock holder instead of aborting its stale snapshot.
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to isolate data transaction: {}", error))
-        })?;
+    if owns_transaction {
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut **transaction.as_mut())
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to isolate data transaction: {}", error))
+            })?;
+    }
+    let tx = transaction.as_mut();
     let account_definition_path = crate::accounting::resolve_account_definition_input(
-        &mut tx,
+        &mut *tx,
         &profile_name,
         table_def.id,
         &mut request.data,
     )
     .await?;
-    let link_writes = super::link_projections::resolve_writes(
-        &mut tx,
-        table_def.id,
-        &request.data,
-        None,
-    )
-    .await?;
+    let link_writes =
+        super::link_projections::resolve_writes(&mut *tx, table_def.id, &request.data, None)
+            .await?;
     let link_version_writes = link_writes.versions;
     let projection_writes = link_writes.projections;
     if let Some(idempotency) = &idempotency {
@@ -573,9 +606,11 @@ async fn post_table_data_attempt(
         .bind(&profile_name)
         .bind(&table_name)
         .bind(&idempotency.request_hash)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to reserve idempotency key: {}", error)))?
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to reserve idempotency key: {}", error))
+        })?
         .rows_affected()
             == 1;
 
@@ -588,7 +623,7 @@ async fn post_table_data_attempt(
                 )
                 .bind(idempotency.actor_id)
                 .bind(idempotency.key)
-                .fetch_one(&mut *tx)
+                .fetch_one(&mut **tx)
                 .await
                 .map_err(|error| {
                     crate::error::internal(format!("Failed to read idempotent result: {}", error))
@@ -608,12 +643,8 @@ async fn post_table_data_attempt(
                     "Committed idempotency record has no stored result",
                 ));
             };
-            tx.rollback().await.map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to close idempotent retry transaction: {}",
-                    error
-                ))
-            })?;
+            // Returning drops an owned transaction (which SQLx rolls back). This path is never
+            // used by an import transaction because staged rows do not carry idempotency keys.
             return Ok(PostTableDataResponse {
                 success: true,
                 message: "Data inserted successfully".into(),
@@ -633,7 +664,7 @@ async fn post_table_data_attempt(
            WHERE script.table_definitions_id = $1"#,
     )
     .bind(table_def.id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch scripts: {}", e)))?;
     let script_fetch_ms = phase_start.elapsed().as_millis();
@@ -672,7 +703,7 @@ async fn post_table_data_attempt(
         // Execute script to calculate expected value
         let phase_start = Instant::now();
         let script_context = crate::steel::snapshot::prepare_script_context(
-            &mut tx,
+            &mut *tx,
             script_record.id,
             &storage_schema_name,
             &table_name,
@@ -787,7 +818,10 @@ async fn post_table_data_attempt(
                     }
                 }
                 .map_err(|e| {
-                    crate::error::internal(format!("Failed to add null parameter for {}: {}", col, e))
+                    crate::error::internal(format!(
+                        "Failed to add null parameter for {}: {}",
+                        col, e
+                    ))
                 })?;
 
                 columns_list.push(format!("\"{}\"", sql_column_name));
@@ -963,11 +997,15 @@ async fn post_table_data_attempt(
                     .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
                 {
                     let currency = mapping.currency.as_deref().ok_or_else(|| {
-                        crate::error::internal(format!("MONEY column '{}' is missing its currency", col))
+                        crate::error::internal(format!(
+                            "MONEY column '{}' is missing its currency",
+                            col
+                        ))
                     })?;
                     let rounding = stored_rounding(&mapping.rounding)?;
                     *round_money(
-                        money_from_decimal(decimal_val, currency).map_err(crate::error::internal)?,
+                        money_from_decimal(decimal_val, currency)
+                            .map_err(crate::error::internal)?,
                         rounding,
                     )
                     .amount()
@@ -999,11 +1037,10 @@ async fn post_table_data_attempt(
         params.add(projection.value).map_err(|error| {
             crate::error::internal(format!("Failed to bind projection value: {error}"))
         })?;
-        columns_list.push(super::link_projections::quote(&projection.output_physical_name));
-        placeholders.push(format!(
-            "(${}::TEXT)::{}",
-            param_idx, projection.sql_type,
+        columns_list.push(super::link_projections::quote(
+            &projection.output_physical_name,
         ));
+        placeholders.push(format!("(${}::TEXT)::{}", param_idx, projection.sql_type,));
         param_idx += 1;
     }
 
@@ -1030,7 +1067,7 @@ async fn post_table_data_attempt(
 
     let phase_start = Instant::now();
     let result = sqlx::query_scalar_with::<_, i64, _>(sqlx::AssertSqlSafe(sql), params)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await;
     let insert_ms = phase_start.elapsed().as_millis();
     if let Some(metrics) = bulk_metrics.as_deref_mut() {
@@ -1096,7 +1133,7 @@ async fn post_table_data_attempt(
     let quantity_reconciliation_started = Instant::now();
     for (script_id, effects) in quantity_effects_by_script {
         crate::quantity_ledger::reconcile_script_quantity_effects(
-            &mut tx,
+            &mut *tx,
             &profile_name,
             table_def.id,
             inserted_id,
@@ -1119,7 +1156,7 @@ async fn post_table_data_attempt(
         .bind(physical_column)
         .bind(raw_value)
         .bind(source_timezone)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Failed to store raw temporal value: {}", error))
@@ -1129,14 +1166,14 @@ async fn post_table_data_attempt(
     let revision_sql = format!("SELECT row_revision FROM {} WHERE id = $1", qualified_table);
     let row_revision = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(revision_sql))
         .bind(inserted_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await
         .map_err(|error| {
             crate::error::internal(format!("Failed to read inserted row revision: {}", error))
         })?;
     let journal_id = crate::accounting::post_after_insert(
         db_pool,
-        &mut tx,
+        &mut *tx,
         schema_id,
         table_def.id,
         &table_name,
@@ -1148,14 +1185,16 @@ async fn post_table_data_attempt(
     )
     .await?;
     enqueue_search_index_job(
-        &mut tx,
+        &mut *tx,
         &profile_name,
         &table_name,
         inserted_id,
         SearchIndexOperation::Upsert,
     )
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to persist search indexing job: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to persist search indexing job: {error}"))
+    })?;
     if let Some(idempotency) = &idempotency {
         let updated = sqlx::query(
             r#"UPDATE table_data_post_idempotency
@@ -1166,17 +1205,23 @@ async fn post_table_data_attempt(
         .bind(inserted_id)
         .bind(row_revision)
         .bind(idempotency.actor_id)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to store idempotent result: {}", error)))?
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to store idempotent result: {}", error))
+        })?
         .rows_affected();
         if updated != 1 {
-            return Err(crate::error::internal("Failed to match reserved idempotency key"));
+            return Err(crate::error::internal(
+                "Failed to match reserved idempotency key",
+            ));
         }
     }
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to commit data transaction: {}", error))
-    })?;
+    if let TransactionScope::Owned(tx) = transaction {
+        tx.commit().await.map_err(|error| {
+            crate::error::internal(format!("Failed to commit data transaction: {}", error))
+        })?;
+    }
     if std::env::var_os("BENCHMARK_ORDER_LINE_TIMINGS").is_some()
         && table_name == "sales_order_lines"
     {
@@ -1295,129 +1340,24 @@ async fn post_table_data_bulk_with_actor_for_timezone(
         "Bulk table data insert started"
     );
 
-    let mut responses = Vec::with_capacity(row_count);
-    let mut script_engine_caches = execution::ScriptEngineCacheSet::new();
-    // Link definitions and label lookups are the same for every row of one
-    // request, so the rows of a chunk share them rather than each paying again.
-    let mut link_display_cache = LinkDisplayCache::new();
-    let mut perf_metrics = BulkPostPerformanceMetrics::default();
-    let mut slowest_row_ms = 0;
-    let mut slowest_row_index = 0;
-    let mut inserted_ids = Vec::with_capacity(row_count);
-
-    for (row_index, row) in request.rows.into_iter().enumerate() {
-        let row_start = Instant::now();
-        let row_metrics_start = perf_metrics;
-        let row_request = PostTableDataRequest {
-            profile_name: profile_name.clone(),
-            table_name: table_name.clone(),
-            data: row.data,
-        };
-
-        match post_table_data_with_script_engine(
-            db_pool,
-            row_request,
-            indexer_tx,
-            Some(&mut script_engine_caches),
-            Some(&mut perf_metrics),
-            false,
-            user_timezone,
-            phone_country,
-            None,
-            selected_by_user_id,
-            None,
-            Some(&mut link_display_cache),
-        )
-        .await
-        {
-            Ok(response) => {
-                let row_elapsed_ms = row_start.elapsed().as_millis();
-                let row_metrics = perf_metrics.diff(row_metrics_start);
-                if row_elapsed_ms > slowest_row_ms {
-                    slowest_row_ms = row_elapsed_ms;
-                    slowest_row_index = row_index;
-                }
-                if row_elapsed_ms >= BULK_POST_SLOW_ROW_LOG_MS {
-                    warn!(
-                        profile_name = %profile_name,
-                        table_name = %table_name,
-                        row_index,
-                        elapsed_ms = row_elapsed_ms,
-                        schema_lookup_ms = row_metrics.schema_lookup_ms,
-                        table_lookup_ms = row_metrics.table_lookup_ms,
-                        column_mapping_ms = row_metrics.column_mapping_ms,
-                        validation_load_ms = row_metrics.validation_load_ms,
-                        validation_run_ms = row_metrics.validation_run_ms,
-                        script_fetch_ms = row_metrics.script_fetch_ms,
-                        script_exec_ms = row_metrics.script_exec_ms,
-                        insert_ms = row_metrics.insert_ms,
-                        index_queue_ms = row_metrics.index_queue_ms,
-                        "Bulk table data insert row was slow"
-                    );
-                }
-
-                inserted_ids.push(response.inserted_id);
-                responses.push(response);
-
-                if responses.len() % BULK_POST_PROGRESS_LOG_ROWS == 0
-                    || responses.len() == row_count
-                {
-                    let elapsed = bulk_start.elapsed();
-                    let elapsed_secs = elapsed.as_secs_f64();
-                    let rows_per_second = if elapsed_secs > 0.0 {
-                        responses.len() as f64 / elapsed_secs
-                    } else {
-                        responses.len() as f64
-                    };
-                    info!(
-                        profile_name = %profile_name,
-                        table_name = %table_name,
-                        inserted_rows = responses.len(),
-                        total_rows = row_count,
-                        elapsed_ms = elapsed.as_millis(),
-                        rows_per_second,
-                        slowest_row_index,
-                        slowest_row_ms,
-                        schema_lookup_ms = perf_metrics.schema_lookup_ms,
-                        table_lookup_ms = perf_metrics.table_lookup_ms,
-                        column_mapping_ms = perf_metrics.column_mapping_ms,
-                        validation_load_ms = perf_metrics.validation_load_ms,
-                        validation_run_ms = perf_metrics.validation_run_ms,
-                        script_fetch_ms = perf_metrics.script_fetch_ms,
-                        script_exec_ms = perf_metrics.script_exec_ms,
-                        insert_ms = perf_metrics.insert_ms,
-                        index_queue_ms = perf_metrics.index_queue_ms,
-                        "Bulk table data insert progress"
-                    );
-                }
-            }
-            Err(status) => {
-                queue_bulk_index_update(indexer_tx, &profile_name, &table_name, inserted_ids).await;
-                warn!(
-                    profile_name = %profile_name,
-                    table_name = %table_name,
-                    failed_row_index = row_index,
-                    inserted_rows = responses.len(),
-                    total_rows = row_count,
-                    elapsed_ms = bulk_start.elapsed().as_millis(),
-                    schema_lookup_ms = perf_metrics.schema_lookup_ms,
-                    table_lookup_ms = perf_metrics.table_lookup_ms,
-                    column_mapping_ms = perf_metrics.column_mapping_ms,
-                    validation_load_ms = perf_metrics.validation_load_ms,
-                    validation_run_ms = perf_metrics.validation_run_ms,
-                    script_fetch_ms = perf_metrics.script_fetch_ms,
-                    script_exec_ms = perf_metrics.script_exec_ms,
-                    insert_ms = perf_metrics.insert_ms,
-                    index_queue_ms = perf_metrics.index_queue_ms,
-                    error = %status.message(),
-                    "Bulk table data insert failed"
-                );
-                return Err(bulk_row_failure(status, row_index, responses.len()));
-            }
-        }
-    }
-
-    queue_bulk_index_update(indexer_tx, &profile_name, &table_name, inserted_ids).await;
+    let rows: Vec<_> = request
+        .rows
+        .into_iter()
+        .map(|row| (table_name.clone(), row))
+        .collect();
+    let responses = apply_staged_rows_atomically(
+        db_pool,
+        &profile_name,
+        &rows,
+        selected_by_user_id,
+        indexer_tx,
+        user_timezone,
+        phone_country,
+    )
+    .await?
+    .into_iter()
+    .map(|(_, response)| response)
+    .collect::<Vec<_>>();
 
     let total_elapsed = bulk_start.elapsed();
     let total_elapsed_secs = total_elapsed.as_secs_f64();
@@ -1432,17 +1372,6 @@ async fn post_table_data_bulk_with_actor_for_timezone(
         row_count,
         elapsed_ms = total_elapsed.as_millis(),
         rows_per_second,
-        slowest_row_index,
-        slowest_row_ms,
-        schema_lookup_ms = perf_metrics.schema_lookup_ms,
-        table_lookup_ms = perf_metrics.table_lookup_ms,
-        column_mapping_ms = perf_metrics.column_mapping_ms,
-        validation_load_ms = perf_metrics.validation_load_ms,
-        validation_run_ms = perf_metrics.validation_run_ms,
-        script_fetch_ms = perf_metrics.script_fetch_ms,
-        script_exec_ms = perf_metrics.script_exec_ms,
-        insert_ms = perf_metrics.insert_ms,
-        index_queue_ms = perf_metrics.index_queue_ms,
         "Bulk table data insert completed"
     );
 
@@ -1453,6 +1382,155 @@ async fn post_table_data_bulk_with_actor_for_timezone(
     })
 }
 
+/// Applies rows from one or more staged chunks in one database transaction.
+/// The returned table names preserve staging order and are used only after commit
+/// to wake the search worker; the durable outbox rows are part of the transaction.
+pub(crate) async fn apply_staged_rows_atomically(
+    db_pool: &PgPool,
+    profile_name: &str,
+    rows: &[(
+        String,
+        common::proto::komp_ac::tables_data::PostTableDataBulkRow,
+    )],
+    actor_id: Option<Uuid>,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+) -> Result<Vec<(String, PostTableDataResponse)>, Status> {
+    for attempt in 1..=TRANSACTION_MAX_ATTEMPTS {
+        let result = apply_staged_rows_attempt(
+            db_pool,
+            profile_name,
+            rows,
+            actor_id,
+            indexer_tx,
+            user_timezone,
+            phone_country,
+        )
+        .await;
+        match result {
+            Err(status)
+                if attempt < TRANSACTION_MAX_ATTEMPTS
+                    && is_retryable_transaction_failure(&status) =>
+            {
+                warn!(attempt, "Retrying complete atomic import transaction");
+                wait_before_transaction_retry(attempt).await;
+            }
+            result => return result,
+        }
+    }
+    Err(crate::error::internal(
+        "Import transaction retry loop exhausted",
+    ))
+}
+
+async fn apply_staged_rows_attempt(
+    db_pool: &PgPool,
+    profile_name: &str,
+    rows: &[(
+        String,
+        common::proto::komp_ac::tables_data::PostTableDataBulkRow,
+    )],
+    actor_id: Option<Uuid>,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+) -> Result<Vec<(String, PostTableDataResponse)>, Status> {
+    let mut transaction = db_pool.begin().await.map_err(|error| {
+        crate::error::internal(format!("Failed to start import transaction: {error}"))
+    })?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to isolate import transaction: {error}"))
+        })?;
+
+    let responses = apply_staged_rows_in_transaction(
+        db_pool,
+        &mut transaction,
+        profile_name,
+        rows,
+        actor_id,
+        indexer_tx,
+        user_timezone,
+        phone_country,
+    )
+    .await?;
+
+    transaction.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to commit import transaction: {error}"))
+    })?;
+    notify_committed_import_rows(indexer_tx, profile_name, &responses).await;
+    Ok(responses)
+}
+
+pub(crate) async fn apply_staged_rows_in_transaction(
+    db_pool: &PgPool,
+    transaction: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+    rows: &[(
+        String,
+        common::proto::komp_ac::tables_data::PostTableDataBulkRow,
+    )],
+    actor_id: Option<Uuid>,
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    user_timezone: &str,
+    phone_country: Option<&str>,
+) -> Result<Vec<(String, PostTableDataResponse)>, Status> {
+    let mut responses = Vec::with_capacity(rows.len());
+    let mut script_engine_caches = execution::ScriptEngineCacheSet::new();
+    let mut link_display_cache = LinkDisplayCache::new();
+    let mut metrics = BulkPostPerformanceMetrics::default();
+
+    for (row_index, (table_name, row)) in rows.iter().enumerate() {
+        let request = PostTableDataRequest {
+            profile_name: profile_name.to_string(),
+            table_name: table_name.clone(),
+            data: row.data.clone(),
+        };
+        let response = match post_table_data_with_script_engine_in_transaction(
+            db_pool,
+            &mut *transaction,
+            request,
+            indexer_tx,
+            Some(&mut script_engine_caches),
+            Some(&mut metrics),
+            user_timezone,
+            phone_country,
+            actor_id,
+            Some(&mut link_display_cache),
+        )
+        .await
+        {
+            Ok(response) => response,
+            Err(status) => {
+                return Err(bulk_row_failure(status, row_index, 0));
+            }
+        };
+        responses.push((table_name.clone(), response));
+    }
+
+    Ok(responses)
+}
+
+pub(crate) async fn notify_committed_import_rows(
+    indexer_tx: &mpsc::Sender<IndexCommand>,
+    profile_name: &str,
+    responses: &[(String, PostTableDataResponse)],
+) {
+    let mut ids_by_table: HashMap<String, Vec<i64>> = HashMap::new();
+    for (table_name, response) in responses {
+        ids_by_table
+            .entry(table_name.clone())
+            .or_default()
+            .push(response.inserted_id);
+    }
+    for (table_name, ids) in ids_by_table {
+        queue_bulk_index_update(indexer_tx, profile_name, &table_name, ids).await;
+    }
+}
+
 fn bulk_row_failure(mut status: Status, row_index: usize, inserted_rows: usize) -> Status {
     if let Ok(value) = row_index.to_string().parse() {
         status.metadata_mut().insert(
@@ -1461,10 +1539,9 @@ fn bulk_row_failure(mut status: Status, row_index: usize, inserted_rows: usize) 
         );
     }
     if let Ok(value) = inserted_rows.to_string().parse() {
-        status.metadata_mut().insert(
-            common::grpc_error::BULK_INSERTED_ROWS_METADATA_KEY,
-            value,
-        );
+        status
+            .metadata_mut()
+            .insert(common::grpc_error::BULK_INSERTED_ROWS_METADATA_KEY, value);
     }
     status
 }
@@ -1492,8 +1569,8 @@ mod bulk_failure_tests {
     use super::*;
 
     #[test]
-    fn bulk_failure_preserves_backend_message_and_attaches_progress() {
-        let status = bulk_row_failure(Status::internal("reference: example"), 7, 7);
+    fn bulk_failure_preserves_backend_message_and_reports_no_committed_rows() {
+        let status = bulk_row_failure(Status::internal("reference: example"), 7, 0);
 
         assert_eq!(status.message(), "reference: example");
         assert_eq!(
@@ -1508,7 +1585,7 @@ mod bulk_failure_tests {
                 .metadata()
                 .get(common::grpc_error::BULK_INSERTED_ROWS_METADATA_KEY)
                 .and_then(|value| value.to_str().ok()),
-            Some("7")
+            Some("0")
         );
     }
 }
