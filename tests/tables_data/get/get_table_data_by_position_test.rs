@@ -1,10 +1,15 @@
 // tests/tables_data/handlers/get_table_data_by_position_test.rs
 use crate::common::{resolve_db_column_name, setup_test_db};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
-use common::proto::komp_ac::tables_data::{GetLastTableDataRequest, GetTableDataByPositionRequest};
+use common::proto::komp_ac::tables_data::{
+    GetAdjacentTableDataRequest, GetLastTableDataRequest, GetTableDataByPositionRequest,
+    RowIdDirection,
+};
 use rstest::{fixture, rstest};
 use server::table_definition::post_table_definition;
-use server::tables_data::{get_last_table_data, get_table_data_by_position};
+use server::tables_data::{
+    get_adjacent_table_data, get_last_table_data, get_table_data_by_position,
+};
 use sqlx::PgPool;
 use tonic;
 
@@ -86,20 +91,13 @@ async fn cleanup_test_environment(pool: &PgPool, schema_id: i64, profile_name: &
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_last_table_data_returns_count_and_last_visible_row(#[future] pool: PgPool) {
+async fn test_last_table_data_and_id_navigation_skip_deleted_rows(#[future] pool: PgPool) {
     let pool = pool.await;
     let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
     let firma_column = resolve_db_column_name(&pool, &profile_name, &table_name, "firma").await;
 
     let first_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"INSERT INTO "{}"."{}" ("{}") VALUES ('First') RETURNING id"#,
-        profile_name, table_name, firma_column
-    )))
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let last_visible_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Last visible') RETURNING id"#,
         profile_name, table_name, firma_column
     )))
     .fetch_one(&pool)
@@ -112,7 +110,14 @@ async fn test_last_table_data_returns_count_and_last_visible_row(#[future] pool:
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert!(first_id < last_visible_id && last_visible_id < deleted_id);
+    let last_visible_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Last visible') RETURNING id"#,
+        profile_name, table_name, firma_column
+    )))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(first_id < deleted_id && deleted_id < last_visible_id);
 
     let response = get_last_table_data(
         &pool,
@@ -124,11 +129,53 @@ async fn test_last_table_data_returns_count_and_last_visible_row(#[future] pool:
     .await
     .unwrap();
 
-    assert_eq!(response.total_count, 2);
+    assert_eq!(response.last_id, last_visible_id);
     assert_eq!(
         response.row.unwrap().data["id"],
         last_visible_id.to_string()
     );
+
+    let next = get_adjacent_table_data(
+        &pool,
+        GetAdjacentTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: table_name.clone(),
+            anchor_id: first_id,
+            direction: RowIdDirection::Next as i32,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        next.row.unwrap().data["id"],
+        last_visible_id.to_string()
+    );
+
+    let previous = get_adjacent_table_data(
+        &pool,
+        GetAdjacentTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: table_name.clone(),
+            anchor_id: last_visible_id,
+            direction: RowIdDirection::Previous as i32,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(previous.row.unwrap().data["id"], first_id.to_string());
+
+    let after_last = get_adjacent_table_data(
+        &pool,
+        GetAdjacentTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: table_name.clone(),
+            anchor_id: last_visible_id,
+            direction: RowIdDirection::Next as i32,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(after_last.row.is_none(), "soft-deleted ids must be skipped");
 
     cleanup_test_environment(&pool, schema_id, &profile_name).await;
 }
@@ -150,7 +197,7 @@ async fn test_last_table_data_returns_no_row_for_empty_table(#[future] pool: PgP
     .await
     .unwrap();
 
-    assert_eq!(response.total_count, 0);
+    assert_eq!(response.last_id, 0);
     assert!(response.row.is_none());
 
     cleanup_test_environment(&pool, schema_id, &profile_name).await;

@@ -25,7 +25,9 @@ use super::status::{
 pub use delete_table_data::delete_table_data;
 pub use get_ecb_conversion_evidence::list_ecb_conversion_evidence;
 pub use get_last_table_data::{
-    get_last_table_data, get_last_table_data_for_timezone,
+    get_adjacent_table_data, get_adjacent_table_data_for_timezone_with_link_access,
+    get_last_table_data,
+    get_last_table_data_for_timezone,
     get_last_table_data_for_timezone_with_link_access,
 };
 pub use get_table_data::{
