@@ -5,6 +5,7 @@
 #![allow(clippy::uninlined_format_args)]
 
 pub mod accounting;
+#[cfg_attr(not(feature = "datafusion"), path = "analytics_disabled.rs")]
 pub mod analytics;
 pub mod app;
 pub mod auth;

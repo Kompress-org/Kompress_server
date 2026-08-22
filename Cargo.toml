@@ -5,20 +5,24 @@ edition.workspace = true
 license = "AGPL-3.0-or-later"
 
 [features]
-default = ["embedded-postgres"]
+default = []
+full = ["datafusion", "tantivy"]
+full-embed = ["full", "embedded-postgres"]
+datafusion = ["dep:datafusion", "dep:datafusion-table-providers"]
+tantivy = ["common/tantivy", "dep:search", "dep:tantivy"]
 embedded-postgres = ["dep:postgresql_embedded", "postgresql_embedded/bundled"]
 portable-postgres = ["dep:postgresql_embedded", "dep:flate2", "dep:tar", "dep:tempfile"]
 
 [dependencies]
 web = { path = "../web" }
 common = { path = "../common" }
-search = { path = "../search" }
+search = { path = "../search", optional = true }
 # steel-decimal = { path = "../../steel-decimal" }
 steel-decimal = { version = "1.1.0" }
 validation-core = { package = "tui-canvas-validation-core", path = "../tui-canvas/tui-canvas-validation-core" }
 
 anyhow = { workspace = true }
-tantivy = { workspace = true }
+tantivy = { workspace = true, optional = true }
 prost = "0.14.4"
 prost-types = { workspace = true }
 csv = "1.4.0"
@@ -71,8 +75,8 @@ once_cell = "1.21.4"
 unicode-width = { workspace = true }
 casbin = { version = "2.20.0", default-features = false, features = ["runtime-tokio", "incremental"] }
 clap = "4.6.3"
-datafusion = { version = "54.0.0", default-features = false, features = ["datetime_expressions", "math_expressions", "regex_expressions", "sql", "string_expressions"] }
-datafusion-table-providers = { version = "0.12.0", default-features = false, features = ["postgres"] }
+datafusion = { version = "54.0.0", optional = true, default-features = false, features = ["datetime_expressions", "math_expressions", "regex_expressions", "sql", "string_expressions"] }
+datafusion-table-providers = { version = "0.12.0", optional = true, default-features = false, features = ["postgres"] }
 futures = "0.3.32"
 tokio-stream = "0.1.18"
 

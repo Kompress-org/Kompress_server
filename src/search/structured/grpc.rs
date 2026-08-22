@@ -348,7 +348,7 @@ async fn execute_query(
     column_mappings: &[TableColumnMapping],
     row_display_columns: &[String],
 ) -> Result<Vec<QueryRow>, Status> {
-    let account_projection = search::AccountPathProjection::load(
+    let account_projection = super::account_projection::AccountPathProjection::load(
         pool,
         profile_name,
         table_name,

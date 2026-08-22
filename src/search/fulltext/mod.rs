@@ -8,3 +8,4 @@ pub use indexer::{
     enqueue_search_index_job, enqueue_table_search_reindex, indexer_task,
     initialize_search_indexes, notify_indexer, synchronize_search_index,
 };
+pub use search::SearcherServer;

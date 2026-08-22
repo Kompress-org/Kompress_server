@@ -2,7 +2,9 @@ use tonic::transport::Server;
 use tonic_reflection::server::Builder as ReflectionBuilder;
 
 use crate::accounting::grpc::AccountingServiceImpl;
-use crate::analytics::{AnalyticsEngine, AnalyticsRuntime, AnalyticsServiceImpl};
+use crate::analytics::{
+    AnalyticsEngine, AnalyticsRuntime, AnalyticsServiceImpl, AnalyticsServiceServer,
+};
 use crate::auth::grpc::AuthServiceImpl;
 use crate::auth::middleware::AuthLayer;
 use crate::db::DatabaseConfig;
@@ -10,10 +12,10 @@ use crate::document_data::grpc::DocumentDataServiceImpl;
 use crate::dump::grpc::BackupServiceImpl;
 use crate::ecb::grpc::EcbServiceImpl;
 use crate::ecb::spawn_ecb_importer;
-use crate::search::fulltext::AuthorizedSearchService;
 use crate::search::structured::Search2Service;
 use crate::search::{
-    IndexCommand, indexer_task, initialize_search_indexes, synchronize_search_index,
+    AuthorizedSearchService, IndexCommand, SearcherServer, indexer_task, initialize_search_indexes,
+    synchronize_search_index,
 };
 use crate::table_definition::grpc::TableDefinitionService;
 use crate::table_script::grpc::TableScriptService;
@@ -23,9 +25,7 @@ use crate::tables_data::grpc::TablesDataService;
 use crate::tables_data::idempotency_cleanup::spawn_post_idempotency_cleanup;
 use common::proto::komp_ac::FILE_DESCRIPTOR_SET;
 use common::proto::komp_ac::{
-    accounting::accounting_server::AccountingServer,
-    analytics::analytics_service_server::AnalyticsServiceServer,
-    auth::auth_service_server::AuthServiceServer,
+    accounting::accounting_server::AccountingServer, auth::auth_service_server::AuthServiceServer,
     backup::backup_service_server::BackupServiceServer,
     document_data::document_data_service_server::DocumentDataServiceServer,
     ecb::ecb_service_server::EcbServiceServer, search2::search2_server::Search2Server,
@@ -35,7 +35,6 @@ use common::proto::komp_ac::{
     table_validation::table_validation_service_server::TableValidationServiceServer,
     tables_data::tables_data_server::TablesDataServer,
 };
-use search::SearcherServer;
 use std::path::Path;
 use tokio::sync::mpsc;
 use tokio::time::{Duration, sleep};
