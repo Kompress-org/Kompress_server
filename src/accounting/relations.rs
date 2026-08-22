@@ -129,6 +129,19 @@ pub(crate) async fn resolve_accounting_relations_in_transaction(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
 ) -> Result<AccountingRelations, Status> {
+    find_accounting_relations_in_transaction(tx, profile_name)
+        .await?
+        .ok_or_else(|| {
+            Status::failed_precondition(format!(
+                "Accounting is not enabled for profile '{profile_name}'"
+            ))
+        })
+}
+
+pub(crate) async fn find_accounting_relations_in_transaction(
+    tx: &mut Transaction<'_, Postgres>,
+    profile_name: &str,
+) -> Result<Option<AccountingRelations>, Status> {
     let profile = sqlx::query_as::<_, (i64, String)>(
         r#"SELECT schema_meta.id, schema_meta.name
            FROM schemas schema_meta
@@ -145,13 +158,10 @@ pub(crate) async fn resolve_accounting_relations_in_transaction(
     .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?
-    .ok_or_else(|| {
-        Status::failed_precondition(format!(
-            "Accounting is not enabled for profile '{profile_name}'"
-        ))
-    })?;
-    Ok(AccountingRelations::new(profile.0, profile.1))
+    .map_err(|error| crate::error::internal(format!("Accounting lookup failed: {error}")))?;
+    Ok(profile.map(|(schema_id, profile_name)| {
+        AccountingRelations::new(schema_id, profile_name)
+    }))
 }
 
 pub(crate) async fn resolve_accounting_relations_for_schema_id(

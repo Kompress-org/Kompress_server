@@ -38,7 +38,8 @@ use crate::accounting::periods::lifecycle::{
 use crate::accounting::provisioning::SUPPORTED_ACCOUNTING_CURRENCY;
 use crate::accounting::relations::{
     AccountingRelations, accounting_currency, journal_lines_definition_id,
-    resolve_accounting_relations, resolve_accounting_relations_in_transaction,
+    find_accounting_relations_in_transaction, resolve_accounting_relations,
+    resolve_accounting_relations_in_transaction,
 };
 use super::{AccountPath, PostingLine, PostingPlan, ValidatedPosting};
 
@@ -972,7 +973,9 @@ pub async fn soft_delete_source_lines(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to resolve source profile: {error}")))?
     .ok_or_else(|| Status::not_found("Source table definition was not found"))?;
-    let relations = resolve_accounting_relations_in_transaction(tx, &profile_name).await?;
+    let Some(relations) = find_accounting_relations_in_transaction(tx, &profile_name).await? else {
+        return Ok(());
+    };
     let affected_journals = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.id,
                   journal.closed_at IS NOT NULL AS closed
