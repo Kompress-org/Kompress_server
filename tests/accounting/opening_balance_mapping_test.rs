@@ -1,25 +1,22 @@
-use crate::common::{setup_isolated_db, test_profile_name};
+use crate::common::{ensure_account, provision_accounting, setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
     AccountingPeriodType, CloseAccountingPeriodRequest, CloseJournalRequest,
-    ConfigureAccountingPeriodRequest, EnsureAccountRequest, JournalLineInput, JournalSide,
-    GenerateAccountingTransferRequest, ListOpeningBalanceAccountsRequest,
-    ListPeriodBalancesRequest, MapOpeningBalanceAccountRequest, OpeningBalanceStatus,
-    PostJournalRequest,
+    ConfigureAccountingPeriodRequest, EnsureAccountRequest, GenerateAccountingTransferRequest,
+    JournalLineInput, JournalSide, ListOpeningBalanceAccountsRequest, ListPeriodBalancesRequest,
+    MapOpeningBalanceAccountRequest, OpeningBalanceStatus, PostJournalRequest,
 };
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
 };
-use server::accounting::{
-    SUPPORTED_ACCOUNTING_CURRENCY, close_accounting_period, close_journal,
-    configure_accounting_period, ensure_account, list_opening_balance_accounts,
-    generate_accounting_transfer, list_period_balances, map_opening_balance_account,
-    post_journal_for_actor, provision_accounts_system_table, provision_journal_system_table,
-};
-use server::quantity_ledger::provision_quantity_ledger_system_table;
-use server::table_definition::post_table_definition;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
+use server::accounting::{
+    close_accounting_period, close_journal, configure_accounting_period,
+    generate_accounting_transfer, list_opening_balance_accounts, list_period_balances,
+    map_opening_balance_account, post_journal_for_actor,
+};
+use server::table_definition::post_table_definition;
 use sqlx::{Executor, PgPool};
 use tonic::Code;
 use uuid::Uuid;
@@ -34,31 +31,17 @@ async fn provision_profile(pool: &PgPool, profile_name: &str, create: bool) {
         .await
         .expect("physical profile schema must be created");
     }
-    let schema_id = sqlx::query_scalar::<_, i64>(
+    sqlx::query(
         r#"INSERT INTO schemas (name)
            VALUES ($1)
-           ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-           RETURNING id"#,
+           ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name"#,
     )
     .bind(profile_name)
-    .fetch_one(&mut *tx)
+    .execute(&mut *tx)
     .await
     .expect("profile metadata must exist");
-    provision_journal_system_table(
-        &mut tx,
-        schema_id,
-        profile_name,
-        Some(SUPPORTED_ACCOUNTING_CURRENCY),
-    )
-    .await
-    .expect("journal accounting must be provisioned");
-    provision_quantity_ledger_system_table(&mut tx, schema_id, profile_name)
-        .await
-        .expect("quantity ledger must be provisioned");
-    provision_accounts_system_table(&mut tx, schema_id, profile_name)
-        .await
-        .expect("accounts must be provisioned");
     tx.commit().await.expect("profile provisioning must commit");
+    provision_accounting(pool, profile_name).await;
 }
 
 fn lines(debit: &str, credit: &str, amount: &str) -> Vec<JournalLineInput> {
@@ -109,6 +92,22 @@ async fn post_closed_in_currency(
     lines: Vec<JournalLineInput>,
     accountant_id: Uuid,
 ) {
+    for account in lines
+        .iter()
+        .map(|line| line.account.as_str())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        ensure_account(
+            pool,
+            EnsureAccountRequest {
+                profile_name: profile_name.to_string(),
+                account: account.to_string(),
+                denomination_currency: currency.to_string(),
+            },
+        )
+        .await
+        .expect("journal account must be defined through the dynamic ACCOUNT table");
+    }
     let journal = post_journal_for_actor(
         pool,
         PostJournalRequest {
@@ -136,12 +135,7 @@ async fn post_closed_in_currency(
     .expect("journal must close");
 }
 
-async fn import_ecb_rate(
-    pool: &PgPool,
-    rate_date: Date,
-    currency: &str,
-    units_per_eur: Decimal,
-) {
+async fn import_ecb_rate(pool: &PgPool, rate_date: Date, currency: &str, units_per_eur: Decimal) {
     let payload_hash = "b".repeat(64);
     let batch_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO ecb_import_batches (requested_from, requested_through, endpoint)
@@ -735,7 +729,10 @@ async fn unmapped_source_balances_report_value_left_behind() {
     .await
     .expect("February must list against the frozen January snapshot");
     assert_eq!(frozen.unmapped_source_balances.len(), 1);
-    assert_eq!(frozen.unmapped_source_balances[0].unmapped_balance, "-10000");
+    assert_eq!(
+        frozen.unmapped_source_balances[0].unmapped_balance,
+        "-10000"
+    );
     assert_eq!(
         frozen.unmapped_source_balances[0].status,
         i32::from(OpeningBalanceStatus::Final),
@@ -1002,7 +999,8 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
         PostTableDefinitionRequest {
             global: false,
             table_name: "period_transfers".to_string(),
-            columns: vec![ColumnDefinition { required: false,
+            columns: vec![ColumnDefinition {
+                required: false,
                 name: "accounting_transfer".to_string(),
                 field_type: "accounting_transfer".to_string(),
                 rounding: MoneyRounding::None.into(),

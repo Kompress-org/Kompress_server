@@ -19,7 +19,8 @@ pub struct SingleColumnAliasChange {
 pub async fn set_single_column_alias(
     pool: &PgPool,
     request: SingleColumnAliasChange,
-) -> Result<common::proto::komp_ac::table_definition::SetColumnPresentationResponse, tonic::Status> {
+) -> Result<common::proto::komp_ac::table_definition::SetColumnPresentationResponse, tonic::Status>
+{
     use common::proto::komp_ac::table_definition::{
         ColumnPresentation, SetColumnPresentationRequest,
     };
@@ -278,51 +279,246 @@ pub async fn resolve_db_column_names(
 
 /// Provision accounting and explicitly add the administrator-owned custom-rate table.
 pub async fn provision_accounting(pool: &PgPool, profile_name: &str) {
-    use server::accounting::{
-        SUPPORTED_ACCOUNTING_CURRENCY, provision_accounts_system_table,
-        provision_journal_system_table,
-    };
-    use server::quantity_ledger::provision_quantity_ledger_system_table;
+    use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 
-    let mut tx = pool
+    // These isolated fixtures insert profile metadata directly instead of using
+    // the normal first-table profile creation path. Restore the production
+    // invariant that every profile already owns its managed quantity ledger.
+    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+        .bind(profile_name)
+        .fetch_one(pool)
+        .await
+        .expect("test profile metadata must exist");
+    let mut transaction = pool
         .begin()
         .await
-        .expect("accounting provisioning transaction must start");
-    let schema_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO schemas (name)
-           VALUES ($1)
-           ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-           RETURNING id"#,
-    )
-    .bind(profile_name)
-    .fetch_one(&mut *tx)
-    .await
-    .expect("accounting test profile must exist");
-    provision_journal_system_table(
-        &mut tx,
+        .expect("quantity-ledger fixture transaction must start");
+    server::quantity_ledger::provision_quantity_ledger_system_table(
+        &mut transaction,
         schema_id,
         profile_name,
-        Some(SUPPORTED_ACCOUNTING_CURRENCY),
     )
     .await
-    .expect("accounting bundle must be provisioned");
-    provision_quantity_ledger_system_table(&mut tx, schema_id, profile_name)
+    .expect("test profile must have its normal managed quantity ledger");
+    transaction
+        .commit()
         .await
-        .expect("quantity ledger must be provisioned");
-    provision_accounts_system_table(&mut tx, schema_id, profile_name)
+        .expect("quantity-ledger fixture must commit");
+
+    let has_catalog = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM profile_account_definitions account_definition
+               JOIN schemas profile ON profile.id = account_definition.schema_id
+               WHERE profile.name = $1
+           )"#,
+    )
+    .bind(profile_name)
+    .fetch_one(pool)
+    .await
+    .expect("account catalogue metadata must be readable");
+    if !has_catalog {
+        server::table_definition::post_table_definition(
+            pool,
+            PostTableDefinitionRequest {
+                profile_name: profile_name.to_string(),
+                table_name: "chart_of_accounts".to_string(),
+                accounting_currency: "EUR".to_string(),
+                columns: vec![ColumnDefinition {
+                    name: "account".to_string(),
+                    field_type: "account".to_string(),
+                    ..Default::default()
+                }],
+                row_display_columns: vec!["account".to_string()],
+                ..Default::default()
+            },
+        )
         .await
-        .expect("account tracking must be provisioned");
-    tx.commit()
-        .await
-        .expect("accounting provisioning must commit");
+        .expect("dynamic account catalogue must provision accounting");
+    }
 
     use common::proto::komp_ac::table_definition::CreateCustomExchangeRatesTableRequest;
-    server::table_definition::create_custom_exchange_rates_table(
+    let has_custom_rates = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM table_definitions definition
+               JOIN schemas profile ON profile.id = definition.schema_id
+               WHERE profile.name = $1
+                 AND definition.table_name = 'custom_exchange_rates'
+                 AND definition.deleted = FALSE
+           )"#,
+    )
+    .bind(profile_name)
+    .fetch_one(pool)
+    .await
+    .expect("custom-rate metadata must be readable");
+    if !has_custom_rates {
+        server::table_definition::create_custom_exchange_rates_table(
+            pool,
+            CreateCustomExchangeRatesTableRequest {
+                profile_name: profile_name.to_string(),
+            },
+        )
+        .await
+        .expect("admin custom-rate table must be created");
+    }
+}
+
+/// Compatibility fixture for tests of downstream accounting behavior.
+/// Production creates accounts by posting rows to the dynamic account catalogue.
+pub async fn ensure_account(
+    pool: &PgPool,
+    request: common::proto::komp_ac::accounting::EnsureAccountRequest,
+) -> Result<common::proto::komp_ac::accounting::Account, tonic::Status> {
+    use common::proto::komp_ac::tables_data::PostTableDataRequest;
+    use prost_types::{Value, value::Kind};
+    use server::search::IndexCommand;
+
+    let profile_currency = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT accounting_currency FROM schemas WHERE name = $1",
+    )
+    .bind(&request.profile_name)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| tonic::Status::internal(error.to_string()))?
+    .flatten()
+    .ok_or_else(|| tonic::Status::failed_precondition("Profile accounting currency is missing"))?;
+    let denomination_currency = if request.denomination_currency.is_empty() {
+        profile_currency.clone()
+    } else {
+        request.denomination_currency.to_ascii_uppercase()
+    };
+
+    if let Ok(id) = server::accounting::resolve_external_account_id(
         pool,
-        CreateCustomExchangeRatesTableRequest {
-            profile_name: profile_name.to_string(),
-        },
+        &request.profile_name,
+        &request.account,
+        &denomination_currency,
     )
     .await
-    .expect("admin custom-rate table must be created");
+        && has_active_account_row(pool, &request.profile_name, id).await?
+    {
+        return load_test_account(pool, &request.profile_name, id, &request.account).await;
+    }
+
+    // The path already exists, but in another denomination. Preserve the old
+    // fixture's conflict semantics instead of trying to insert a duplicate row.
+    if denomination_currency != profile_currency
+        && let Ok(id) = server::accounting::resolve_external_account_id(
+            pool,
+            &request.profile_name,
+            &request.account,
+            &profile_currency,
+        )
+        .await
+        && has_active_account_row(pool, &request.profile_name, id).await?
+    {
+        return Err(tonic::Status::failed_precondition(format!(
+            "Account '{}' already exists in another currency",
+            request.account
+        )));
+    }
+
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    server::tables_data::post_table_data(
+        pool,
+        PostTableDataRequest {
+            profile_name: request.profile_name.clone(),
+            table_name: "chart_of_accounts".to_string(),
+            data: HashMap::from([(
+                "account".to_string(),
+                Value {
+                    kind: Some(Kind::StringValue(request.account.clone())),
+                },
+            )]),
+        },
+        &indexer_tx,
+    )
+    .await?;
+
+    let id = server::accounting::resolve_external_account_id(
+        pool,
+        &request.profile_name,
+        &request.account,
+        &profile_currency,
+    )
+    .await?;
+    if denomination_currency != profile_currency {
+        let ledger = format!(
+            "\"{}\".ledger_accounts",
+            request.profile_name.replace('"', "\"\"")
+        );
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {ledger} SET denomination_currency = $1 WHERE id = $2"
+        )))
+        .bind(&denomination_currency)
+        .bind(id)
+        .execute(pool)
+        .await
+        .map_err(|error| tonic::Status::internal(error.to_string()))?;
+    }
+    load_test_account(pool, &request.profile_name, id, &request.account).await
+}
+
+async fn has_active_account_row(
+    pool: &PgPool,
+    profile_name: &str,
+    account_id: i64,
+) -> Result<bool, tonic::Status> {
+    let (table_name, physical_name) = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT definition.table_name, column_definition.physical_name
+           FROM profile_account_definitions account_definition
+           JOIN schemas profile ON profile.id = account_definition.schema_id
+           JOIN table_definitions definition
+             ON definition.id = account_definition.table_definition_id
+           JOIN table_definition_columns column_definition
+             ON column_definition.id = account_definition.account_column_id
+           WHERE profile.name = $1 AND definition.deleted = FALSE"#,
+    )
+    .bind(profile_name)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| tonic::Status::internal(error.to_string()))?;
+    let source = format!(
+        "\"{}\".\"{}\"",
+        profile_name.replace('"', "\"\""),
+        table_name.replace('"', "\"\"")
+    );
+    let column = format!("\"{}\"", physical_name.replace('"', "\"\""));
+    sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        "SELECT EXISTS (SELECT 1 FROM {source} WHERE {column} = $1 AND deleted = FALSE)"
+    )))
+    .bind(account_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| tonic::Status::internal(error.to_string()))
+}
+
+async fn load_test_account(
+    pool: &PgPool,
+    profile_name: &str,
+    id: i64,
+    account: &str,
+) -> Result<common::proto::komp_ac::accounting::Account, tonic::Status> {
+    let ledger = format!("\"{}\".ledger_accounts", profile_name.replace('"', "\"\""));
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT parent_account_id, segment, denomination_currency FROM {ledger} WHERE id = $1"
+    )))
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| tonic::Status::internal(error.to_string()))?;
+    Ok(common::proto::komp_ac::accounting::Account {
+        id,
+        parent_account_id: row
+            .try_get("parent_account_id")
+            .map_err(|error| tonic::Status::internal(error.to_string()))?,
+        segment: row
+            .try_get("segment")
+            .map_err(|error| tonic::Status::internal(error.to_string()))?,
+        account: account.to_string(),
+        denomination_currency: row
+            .try_get("denomination_currency")
+            .map_err(|error| tonic::Status::internal(error.to_string()))?,
+    })
 }

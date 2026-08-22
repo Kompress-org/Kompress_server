@@ -2,7 +2,9 @@
 //! only by asking for it, so two accounting cases on the same day can be converted
 //! differently and on purpose. Asking for nothing always means the ECB reference rate.
 
-use common::proto::komp_ac::accounting::{JournalLineInput, JournalSide, PostJournalRequest};
+use common::proto::komp_ac::accounting::{
+    EnsureAccountRequest, JournalLineInput, JournalSide, PostJournalRequest,
+};
 use common::proto::komp_ac::ecb::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
     ListEcbConversionEvidenceRequest, PreviewEcbConversionRequest,
@@ -30,7 +32,7 @@ use std::collections::HashMap;
 use tonic::Status;
 use uuid::Uuid;
 
-use crate::common::{provision_accounting, setup_isolated_db, test_profile_name};
+use crate::common::{ensure_account, provision_accounting, setup_isolated_db, test_profile_name};
 
 const FRIDAY: (i16, i8, i8) = (2026, 7, 3);
 const MONDAY: (i16, i8, i8) = (2026, 7, 6);
@@ -834,6 +836,16 @@ async fn posted_line(pool: &PgPool, profile_name: &str, journal_id: i64) -> (Dec
 #[tokio::test]
 async fn two_postings_on_one_day_can_use_different_rates() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
+    ensure_account(
+        &pool,
+        EnsureAccountRequest {
+            profile_name: profile_name.clone(),
+            account: "501".to_string(),
+            denomination_currency: "USD".to_string(),
+        },
+    )
+    .await
+    .expect("foreign posting account must be defined through the dynamic ACCOUNT table");
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
            VALUES ('different-rates-accountant', 'accountant', 'Europe/Bratislava', 'SK')

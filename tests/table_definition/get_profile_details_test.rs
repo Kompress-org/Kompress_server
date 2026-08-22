@@ -78,7 +78,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
 
 #[tokio::test]
 #[parallel(db)]
-async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
+async fn creating_an_ordinary_profile_table_does_not_enable_accounting() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("managed_accounting");
 
@@ -91,7 +91,7 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
         }),
     )
     .await
-    .expect("managed accounting tables must be visible in profile details")
+    .expect("ordinary and quantity-ledger tables must be visible in profile details")
     .into_inner();
 
     let table_names = response
@@ -99,68 +99,27 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
         .iter()
         .map(|table| table.name.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(
-        table_names,
-        vec![
-            "ledger_accounts",
-            "customers",
-            "custom_exchange_rates",
-            "general_ledger",
-            "journal_lines",
-            "quantity_ledger"
-        ]
-    );
+    assert_eq!(table_names, vec!["customers", "quantity_ledger"]);
     let managed_tables = response
         .tables
         .iter()
         .filter(|table| table.name != "customers")
         .collect::<Vec<_>>();
-    assert!(
-        managed_tables
-            .iter()
-            .all(|table| table.table_kind == "system")
-    );
-    // Every managed table is backend-owned except the user-maintained account identity
-    // and custom exchange rates.
-    assert!(
-        managed_tables
-            .iter()
-            .filter(|table| !matches!(table.name.as_str(), "ledger_accounts" | "custom_exchange_rates"))
-            .all(|table| table
-                .column_behaviors
-                .values()
-                .all(|behavior| behavior.read_only))
-    );
-    let accounts = managed_tables
-        .iter()
-        .find(|table| table.name == "ledger_accounts")
-        .expect("the canonical accounts table belongs to the accounting bundle");
-    assert!(
-        accounts
-            .column_behaviors
-            .values()
-            .all(|behavior| behavior.read_only)
-    );
-    let custom_rates = managed_tables
-        .iter()
-        .find(|table| table.name == "custom_exchange_rates")
-        .expect("the custom rate table belongs to the accounting bundle");
-    assert!(
-        custom_rates
-            .column_behaviors
-            .values()
-            .all(|behavior| !behavior.read_only)
-    );
+    assert_eq!(managed_tables.len(), 1);
+    assert_eq!(managed_tables[0].name, "quantity_ledger");
+    assert_eq!(managed_tables[0].table_kind, "system");
+    assert!(managed_tables[0]
+        .column_behaviors
+        .values()
+        .all(|behavior| behavior.read_only));
 
     let physical_tables = sqlx::query_as::<_, (String, String)>(
         r#"SELECT relation.relname, relation.relkind::TEXT
            FROM pg_class relation
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
            WHERE namespace.nspname = $1
-             AND relation.relname IN (
-                 'ledger_accounts', 'custom_exchange_rates', 'general_ledger',
-                 'journal_lines', 'quantity_ledger'
-             )
+             AND relation.relname IN ('ledger_accounts', 'custom_exchange_rates',
+                 'general_ledger', 'journal_lines', 'quantity_ledger')
            ORDER BY relation.relname"#,
     )
     .bind(&profile_name)
@@ -169,13 +128,7 @@ async fn creating_a_profile_table_also_creates_the_managed_accounting_bundle() {
     .expect("managed accounting relations must be inspectable");
     assert_eq!(
         physical_tables,
-        vec![
-            ("ledger_accounts".to_string(), "r".to_string()),
-            ("custom_exchange_rates".to_string(), "r".to_string()),
-            ("general_ledger".to_string(), "r".to_string()),
-            ("journal_lines".to_string(), "r".to_string()),
-            ("quantity_ledger".to_string(), "r".to_string()),
-        ]
+        vec![("quantity_ledger".to_string(), "r".to_string())]
     );
 }
 
@@ -311,7 +264,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
     .into_inner();
 
     assert_eq!(response.profile_name, profile_name);
-    assert_eq!(response.tables.len(), 6);
+    assert_eq!(response.tables.len(), 2);
 
     let table = response
         .tables
@@ -329,20 +282,12 @@ async fn get_profile_details_returns_tables_and_scripts() {
     assert_eq!(table.scripts[0].description, "Computed value");
     assert!(!table.scripts[0].script.is_empty());
 
-    for managed_name in [
-        "ledger_accounts",
-        "custom_exchange_rates",
-        "general_ledger",
-        "journal_lines",
-        "quantity_ledger",
-    ] {
-        let managed = response
-            .tables
-            .iter()
-            .find(|table| table.name == managed_name)
-            .expect("managed accounting table must be present");
-        assert_eq!(managed.table_kind, "system");
-    }
+    let quantity_ledger = response
+        .tables
+        .iter()
+        .find(|table| table.name == "quantity_ledger")
+        .expect("new profiles retain their managed quantity ledger");
+    assert_eq!(quantity_ledger.table_kind, "system");
 }
 
 #[tokio::test]

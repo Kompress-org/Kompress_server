@@ -1,9 +1,12 @@
-use crate::common::{SingleColumnAliasChange, set_single_column_alias, setup_isolated_db, test_profile_name};
+use crate::common::{
+    SingleColumnAliasChange, ensure_account, provision_accounting, set_single_column_alias,
+    setup_isolated_db, test_profile_name,
+};
 use common::proto::komp_ac::accounting::{
     CloseJournalRequest, CorrectJournalRequest, EnsureAccountRequest, GetAccountingStatusRequest,
     GetJournalRequest, JournalLineCorrection, JournalLineInput, JournalSide,
-    ListUnbalancedJournalsRequest, PostJournalRequest, ReopenJournalRequest,
-    SearchJournalsRequest, SoftDeleteJournalLineRequest,
+    ListUnbalancedJournalsRequest, PostJournalRequest, ReopenJournalRequest, SearchJournalsRequest,
+    SoftDeleteJournalLineRequest,
 };
 use common::proto::komp_ac::ecb::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
@@ -22,13 +25,11 @@ use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::accounting::{
-    SUPPORTED_ACCOUNTING_CURRENCY, close_journal, correct_journal, ensure_account,
-    get_accounting_status, get_journal, list_unbalanced_journals, post_journal,
-    post_journal_for_actor, provision_accounts_system_table,
+    SUPPORTED_ACCOUNTING_CURRENCY, close_journal, correct_journal, get_accounting_status,
+    get_journal, list_unbalanced_journals, post_journal, post_journal_for_actor,
     provision_journal_system_table, reopen_journal, search_journals, soft_delete_journal_line,
 };
 use server::search::IndexCommand;
-use server::quantity_ledger::provision_quantity_ledger_system_table;
 use server::table_definition::post_table_definition;
 use server::tables_data::{
     get_table_data, post_accounting_table_data_idempotent_for_timezone, post_table_data,
@@ -46,37 +47,22 @@ async fn setup_accounting_db() -> PgPool {
 }
 
 async fn provision_test_accounting(pool: &PgPool, profile_name: &str) {
-    let mut tx = pool
-        .begin()
+    provision_accounting(pool, profile_name).await;
+}
+
+async fn define_accounts(pool: &PgPool, profile_name: &str, currency: &str, accounts: &[&str]) {
+    for account in accounts {
+        ensure_account(
+            pool,
+            EnsureAccountRequest {
+                profile_name: profile_name.to_string(),
+                account: (*account).to_string(),
+                denomination_currency: currency.to_string(),
+            },
+        )
         .await
-        .expect("accounting provisioning transaction must start");
-    let schema_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO schemas (name)
-           VALUES ($1)
-           ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
-           RETURNING id"#,
-    )
-    .bind(profile_name)
-    .fetch_one(&mut *tx)
-    .await
-    .expect("accounting test profile must exist");
-    provision_journal_system_table(
-        &mut tx,
-        schema_id,
-        profile_name,
-        Some(SUPPORTED_ACCOUNTING_CURRENCY),
-    )
-    .await
-    .expect("accounting bundle must be provisioned");
-    provision_quantity_ledger_system_table(&mut tx, schema_id, profile_name)
-        .await
-        .expect("quantity ledger must be provisioned");
-    provision_accounts_system_table(&mut tx, schema_id, profile_name)
-        .await
-        .expect("account tracking must be provisioned");
-    tx.commit()
-        .await
-        .expect("accounting provisioning must commit");
+        .unwrap_or_else(|error| panic!("test account {account} must be defined: {error}"));
+    }
 }
 
 fn text_value(value: &str) -> Value {
@@ -129,11 +115,7 @@ async fn import_ecb_rate(pool: &PgPool, rate_date: Date, currency: &str, units_p
     .expect("ECB import batch must be completed");
 }
 
-async fn create_accounting_table(
-    pool: &PgPool,
-    profile_name: &str,
-    table_name: &str,
-) {
+async fn create_accounting_table(pool: &PgPool, profile_name: &str, table_name: &str) {
     for account in ["311", "604"] {
         ensure_account(
             pool,
@@ -154,7 +136,8 @@ async fn create_accounting_table(
             accounting_currency: "EUR".into(),
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
-            columns: vec![ColumnDefinition { required: false,
+            columns: vec![ColumnDefinition {
+                required: false,
                 quantity_ledger: false,
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),
@@ -202,7 +185,6 @@ async fn create_accounting_table(
     .await
     .expect("dedicated account reference must exist");
     assert_eq!(account_target, "ledger_accounts");
-
 }
 
 #[tokio::test]
@@ -284,10 +266,7 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
             profile_name: profile_name.clone(),
             table_name: "renamed_journal_rows".to_string(),
             id: inserted.inserted_id,
-            data: std::collections::HashMap::from([(
-                "charge".to_string(),
-                text_value("15.75"),
-            )]),
+            data: std::collections::HashMap::from([("charge".to_string(), text_value("15.75"))]),
             expected_revision: inserted.row_revision,
         },
         &indexer_tx,
@@ -323,7 +302,10 @@ async fn renamed_accounting_columns_still_post_and_repost_by_physical_identity()
     .fetch_one(&pool)
     .await
     .expect("reposted journal line must exist");
-    assert_eq!(posted, ("311".to_string(), "debit".to_string(), dec!(15.75)));
+    assert_eq!(
+        posted,
+        ("311".to_string(), "debit".to_string(), dec!(15.75))
+    );
 }
 
 #[tokio::test]
@@ -584,10 +566,7 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
             profile_name: profile_name.clone(),
             table_name: "account_boundary_rows".to_string(),
             id: inserted.inserted_id,
-            data: std::collections::HashMap::from([(
-                "account".to_string(),
-                text_value("311/20"),
-            )]),
+            data: std::collections::HashMap::from([("account".to_string(), text_value("311/20"))]),
             expected_revision: inserted.row_revision,
         },
         &indexer_tx,
@@ -607,7 +586,10 @@ async fn table_data_uses_account_strings_for_post_put_and_get() {
     .expect("GET must reconstruct the updated account string");
     assert_eq!(loaded.data["account"], "311/20");
     assert!(!loaded.data.contains_key("account_id"));
-    assert_eq!(loaded.data["row_revision"], updated.row_revision.to_string());
+    assert_eq!(
+        loaded.data["row_revision"],
+        updated.row_revision.to_string()
+    );
 }
 
 #[tokio::test]
@@ -642,7 +624,8 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             accounting_currency: "EUR".to_string(),
             profile_name: profile_name.clone(),
             table_name: "czk_bank_rows".to_string(),
-            columns: vec![ColumnDefinition { required: false,
+            columns: vec![ColumnDefinition {
+                required: false,
                 quantity_ledger: false,
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),
@@ -667,10 +650,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("CZKREC")),
                 ("tax_point_date".to_string(), text_value("2026-07-06")),
-                (
-                    "account".to_string(),
-                    text_value(&account.account),
-                ),
+                ("account".to_string(), text_value(&account.account)),
                 ("debit".to_string(), text_value("2500")),
             ]),
         },
@@ -726,10 +706,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             data: std::collections::HashMap::from([
                 ("name".to_string(), text_value("CZKREC2")),
                 ("tax_point_date".to_string(), text_value("2026-07-06")),
-                (
-                    "account".to_string(),
-                    text_value(&account.account),
-                ),
+                ("account".to_string(), text_value(&account.account)),
                 ("debit".to_string(), text_value("2500")),
             ]),
         },
@@ -864,20 +841,19 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
     .expect("automatic posting must accept an explicit manual rate");
     assert!(inserted.inserted_id > 0);
 
-    let evidence = sqlx::query_as::<_, (Decimal, String, String, Uuid)>(sqlx::AssertSqlSafe(
-        format!(
+    let evidence =
+        sqlx::query_as::<_, (Decimal, String, String, Uuid)>(sqlx::AssertSqlSafe(format!(
             r#"SELECT line.amount, evidence.determination_method,
                       evidence.selection_reason, evidence.selected_by_user_id
                FROM "{profile_name}".journal_lines line
                JOIN ecb_conversion_evidence evidence
                  ON evidence.id = line.conversion_evidence_id
                WHERE line.source_record_id = $1"#
-        ),
-    ))
-    .bind(inserted.inserted_id)
-    .fetch_one(&pool)
-    .await
-    .expect("automatic posting evidence must exist");
+        )))
+        .bind(inserted.inserted_id)
+        .fetch_one(&pool)
+        .await
+        .expect("automatic posting evidence must exist");
     assert_eq!(evidence.0, dec!(100));
     assert_eq!(evidence.1, "manual_rate");
     assert_eq!(evidence.2, "Rate stated on the accounting document");
@@ -986,10 +962,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
             profile_name: profile_name.clone(),
             table_name: "closed_source_rows".to_string(),
             id: debit.inserted_id,
-            data: std::collections::HashMap::from([(
-                "debit".to_string(),
-                text_value("11"),
-            )]),
+            data: std::collections::HashMap::from([("debit".to_string(), text_value("11"))]),
             expected_revision: debit.row_revision,
         },
         &indexer_tx,
@@ -1051,7 +1024,8 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
             global: false,
             profile_name: profile_name.clone(),
             table_name: "journal_rows".into(),
-            columns: vec![ColumnDefinition { required: false,
+            columns: vec![ColumnDefinition {
+                required: false,
                 quantity_ledger: false,
                 name: "accounting".into(),
                 field_type: "accounting".into(),
@@ -1393,6 +1367,8 @@ fn profile_table(profile_name: &str, table_name: &str) -> String {
 #[serial]
 async fn journals_are_registered_read_only_system_tables() {
     let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    define_accounts(&pool, &profile_name, "EUR", &["311"]).await;
     let table_kind = sqlx::query_scalar::<_, String>(
         r#"SELECT td.table_kind
            FROM table_definitions td
@@ -1490,6 +1466,8 @@ async fn robust_accounting_storage_is_isolated_per_profile() {
     let first_profile = test_profile_name(&pool).await;
     let second_profile = format!("{first_profile}_second");
     provision_test_accounting(&pool, &second_profile).await;
+    define_accounts(&pool, &first_profile, "EUR", &["311"]).await;
+    define_accounts(&pool, &second_profile, "EUR", &["311"]).await;
 
     let first = post_journal(
         &pool,
@@ -1588,6 +1566,7 @@ async fn assert_journal_totals(
 async fn robust_rust_totals_follow_supported_journal_line_transitions() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
+    define_accounts(&pool, &profile_name, "EUR", &["311", "604", "343"]).await;
     let created = post_journal(
         &pool,
         PostJournalRequest {
@@ -1728,6 +1707,8 @@ async fn robust_rust_totals_follow_supported_journal_line_transitions() {
 #[serial]
 async fn post_journal_creates_with_lines_and_appends_atomically() {
     let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    define_accounts(&pool, &profile_name, "EUR", &["311", "604", "343"]).await;
     let created = post_journal(
         &pool,
         PostJournalRequest {
@@ -1871,7 +1852,7 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
                 JournalLineInput {
                     side: JournalSide::Credit.into(),
                     account: ["604".to_string()].join("/"),
-                    amount: "0".to_string(),
+                    amount: "not-a-number".to_string(),
                     description: String::new(),
                     exchange_rate_selection: None,
                 },
@@ -1913,6 +1894,8 @@ async fn post_journal_creates_with_lines_and_appends_atomically() {
 #[serial]
 async fn balanced_journal_closes_only_on_request_and_can_reopen() {
     let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    define_accounts(&pool, &profile_name, "EUR", &["311", "604"]).await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
            VALUES ('journal-close-accountant', 'accountant', 'Europe/Bratislava', 'SK')
@@ -2081,6 +2064,7 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
 async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
+    define_accounts(&pool, &profile_name, "EUR", &["311", "604"]).await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
            VALUES ('account-projection-closer', 'accountant', 'Europe/Bratislava', 'SK')
@@ -2197,6 +2181,7 @@ async fn account_projection_tracks_open_and_closed_money_through_quantity_ledger
 async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
+    define_accounts(&pool, &profile_name, "EUR", &["311", "311/105/11", "604"]).await;
 
     post_journal(
         &pool,
@@ -2299,6 +2284,7 @@ async fn analytic_account_projection_rolls_up_to_its_synthetic_account() {
 async fn robust_close_recalculates_totals_from_actual_active_lines() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
+    define_accounts(&pool, &profile_name, "EUR", &["311"]).await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
            VALUES ('journal-recalculation-accountant', 'accountant', 'Europe/Bratislava', 'SK')
@@ -2480,6 +2466,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
 async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_evidence() {
     let pool = setup_accounting_db().await;
     let profile_name = test_profile_name(&pool).await;
+    define_accounts(&pool, &profile_name, "USD", &["311", "604"]).await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
         r#"INSERT INTO users (username, role, timezone, phone_country)
            VALUES ('fx-correction-accountant', 'accountant', 'Europe/Bratislava', 'SK')
@@ -2496,15 +2483,14 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
         manual_units_per_eur: Some(rate.to_string()),
         reason: reason.to_string(),
     };
-    let input_line = |side: JournalSide, account: &str, rate: &str, reason: &str| {
-        JournalLineInput {
+    let input_line =
+        |side: JournalSide, account: &str, rate: &str, reason: &str| JournalLineInput {
             side: side as i32,
             account: account.to_string(),
             amount: "100".to_string(),
             description: "foreign invoice".to_string(),
             exchange_rate_selection: Some(manual_selection(rate, reason)),
-        }
-    };
+        };
 
     let created = post_journal_for_actor(
         &pool,
@@ -2573,7 +2559,12 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
     .expect("journal must remain readable after a rolled-back correction");
     assert!(after_failed_correction.closed);
     assert_eq!(after_failed_correction.lines.len(), 2);
-    assert!(after_failed_correction.lines.iter().all(|line| !line.deleted));
+    assert!(
+        after_failed_correction
+            .lines
+            .iter()
+            .all(|line| !line.deleted)
+    );
 
     let corrected = correct_journal(
         &pool,

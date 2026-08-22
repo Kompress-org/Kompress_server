@@ -1,33 +1,32 @@
 use std::collections::{HashMap, HashSet};
 
+use common::proto::komp_ac::accounting::EnsureAccountRequest;
 use common::proto::komp_ac::search::{
     ColumnConstraint, MatchMode, SearchRequest, SearchVersionScope, searcher_server::Searcher,
 };
-use common::proto::komp_ac::accounting::EnsureAccountRequest;
-use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, PostTableDefinitionRequest,
-};
+use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::{
     ArchiveTableDataRequest, DeleteTableDataRequest, GetTableDataByPositionRequest,
-    GetTableDataVersionRequest, GetTableDataRequest, TableUpdateImpactRequest,
-    PostTableDataRequest, PutTableDataRequest,
+    GetTableDataRequest, GetTableDataVersionRequest, PostTableDataRequest, PutTableDataRequest,
+    TableUpdateImpactRequest,
 };
 use prost_types::{Value, value::Kind};
-use server::table_definition::post_table_definition;
-use server::search::synchronize_search_index;
-use server::accounting::ensure_account;
 use search::SearcherService;
+use server::search::synchronize_search_index;
+use server::table_definition::post_table_definition;
 use server::tables_data::{
-    archive_table_data, delete_table_data, get_table_data,
-    get_table_data_by_position, get_table_data_for_timezone_with_link_access,
-    get_table_data_version_for_timezone, post_table_data, put_table_data,
-    put_table_data_confirmed_for_timezone, table_update_impact,
+    archive_table_data, delete_table_data, get_table_data, get_table_data_by_position,
+    get_table_data_for_timezone_with_link_access, get_table_data_version_for_timezone,
+    post_table_data, put_table_data, put_table_data_confirmed_for_timezone, table_update_impact,
 };
 use tokio::sync::mpsc;
-use uuid::Uuid;
 use tonic::Request;
+use uuid::Uuid;
 
-use crate::common::{SingleColumnAliasChange, set_single_column_alias, resolve_db_column_name, setup_isolated_db, test_profile_name, unique_profile_name};
+use crate::common::{
+    SingleColumnAliasChange, ensure_account, provision_accounting, resolve_db_column_name,
+    set_single_column_alias, setup_isolated_db, test_profile_name, unique_profile_name,
+};
 
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
     ColumnDefinition {
@@ -41,22 +40,36 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
 async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames() {
     let pool = setup_isolated_db().await;
     let profile = test_profile_name(&pool).await;
-    let table_name = format!("search_versions_{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let table_name = format!(
+        "search_versions_{}",
+        &Uuid::new_v4().simple().to_string()[..8]
+    );
     let (indexer_tx, _indexer_rx) = mpsc::channel(32);
 
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(),
-        table_name: table_name.clone(),
-        columns: vec![column("name", "text")],
-        row_display_columns: vec!["name".to_string()],
-        accounting_currency: "EUR".to_string(),
-        ..Default::default()
-    }).await.unwrap();
-    let inserted = post_table_data(&pool, PostTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: table_name.clone(),
-        data: HashMap::from([("name".to_string(), text("Old searchable name"))]),
-    }, &indexer_tx).await.unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: table_name.clone(),
+            columns: vec![column("name", "text")],
+            row_display_columns: vec!["name".to_string()],
+            accounting_currency: "EUR".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let inserted = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: table_name.clone(),
+            data: HashMap::from([("name".to_string(), text("Old searchable name"))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
     synchronize_search_index(&pool).await.unwrap();
     let mut service = SearcherService::new(pool.clone());
 
@@ -75,30 +88,47 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
         1
     );
 
-    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: table_name.clone(),
-        id: inserted.inserted_id,
-        expected_revision: inserted.row_revision,
-    }, Uuid::nil()).await.unwrap();
-    put_table_data(&pool, PutTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: table_name.clone(),
-        id: inserted.inserted_id,
-        data: HashMap::from([("name".to_string(), text("New searchable name"))]),
-        expected_revision: archived.row_revision,
-    }, &indexer_tx).await.unwrap();
+    let archived = archive_table_data(
+        &pool,
+        ArchiveTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: table_name.clone(),
+            id: inserted.inserted_id,
+            expected_revision: inserted.row_revision,
+        },
+        Uuid::nil(),
+    )
+    .await
+    .unwrap();
+    put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: table_name.clone(),
+            id: inserted.inserted_id,
+            data: HashMap::from([("name".to_string(), text("New searchable name"))]),
+            expected_revision: archived.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
     synchronize_search_index(&pool).await.unwrap();
     service = SearcherService::new(pool.clone());
 
-    assert!(exact_versioned_search(
-        &service,
-        &profile,
-        &table_name,
-        "name",
-        "Old searchable name",
-        SearchVersionScope::Current,
-    ).await.hits.is_empty());
+    assert!(
+        exact_versioned_search(
+            &service,
+            &profile,
+            &table_name,
+            "name",
+            "Old searchable name",
+            SearchVersionScope::Current,
+        )
+        .await
+        .hits
+        .is_empty()
+    );
     let old = exact_versioned_search(
         &service,
         &profile,
@@ -106,7 +136,8 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
         "name",
         "Old searchable name",
         SearchVersionScope::Archived,
-    ).await;
+    )
+    .await;
     assert_eq!(old.hits.len(), 1);
     assert!(old.hits[0].archived);
     assert_eq!(old.hits[0].version_number, 1);
@@ -125,12 +156,17 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
         1
     );
 
-    set_single_column_alias(&pool, SingleColumnAliasChange {
-        profile_name: profile.clone(),
-        table_name: table_name.clone(),
-        old_column_name: "name".to_string(),
-        new_column_name: "renamed_name".to_string(),
-    }).await.unwrap();
+    set_single_column_alias(
+        &pool,
+        SingleColumnAliasChange {
+            profile_name: profile.clone(),
+            table_name: table_name.clone(),
+            old_column_name: "name".to_string(),
+            new_column_name: "renamed_name".to_string(),
+        },
+    )
+    .await
+    .unwrap();
     let renamed = exact_versioned_search(
         &service,
         &profile,
@@ -138,10 +174,10 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
         "renamed_name",
         "Old searchable name",
         SearchVersionScope::Archived,
-    ).await;
+    )
+    .await;
     assert_eq!(renamed.hits.len(), 1);
-    let content: serde_json::Value =
-        serde_json::from_str(&renamed.hits[0].content_json).unwrap();
+    let content: serde_json::Value = serde_json::from_str(&renamed.hits[0].content_json).unwrap();
     assert_eq!(content["renamed_name"], "Old searchable name");
     assert!(content.get("name").is_none());
 
@@ -156,14 +192,20 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
     .execute(&pool)
     .await
     .unwrap();
-    assert!(exact_versioned_search(
-        &service,
-        &profile,
-        &table_name,
-        "renamed_name",
-        "New searchable name",
-        SearchVersionScope::Current,
-    ).await.hits.is_empty(), "a stale indexed revision must not return current data");
+    assert!(
+        exact_versioned_search(
+            &service,
+            &profile,
+            &table_name,
+            "renamed_name",
+            "New searchable name",
+            SearchVersionScope::Current,
+        )
+        .await
+        .hits
+        .is_empty(),
+        "a stale indexed revision must not return current data"
+    );
     let current_count = service
         .count(Request::new(SearchRequest {
             profile_name: profile.clone(),
@@ -182,7 +224,10 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(current_count.count, 0, "count must reject a stale indexed revision");
+    assert_eq!(
+        current_count.count, 0,
+        "count must reject a stale indexed revision"
+    );
 
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"DELETE FROM "{profile}"."{table_name}" WHERE id = {}"#,
@@ -209,7 +254,10 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(deleted_count.count, 0, "count must reject a deleted indexed row");
+    assert_eq!(
+        deleted_count.count, 0,
+        "count must reject a deleted indexed row"
+    );
 }
 
 #[tokio::test]
@@ -219,22 +267,33 @@ async fn tantivy_paginates_after_rejecting_stale_revisions() {
     let table_name = format!("search_page_{}", &Uuid::new_v4().simple().to_string()[..8]);
     let (indexer_tx, _indexer_rx) = mpsc::channel(32);
 
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(),
-        table_name: table_name.clone(),
-        columns: vec![column("name", "text")],
-        row_display_columns: vec!["name".to_string()],
-        accounting_currency: "EUR".to_string(),
-        ..Default::default()
-    }).await.unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: table_name.clone(),
+            columns: vec![column("name", "text")],
+            row_display_columns: vec!["name".to_string()],
+            accounting_currency: "EUR".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
 
     let mut ids = Vec::new();
     for _ in 0..10 {
-        let inserted = post_table_data(&pool, PostTableDataRequest {
-            profile_name: profile.clone(),
-            table_name: table_name.clone(),
-            data: HashMap::from([("name".to_string(), text("shared search value"))]),
-        }, &indexer_tx).await.unwrap();
+        let inserted = post_table_data(
+            &pool,
+            PostTableDataRequest {
+                profile_name: profile.clone(),
+                table_name: table_name.clone(),
+                data: HashMap::from([("name".to_string(), text("shared search value"))]),
+            },
+            &indexer_tx,
+        )
+        .await
+        .unwrap();
         ids.push(inserted.inserted_id);
     }
     synchronize_search_index(&pool).await.unwrap();
@@ -250,24 +309,32 @@ async fn tantivy_paginates_after_rejecting_stale_revisions() {
     .unwrap();
 
     let service = SearcherService::new(pool);
-    let response = service.search(Request::new(SearchRequest {
-        profile_name: profile,
-        table_name: Some(table_name),
-        free_query: String::new(),
-        must: vec![ColumnConstraint {
-            column: "name".to_string(),
-            query: "shared search value".to_string(),
-            mode: MatchMode::Exact as i32,
-        }],
-        limit: Some(2),
-        offset: Some(0),
-        order: None,
-        version_scope: SearchVersionScope::Current as i32,
-    })).await.unwrap().into_inner();
+    let response = service
+        .search(Request::new(SearchRequest {
+            profile_name: profile,
+            table_name: Some(table_name),
+            free_query: String::new(),
+            must: vec![ColumnConstraint {
+                column: "name".to_string(),
+                query: "shared search value".to_string(),
+                mode: MatchMode::Exact as i32,
+            }],
+            limit: Some(2),
+            offset: Some(0),
+            order: None,
+            version_scope: SearchVersionScope::Current as i32,
+        }))
+        .await
+        .unwrap()
+        .into_inner();
 
     assert_eq!(response.hits.len(), 2);
     assert_eq!(
-        response.hits.iter().map(|hit| hit.id).collect::<HashSet<_>>(),
+        response
+            .hits
+            .iter()
+            .map(|hit| hit.id)
+            .collect::<HashSet<_>>(),
         ids[8..].iter().copied().collect::<HashSet<_>>(),
     );
 }
@@ -281,53 +348,82 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
     let entries = format!("search_entries_{}", &suffix[..8]);
     let (indexer_tx, _indexer_rx) = mpsc::channel(32);
 
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(),
-        table_name: addresses.clone(),
-        columns: vec![column("name", "text")],
-        accounting_currency: "EUR".to_string(),
-        ..Default::default()
-    }).await.unwrap();
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(),
-        table_name: entries.clone(),
-        columns: vec![
-            ColumnDefinition {
-                name: "accounting".to_string(),
-                field_type: "accounting".to_string(),
-                currency: "EUR".to_string(),
-                ..Default::default()
-            },
-            column("adresar", &format!("link({addresses})")),
-            column("quantity", "int"),
-            column("ratio", "numeric"),
-        ],
-        accounting_currency: "EUR".to_string(),
-        ..Default::default()
-    }).await.unwrap();
-    ensure_account(&pool, EnsureAccountRequest {
-        profile_name: profile.clone(),
-        account: "501100".to_string(),
-        denomination_currency: "EUR".to_string(),
-    }).await.unwrap();
-    let address = post_table_data(&pool, PostTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: addresses,
-        data: HashMap::from([("name".to_string(), text("Diag Parent"))]),
-    }, &indexer_tx).await.unwrap();
-    let entry = post_table_data(&pool, PostTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: entries.clone(),
-        data: HashMap::from([
-            ("name".to_string(), text("TWO-001")),
-            ("tax_point_date".to_string(), text("2026-08-13")),
-            ("account".to_string(), text("501100")),
-            ("debit".to_string(), text("10.00")),
-            ("adresar".to_string(), number(address.inserted_id)),
-            ("quantity".to_string(), number(7)),
-            ("ratio".to_string(), text("10.50")),
-        ]),
-    }, &indexer_tx).await.unwrap();
+    provision_accounting(&pool, &profile).await;
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: addresses.clone(),
+            columns: vec![column("name", "text")],
+            accounting_currency: "EUR".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: entries.clone(),
+            columns: vec![
+                ColumnDefinition {
+                    name: "accounting".to_string(),
+                    field_type: "accounting".to_string(),
+                    currency: "EUR".to_string(),
+                    ..Default::default()
+                },
+                column("adresar", &format!("link({addresses})")),
+                column("quantity", "int"),
+                column("ratio", "numeric"),
+            ],
+            accounting_currency: "EUR".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    ensure_account(
+        &pool,
+        EnsureAccountRequest {
+            profile_name: profile.clone(),
+            account: "501100".to_string(),
+            denomination_currency: "EUR".to_string(),
+        },
+    )
+    .await
+    .unwrap();
+    let address = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: addresses,
+            data: HashMap::from([("name".to_string(), text("Diag Parent"))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    let entry = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: entries.clone(),
+            data: HashMap::from([
+                ("name".to_string(), text("TWO-001")),
+                ("tax_point_date".to_string(), text("2026-08-13")),
+                ("account".to_string(), text("501100")),
+                ("debit".to_string(), text("10.00")),
+                ("adresar".to_string(), number(address.inserted_id)),
+                ("quantity".to_string(), number(7)),
+                ("ratio".to_string(), text("10.50")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
     synchronize_search_index(&pool).await.unwrap();
     let service = SearcherService::new(pool);
 
@@ -381,44 +477,70 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
 async fn account_links_resolve_by_internal_id_after_exposing_the_account_path() {
     let pool = setup_isolated_db().await;
     let profile = test_profile_name(&pool).await;
-    let table_name = format!("account_links_{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let table_name = format!(
+        "account_links_{}",
+        &Uuid::new_v4().simple().to_string()[..8]
+    );
     let (indexer_tx, _indexer_rx) = mpsc::channel(32);
 
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(),
-        table_name: table_name.clone(),
-        columns: vec![ColumnDefinition {
-            name: "accounting".to_string(),
-            field_type: "accounting".to_string(),
-            currency: "EUR".to_string(),
+    provision_accounting(&pool, &profile).await;
+
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: table_name.clone(),
+            columns: vec![ColumnDefinition {
+                name: "accounting".to_string(),
+                field_type: "accounting".to_string(),
+                currency: "EUR".to_string(),
+                ..Default::default()
+            }],
+            accounting_currency: "EUR".to_string(),
             ..Default::default()
-        }],
-        accounting_currency: "EUR".to_string(),
-        ..Default::default()
-    }).await.unwrap();
+        },
+    )
+    .await
+    .unwrap();
 
     for account_path in ["501100", "501/100"] {
-        let account = ensure_account(&pool, EnsureAccountRequest {
-            profile_name: profile.clone(),
-            account: account_path.to_string(),
-            denomination_currency: "EUR".to_string(),
-        }).await.unwrap();
-        let entry = post_table_data(&pool, PostTableDataRequest {
-            profile_name: profile.clone(),
-            table_name: table_name.clone(),
-            data: HashMap::from([
-                ("name".to_string(), text(account_path)),
-                ("tax_point_date".to_string(), text("2026-08-13")),
-                ("account".to_string(), text(account_path)),
-                ("debit".to_string(), text("10.00")),
-            ]),
-        }, &indexer_tx).await.unwrap();
+        let account = ensure_account(
+            &pool,
+            EnsureAccountRequest {
+                profile_name: profile.clone(),
+                account: account_path.to_string(),
+                denomination_currency: "EUR".to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        let entry = post_table_data(
+            &pool,
+            PostTableDataRequest {
+                profile_name: profile.clone(),
+                table_name: table_name.clone(),
+                data: HashMap::from([
+                    ("name".to_string(), text(account_path)),
+                    ("tax_point_date".to_string(), text("2026-08-13")),
+                    ("account".to_string(), text(account_path)),
+                    ("debit".to_string(), text("10.00")),
+                ]),
+            },
+            &indexer_tx,
+        )
+        .await
+        .unwrap();
 
-        let loaded = get_table_data(&pool, GetTableDataRequest {
-            profile_name: profile.clone(),
-            table_name: table_name.clone(),
-            id: entry.inserted_id,
-        }).await.unwrap();
+        let loaded = get_table_data(
+            &pool,
+            GetTableDataRequest {
+                profile_name: profile.clone(),
+                table_name: table_name.clone(),
+                id: entry.inserted_id,
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(loaded.data["account"], account_path);
         let resolved = &loaded.resolved_links["account"];
         assert_eq!(resolved.id, account.id);
@@ -426,7 +548,10 @@ async fn account_links_resolve_by_internal_id_after_exposing_the_account_path() 
             resolved.status,
             common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Current as i32,
         );
-        assert_eq!(resolved.saved.as_ref().unwrap().data["account"], account_path);
+        assert_eq!(
+            resolved.saved.as_ref().unwrap().data["account"],
+            account_path
+        );
     }
 }
 
@@ -440,7 +565,9 @@ fn money_column(name: &str) -> ColumnDefinition {
 }
 
 fn text(value: &str) -> Value {
-    Value { kind: Some(Kind::StringValue(value.to_string())) }
+    Value {
+        kind: Some(Kind::StringValue(value.to_string())),
+    }
 }
 
 fn boolean(value: bool) -> Value {
@@ -450,7 +577,9 @@ fn boolean(value: bool) -> Value {
 }
 
 fn number(value: i64) -> Value {
-    Value { kind: Some(Kind::NumberValue(value as f64)) }
+    Value {
+        kind: Some(Kind::NumberValue(value as f64)),
+    }
 }
 
 async fn exact_versioned_search(
@@ -491,75 +620,125 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
     let local_table = "documents";
     let (indexer_tx, _indexer_rx) = mpsc::channel(32);
 
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        table_name: global_table.clone(),
-        columns: vec![column("name", "text"), column("address", "text")],
-        row_display_columns: vec!["name".to_string()],
-        global: true,
-        ..Default::default()
-    }).await.unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            table_name: global_table.clone(),
+            columns: vec![column("name", "text"), column("address", "text")],
+            row_display_columns: vec!["name".to_string()],
+            global: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
 
     for profile in [&first_profile, &second_profile] {
-        post_table_definition(&pool, PostTableDefinitionRequest {
-            profile_name: profile.clone(),
-            table_name: local_table.to_string(),
-            columns: vec![column("company", &format!("link({global_table})"))],
-            accounting_currency: "EUR".to_string(),
-            ..Default::default()
-        }).await.unwrap();
+        post_table_definition(
+            &pool,
+            PostTableDefinitionRequest {
+                profile_name: profile.clone(),
+                table_name: local_table.to_string(),
+                columns: vec![column("company", &format!("link({global_table})"))],
+                accounting_currency: "EUR".to_string(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
     }
 
-    let current = post_table_data(&pool, PostTableDataRequest {
-        profile_name: first_profile.clone(),
-        table_name: global_table.clone(),
-        data: HashMap::from([
-            ("name".to_string(), text("ACME")),
-            ("address".to_string(), text("Old Street")),
-        ]),
-    }, &indexer_tx).await.unwrap();
+    let current = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: first_profile.clone(),
+            table_name: global_table.clone(),
+            data: HashMap::from([
+                ("name".to_string(), text("ACME")),
+                ("address".to_string(), text("Old Street")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
 
     let mut referencing_documents = Vec::new();
     for profile in [&first_profile, &second_profile] {
-        let document = post_table_data(&pool, PostTableDataRequest {
-            profile_name: profile.clone(),
-            table_name: local_table.to_string(),
-            data: HashMap::from([("company".to_string(), number(current.inserted_id))]),
-        }, &indexer_tx).await.unwrap();
+        let document = post_table_data(
+            &pool,
+            PostTableDataRequest {
+                profile_name: profile.clone(),
+                table_name: local_table.to_string(),
+                data: HashMap::from([("company".to_string(), number(current.inserted_id))]),
+            },
+            &indexer_tx,
+        )
+        .await
+        .unwrap();
         referencing_documents.push((profile.clone(), document.inserted_id));
     }
 
-    let impact = table_update_impact(&pool, TableUpdateImpactRequest {
-        profile_name: first_profile.clone(),
-        table_name: global_table.clone(),
-        id: current.inserted_id,
-    }).await.unwrap();
-    assert_eq!(impact.affected_profiles, [first_profile.clone(), second_profile.clone()]);
-
-    let refused = put_table_data(&pool, PutTableDataRequest {
-        profile_name: first_profile.clone(),
-        table_name: global_table.clone(),
-        id: current.inserted_id,
-        data: HashMap::from([("address".to_string(), text("New Street"))]),
-        expected_revision: current.row_revision,
-    }, &indexer_tx).await.unwrap_err();
+    let impact = table_update_impact(
+        &pool,
+        TableUpdateImpactRequest {
+            profile_name: first_profile.clone(),
+            table_name: global_table.clone(),
+            id: current.inserted_id,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(
-        refused.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+        impact.affected_profiles,
+        [first_profile.clone(), second_profile.clone()]
+    );
+
+    let refused = put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: first_profile.clone(),
+            table_name: global_table.clone(),
+            id: current.inserted_id,
+            data: HashMap::from([("address".to_string(), text("New Street"))]),
+            expected_revision: current.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        refused
+            .metadata()
+            .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
+            .unwrap(),
         common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
     );
 
     let late_profile = unique_profile_name();
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: late_profile.clone(),
-        table_name: local_table.to_string(),
-        columns: vec![column("company", &format!("link({global_table})"))],
-        accounting_currency: "EUR".to_string(),
-        ..Default::default()
-    }).await.unwrap();
-    let late_document = post_table_data(&pool, PostTableDataRequest {
-        profile_name: late_profile.clone(),
-        table_name: local_table.to_string(),
-        data: HashMap::from([("company".to_string(), number(current.inserted_id))]),
-    }, &indexer_tx).await.unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: late_profile.clone(),
+            table_name: local_table.to_string(),
+            columns: vec![column("company", &format!("link({global_table})"))],
+            accounting_currency: "EUR".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let late_document = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: late_profile.clone(),
+            table_name: local_table.to_string(),
+            data: HashMap::from([("company".to_string(), number(current.inserted_id))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
     referencing_documents.push((late_profile.clone(), late_document.inserted_id));
 
     let changed_impact = put_table_data_confirmed_for_timezone(
@@ -575,18 +754,29 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
         "UTC",
         None,
         vec![first_profile.clone(), second_profile.clone()],
-    ).await.unwrap_err();
+    )
+    .await
+    .unwrap_err();
     assert_eq!(
-        changed_impact.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+        changed_impact
+            .metadata()
+            .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
+            .unwrap(),
         common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
     );
 
-    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
-        profile_name: first_profile.clone(),
-        table_name: global_table.clone(),
-        id: current.inserted_id,
-        expected_revision: current.row_revision,
-    }, Uuid::nil()).await.unwrap();
+    let archived = archive_table_data(
+        &pool,
+        ArchiveTableDataRequest {
+            profile_name: first_profile.clone(),
+            table_name: global_table.clone(),
+            id: current.inserted_id,
+            expected_revision: current.row_revision,
+        },
+        Uuid::nil(),
+    )
+    .await
+    .unwrap();
     assert_eq!(archived.archived_version, 1);
     assert_eq!(archived.current_version, 2);
     let mut expected_profiles = vec![
@@ -601,7 +791,10 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
         let physical = resolve_db_column_name(&pool, profile, local_table, "company").await;
         let stored: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT \"{physical}\" FROM \"{profile}\".\"{local_table}\""
-        ))).fetch_one(&pool).await.unwrap();
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(stored, current.inserted_id);
     }
 
@@ -609,67 +802,112 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
         let physical = resolve_db_column_name(&pool, profile, local_table, "company").await;
         let stored_version: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT \"{physical}_version\" FROM \"{profile}\".\"{local_table}\""
-        ))).fetch_one(&pool).await.unwrap();
+        )))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(stored_version, 1);
     }
 
-    let old = get_table_data_version_for_timezone(&pool, GetTableDataVersionRequest {
-        profile_name: first_profile.clone(),
-        table_name: global_table.clone(),
-        id: current.inserted_id,
-        version: 1,
-    }, "UTC").await.unwrap();
+    let old = get_table_data_version_for_timezone(
+        &pool,
+        GetTableDataVersionRequest {
+            profile_name: first_profile.clone(),
+            table_name: global_table.clone(),
+            id: current.inserted_id,
+            version: 1,
+        },
+        "UTC",
+    )
+    .await
+    .unwrap();
     assert_eq!(old.data["address"], "Old Street");
 
-    let updated = put_table_data(&pool, PutTableDataRequest {
-        profile_name: first_profile.clone(),
-        table_name: global_table.clone(),
-        id: current.inserted_id,
-        data: HashMap::from([("address".to_string(), text("New Street"))]),
-        expected_revision: archived.row_revision,
-    }, &indexer_tx).await.unwrap();
+    let updated = put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: first_profile.clone(),
+            table_name: global_table.clone(),
+            id: current.inserted_id,
+            data: HashMap::from([("address".to_string(), text("New Street"))]),
+            expected_revision: archived.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
     assert_eq!(updated.row_revision, archived.row_revision + 1);
 
-    let newest = get_table_data(&pool, GetTableDataRequest {
-        profile_name: second_profile.clone(),
-        table_name: global_table.clone(),
-        id: current.inserted_id,
-    }).await.unwrap();
+    let newest = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: second_profile.clone(),
+            table_name: global_table.clone(),
+            id: current.inserted_id,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(newest.data["address"], "New Street");
 
     for (profile, document_id) in referencing_documents {
-        let historical_reference = get_table_data(&pool, GetTableDataRequest {
-            profile_name: profile,
-            table_name: local_table.to_string(),
-            id: document_id,
-        }).await.unwrap();
+        let historical_reference = get_table_data(
+            &pool,
+            GetTableDataRequest {
+                profile_name: profile,
+                table_name: local_table.to_string(),
+                id: document_id,
+            },
+        )
+        .await
+        .unwrap();
         let company_link = &historical_reference.resolved_links["company"];
         assert_eq!(
             company_link.status,
             common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Superseded as i32,
         );
         assert_eq!(company_link.saved.as_ref().unwrap().version, 1);
-        assert_eq!(company_link.saved.as_ref().unwrap().data["address"], "Old Street");
+        assert_eq!(
+            company_link.saved.as_ref().unwrap().data["address"],
+            "Old Street"
+        );
         assert_eq!(company_link.newer.as_ref().unwrap().version, 2);
-        assert_eq!(company_link.newer.as_ref().unwrap().data["address"], "New Street");
+        assert_eq!(
+            company_link.newer.as_ref().unwrap().data["address"],
+            "New Street"
+        );
     }
 
-    let new_document = post_table_data(&pool, PostTableDataRequest {
-        profile_name: first_profile.clone(),
-        table_name: local_table.to_string(),
-        data: HashMap::from([("company".to_string(), number(current.inserted_id))]),
-    }, &indexer_tx).await.unwrap();
+    let new_document = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: first_profile.clone(),
+            table_name: local_table.to_string(),
+            data: HashMap::from([("company".to_string(), number(current.inserted_id))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
     let physical = resolve_db_column_name(&pool, &first_profile, local_table, "company").await;
     let versions: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT \"{physical}_version\" FROM \"{first_profile}\".\"{local_table}\" ORDER BY id"
-    ))).fetch_all(&pool).await.unwrap();
+    )))
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     assert_eq!(versions, [1, 2]);
 
-    let current_reference = get_table_data(&pool, GetTableDataRequest {
-        profile_name: first_profile,
-        table_name: local_table.to_string(),
-        id: new_document.inserted_id,
-    }).await.unwrap();
+    let current_reference = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: first_profile,
+            table_name: local_table.to_string(),
+            id: new_document.inserted_id,
+        },
+    )
+    .await
+    .unwrap();
     let current_link = &current_reference.resolved_links["company"];
     assert_eq!(
         current_link.status,
@@ -688,65 +926,102 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     let documents = format!("documents_{}", &suffix[..8]);
     let (indexer_tx, _indexer_rx) = mpsc::channel(32);
 
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(),
-        table_name: companies.clone(),
-        columns: vec![
-            column("name", "text"),
-            column("ico", "text"),
-            column("secret", "text"),
-        ],
-        row_display_columns: vec!["name".to_string(), "ico".to_string()],
-        accounting_currency: "EUR".to_string(),
-        ..Default::default()
-    }).await.unwrap();
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(),
-        table_name: documents.clone(),
-        columns: vec![
-            column("customer", &format!("link({companies})")),
-            column("supplier", &format!("link({companies})")),
-        ],
-        accounting_currency: "EUR".to_string(),
-        ..Default::default()
-    }).await.unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            columns: vec![
+                column("name", "text"),
+                column("ico", "text"),
+                column("secret", "text"),
+            ],
+            row_display_columns: vec!["name".to_string(), "ico".to_string()],
+            accounting_currency: "EUR".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: documents.clone(),
+            columns: vec![
+                column("customer", &format!("link({companies})")),
+                column("supplier", &format!("link({companies})")),
+            ],
+            accounting_currency: "EUR".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
 
-    let company = post_table_data(&pool, PostTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: companies.clone(),
-        data: HashMap::from([
-            ("name".to_string(), text("Old name")),
-            ("ico".to_string(), text("12345678")),
-            ("secret".to_string(), text("Hidden value")),
-        ]),
-    }, &indexer_tx).await.unwrap();
-    let document = post_table_data(&pool, PostTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: documents.clone(),
-        data: HashMap::from([
-            ("customer".to_string(), number(company.inserted_id)),
-            ("supplier".to_string(), number(company.inserted_id)),
-        ]),
-    }, &indexer_tx).await.unwrap();
+    let company = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            data: HashMap::from([
+                ("name".to_string(), text("Old name")),
+                ("ico".to_string(), text("12345678")),
+                ("secret".to_string(), text("Hidden value")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    let document = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: documents.clone(),
+            data: HashMap::from([
+                ("customer".to_string(), number(company.inserted_id)),
+                ("supplier".to_string(), number(company.inserted_id)),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
 
-    let refused = put_table_data(&pool, PutTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: companies.clone(),
-        id: company.inserted_id,
-        data: HashMap::from([("name".to_string(), text("New name"))]),
-        expected_revision: company.row_revision,
-    }, &indexer_tx).await.unwrap_err();
+    let refused = put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            id: company.inserted_id,
+            data: HashMap::from([("name".to_string(), text("New name"))]),
+            expected_revision: company.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(
-        refused.metadata().get(common::grpc_error::ERROR_REASON_METADATA_KEY).unwrap(),
+        refused
+            .metadata()
+            .get(common::grpc_error::ERROR_REASON_METADATA_KEY)
+            .unwrap(),
         common::grpc_error::VERSIONED_UPDATE_CONFIRMATION_REASON,
     );
 
-    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: companies.clone(),
-        id: company.inserted_id,
-        expected_revision: company.row_revision,
-    }, Uuid::nil()).await.unwrap();
+    let archived = archive_table_data(
+        &pool,
+        ArchiveTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            id: company.inserted_id,
+            expected_revision: company.row_revision,
+        },
+        Uuid::nil(),
+    )
+    .await
+    .unwrap();
     assert_eq!(archived.affected_profiles, [profile.clone()]);
     assert_eq!(archived.current_version, 2);
 
@@ -754,23 +1029,37 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     let supplier = resolve_db_column_name(&pool, &profile, &documents, "supplier").await;
     let old_versions: (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT \"{customer}_version\", \"{supplier}_version\" FROM \"{profile}\".\"{documents}\""
-    ))).fetch_one(&pool).await.unwrap();
+    )))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(old_versions, (1, 1));
 
-    let updated_company = put_table_data(&pool, PutTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: companies.clone(),
-        id: company.inserted_id,
-        data: HashMap::from([("name".to_string(), text("New name"))]),
-        expected_revision: archived.row_revision,
-    }, &indexer_tx).await.unwrap();
+    let updated_company = put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            id: company.inserted_id,
+            data: HashMap::from([("name".to_string(), text("New name"))]),
+            expected_revision: archived.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
     assert_eq!(updated_company.row_revision, archived.row_revision + 1);
 
-    let stored_document = get_table_data(&pool, GetTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: documents.clone(),
-        id: document.inserted_id,
-    }).await.unwrap();
+    let stored_document = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: documents.clone(),
+            id: document.inserted_id,
+        },
+    )
+    .await
+    .unwrap();
     for link_name in ["customer", "supplier"] {
         let link = &stored_document.resolved_links[link_name];
         assert_eq!(
@@ -795,7 +1084,9 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
         },
         "UTC",
         Some(&HashSet::new()),
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     let restricted_link = &restricted_document.resolved_links["customer"];
     assert_eq!(
         restricted_link.status,
@@ -803,32 +1094,52 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     );
     let restricted_saved = restricted_link.saved.as_ref().unwrap();
     assert_eq!(restricted_saved.row_display_columns, ["name", "ico"]);
-    assert_eq!(restricted_saved.row_display_values, ["Old name", "12345678"]);
-    assert_eq!(restricted_saved.data, HashMap::from([
-        ("name".to_string(), "Old name".to_string()),
-        ("ico".to_string(), "12345678".to_string()),
-    ]));
+    assert_eq!(
+        restricted_saved.row_display_values,
+        ["Old name", "12345678"]
+    );
+    assert_eq!(
+        restricted_saved.data,
+        HashMap::from([
+            ("name".to_string(), "Old name".to_string()),
+            ("ico".to_string(), "12345678".to_string()),
+        ])
+    );
     assert!(!restricted_saved.data.contains_key("secret"));
     assert!(restricted_link.newer.is_none());
 
-    let new_document = post_table_data(&pool, PostTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: documents.clone(),
-        data: HashMap::from([
-            ("customer".to_string(), number(company.inserted_id)),
-            ("supplier".to_string(), number(company.inserted_id)),
-        ]),
-    }, &indexer_tx).await.unwrap();
+    let new_document = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: documents.clone(),
+            data: HashMap::from([
+                ("customer".to_string(), number(company.inserted_id)),
+                ("supplier".to_string(), number(company.inserted_id)),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
     let versions: Vec<i64> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT \"{customer}_version\" FROM \"{profile}\".\"{documents}\" ORDER BY id"
-    ))).fetch_all(&pool).await.unwrap();
+    )))
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     assert_eq!(versions, [1, 2]);
 
-    let current_document = get_table_data(&pool, GetTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: documents.clone(),
-        id: new_document.inserted_id,
-    }).await.unwrap();
+    let current_document = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: documents.clone(),
+            id: new_document.inserted_id,
+        },
+    )
+    .await
+    .unwrap();
     let current_link = &current_document.resolved_links["customer"];
     assert_eq!(
         current_link.status,
@@ -848,40 +1159,65 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
         .unwrap_err();
     assert_eq!(delete_error.code(), tonic::Code::FailedPrecondition);
 
-    let archived_current = archive_table_data(&pool, ArchiveTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: companies.clone(),
-        id: company.inserted_id,
-        expected_revision: updated_company.row_revision,
-    }, Uuid::nil()).await.unwrap();
+    let archived_current = archive_table_data(
+        &pool,
+        ArchiveTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            id: company.inserted_id,
+            expected_revision: updated_company.row_revision,
+        },
+        Uuid::nil(),
+    )
+    .await
+    .unwrap();
     assert_eq!(archived_current.archived_version, 2);
     assert_eq!(archived_current.current_version, 3);
 
-    delete_table_data(&pool, DeleteTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: companies.clone(),
-        record_id: company.inserted_id,
-        expected_revision: archived_current.row_revision,
-    }, &indexer_tx).await.unwrap();
+    delete_table_data(
+        &pool,
+        DeleteTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            record_id: company.inserted_id,
+            expected_revision: archived_current.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
 
-    let historical_document = get_table_data(&pool, GetTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: documents.clone(),
-        id: document.inserted_id,
-    }).await.unwrap();
+    let historical_document = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: documents.clone(),
+            id: document.inserted_id,
+        },
+    )
+    .await
+    .unwrap();
     let historical_link = &historical_document.resolved_links["customer"];
-    assert_eq!(historical_link.saved.as_ref().unwrap().data["name"], "Old name");
+    assert_eq!(
+        historical_link.saved.as_ref().unwrap().data["name"],
+        "Old name"
+    );
     assert_eq!(
         historical_link.status,
         common::proto::komp_ac::tables_data::ResolvedTableLinkStatus::Deleted as i32,
     );
     assert!(historical_link.newer.is_none());
 
-    let current_version_document = get_table_data(&pool, GetTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: documents.clone(),
-        id: new_document.inserted_id,
-    }).await.unwrap();
+    let current_version_document = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: documents.clone(),
+            id: new_document.inserted_id,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(
         current_version_document.data["customer"],
         company.inserted_id.to_string(),
@@ -909,11 +1245,16 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     .execute(&pool)
     .await
     .unwrap();
-    let unavailable_document = get_table_data(&pool, GetTableDataRequest {
-        profile_name: profile,
-        table_name: documents,
-        id: document.inserted_id,
-    }).await.unwrap();
+    let unavailable_document = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile,
+            table_name: documents,
+            id: document.inserted_id,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(
         unavailable_document.data["customer"],
         company.inserted_id.to_string(),
@@ -937,110 +1278,176 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     let documents = format!("typed_documents_{}", &suffix[..8]);
     let (indexer_tx, _indexer_rx) = mpsc::channel(32);
 
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(),
-        table_name: companies.clone(),
-        columns: vec![
-            column("name", "text"),
-            column("credit_limit", "decimal(19,4)"),
-            money_column("balance"),
-            column("active", "boolean"),
-            column("registered_at", "instant"),
-            column("registered_on", "date"),
-        ],
-        row_display_columns: vec!["name".to_string(), "credit_limit".to_string()],
-        accounting_currency: "EUR".to_string(),
-        ..Default::default()
-    }).await.unwrap();
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(),
-        table_name: products.clone(),
-        columns: vec![column("sku", "text")],
-        row_display_columns: vec!["sku".to_string()],
-        accounting_currency: "EUR".to_string(),
-        ..Default::default()
-    }).await.unwrap();
-    post_table_definition(&pool, PostTableDefinitionRequest {
-        profile_name: profile.clone(),
-        table_name: documents.clone(),
-        columns: vec![
-            column("company", &format!("link({companies})")),
-            column("product", &format!("link({products})")),
-        ],
-        accounting_currency: "EUR".to_string(),
-        ..Default::default()
-    }).await.unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            columns: vec![
+                column("name", "text"),
+                column("credit_limit", "decimal(19,4)"),
+                money_column("balance"),
+                column("active", "boolean"),
+                column("registered_at", "instant"),
+                column("registered_on", "date"),
+            ],
+            row_display_columns: vec!["name".to_string(), "credit_limit".to_string()],
+            accounting_currency: "EUR".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: products.clone(),
+            columns: vec![column("sku", "text")],
+            row_display_columns: vec!["sku".to_string()],
+            accounting_currency: "EUR".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile.clone(),
+            table_name: documents.clone(),
+            columns: vec![
+                column("company", &format!("link({companies})")),
+                column("product", &format!("link({products})")),
+            ],
+            accounting_currency: "EUR".to_string(),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
 
-    let company = post_table_data(&pool, PostTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: companies.clone(),
-        data: HashMap::from([
-            ("name".to_string(), text("Old company")),
-            ("credit_limit".to_string(), text("1234.5000")),
-            ("balance".to_string(), text("25.50")),
-            ("active".to_string(), boolean(true)),
-            ("registered_at".to_string(), text("2024-01-15T10:30:00")),
-            ("registered_on".to_string(), text("2024-01-15")),
-        ]),
-    }, &indexer_tx).await.unwrap();
-    let product = post_table_data(&pool, PostTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: products.clone(),
-        data: HashMap::from([("sku".to_string(), text("SKU-1"))]),
-    }, &indexer_tx).await.unwrap();
-    let document = post_table_data(&pool, PostTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: documents.clone(),
-        data: HashMap::from([
-            ("company".to_string(), number(company.inserted_id)),
-            ("product".to_string(), number(product.inserted_id)),
-        ]),
-    }, &indexer_tx).await.unwrap();
+    let company = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            data: HashMap::from([
+                ("name".to_string(), text("Old company")),
+                ("credit_limit".to_string(), text("1234.5000")),
+                ("balance".to_string(), text("25.50")),
+                ("active".to_string(), boolean(true)),
+                ("registered_at".to_string(), text("2024-01-15T10:30:00")),
+                ("registered_on".to_string(), text("2024-01-15")),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    let product = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: products.clone(),
+            data: HashMap::from([("sku".to_string(), text("SKU-1"))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    let document = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: documents.clone(),
+            data: HashMap::from([
+                ("company".to_string(), number(company.inserted_id)),
+                ("product".to_string(), number(product.inserted_id)),
+            ]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
 
-    let archived = archive_table_data(&pool, ArchiveTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: companies.clone(),
-        id: company.inserted_id,
-        expected_revision: company.row_revision,
-    }, Uuid::nil()).await.unwrap();
-    put_table_data(&pool, PutTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: companies.clone(),
-        id: company.inserted_id,
-        data: HashMap::from([
-            ("name".to_string(), text("New company")),
-            ("credit_limit".to_string(), text("9876.2500")),
-            ("balance".to_string(), text("30.75")),
-            ("active".to_string(), boolean(false)),
-            ("registered_at".to_string(), text("2025-02-16T11:45:00")),
-            ("registered_on".to_string(), text("2025-02-16")),
-        ]),
-        expected_revision: archived.row_revision,
-    }, &indexer_tx).await.unwrap();
+    let archived = archive_table_data(
+        &pool,
+        ArchiveTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            id: company.inserted_id,
+            expected_revision: company.row_revision,
+        },
+        Uuid::nil(),
+    )
+    .await
+    .unwrap();
+    put_table_data(
+        &pool,
+        PutTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            id: company.inserted_id,
+            data: HashMap::from([
+                ("name".to_string(), text("New company")),
+                ("credit_limit".to_string(), text("9876.2500")),
+                ("balance".to_string(), text("30.75")),
+                ("active".to_string(), boolean(false)),
+                ("registered_at".to_string(), text("2025-02-16T11:45:00")),
+                ("registered_on".to_string(), text("2025-02-16")),
+            ]),
+            expected_revision: archived.row_revision,
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
 
-    let by_id = get_table_data(&pool, GetTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: documents.clone(),
-        id: document.inserted_id,
-    }).await.unwrap();
-    let by_position = get_table_data_by_position(&pool, GetTableDataByPositionRequest {
-        profile_name: profile.clone(),
-        table_name: documents.clone(),
-        position: 1,
-    }).await.unwrap();
+    let by_id = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: documents.clone(),
+            id: document.inserted_id,
+        },
+    )
+    .await
+    .unwrap();
+    let by_position = get_table_data_by_position(
+        &pool,
+        GetTableDataByPositionRequest {
+            profile_name: profile.clone(),
+            table_name: documents.clone(),
+            position: 1,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(by_position, by_id);
 
-    let saved_company = get_table_data_version_for_timezone(&pool, GetTableDataVersionRequest {
-        profile_name: profile.clone(),
-        table_name: companies.clone(),
-        id: company.inserted_id,
-        version: 1,
-    }, "UTC").await.unwrap();
-    let current_company = get_table_data(&pool, GetTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: companies.clone(),
-        id: company.inserted_id,
-    }).await.unwrap();
+    let saved_company = get_table_data_version_for_timezone(
+        &pool,
+        GetTableDataVersionRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            id: company.inserted_id,
+            version: 1,
+        },
+        "UTC",
+    )
+    .await
+    .unwrap();
+    let current_company = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: companies.clone(),
+            id: company.inserted_id,
+        },
+    )
+    .await
+    .unwrap();
     let company_link = &by_id.resolved_links["company"];
     assert_eq!(
         company_link.status,
@@ -1073,16 +1480,27 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     assert_eq!(product_link.saved.as_ref().unwrap().data["sku"], "SKU-1");
     assert!(product_link.newer.is_none());
 
-    let document_without_product = post_table_data(&pool, PostTableDataRequest {
-        profile_name: profile.clone(),
-        table_name: documents.clone(),
-        data: HashMap::from([("company".to_string(), number(company.inserted_id))]),
-    }, &indexer_tx).await.unwrap();
-    let nullable = get_table_data(&pool, GetTableDataRequest {
-        profile_name: profile,
-        table_name: documents,
-        id: document_without_product.inserted_id,
-    }).await.unwrap();
+    let document_without_product = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile.clone(),
+            table_name: documents.clone(),
+            data: HashMap::from([("company".to_string(), number(company.inserted_id))]),
+        },
+        &indexer_tx,
+    )
+    .await
+    .unwrap();
+    let nullable = get_table_data(
+        &pool,
+        GetTableDataRequest {
+            profile_name: profile,
+            table_name: documents,
+            id: document_without_product.inserted_id,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(nullable.data["product"], "");
     assert!(!nullable.resolved_links.contains_key("product"));
     assert_eq!(
