@@ -173,16 +173,190 @@ impl EurConversion {
     }
 
     pub fn determination_method(&self) -> &'static str {
-        match &self.rate {
-            ConversionRate::AlreadyEur => super::EUR_DETERMINATION_METHOD,
-            ConversionRate::Ecb(_) => super::ECB_DETERMINATION_METHOD,
-            ConversionRate::Custom(_) => super::CUSTOM_DETERMINATION_METHOD,
-            ConversionRate::Manual(_) => super::MANUAL_DETERMINATION_METHOD,
-        }
+        determination_method_of(&self.rate)
     }
 
     pub fn rounding_method(&self) -> &'static str {
         super::NO_ROUNDING_METHOD
+    }
+}
+
+fn determination_method_of(rate: &ConversionRate) -> &'static str {
+    match rate {
+        ConversionRate::AlreadyEur => super::EUR_DETERMINATION_METHOD,
+        ConversionRate::Ecb(_) => super::ECB_DETERMINATION_METHOD,
+        ConversionRate::Custom(_) => super::CUSTOM_DETERMINATION_METHOD,
+        ConversionRate::Manual(_) => super::MANUAL_DETERMINATION_METHOD,
+    }
+}
+
+fn rate_date_of(rate: &ConversionRate) -> Option<Date> {
+    match rate {
+        ConversionRate::AlreadyEur => None,
+        ConversionRate::Ecb(observation) => Some(observation.rate_date),
+        ConversionRate::Custom(custom) => Some(custom.rate_date),
+        ConversionRate::Manual(manual) => Some(manual.rate_date),
+    }
+}
+
+fn units_per_eur_of(rate: &ConversionRate) -> Option<Decimal> {
+    match rate {
+        ConversionRate::AlreadyEur => None,
+        ConversionRate::Ecb(observation) => Some(observation.units_per_eur),
+        ConversionRate::Custom(custom) => Some(custom.units_per_eur),
+        ConversionRate::Manual(manual) => Some(manual.units_per_eur),
+    }
+}
+
+/// The euro amount converted into a profile's native currency, for a profile whose
+/// books are kept in a currency other than EUR. ECB (and anything standing in for
+/// it) only ever quotes rates against the euro, so reaching a native currency other
+/// than EUR is always this: one hop out of EUR, using that native currency's own
+/// `units_per_eur` rate. It never appears for a profile that keeps its books in EUR,
+/// and it is never itself an `already_eur`-style passthrough, because it only exists
+/// when the native currency is not EUR.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NativeCurrencyConversion {
+    pub(super) eur_money: IsoMoney,
+    pub(super) native_money: IsoMoney,
+    pub(super) context: EcbConversionContext,
+    pub(super) rate: ConversionRate,
+    pub(super) selection_reason: String,
+}
+
+impl NativeCurrencyConversion {
+    pub fn eur_money(&self) -> IsoMoney {
+        self.eur_money
+    }
+
+    pub fn native_money(&self) -> IsoMoney {
+        self.native_money
+    }
+
+    pub fn native_currency(&self) -> EcbCurrency {
+        EcbCurrency::from_iso(self.native_money.currency())
+    }
+
+    pub fn context(&self) -> EcbConversionContext {
+        self.context
+    }
+
+    pub fn rate(&self) -> &ConversionRate {
+        &self.rate
+    }
+
+    pub fn rate_observation(&self) -> Option<&EcbRateObservation> {
+        match &self.rate {
+            ConversionRate::Ecb(observation) => Some(observation),
+            _ => None,
+        }
+    }
+
+    pub fn custom_rate(&self) -> Option<&CustomRateObservation> {
+        match &self.rate {
+            ConversionRate::Custom(custom) => Some(custom),
+            _ => None,
+        }
+    }
+
+    pub fn manual_rate(&self) -> Option<&ManualRateObservation> {
+        match &self.rate {
+            ConversionRate::Manual(manual) => Some(manual),
+            _ => None,
+        }
+    }
+
+    pub fn selection_reason(&self) -> &str {
+        &self.selection_reason
+    }
+
+    pub fn rate_date(&self) -> Option<Date> {
+        rate_date_of(&self.rate)
+    }
+
+    pub fn units_per_eur(&self) -> Option<Decimal> {
+        units_per_eur_of(&self.rate)
+    }
+
+    pub fn determination_method(&self) -> &'static str {
+        determination_method_of(&self.rate)
+    }
+
+    pub fn rounding_method(&self) -> &'static str {
+        super::NO_ROUNDING_METHOD
+    }
+}
+
+/// The full conversion of a posting line into whatever currency a profile keeps its
+/// books in. Most profiles keep euro books, so `to_eur` alone carries the entire
+/// conversion the way it always has. A profile whose native currency is not EUR
+/// needs `from_eur` too: ECB has no direct rate between two non-euro currencies, so
+/// such a case is always reached by two hops, original currency to EUR and then EUR
+/// to the native currency, chained through the same euro amount.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostingConversion {
+    pub(super) original_money: IsoMoney,
+    pub(super) native_money: IsoMoney,
+    pub(super) to_eur: Option<EurConversion>,
+    pub(super) from_eur: Option<NativeCurrencyConversion>,
+}
+
+impl PostingConversion {
+    pub(super) fn unchanged(money: IsoMoney) -> Self {
+        Self {
+            original_money: money,
+            native_money: money,
+            to_eur: None,
+            from_eur: None,
+        }
+    }
+
+    pub(super) fn single_hop_to_eur(hop: EurConversion) -> Self {
+        Self {
+            original_money: hop.original_money(),
+            native_money: hop.eur_money(),
+            to_eur: Some(hop),
+            from_eur: None,
+        }
+    }
+
+    pub(super) fn single_hop_from_eur(hop: NativeCurrencyConversion) -> Self {
+        Self {
+            original_money: hop.eur_money(),
+            native_money: hop.native_money(),
+            to_eur: None,
+            from_eur: Some(hop),
+        }
+    }
+
+    pub(super) fn chained(to_eur: EurConversion, from_eur: NativeCurrencyConversion) -> Self {
+        debug_assert_eq!(to_eur.eur_money(), from_eur.eur_money());
+        Self {
+            original_money: to_eur.original_money(),
+            native_money: from_eur.native_money(),
+            to_eur: Some(to_eur),
+            from_eur: Some(from_eur),
+        }
+    }
+
+    pub fn original_money(&self) -> IsoMoney {
+        self.original_money
+    }
+
+    pub fn original_currency(&self) -> EcbCurrency {
+        EcbCurrency::from_iso(self.original_money.currency())
+    }
+
+    pub fn native_money(&self) -> IsoMoney {
+        self.native_money
+    }
+
+    pub fn to_eur(&self) -> Option<&EurConversion> {
+        self.to_eur.as_ref()
+    }
+
+    pub fn from_eur(&self) -> Option<&NativeCurrencyConversion> {
+        self.from_eur.as_ref()
     }
 }
 

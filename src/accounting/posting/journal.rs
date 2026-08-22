@@ -19,9 +19,9 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::ecb::{
-    EcbError, EurConversion, PostedValueReference,
-    convert_to_eur_with_selection_on_connection, resolve_exchange_rate_selection,
-    save_conversion_evidence_in_transaction,
+    EcbCurrency, EcbError, PostedValueReference, PostingConversion,
+    convert_to_native_currency_with_selection_on_connection, resolve_exchange_rate_selection,
+    save_posting_conversion_evidence_in_transaction,
 };
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::column_types::money::{
@@ -36,7 +36,6 @@ use crate::accounting::periods::lifecycle::{
     ensure_accounting_date_mutable, ensure_journal_period_mutable, resolve_create_accounting_date,
     utc_accounting_date,
 };
-use crate::accounting::provisioning::SUPPORTED_ACCOUNTING_CURRENCY;
 use crate::accounting::relations::{
     AccountingRelations, accounting_currency, journal_lines_definition_id,
     find_accounting_relations_in_transaction, resolve_accounting_relations,
@@ -1580,7 +1579,7 @@ async fn convert_posting_line_to_base(
     accounting_currency: &str,
     transaction_date: Date,
     exchange_rate_selection: Option<ExchangeRateSelection>,
-) -> Result<Option<EurConversion>, Status> {
+) -> Result<Option<PostingConversion>, Status> {
     if money.currency().iso_alpha_code == accounting_currency {
         if exchange_rate_selection.is_some() {
             return Err(Status::invalid_argument(
@@ -1589,22 +1588,21 @@ async fn convert_posting_line_to_base(
         }
         return Ok(None);
     }
-    if accounting_currency != SUPPORTED_ACCOUNTING_CURRENCY {
-        return Err(Status::failed_precondition(format!(
-            "Profile keeps its books in {accounting_currency}, so a {} accounting case cannot be \
-             converted: ECB reference rates are quoted against {SUPPORTED_ACCOUNTING_CURRENCY}",
-            money.currency().iso_alpha_code
-        )));
-    }
+    let native_currency = EcbCurrency::from_stored_code(accounting_currency).map_err(|_| {
+        crate::error::internal(format!(
+            "Profile's accounting currency '{accounting_currency}' is not a valid stored currency code"
+        ))
+    })?;
     let selection = resolve_exchange_rate_selection(
         exchange_rate_selection,
         transaction_date,
     )
     .map_err(conversion_evidence_error)?;
-    let conversion = convert_to_eur_with_selection_on_connection(
+    let conversion = convert_to_native_currency_with_selection_on_connection(
         connection,
         profile_name,
         *money,
+        native_currency,
         selection,
     )
     .await
@@ -1649,7 +1647,7 @@ pub(super) async fn prepare_journal_amount(
     let selected_by_user_id = selected_by_user_id.ok_or_else(|| {
         crate::error::internal("Currency conversion evidence requires an acting user")
     })?;
-    let conversion_evidence_id = save_conversion_evidence_in_transaction(
+    let conversion_evidence_id = save_posting_conversion_evidence_in_transaction(
         tx,
         &posted_value,
         &conversion,
@@ -1658,7 +1656,7 @@ pub(super) async fn prepare_journal_amount(
     .await
     .map_err(conversion_evidence_error)?;
     Ok(PreparedJournalAmount {
-        amount: *round_money(conversion.eur_money(), MoneyRounding::HalfUp).amount(),
+        amount: *round_money(conversion.native_money(), MoneyRounding::HalfUp).amount(),
         original_amount: Some(*conversion.original_money().amount()),
         original_currency: Some(conversion.original_currency().code().to_string()),
         conversion_evidence_id: Some(conversion_evidence_id),

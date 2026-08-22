@@ -1,10 +1,12 @@
+use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
+use rust_decimal::Decimal;
 use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::{
-    ConversionRate, CustomRateObservation, EcbError, EurConversion, PostedValueReference,
-    required_publication_date,
+    ConversionRate, CustomRateObservation, EcbError, EcbRateObservation, EurConversion,
+    NativeCurrencyConversion, PostedValueReference, PostingConversion, required_publication_date,
 };
 
 pub async fn save_conversion_evidence(
@@ -38,12 +40,136 @@ pub async fn save_conversion_evidence_in_transaction(
     .await
 }
 
-async fn save_conversion_evidence_on_connection(
-    connection: &mut PgConnection,
+/// Save the evidence for a full posting-line conversion, which may be one hop
+/// (almost always: the profile keeps euro books, or the original currency was
+/// already the profile's native currency and needed only the euro-to-native leg)
+/// or two chained hops (the original currency and the native currency are both
+/// something other than EUR). A two-hop conversion writes two evidence rows, the
+/// second pointing back at the first through `derived_from_evidence_id`, and
+/// returns the id of the second: the one row that actually holds the amount which
+/// was posted.
+pub async fn save_posting_conversion_evidence_in_transaction(
+    transaction: &mut Transaction<'_, Postgres>,
     posted_value: &PostedValueReference,
-    conversion: &EurConversion,
+    conversion: &PostingConversion,
     selected_by_user_id: Uuid,
 ) -> Result<i64, EcbError> {
+    match (conversion.to_eur(), conversion.from_eur()) {
+        (Some(to_eur), None) => {
+            save_conversion_evidence_on_connection(
+                &mut **transaction,
+                posted_value,
+                to_eur,
+                selected_by_user_id,
+            )
+            .await
+        }
+        (None, Some(from_eur)) => {
+            save_native_conversion_evidence_on_connection(
+                &mut **transaction,
+                posted_value,
+                from_eur,
+                None,
+                selected_by_user_id,
+            )
+            .await
+        }
+        (Some(to_eur), Some(from_eur)) => {
+            let first_leg_id = save_conversion_evidence_on_connection(
+                &mut **transaction,
+                posted_value,
+                to_eur,
+                selected_by_user_id,
+            )
+            .await?;
+            save_native_conversion_evidence_on_connection(
+                &mut **transaction,
+                posted_value,
+                from_eur,
+                Some(first_leg_id),
+                selected_by_user_id,
+            )
+            .await
+        }
+        (None, None) => Err(EcbError::InvalidEvidence(
+            "a posting conversion with no hops has nothing to evidence".to_string(),
+        )),
+    }
+}
+
+struct EvidenceRow<'a> {
+    original_amount: Decimal,
+    original_currency: &'a str,
+    converted_amount: Decimal,
+    converted_currency: &'a str,
+    conversion_context: &'static str,
+    conversion_basis_date: Date,
+    determination_method: &'static str,
+    rounding_method: &'static str,
+    rate_date: Option<Date>,
+    units_per_eur: Option<Decimal>,
+    rate_observation_id: Option<i64>,
+    custom_rate_table_definition_id: Option<i64>,
+    custom_rate_record_id: Option<i64>,
+    custom_rate_row_revision: Option<i64>,
+    custom_rate_note: Option<&'a str>,
+    selection_reason: &'a str,
+    derived_from_evidence_id: Option<i64>,
+}
+
+async fn insert_evidence_row(
+    connection: &mut PgConnection,
+    posted_value: &PostedValueReference,
+    row: EvidenceRow<'_>,
+    selected_by_user_id: Uuid,
+) -> Result<i64, EcbError> {
+    let inserted = sqlx::query(
+        r#"INSERT INTO ecb_conversion_evidence (
+               table_definition_id, record_id, row_revision, column_physical_name,
+               original_amount, original_currency, converted_amount, converted_currency,
+               conversion_context, conversion_basis_date, determination_method,
+               rounding_method, rate_date, units_per_eur, rate_observation_id,
+               custom_rate_table_definition_id, custom_rate_record_id,
+               custom_rate_row_revision, custom_rate_note, selection_reason,
+               selected_by_user_id, derived_from_evidence_id
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                   $15, $16, $17, $18, $19, $20, $21, $22)
+           RETURNING id"#,
+    )
+    .bind(posted_value.table_definition_id)
+    .bind(posted_value.record_id)
+    .bind(posted_value.row_revision)
+    .bind(&posted_value.column_physical_name)
+    .bind(row.original_amount)
+    .bind(row.original_currency)
+    .bind(row.converted_amount)
+    .bind(row.converted_currency)
+    .bind(row.conversion_context)
+    .bind(row.conversion_basis_date.to_sqlx())
+    .bind(row.determination_method)
+    .bind(row.rounding_method)
+    .bind(row.rate_date.map(|date| date.to_sqlx()))
+    .bind(row.units_per_eur)
+    .bind(row.rate_observation_id)
+    .bind(row.custom_rate_table_definition_id)
+    .bind(row.custom_rate_record_id)
+    .bind(row.custom_rate_row_revision)
+    .bind(row.custom_rate_note)
+    .bind(row.selection_reason)
+    .bind(selected_by_user_id)
+    .bind(row.derived_from_evidence_id)
+    .fetch_one(&mut *connection)
+    .await?;
+    inserted.try_get("id").map_err(EcbError::from)
+}
+
+/// A journal line amount is money too, but the accounting bundle declares it as a
+/// plain NUMERIC system column rather than a user-configurable MONEY column.
+async fn require_money_column(
+    connection: &mut PgConnection,
+    posted_value: &PostedValueReference,
+) -> Result<(), EcbError> {
     if posted_value.record_id <= 0 {
         return Err(EcbError::InvalidEvidence(
             "record ID must be greater than zero".to_string(),
@@ -59,8 +185,6 @@ async fn save_conversion_evidence_on_connection(
             "column physical name cannot be empty".to_string(),
         ));
     }
-    // A journal line amount is money too, but the accounting bundle declares it as a
-    // plain NUMERIC system column rather than a user-configurable MONEY column.
     let column_holds_money = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1
@@ -87,7 +211,16 @@ async fn save_conversion_evidence_on_connection(
             "evidence target must be an existing money column".to_string(),
         ));
     }
+    Ok(())
+}
 
+async fn save_conversion_evidence_on_connection(
+    connection: &mut PgConnection,
+    posted_value: &PostedValueReference,
+    conversion: &EurConversion,
+    selected_by_user_id: Uuid,
+) -> Result<i64, EcbError> {
+    require_money_column(connection, posted_value).await?;
     validate_conversion(connection, conversion).await?;
 
     let rate_observation_id = conversion
@@ -97,43 +230,76 @@ async fn save_conversion_evidence_on_connection(
     // applied are copied into evidence and the identifiers below only say where to find
     // what the user typed.
     let custom = conversion.custom_rate();
-    let row = sqlx::query(
-        r#"INSERT INTO ecb_conversion_evidence (
-               table_definition_id, record_id, row_revision, column_physical_name,
-               original_amount, original_currency, eur_amount,
-               conversion_context, conversion_basis_date, determination_method,
-               rounding_method, rate_date, units_per_eur, rate_observation_id,
-               custom_rate_table_definition_id, custom_rate_record_id,
-               custom_rate_row_revision, custom_rate_note, selection_reason,
-               selected_by_user_id
-           )
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                   $15, $16, $17, $18, $19, $20)
-           RETURNING id"#,
+    insert_evidence_row(
+        connection,
+        posted_value,
+        EvidenceRow {
+            original_amount: *conversion.original_money().amount(),
+            original_currency: conversion.original_currency().code(),
+            converted_amount: *conversion.eur_money().amount(),
+            converted_currency: "EUR",
+            conversion_context: conversion.context().database_name(),
+            conversion_basis_date: conversion.context().conversion_basis_date(),
+            determination_method: conversion.determination_method(),
+            rounding_method: conversion.rounding_method(),
+            rate_date: conversion.rate_date(),
+            units_per_eur: conversion.units_per_eur(),
+            rate_observation_id,
+            custom_rate_table_definition_id: custom.map(|custom| custom.table_definition_id),
+            custom_rate_record_id: custom.map(|custom| custom.record_id),
+            custom_rate_row_revision: custom.map(|custom| custom.row_revision),
+            custom_rate_note: custom.map(|custom| custom.note.as_str()),
+            selection_reason: conversion.selection_reason(),
+            derived_from_evidence_id: None,
+        },
+        selected_by_user_id,
     )
-    .bind(posted_value.table_definition_id)
-    .bind(posted_value.record_id)
-    .bind(posted_value.row_revision)
-    .bind(&posted_value.column_physical_name)
-    .bind(*conversion.original_money().amount())
-    .bind(conversion.original_currency().code())
-    .bind(*conversion.eur_money().amount())
-    .bind(conversion.context().database_name())
-    .bind(conversion.context().conversion_basis_date().to_sqlx())
-    .bind(conversion.determination_method())
-    .bind(conversion.rounding_method())
-    .bind(conversion.rate_date().map(|date| date.to_sqlx()))
-    .bind(conversion.units_per_eur())
-    .bind(rate_observation_id)
-    .bind(custom.map(|custom| custom.table_definition_id))
-    .bind(custom.map(|custom| custom.record_id))
-    .bind(custom.map(|custom| custom.row_revision))
-    .bind(custom.map(|custom| custom.note.as_str()))
-    .bind(conversion.selection_reason())
-    .bind(selected_by_user_id)
-    .fetch_one(&mut *connection)
-    .await?;
-    row.try_get("id").map_err(EcbError::from)
+    .await
+}
+
+/// Save the evidence for the euro-to-native-currency leg of a conversion.
+/// `derived_from_evidence_id` names the original-currency-to-euro leg's evidence row
+/// when this conversion was two hops, or is `None` when the original amount was
+/// already in euros and this is the only hop.
+async fn save_native_conversion_evidence_on_connection(
+    connection: &mut PgConnection,
+    posted_value: &PostedValueReference,
+    conversion: &NativeCurrencyConversion,
+    derived_from_evidence_id: Option<i64>,
+    selected_by_user_id: Uuid,
+) -> Result<i64, EcbError> {
+    require_money_column(connection, posted_value).await?;
+    validate_native_conversion(connection, conversion).await?;
+
+    let rate_observation_id = conversion
+        .rate_observation()
+        .map(|observation| observation.id);
+    let custom = conversion.custom_rate();
+    insert_evidence_row(
+        connection,
+        posted_value,
+        EvidenceRow {
+            original_amount: *conversion.eur_money().amount(),
+            original_currency: "EUR",
+            converted_amount: *conversion.native_money().amount(),
+            converted_currency: conversion.native_currency().code(),
+            conversion_context: conversion.context().database_name(),
+            conversion_basis_date: conversion.context().conversion_basis_date(),
+            determination_method: conversion.determination_method(),
+            rounding_method: conversion.rounding_method(),
+            rate_date: conversion.rate_date(),
+            units_per_eur: conversion.units_per_eur(),
+            rate_observation_id,
+            custom_rate_table_definition_id: custom.map(|custom| custom.table_definition_id),
+            custom_rate_record_id: custom.map(|custom| custom.record_id),
+            custom_rate_row_revision: custom.map(|custom| custom.row_revision),
+            custom_rate_note: custom.map(|custom| custom.note.as_str()),
+            selection_reason: conversion.selection_reason(),
+            derived_from_evidence_id,
+        },
+        selected_by_user_id,
+    )
+    .await
 }
 
 /// A hand-entered rate is checked against the arithmetic and the calendar, not against
@@ -164,6 +330,37 @@ fn validate_custom_conversion(
         ));
     }
     // Exactly the publication date the context is entitled to, never a nearby one.
+    if custom.rate_date != required_publication_date(conversion.context())? {
+        return Err(EcbError::InvalidEvidence(
+            "custom rate date is not the publication date required by the conversion context"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_native_custom_conversion(
+    conversion: &NativeCurrencyConversion,
+    custom: &CustomRateObservation,
+) -> Result<(), EcbError> {
+    if conversion.native_currency().is_eur() || conversion.native_currency() != custom.currency {
+        return Err(EcbError::InvalidEvidence(
+            "conversion currency must match its custom rate".to_string(),
+        ));
+    }
+    if custom.table_definition_id <= 0 || custom.record_id <= 0 || custom.row_revision <= 0 {
+        return Err(EcbError::InvalidEvidence(
+            "custom rate must identify a stored row".to_string(),
+        ));
+    }
+    let expected_native_amount = conversion
+        .native_currency()
+        .checked_money_from_eur(conversion.eur_money(), custom.units_per_eur)?;
+    if conversion.native_money() != expected_native_amount {
+        return Err(EcbError::InvalidEvidence(
+            "native-currency amount does not match the custom rate".to_string(),
+        ));
+    }
     if custom.rate_date != required_publication_date(conversion.context())? {
         return Err(EcbError::InvalidEvidence(
             "custom rate date is not the publication date required by the conversion context"
@@ -238,8 +435,83 @@ async fn validate_conversion(
             "EUR amount does not match the ECB rate".to_string(),
         ));
     }
-    let conversion_basis_date = conversion.context().conversion_basis_date();
-    let rate_date_is_valid = match conversion.context() {
+    validate_stored_observation(connection, observation, conversion.context()).await
+}
+
+async fn validate_native_conversion(
+    connection: &mut PgConnection,
+    conversion: &NativeCurrencyConversion,
+) -> Result<(), EcbError> {
+    let observation = match conversion.rate() {
+        ConversionRate::AlreadyEur => {
+            return Err(EcbError::InvalidEvidence(
+                "a euro-to-native-currency conversion always applies a rate".to_string(),
+            ));
+        }
+        ConversionRate::Custom(custom) => return validate_native_custom_conversion(conversion, custom),
+        ConversionRate::Manual(manual) => {
+            if conversion.native_currency().is_eur() {
+                return Err(EcbError::InvalidEvidence(
+                    "a manual rate cannot produce EUR output".to_string(),
+                ));
+            }
+            if manual.units_per_eur <= rust_decimal::Decimal::ZERO {
+                return Err(EcbError::InvalidEvidence(
+                    "manual rate must be greater than zero".to_string(),
+                ));
+            }
+            if conversion.selection_reason().trim().is_empty() {
+                return Err(EcbError::InvalidEvidence(
+                    "manual rate must record a reason".to_string(),
+                ));
+            }
+            if manual.rate_date != required_publication_date(conversion.context())? {
+                return Err(EcbError::InvalidEvidence(
+                    "manual rate date does not match its conversion context".to_string(),
+                ));
+            }
+            let expected_native_amount = conversion
+                .native_currency()
+                .checked_money_from_eur(conversion.eur_money(), manual.units_per_eur)?;
+            if conversion.native_money() != expected_native_amount {
+                return Err(EcbError::InvalidEvidence(
+                    "native-currency amount does not match the manual rate".to_string(),
+                ));
+            }
+            return Ok(());
+        }
+        ConversionRate::Ecb(observation) => observation,
+    };
+
+    if conversion.native_currency().is_eur() || conversion.native_currency() != observation.currency
+    {
+        return Err(EcbError::InvalidEvidence(
+            "conversion currency must match its ECB observation".to_string(),
+        ));
+    }
+    let expected_native_amount = conversion
+        .native_currency()
+        .checked_money_from_eur(conversion.eur_money(), observation.units_per_eur)?;
+    if conversion.native_money() != expected_native_amount {
+        return Err(EcbError::InvalidEvidence(
+            "native-currency amount does not match the ECB rate".to_string(),
+        ));
+    }
+    validate_stored_observation(connection, observation, conversion.context()).await
+}
+
+/// Check an ECB-sourced rate's provenance: the observation named in the conversion
+/// matches the immutable row stored under its id, its publication date is the one
+/// the conversion context actually requires, and it belongs to a successful,
+/// consistent import batch. Shared by both conversion directions -- an ECB
+/// observation carries no notion of which way it was applied.
+async fn validate_stored_observation(
+    connection: &mut PgConnection,
+    observation: &EcbRateObservation,
+    context: super::EcbConversionContext,
+) -> Result<(), EcbError> {
+    let conversion_basis_date = context.conversion_basis_date();
+    let rate_date_is_valid = match context {
         super::EcbConversionContext::OrdinaryTransaction { .. } => {
             observation.rate_date < conversion_basis_date
         }
@@ -247,8 +519,7 @@ async fn validate_conversion(
             observation.rate_date <= conversion_basis_date
         }
         super::EcbConversionContext::SpecificPublicationDate {
-            publication_date,
-            ..
+            publication_date, ..
         } => observation.rate_date == publication_date,
         super::EcbConversionContext::ManualRate { .. } => false,
     };

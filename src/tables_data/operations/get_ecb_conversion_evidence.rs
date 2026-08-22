@@ -99,7 +99,9 @@ pub async fn list_ecb_conversion_evidence(
                   evidence.row_revision,
                   evidence.original_amount,
                   evidence.original_currency,
-                  evidence.eur_amount,
+                  evidence.converted_amount,
+                  evidence.converted_currency,
+                  evidence.derived_from_evidence_id,
                   evidence.conversion_context,
                   evidence.conversion_basis_date,
                   evidence.determination_method,
@@ -180,10 +182,11 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
         &original_currency,
     )
     .map_err(crate::error::internal)?;
-    let eur_money = money_from_decimal(
-        row.try_get::<Decimal, _>("eur_amount")
+    let converted_currency: String = row.try_get("converted_currency").map_err(row_read_error)?;
+    let converted_money = money_from_decimal(
+        row.try_get::<Decimal, _>("converted_amount")
             .map_err(row_read_error)?,
-        "EUR",
+        &converted_currency,
     )
     .map_err(crate::error::internal)?;
 
@@ -192,7 +195,11 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
         row_revision: row.try_get("row_revision").map_err(row_read_error)?,
         original_amount: original_money.amount().to_string(),
         original_currency,
-        eur_amount: eur_money.amount().to_string(),
+        converted_amount: converted_money.amount().to_string(),
+        converted_currency,
+        derived_from_evidence_id: row
+            .try_get("derived_from_evidence_id")
+            .map_err(row_read_error)?,
         conversion_context: row.try_get("conversion_context").map_err(row_read_error)?,
         conversion_basis_date: row
             .try_get::<jiff_sqlx::Date, _>("conversion_basis_date")

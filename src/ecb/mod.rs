@@ -6,6 +6,7 @@ mod evidence;
 pub mod grpc;
 mod importer;
 mod models;
+mod native_conversion;
 mod parser;
 mod preview;
 mod repo;
@@ -29,15 +30,19 @@ pub use custom_rate::{
 };
 pub(crate) use custom_rate::constrain_custom_rate_table;
 pub(crate) use custom_rate::{
-    convert_to_eur_with_custom_rate_on_connection, duplicate_custom_rate_status,
-    validate_custom_rate_post_input, validate_custom_rate_put_input,
+    convert_to_eur_with_custom_rate_on_connection, custom_rate_on_connection,
+    duplicate_custom_rate_status, validate_custom_rate_post_input, validate_custom_rate_put_input,
 };
 pub use evidence::{save_conversion_evidence, save_conversion_evidence_in_transaction};
+pub(crate) use evidence::save_posting_conversion_evidence_in_transaction;
 pub use importer::{ECB_DATA_ENDPOINT, EcbImporter};
 pub use models::{
     ConversionRate, EcbConversionContext, EcbError, EcbImportOutcome, EcbRateObservation,
-    EurConversion, ManualRateObservation, ParsedEcbObservation, ParsedEcbPayload,
-    PostedValueReference,
+    EurConversion, ManualRateObservation, NativeCurrencyConversion, ParsedEcbObservation,
+    ParsedEcbPayload, PostedValueReference, PostingConversion,
+};
+pub(crate) use native_conversion::{
+    convert_to_native_currency_with_selection, convert_to_native_currency_with_selection_on_connection,
 };
 pub use parser::{parse_ecb_csv, sha256_hex};
 pub use preview::preview_ecb_conversion;

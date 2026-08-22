@@ -229,7 +229,7 @@ pub async fn custom_rate_on(
     custom_rate_on_connection(&mut connection, profile_name, currency, rate_date).await
 }
 
-async fn custom_rate_on_connection(
+pub(crate) async fn custom_rate_on_connection(
     connection: &mut PgConnection,
     profile_name: &str,
     currency: EcbCurrency,

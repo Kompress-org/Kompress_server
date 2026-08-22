@@ -25,7 +25,7 @@ use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::accounting::{
-    SUPPORTED_ACCOUNTING_CURRENCY, close_journal, correct_journal, get_accounting_status,
+    close_journal, correct_journal, get_accounting_status,
     get_journal, list_unbalanced_journals, post_journal, post_journal_for_actor,
     provision_journal_system_table, reopen_journal, search_journals, soft_delete_journal_line,
 };
@@ -2454,7 +2454,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
         &mut tx,
         schema_id,
         &profile_name,
-        Some(SUPPORTED_ACCOUNTING_CURRENCY),
+        Some("EUR"),
     )
     .await
     .expect("first repeated provisioning must succeed");
@@ -2462,7 +2462,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
         &mut tx,
         schema_id,
         &profile_name,
-        Some(SUPPORTED_ACCOUNTING_CURRENCY),
+        Some("EUR"),
     )
     .await
     .expect("second repeated provisioning must succeed");

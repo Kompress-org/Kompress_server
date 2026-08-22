@@ -3,7 +3,7 @@ use std::fmt;
 use rusty_money::{Money, iso};
 
 use super::EcbError;
-use crate::column_types::money::{IsoMoney, divide_money, require_iso_currency_code};
+use crate::column_types::money::{IsoMoney, divide_money, multiply_money, require_iso_currency_code};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EcbCurrency(&'static iso::Currency);
@@ -24,6 +24,10 @@ impl EcbCurrency {
 
     pub fn code(self) -> &'static str {
         self.0.iso_alpha_code
+    }
+
+    pub fn eur() -> Self {
+        Self(iso::EUR)
     }
 
     pub fn is_eur(self) -> bool {
@@ -51,6 +55,27 @@ impl EcbCurrency {
         let converted =
             divide_money(money, units_per_eur).map_err(|_| EcbError::ArithmeticOverflow)?;
         Ok(Money::from_decimal(*converted.amount(), iso::EUR))
+    }
+
+    /// The mirror of [`Self::checked_eur_money`]: `self` names the currency being
+    /// produced rather than the one being consumed. ECB (and anything standing in
+    /// for it, such as a custom or manual rate) only ever quotes a currency against
+    /// the euro, so a native currency other than EUR is always reached by applying
+    /// its own `units_per_eur` rate to a euro amount, never by combining two
+    /// non-euro currencies' rates directly.
+    pub fn checked_money_from_eur(
+        self,
+        eur_money: IsoMoney,
+        units_per_eur: rust_decimal::Decimal,
+    ) -> Result<IsoMoney, EcbError> {
+        if eur_money.currency() != iso::EUR {
+            return Err(EcbError::InvalidCurrency(
+                eur_money.currency().iso_alpha_code.to_string(),
+            ));
+        }
+        let converted =
+            multiply_money(eur_money, units_per_eur).map_err(|_| EcbError::ArithmeticOverflow)?;
+        Ok(Money::from_decimal(*converted.amount(), self.as_iso()))
     }
 }
 

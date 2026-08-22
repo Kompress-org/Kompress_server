@@ -42,6 +42,18 @@ impl ResolvedExchangeRateSelection {
     pub fn source(&self) -> ExchangeRateSource {
         self.source
     }
+
+    pub(crate) fn context(&self) -> EcbConversionContext {
+        self.context
+    }
+
+    pub(crate) fn manual_units_per_eur(&self) -> Option<rust_decimal::Decimal> {
+        self.manual_units_per_eur
+    }
+
+    pub(crate) fn reason(&self) -> &str {
+        &self.reason
+    }
 }
 
 pub fn resolve_exchange_rate_selection(

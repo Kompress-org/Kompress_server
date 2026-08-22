@@ -40,13 +40,14 @@ const LINE_COLUMNS: [(&str, &str); 13] = [
     ("conversion_evidence_id", "BIGINT"),
 ];
 
-/// The only currency a set of books can currently be kept in. Conversion of foreign
-/// accounting cases relies on ECB reference rates, which are quoted against the euro.
-pub const SUPPORTED_ACCOUNTING_CURRENCY: &str = "EUR";
-
 /// A profile keeps one set of books in one currency, the way a legal entity does.
-/// Conversion of foreign accounting cases relies on ECB reference rates, which are
-/// quoted against the euro, so euro books are the only ones that can be served today.
+/// Any ISO-4217 currency may be chosen: conversion of a foreign accounting case
+/// relies on ECB reference rates, which are always quoted against the euro, so a
+/// non-EUR native currency is reached by an extra euro hop rather than a direct
+/// rate. Whether ECB actually publishes a rate for a given currency (and for a
+/// given foreign currency the books need to convert from) is a per-date data
+/// question, not a provisioning-time one -- it is checked the same way for every
+/// currency, native or foreign, the moment a conversion is actually needed.
 fn require_supported_accounting_currency(
     accounting_currency: Option<&str>,
     profile_name: &str,
@@ -57,15 +58,7 @@ fn require_supported_accounting_currency(
              accounting can be provisioned"
         ))
     })?;
-    let accounting_currency = normalize_currency_code(accounting_currency)?;
-    if accounting_currency != SUPPORTED_ACCOUNTING_CURRENCY {
-        return Err(Status::failed_precondition(format!(
-            "Accounting is supported only for profiles keeping books in {SUPPORTED_ACCOUNTING_CURRENCY}, \
-             because currency conversion uses ECB reference rates; '{accounting_currency}' would \
-             require a different reference-rate authority"
-        )));
-    }
-    Ok(accounting_currency)
+    normalize_currency_code(accounting_currency)
 }
 
 pub async fn provision_journal_system_table(
