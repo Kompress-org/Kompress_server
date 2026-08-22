@@ -1,5 +1,5 @@
 #[cfg_attr(not(feature = "tantivy"), path = "disabled.rs")]
-mod fulltext;
+pub mod fulltext;
 pub mod structured;
 
 pub use fulltext::{

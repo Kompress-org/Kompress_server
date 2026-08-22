@@ -4,6 +4,8 @@ PGBACKREST ?= pgbackrest
 PGBACKREST_CONFIG ?= /etc/pgbackrest/pgbackrest.conf
 PGBACKREST_STANZA ?= komp_ac
 PGBACKREST_ARGS := --config="$(PGBACKREST_CONFIG)" --stanza="$(PGBACKREST_STANZA)"
+TEST_ENV_FILE ?= .env_test
+SERVER_TEST_FEATURES ?= full
 
 test: reset_db run_tests
 
@@ -29,11 +31,14 @@ backup-info:
 
 reset_db:
 	@echo "Resetting test database..."
-	@./scripts/reset_test_db.sh
+	@TEST_ENV_FILE="$(TEST_ENV_FILE)" bash ./scripts/reset_test_db.sh
 
 run_tests:
 	@echo "Running tests..."
-	@RUST_MIN_STACK=16777216 cargo test --test mod
+	@set -a; . ./$(TEST_ENV_FILE); set +a; \
+	DATABASE_URL="$$TEST_DATABASE_URL" \
+	RUST_MIN_STACK=16777216 \
+	cargo test --test mod --features "$(SERVER_TEST_FEATURES)"
 
 # Resumable mutation run. Completed outcomes are checkpointed, so interrupting
 # with Ctrl-C and running `make mutants` again continues the same mutation plan.
@@ -48,4 +53,4 @@ mutants:
 		--property=MemorySwapMax=$(MUTANTS_SWAP_MAX) \
 		./scripts/mutants_resume.sh
 
-.PHONY: test backup backup-stanza-create backup-full backup-diff backup-incr backup-check backup-info mutants
+.PHONY: test reset_db run_tests backup backup-stanza-create backup-full backup-diff backup-incr backup-check backup-info mutants
