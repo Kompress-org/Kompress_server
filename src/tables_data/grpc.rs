@@ -9,7 +9,7 @@ use crate::auth::rbac::{self, action};
 use crate::column_types::phone_number::validate_phone_country;
 use crate::column_types::temporal::validate_timezone;
 use crate::tables_data::operations::{
-    archive_table_data, delete_table_data,
+    archive_table_data, delete_table_data, get_last_table_data_for_timezone_with_link_access,
     get_table_data_by_position_for_timezone_with_link_access, get_table_data_count,
     get_table_data_for_timezone_with_link_access,
     get_table_data_version_for_timezone_with_link_access,
@@ -23,12 +23,13 @@ use common::proto::komp_ac::tables_data::{
     AbortTableDataImportRequest, AbortTableDataImportResponse, ArchiveTableDataRequest,
     ArchiveTableDataResponse, BeginTableDataImportRequest, BeginTableDataImportResponse,
     CommitTableDataImportRequest, CommitTableDataImportResponse, DeleteTableDataRequest,
-    DeleteTableDataResponse, GetTableDataByPositionRequest, GetTableDataCountRequest,
-    GetTableDataRequest, GetTableDataResponse, GetTableDataVersionRequest,
-    PostAccountingTableDataRequest, PostTableDataRequest, PostTableDataResponse,
-    PutAccountingTableDataRequest, PutTableDataConfirmedRequest, PutTableDataRequest,
-    PutTableDataResponse, StageTableDataImportRequest, StageTableDataImportResponse,
-    TableUpdateImpactRequest, TableUpdateImpactResponse,
+    DeleteTableDataResponse, GetLastTableDataRequest, GetLastTableDataResponse,
+    GetTableDataByPositionRequest, GetTableDataCountRequest, GetTableDataRequest,
+    GetTableDataResponse, GetTableDataVersionRequest, PostAccountingTableDataRequest,
+    PostTableDataRequest, PostTableDataResponse, PutAccountingTableDataRequest,
+    PutTableDataConfirmedRequest, PutTableDataRequest, PutTableDataResponse,
+    StageTableDataImportRequest, StageTableDataImportResponse, TableUpdateImpactRequest,
+    TableUpdateImpactResponse,
 };
 use jiff::{SignedDuration, Timestamp};
 use sqlx::{PgPool, Row};
@@ -605,6 +606,37 @@ impl TablesData for TablesDataService {
         .await?;
         let request = request.into_inner();
         let response = get_table_data_count(&self.db_pool, request).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn get_last_table_data(
+        &self,
+        request: Request<GetLastTableDataRequest>,
+    ) -> Result<Response<GetLastTableDataResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        rbac::authorize_table_for_role(
+            &self.db_pool,
+            &role,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+            action::READ,
+        )
+        .await?;
+        let readable_link_targets = readable_link_targets(
+            &self.db_pool,
+            &role,
+            &request.get_ref().profile_name,
+            &request.get_ref().table_name,
+        )
+        .await?;
+        let preferences = load_user_table_preferences(&self.db_pool, &request).await?;
+        let response = get_last_table_data_for_timezone_with_link_access(
+            &self.db_pool,
+            request.into_inner(),
+            &preferences.timezone,
+            Some(&readable_link_targets),
+        )
+        .await?;
         Ok(Response::new(response))
     }
 

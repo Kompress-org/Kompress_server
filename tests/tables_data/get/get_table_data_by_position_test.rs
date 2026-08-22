@@ -1,10 +1,10 @@
 // tests/tables_data/handlers/get_table_data_by_position_test.rs
 use crate::common::{resolve_db_column_name, setup_test_db};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
-use common::proto::komp_ac::tables_data::GetTableDataByPositionRequest;
+use common::proto::komp_ac::tables_data::{GetLastTableDataRequest, GetTableDataByPositionRequest};
 use rstest::{fixture, rstest};
 use server::table_definition::post_table_definition;
-use server::tables_data::get_table_data_by_position;
+use server::tables_data::{get_last_table_data, get_table_data_by_position};
 use sqlx::PgPool;
 use tonic;
 
@@ -32,7 +32,8 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
-        columns: vec![ColumnDefinition { required: false,
+        columns: vec![ColumnDefinition {
+            required: false,
             quantity_ledger: false,
             rounding: 0,
             name: "firma".to_string(),
@@ -80,6 +81,79 @@ async fn cleanup_test_environment(pool: &PgPool, schema_id: i64, profile_name: &
         .unwrap();
 
     tx.commit().await.unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+#[parallel(db)]
+async fn test_last_table_data_returns_count_and_last_visible_row(#[future] pool: PgPool) {
+    let pool = pool.await;
+    let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
+    let firma_column = resolve_db_column_name(&pool, &profile_name, &table_name, "firma").await;
+
+    let first_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('First') RETURNING id"#,
+        profile_name, table_name, firma_column
+    )))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let last_visible_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "{}"."{}" ("{}") VALUES ('Last visible') RETURNING id"#,
+        profile_name, table_name, firma_column
+    )))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let deleted_id: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "{}"."{}" ("{}", deleted) VALUES ('Deleted', TRUE) RETURNING id"#,
+        profile_name, table_name, firma_column
+    )))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(first_id < last_visible_id && last_visible_id < deleted_id);
+
+    let response = get_last_table_data(
+        &pool,
+        GetLastTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: table_name.clone(),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(response.total_count, 2);
+    assert_eq!(
+        response.row.unwrap().data["id"],
+        last_visible_id.to_string()
+    );
+
+    cleanup_test_environment(&pool, schema_id, &profile_name).await;
+}
+
+#[rstest]
+#[tokio::test]
+#[parallel(db)]
+async fn test_last_table_data_returns_no_row_for_empty_table(#[future] pool: PgPool) {
+    let pool = pool.await;
+    let (profile_name, table_name, schema_id) = setup_test_environment(&pool).await;
+
+    let response = get_last_table_data(
+        &pool,
+        GetLastTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(response.total_count, 0);
+    assert!(response.row.is_none());
+
+    cleanup_test_environment(&pool, schema_id, &profile_name).await;
 }
 
 #[rstest]
