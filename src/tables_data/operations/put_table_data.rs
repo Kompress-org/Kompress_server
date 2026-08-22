@@ -1103,7 +1103,6 @@ async fn put_table_data_attempt(
             crate::error::internal(format!("Failed to read updated row revision: {}", error))
         })?;
     let journal_id = crate::accounting::repost_after_update(
-        db_pool,
         &mut tx,
         schema_id,
         table_def.id,

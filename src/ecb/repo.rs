@@ -1,7 +1,7 @@
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
-use sqlx::{PgPool, Row};
+use sqlx::{PgConnection, PgPool, Row};
 
 use super::{
     EcbConversionContext, EcbCurrency, EcbError, EcbRateObservation, ecb_history_start,
@@ -62,12 +62,19 @@ pub fn required_publication_date(context: EcbConversionContext) -> Result<Date, 
 }
 
 pub async fn latest_verified_coverage(pool: &PgPool) -> Result<Option<Date>, EcbError> {
+    let mut connection = pool.acquire().await?;
+    latest_verified_coverage_on_connection(&mut connection).await
+}
+
+async fn latest_verified_coverage_on_connection(
+    connection: &mut PgConnection,
+) -> Result<Option<Date>, EcbError> {
     sqlx::query_scalar::<_, Option<jiff_sqlx::Date>>(
         r#"SELECT MAX(verified_through_date)
            FROM ecb_import_batches
            WHERE status = 'succeeded'"#,
     )
-    .fetch_one(pool)
+    .fetch_one(connection)
     .await
     .map(|date| date.map(|date| date.to_jiff()))
     .map_err(EcbError::from)
@@ -82,8 +89,24 @@ pub async fn ecb_observation_on(
     currency: EcbCurrency,
     conversion_basis_date: Date,
 ) -> Result<EcbRateObservation, EcbError> {
-    require_coverage(pool, rate_date).await?;
-    load_observation(pool, currency, rate_date)
+    let mut connection = pool.acquire().await?;
+    ecb_observation_on_connection(
+        &mut connection,
+        rate_date,
+        currency,
+        conversion_basis_date,
+    )
+    .await
+}
+
+pub(crate) async fn ecb_observation_on_connection(
+    connection: &mut PgConnection,
+    rate_date: Date,
+    currency: EcbCurrency,
+    conversion_basis_date: Date,
+) -> Result<EcbRateObservation, EcbError> {
+    require_coverage(connection, rate_date).await?;
+    load_observation(connection, currency, rate_date)
         .await?
         .ok_or_else(|| EcbError::UnsupportedCurrencyForDate {
             currency: currency.code().to_string(),
@@ -91,7 +114,10 @@ pub async fn ecb_observation_on(
         })
 }
 
-async fn require_coverage(pool: &PgPool, required_date: Date) -> Result<(), EcbError> {
+async fn require_coverage(
+    connection: &mut PgConnection,
+    required_date: Date,
+) -> Result<(), EcbError> {
     let covered = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1
@@ -102,10 +128,10 @@ async fn require_coverage(pool: &PgPool, required_date: Date) -> Result<(), EcbE
            )"#,
     )
     .bind(required_date.to_sqlx())
-    .fetch_one(pool)
+    .fetch_one(&mut *connection)
     .await?;
     if !covered {
-        let verified_through = latest_verified_coverage(pool).await?;
+        let verified_through = latest_verified_coverage_on_connection(connection).await?;
         return Err(EcbError::CoverageIncomplete {
             verified_through,
             required_through: required_date,
@@ -115,7 +141,7 @@ async fn require_coverage(pool: &PgPool, required_date: Date) -> Result<(), EcbE
 }
 
 async fn load_observation(
-    pool: &PgPool,
+    connection: &mut PgConnection,
     currency: EcbCurrency,
     rate_date: Date,
 ) -> Result<Option<EcbRateObservation>, EcbError> {
@@ -129,7 +155,7 @@ async fn load_observation(
     )
     .bind(currency.code())
     .bind(rate_date.to_sqlx())
-    .fetch_optional(pool)
+    .fetch_optional(connection)
     .await?;
     row.map(row_to_observation).transpose()
 }

@@ -3,7 +3,7 @@
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
@@ -36,7 +36,6 @@ struct AccountingDefinition {
 }
 
 pub async fn post_after_insert(
-    db_pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     table_definition_id: i64,
@@ -112,7 +111,6 @@ pub async fn post_after_insert(
     .await?;
 
     persist_posting(
-        db_pool,
         tx,
         &relations,
         journal_id,
@@ -131,7 +129,6 @@ pub async fn post_after_insert(
 }
 
 pub async fn repost_after_update(
-    db_pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
     table_definition_id: i64,
@@ -167,7 +164,6 @@ pub async fn repost_after_update(
 
     super::journal::soft_delete_source_lines(tx, table_definition_id, source_record_id).await?;
     let posted_journal_id = post_after_insert(
-        db_pool,
         tx,
         schema_id,
         table_definition_id,
@@ -387,7 +383,6 @@ async fn resolve_mutable_journal(
 }
 
 async fn persist_posting(
-    db_pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
     relations: &crate::accounting::relations::AccountingRelations,
     journal_id: i64,
@@ -419,7 +414,6 @@ async fn persist_posting(
     let line_id = reserve_journal_line_id(tx, relations).await?;
     let journal_lines_definition_id = journal_lines_definition_id(tx, relations).await?;
     let prepared_amount = prepare_journal_amount(
-        db_pool,
         tx,
         relations,
         journal_lines_definition_id,

@@ -2,12 +2,12 @@ use common::proto::komp_ac::ecb::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
 };
 use jiff::civil::Date;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 use super::{
     ConversionRate, EcbConversionContext, EcbCurrency, EcbError, EurConversion,
-    ManualRateObservation, convert_foreign_money_to_eur, convert_to_eur,
-    convert_to_eur_with_custom_rate,
+    ManualRateObservation, convert_foreign_money_to_eur, convert_to_eur_on_connection,
+    convert_to_eur_with_custom_rate_on_connection,
 };
 use crate::column_types::money::{IsoMoney, parse_decimal_exact};
 
@@ -164,44 +164,87 @@ pub async fn convert_to_eur_with_selection(
     original_money: IsoMoney,
     selection: ResolvedExchangeRateSelection,
 ) -> Result<EurConversion, EcbError> {
-    if EcbCurrency::from_iso(original_money.currency()).is_eur()
-        && selection.source == ExchangeRateSource::Manual
-    {
-        return Err(EcbError::InvalidRateSelection(
-            "a manual rate cannot be applied to EUR input".to_string(),
-        ));
+    if let Some(conversion) = convert_without_database(original_money, &selection)? {
+        return Ok(conversion);
+    }
+    let mut connection = pool.acquire().await?;
+    convert_to_eur_with_selection_on_connection(
+        &mut connection,
+        profile_name,
+        original_money,
+        selection,
+    )
+    .await
+}
+
+pub(crate) async fn convert_to_eur_with_selection_on_connection(
+    connection: &mut PgConnection,
+    profile_name: &str,
+    original_money: IsoMoney,
+    selection: ResolvedExchangeRateSelection,
+) -> Result<EurConversion, EcbError> {
+    if let Some(conversion) = convert_without_database(original_money, &selection)? {
+        return Ok(conversion);
     }
     let mut conversion = match selection.source {
-        ExchangeRateSource::Ecb => convert_to_eur(pool, original_money, selection.context).await?,
+        ExchangeRateSource::Ecb => {
+            convert_to_eur_on_connection(connection, original_money, selection.context).await?
+        }
         ExchangeRateSource::SavedCustom => {
-            convert_to_eur_with_custom_rate(pool, profile_name, original_money, selection.context)
-                .await?
-        }
-        ExchangeRateSource::Manual => {
-            let currency = EcbCurrency::from_iso(original_money.currency());
-            debug_assert!(!currency.is_eur());
-            let units_per_eur = selection.manual_units_per_eur.ok_or_else(|| {
-                EcbError::InvalidRateSelection("manual rate is missing".to_string())
-            })?;
-            let rate_date = super::required_publication_date(selection.context)?;
-            let eur_money = convert_foreign_money_to_eur(original_money, units_per_eur)?;
-            EurConversion {
+            convert_to_eur_with_custom_rate_on_connection(
+                connection,
+                profile_name,
                 original_money,
-                eur_money,
-                context: selection.context,
-                rate: ConversionRate::Manual(ManualRateObservation {
-                    rate_date,
-                    units_per_eur,
-                }),
-                selection_reason: String::new(),
-            }
+                selection.context,
+            )
+            .await?
         }
+        ExchangeRateSource::Manual => unreachable!("manual rates do not query the database"),
         ExchangeRateSource::Unspecified => {
             return Err(EcbError::InvalidRateSelection("source is required".to_string()));
         }
     };
     conversion.selection_reason = selection.reason;
     Ok(conversion)
+}
+
+fn convert_without_database(
+    original_money: IsoMoney,
+    selection: &ResolvedExchangeRateSelection,
+) -> Result<Option<EurConversion>, EcbError> {
+    let currency = EcbCurrency::from_iso(original_money.currency());
+    if currency.is_eur() {
+        if selection.source == ExchangeRateSource::Manual {
+            return Err(EcbError::InvalidRateSelection(
+                "a manual rate cannot be applied to EUR input".to_string(),
+            ));
+        }
+        return Ok(Some(EurConversion {
+            original_money,
+            eur_money: original_money,
+            context: selection.context,
+            rate: ConversionRate::AlreadyEur,
+            selection_reason: selection.reason.clone(),
+        }));
+    }
+    if selection.source != ExchangeRateSource::Manual {
+        return Ok(None);
+    }
+    let units_per_eur = selection.manual_units_per_eur.ok_or_else(|| {
+        EcbError::InvalidRateSelection("manual rate is missing".to_string())
+    })?;
+    let rate_date = super::required_publication_date(selection.context)?;
+    let eur_money = convert_foreign_money_to_eur(original_money, units_per_eur)?;
+    Ok(Some(EurConversion {
+        original_money,
+        eur_money,
+        context: selection.context,
+        rate: ConversionRate::Manual(ManualRateObservation {
+            rate_date,
+            units_per_eur,
+        }),
+        selection_reason: selection.reason.clone(),
+    }))
 }
 
 fn parse_date(value: &str) -> Result<Date, EcbError> {

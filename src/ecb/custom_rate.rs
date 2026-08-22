@@ -2,7 +2,7 @@ use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use std::collections::HashMap;
 use tonic::Status;
 
@@ -155,6 +155,31 @@ pub async fn convert_to_eur_with_custom_rate(
     original_money: crate::column_types::money::IsoMoney,
     context: EcbConversionContext,
 ) -> Result<EurConversion, EcbError> {
+    if EcbCurrency::from_iso(original_money.currency()).is_eur() {
+        return Ok(EurConversion {
+            original_money,
+            eur_money: original_money,
+            context,
+            rate: ConversionRate::AlreadyEur,
+            selection_reason: String::new(),
+        });
+    }
+    let mut connection = pool.acquire().await?;
+    convert_to_eur_with_custom_rate_on_connection(
+        &mut connection,
+        profile_name,
+        original_money,
+        context,
+    )
+    .await
+}
+
+pub(crate) async fn convert_to_eur_with_custom_rate_on_connection(
+    connection: &mut PgConnection,
+    profile_name: &str,
+    original_money: crate::column_types::money::IsoMoney,
+    context: EcbConversionContext,
+) -> Result<EurConversion, EcbError> {
     let currency = EcbCurrency::from_iso(original_money.currency());
     if currency.is_eur() {
         return Ok(EurConversion {
@@ -167,7 +192,7 @@ pub async fn convert_to_eur_with_custom_rate(
     }
 
     let rate_date = required_publication_date(context)?;
-    let custom = custom_rate_on(pool, profile_name, currency, rate_date)
+    let custom = custom_rate_on_connection(connection, profile_name, currency, rate_date)
         .await?
         .ok_or_else(|| EcbError::CustomRateNotEntered {
             currency: currency.code().to_string(),
@@ -200,8 +225,18 @@ pub async fn custom_rate_on(
     currency: EcbCurrency,
     rate_date: Date,
 ) -> Result<Option<CustomRateObservation>, EcbError> {
-    let table_definition_id = custom_rate_definition_id(pool, profile_name).await?;
-    let columns = custom_rate_physical_columns(pool, table_definition_id)
+    let mut connection = pool.acquire().await?;
+    custom_rate_on_connection(&mut connection, profile_name, currency, rate_date).await
+}
+
+async fn custom_rate_on_connection(
+    connection: &mut PgConnection,
+    profile_name: &str,
+    currency: EcbCurrency,
+    rate_date: Date,
+) -> Result<Option<CustomRateObservation>, EcbError> {
+    let table_definition_id = custom_rate_definition_id(connection, profile_name).await?;
+    let columns = custom_rate_physical_columns(&mut *connection, table_definition_id)
         .await
         .map_err(|status| EcbError::InvalidCustomRate {
             currency: currency.code().to_string(),
@@ -223,7 +258,7 @@ pub async fn custom_rate_on(
     )))
     .bind(rate_date.to_sqlx())
     .bind(currency.code())
-    .fetch_optional(pool)
+    .fetch_optional(connection)
     .await?;
 
     let Some(row) = row else { return Ok(None) };
@@ -249,10 +284,13 @@ pub async fn custom_rate_on(
 
 /// Resolve the profile's rate table, distinguishing "no such profile" from "profile is
 /// not set up to hold rates" so the caller can say which one went wrong.
-async fn custom_rate_definition_id(pool: &PgPool, profile_name: &str) -> Result<i64, EcbError> {
+async fn custom_rate_definition_id(
+    connection: &mut PgConnection,
+    profile_name: &str,
+) -> Result<i64, EcbError> {
     let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
         .bind(profile_name)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *connection)
         .await?
         .ok_or_else(|| EcbError::UnknownProfile {
             profile: profile_name.to_string(),
@@ -268,7 +306,7 @@ async fn custom_rate_definition_id(pool: &PgPool, profile_name: &str) -> Result<
     )
     .bind(schema_id)
     .bind(CUSTOM_EXCHANGE_RATES_TABLE_NAME)
-    .fetch_optional(pool)
+    .fetch_optional(connection)
     .await?
     .ok_or_else(|| EcbError::CustomRateTableMissing {
         profile: profile_name.to_string(),

@@ -125,6 +125,10 @@ async fn get_root_connection() -> PgConnection {
 /// Creates a new, unique schema and returns a connection pool that is scoped to that schema.
 /// This is the key to test isolation.
 pub async fn setup_isolated_db() -> PgPool {
+    setup_isolated_db_with_max_connections(5).await
+}
+
+pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> PgPool {
     let mut root_conn = get_root_connection().await;
 
     // Make schema names more unique - include timestamp + random
@@ -151,7 +155,7 @@ pub async fn setup_isolated_db() -> PgPool {
         .unwrap_or_else(|_| panic!("Failed to create schema: {}", schema_name));
 
     let pool = PgPoolOptions::new()
-        .max_connections(5)
+        .max_connections(max_connections)
         .after_connect(move |conn, _meta| {
             let schema_name = schema_name.clone();
             Box::pin(async move {

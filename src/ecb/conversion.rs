@@ -1,9 +1,9 @@
 use rust_decimal::Decimal;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
 use super::{
-    ConversionRate, EcbConversionContext, EcbCurrency, EcbError, EurConversion, ecb_observation_on,
-    required_publication_date,
+    ConversionRate, EcbConversionContext, EcbCurrency, EcbError, EurConversion,
+    ecb_observation_on_connection, required_publication_date,
 };
 use crate::column_types::money::IsoMoney;
 
@@ -18,20 +18,31 @@ pub async fn convert_to_eur(
     original_money: IsoMoney,
     context: EcbConversionContext,
 ) -> Result<EurConversion, EcbError> {
+    if EcbCurrency::from_iso(original_money.currency()).is_eur() {
+        return Ok(already_eur_conversion(original_money, context));
+    }
+    let mut connection = pool.acquire().await?;
+    convert_to_eur_on_connection(&mut connection, original_money, context).await
+}
+
+pub(crate) async fn convert_to_eur_on_connection(
+    connection: &mut PgConnection,
+    original_money: IsoMoney,
+    context: EcbConversionContext,
+) -> Result<EurConversion, EcbError> {
     let currency = EcbCurrency::from_iso(original_money.currency());
     if currency.is_eur() {
-        return Ok(EurConversion {
-            original_money,
-            eur_money: original_money,
-            context,
-            rate: ConversionRate::AlreadyEur,
-            selection_reason: String::new(),
-        });
+        return Ok(already_eur_conversion(original_money, context));
     }
 
     let rate_date = required_publication_date(context)?;
-    let observation =
-        ecb_observation_on(pool, rate_date, currency, context.conversion_basis_date()).await?;
+    let observation = ecb_observation_on_connection(
+        connection,
+        rate_date,
+        currency,
+        context.conversion_basis_date(),
+    )
+    .await?;
     let eur_money = convert_foreign_money_to_eur(original_money, observation.units_per_eur)?;
     Ok(EurConversion {
         original_money,
@@ -40,6 +51,19 @@ pub async fn convert_to_eur(
         rate: ConversionRate::Ecb(observation),
         selection_reason: String::new(),
     })
+}
+
+fn already_eur_conversion(
+    original_money: IsoMoney,
+    context: EcbConversionContext,
+) -> EurConversion {
+    EurConversion {
+        original_money,
+        eur_money: original_money,
+        context,
+        rate: ConversionRate::AlreadyEur,
+        selection_reason: String::new(),
+    }
 }
 
 pub(crate) fn convert_foreign_money_to_eur(

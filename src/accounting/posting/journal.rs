@@ -13,14 +13,15 @@ use common::search::JOURNAL_TABLE_NAME;
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use std::collections::HashSet;
 use tonic::Status;
 use uuid::Uuid;
 
 use crate::ecb::{
-    EcbError, EurConversion, PostedValueReference, convert_to_eur_with_selection,
-    resolve_exchange_rate_selection, save_conversion_evidence_in_transaction,
+    EcbError, EurConversion, PostedValueReference,
+    convert_to_eur_with_selection_on_connection, resolve_exchange_rate_selection,
+    save_conversion_evidence_in_transaction,
 };
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::column_types::money::{
@@ -188,7 +189,6 @@ async fn post_journal_with_actor(
         // evidence are retained alongside the euro figure.
         let line_id = reserve_journal_line_id(&mut tx, &relations).await?;
         let prepared_amount = prepare_journal_amount(
-            db_pool,
             &mut tx,
             &relations,
             lines_definition_id,
@@ -833,7 +833,6 @@ pub async fn correct_journal(
         .await?;
         let replacement_line_id = reserve_journal_line_id(&mut tx, &relations).await?;
         let prepared = prepare_journal_amount(
-            db_pool,
             &mut tx,
             &relations,
             lines_definition_id,
@@ -1575,7 +1574,7 @@ fn quote_identifier(identifier: &str) -> String {
 /// `requested` decides whether that rate is the official one or the profile's own.
 /// Returns `None` when the line already arrived in that currency.
 async fn convert_posting_line_to_base(
-    db_pool: &PgPool,
+    connection: &mut PgConnection,
     profile_name: &str,
     money: &IsoMoney,
     accounting_currency: &str,
@@ -1602,14 +1601,18 @@ async fn convert_posting_line_to_base(
         transaction_date,
     )
     .map_err(conversion_evidence_error)?;
-    let conversion = convert_to_eur_with_selection(db_pool, profile_name, *money, selection)
-        .await
+    let conversion = convert_to_eur_with_selection_on_connection(
+        connection,
+        profile_name,
+        *money,
+        selection,
+    )
+    .await
     .map_err(conversion_evidence_error)?;
     Ok(Some(conversion))
 }
 
 pub(super) async fn prepare_journal_amount(
-    db_pool: &PgPool,
     tx: &mut Transaction<'_, Postgres>,
     relations: &AccountingRelations,
     journal_lines_definition_id: i64,
@@ -1621,7 +1624,7 @@ pub(super) async fn prepare_journal_amount(
     selected_by_user_id: Option<Uuid>,
 ) -> Result<PreparedJournalAmount, Status> {
     let conversion = convert_posting_line_to_base(
-        db_pool,
+        &mut **tx,
         relations.profile_name(),
         money,
         accounting_currency,

@@ -1,6 +1,6 @@
 use crate::common::{
     SingleColumnAliasChange, ensure_account, provision_accounting, set_single_column_alias,
-    setup_isolated_db, test_profile_name,
+    setup_isolated_db, setup_isolated_db_with_max_connections, test_profile_name,
 };
 use common::proto::komp_ac::accounting::{
     CloseJournalRequest, CorrectJournalRequest, EnsureAccountRequest, GetAccountingStatusRequest,
@@ -41,6 +41,13 @@ use uuid::Uuid;
 
 async fn setup_accounting_db() -> PgPool {
     let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    provision_test_accounting(&pool, &profile_name).await;
+    pool
+}
+
+async fn setup_single_connection_accounting_db() -> PgPool {
+    let pool = setup_isolated_db_with_max_connections(1).await;
     let profile_name = test_profile_name(&pool).await;
     provision_test_accounting(&pool, &profile_name).await;
     pool
@@ -185,6 +192,60 @@ async fn create_accounting_table(pool: &PgPool, profile_name: &str, table_name: 
     .await
     .expect("dedicated account reference must exist");
     assert_eq!(account_target, "ledger_accounts");
+}
+
+#[tokio::test]
+#[serial]
+async fn foreign_currency_posting_uses_its_existing_transaction_connection() {
+    let pool = setup_single_connection_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    define_accounts(&pool, &profile_name, "USD", &["311", "604"]).await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ('single-connection-accountant', 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must be created");
+    import_ecb_rate(&pool, Date::new(2026, 8, 12).unwrap(), "USD", dec!(1.2)).await;
+
+    let post = post_journal_for_actor(
+        &pool,
+        PostJournalRequest {
+            profile_name,
+            journal_id: None,
+            currency: "USD".to_string(),
+            description: "single connection regression".to_string(),
+            journal_name: "FX-ONE".to_string(),
+            lines: vec![
+                JournalLineInput {
+                    side: JournalSide::Debit.into(),
+                    account: "311".to_string(),
+                    amount: "120".to_string(),
+                    description: "receivable".to_string(),
+                    exchange_rate_selection: None,
+                },
+                JournalLineInput {
+                    side: JournalSide::Credit.into(),
+                    account: "604".to_string(),
+                    amount: "120".to_string(),
+                    description: "revenue".to_string(),
+                    exchange_rate_selection: None,
+                },
+            ],
+            accounting_date: "2026-08-13".to_string(),
+        },
+        accountant_id,
+    );
+    let journal = tokio::time::timeout(std::time::Duration::from_secs(2), post)
+        .await
+        .expect("posting must not wait for a second pool connection")
+        .expect("foreign-currency journal must post");
+
+    assert_eq!(journal.total_debit, "100");
+    assert_eq!(journal.total_credit, "100");
+    assert_eq!(journal.balance, "0");
 }
 
 #[tokio::test]

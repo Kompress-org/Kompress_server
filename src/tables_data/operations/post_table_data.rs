@@ -1110,7 +1110,6 @@ async fn post_table_data_attempt(
             crate::error::internal(format!("Failed to read inserted row revision: {}", error))
         })?;
     let journal_id = crate::accounting::post_after_insert(
-        db_pool,
         &mut *tx,
         schema_id,
         table_def.id,
