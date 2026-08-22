@@ -98,9 +98,6 @@ const PURE_BUILTINS: &[&str] = &[
     "quotient",
     "remainder",
     "modulo",
-    "expt",
-    "exact->inexact",
-    "inexact->exact",
     "floor",
     "ceiling",
     "truncate",
@@ -111,14 +108,9 @@ const PURE_BUILTINS: &[&str] = &[
     "int?",
     "integer?",
     "exact-integer?",
-    "float?",
-    "nan?",
     "positive?",
     "negative?",
     "exact?",
-    "inexact?",
-    "finite?",
-    "infinite?",
     "string?",
     "boolean?",
     "list?",
@@ -464,6 +456,25 @@ mod tests {
     }
 
     #[test]
+    fn native_float_builtins_are_not_allowlisted() {
+        for name in [
+            "expt",
+            "exact->inexact",
+            "inexact->exact",
+            "float?",
+            "nan?",
+            "inexact?",
+            "finite?",
+            "infinite?",
+        ] {
+            assert!(
+                !is_allowed_name(name),
+                "{name} must not expose native floating-point values to table scripts"
+            );
+        }
+    }
+
+    #[test]
     fn accepts_pure_string_list_hash_and_vector_operations() {
         for script in [
             r#"(starts-with? (trim " abc ") "a")"#,
@@ -475,7 +486,6 @@ mod tests {
             r#"(vector-ref (immutable-vector "a" "b") 0)"#,
             r#"(immutable-vector->list (immutable-vector "a" "b"))"#,
             r#"(positive? 1)"#,
-            r#"(finite? 1)"#,
         ] {
             check(script).unwrap_or_else(|error| panic!("{script} must stay valid: {error}"));
         }

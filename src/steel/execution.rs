@@ -11,8 +11,8 @@ use tracing::{error, warn};
 
 use super::builtins::functions::{ContextGuard, QuantityEffect, SteelContext};
 use super::builtins::money::ScriptMoney;
-use super::runtime::{RuntimeError, get_fresh_engine};
 pub(crate) use super::runtime::ScriptEngineCacheSet;
+use super::runtime::{RuntimeError, get_fresh_engine};
 
 #[cfg(test)]
 use super::builtins::functions::{QuantityEffectOperation, current_context};
@@ -287,7 +287,11 @@ fn process_string_results(
         } else {
             match result {
                 SteelVal::StringV(value) => value.to_string(),
-                SteelVal::NumV(value) => value.to_string(),
+                SteelVal::NumV(value) => {
+                    return Err(ExecutionError::TypeConversionError(format!(
+                        "Floating-point script result {value:?} is forbidden; use an integer or exact decimal"
+                    )));
+                }
                 SteelVal::IntV(value) => value.to_string(),
                 SteelVal::BoolV(value) => value.to_string(),
                 _ => {
@@ -315,11 +319,11 @@ fn process_string_results(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
     use crate::steel::builtins::functions::ScriptValue;
     use crate::steel::sandbox::safety::validate_script_is_read_only;
     use crate::steel::sandbox::whitelist::validate_script_before_storage;
     use rust_decimal::Decimal;
+    use std::collections::HashMap;
 
     fn single_string_result(results: Vec<SteelVal>) -> String {
         match results.as_slice() {
@@ -366,6 +370,16 @@ mod tests {
         // The exact formatting isn't the point - the engine simply has the
         // math functions available without any per-request registration.
         assert_eq!(result.len(), 1);
+    }
+
+    #[test]
+    fn native_float_results_are_rejected() {
+        let error =
+            process_string_results(vec![SteelVal::NumV(0.1_f64 + 0.2_f64)], None, Vec::new())
+                .expect_err("native floating-point results must never reach storage");
+
+        assert!(matches!(error, ExecutionError::TypeConversionError(_)));
+        assert!(error.to_string().contains("Floating-point script result"));
     }
 
     #[test]

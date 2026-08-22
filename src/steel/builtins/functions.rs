@@ -216,7 +216,11 @@ impl SteelContext {
             let value = match value {
                 SteelVal::StringV(value) => value.to_string(),
                 SteelVal::IntV(value) => value.to_string(),
-                SteelVal::NumV(value) => value.to_string(),
+                SteelVal::NumV(value) => {
+                    return Err(format!(
+                        "Floating-point quantity ledger amount {value:?} is forbidden; use an integer or exact decimal"
+                    ));
+                }
                 _ => return Err("Quantity ledger amount must be numeric or money".to_string()),
             };
             (
@@ -348,5 +352,26 @@ impl SteelContext {
                 table: table.to_string(),
                 anchor: anchor.to_string(),
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_float_quantity_effects_are_rejected() {
+        let context = SteelContext::default();
+        let error = context
+            .record_quantity_effect(
+                QuantityEffectOperation::Add,
+                "products".to_string(),
+                "stock".to_string(),
+                &SteelVal::NumV(0.1_f64 + 0.2_f64),
+            )
+            .expect_err("native floating-point quantities must never reach the ledger");
+
+        assert!(error.contains("Floating-point quantity ledger amount"));
+        assert!(context.quantity_effects().unwrap().is_empty());
     }
 }
