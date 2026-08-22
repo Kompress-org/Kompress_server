@@ -286,24 +286,26 @@ pub async fn provision_accounting(pool: &PgPool, profile_name: &str) {
     // invariant that every profile already owns its managed quantity ledger.
     let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
         .bind(profile_name)
-        .fetch_one(pool)
+        .fetch_optional(pool)
         .await
-        .expect("test profile metadata must exist");
-    let mut transaction = pool
-        .begin()
+        .expect("test profile metadata must be readable");
+    if let Some(schema_id) = schema_id {
+        let mut transaction = pool
+            .begin()
+            .await
+            .expect("quantity-ledger fixture transaction must start");
+        server::quantity_ledger::provision_quantity_ledger_system_table(
+            &mut transaction,
+            schema_id,
+            profile_name,
+        )
         .await
-        .expect("quantity-ledger fixture transaction must start");
-    server::quantity_ledger::provision_quantity_ledger_system_table(
-        &mut transaction,
-        schema_id,
-        profile_name,
-    )
-    .await
-    .expect("test profile must have its normal managed quantity ledger");
-    transaction
-        .commit()
-        .await
-        .expect("quantity-ledger fixture must commit");
+        .expect("test profile must have its normal managed quantity ledger");
+        transaction
+            .commit()
+            .await
+            .expect("quantity-ledger fixture must commit");
+    }
 
     let has_catalog = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (

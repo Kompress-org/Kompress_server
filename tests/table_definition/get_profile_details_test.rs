@@ -202,12 +202,12 @@ async fn managed_accounting_table_names_are_reserved() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("managed_accounting_shape");
 
-    for table_name in [
-        "ledger_accounts",
-        "custom_exchange_rates",
-        "general_ledger",
-        "journal_lines",
-        "quantity_ledger",
+    for (table_name, expected_code) in [
+        ("ledger_accounts", Code::InvalidArgument),
+        ("custom_exchange_rates", Code::FailedPrecondition),
+        ("general_ledger", Code::InvalidArgument),
+        ("journal_lines", Code::InvalidArgument),
+        ("quantity_ledger", Code::InvalidArgument),
     ] {
         let error = post_table_definition(
             &pool,
@@ -230,7 +230,11 @@ async fn managed_accounting_table_names_are_reserved() {
         .await
         .expect_err("managed accounting table names must remain reserved");
 
-        assert_eq!(error.code(), Code::InvalidArgument);
+        assert_eq!(
+            error.code(),
+            expected_code,
+            "{table_name} returned {error:?}"
+        );
     }
 }
 

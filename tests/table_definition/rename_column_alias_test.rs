@@ -1,4 +1,4 @@
-use crate::common::{SingleColumnAliasChange, set_single_column_alias, setup_isolated_db, superadmin_request};
+use crate::common::{SingleColumnAliasChange, provision_accounting, set_single_column_alias, setup_isolated_db, superadmin_request};
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, ColumnPresentation, DeleteTableRequest,
     PostTableDefinitionRequest, SetColumnPresentationRequest,
@@ -185,6 +185,7 @@ async fn presentation_reorders_and_renames_without_changing_physical_identity() 
 async fn accounting_transfer_connectors_remain_non_renameable() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("transfer_rename");
+    provision_accounting(&pool, &profile_name).await;
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
@@ -227,6 +228,7 @@ async fn accounting_transfer_connectors_remain_non_renameable() {
 async fn accounting_account_link_alias_is_renameable() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("account_alias");
+    provision_accounting(&pool, &profile_name).await;
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {

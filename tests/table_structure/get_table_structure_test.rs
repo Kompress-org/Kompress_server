@@ -55,6 +55,7 @@ async fn create_table(
 async fn accounting_account_link_keeps_its_behavior_after_alias_rename() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("structure_accounting_link");
+    provision_accounting(&pool, &profile_name).await;
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {

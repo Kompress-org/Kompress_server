@@ -40,7 +40,7 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
         CopyProfileRequest {
             source_profile_name: source_profile,
             target_profile_name: target_profile.clone(),
-            table_names: vec![table_name.to_string()],
+            table_names: vec!["chart_of_accounts".to_string(), table_name.to_string()],
         },
     )
     .await
