@@ -14,7 +14,7 @@ pub mod column_types;
 pub mod db;
 pub mod document_data;
 pub mod dump;
-pub mod ecb;
+pub mod exchange_rates;
 pub mod error;
 pub mod quantity_ledger;
 pub mod script_support;

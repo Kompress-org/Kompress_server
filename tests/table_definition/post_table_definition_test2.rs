@@ -320,6 +320,8 @@ async fn test_multiple_links_to_the_same_table(#[future] pool: PgPool) {
 
     // Create the prerequisite table
     let prereq_req = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -335,6 +337,8 @@ async fn test_multiple_links_to_the_same_table(#[future] pool: PgPool) {
 
     // Now, test the duplicate link scenario
     let req = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -607,6 +611,8 @@ async fn test_table_name_leaves_room_for_its_index_names(#[future] pool: PgPool)
         currency: String::new(),
     };
     let definition = |table_name: String| PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),

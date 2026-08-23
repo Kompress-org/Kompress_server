@@ -33,6 +33,8 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            rate_source_id: String::new(),
+            foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
@@ -144,6 +146,8 @@ async fn accounting_companions_report_provenance_without_losing_renameability() 
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: String::new(),
+            foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".to_string(),
@@ -303,6 +307,8 @@ async fn get_profile_details_describes_generated_phone_columns() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: String::new(),
+            foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
@@ -366,6 +372,8 @@ async fn get_profile_details_describes_generated_iban_columns() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: String::new(),
+            foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),

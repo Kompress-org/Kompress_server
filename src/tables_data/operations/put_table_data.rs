@@ -1,7 +1,7 @@
 // src/tables_data/operations/put_table_data.rs
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
-use common::proto::komp_ac::ecb::ExchangeRateSelection;
+use common::proto::komp_ac::exchange_rates::ExchangeRateSelection;
 use common::proto::komp_ac::tables_data::{PutTableDataRequest, PutTableDataResponse};
 use sqlx::postgres::PgArguments;
 use sqlx::{Arguments, PgPool, Row};
@@ -13,7 +13,7 @@ use rust_decimal::Decimal;
 use std::collections::HashMap;
 
 use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
-use crate::ecb::{duplicate_custom_rate_status, validate_custom_rate_put_input};
+use crate::exchange_rates::{duplicate_custom_rate_status, validate_custom_rate_put_input};
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };

@@ -5,7 +5,7 @@ use jiff::{
     civil::{Date, Weekday},
 };
 
-use super::EcbError;
+use super::ExchangeRateError;
 
 pub fn ecb_history_start() -> Date {
     match Date::new(1999, 1, 4) {
@@ -40,9 +40,12 @@ pub fn is_target_business_day(date: Date) -> bool {
     !(date.year() == 2001 && date.month() == 12 && date.day() == 31)
 }
 
-pub fn expected_publication_dates(from: Date, through: Date) -> Result<HashSet<Date>, EcbError> {
+pub fn expected_publication_dates(
+    from: Date,
+    through: Date,
+) -> Result<HashSet<Date>, ExchangeRateError> {
     if from > through || from < ecb_history_start() {
-        return Err(EcbError::InvalidDateRange { from, through });
+        return Err(ExchangeRateError::InvalidDateRange { from, through });
     }
 
     let mut dates = HashSet::new();
@@ -56,22 +59,22 @@ pub fn expected_publication_dates(from: Date, through: Date) -> Result<HashSet<D
         }
         current = current
             .tomorrow()
-            .map_err(|_| EcbError::InvalidDateRange { from, through })?;
+            .map_err(|_| ExchangeRateError::InvalidDateRange { from, through })?;
     }
     Ok(dates)
 }
 
-pub fn latest_target_business_day_on_or_before(date: Date) -> Result<Date, EcbError> {
+pub fn latest_target_business_day_on_or_before(date: Date) -> Result<Date, ExchangeRateError> {
     let mut candidate = date;
     while !is_target_business_day(candidate) {
         candidate = candidate
             .yesterday()
-            .map_err(|_| EcbError::InvalidDateRange {
+            .map_err(|_| ExchangeRateError::InvalidDateRange {
                 from: ecb_history_start(),
                 through: date,
             })?;
         if candidate < ecb_history_start() {
-            return Err(EcbError::InvalidDateRange {
+            return Err(ExchangeRateError::InvalidDateRange {
                 from: ecb_history_start(),
                 through: date,
             });
@@ -84,12 +87,12 @@ pub fn latest_target_business_day_on_or_before(date: Date) -> Result<Date, EcbEr
 /// [`latest_target_business_day_on_or_before`] answers "which publication does
 /// this date use", this answers "when does that stop being the answer", which
 /// is what turns coverage into a range of postable dates.
-pub fn next_target_business_day_after(date: Date) -> Result<Date, EcbError> {
+pub fn next_target_business_day_after(date: Date) -> Result<Date, ExchangeRateError> {
     let mut candidate = date;
     loop {
         candidate = candidate
             .tomorrow()
-            .map_err(|_| EcbError::InvalidDateRange {
+            .map_err(|_| ExchangeRateError::InvalidDateRange {
                 from: date,
                 through: Date::MAX,
             })?;

@@ -6,8 +6,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use super::{
-    EcbCurrency, EcbError, ParsedEcbObservation, ParsedEcbPayload, expected_publication_dates,
-    is_target_business_day,
+    CurrencyCode, ExchangeRateError, ParsedEcbObservation, ParsedEcbPayload,
+    expected_publication_dates, is_target_business_day,
 };
 
 const MINIMUM_FIXTURE_CURRENCIES: usize = 20;
@@ -36,7 +36,7 @@ pub fn parse_ecb_csv(
     payload: &[u8],
     requested_from: Date,
     requested_through: Date,
-) -> Result<ParsedEcbPayload, EcbError> {
+) -> Result<ParsedEcbPayload, ExchangeRateError> {
     let expected_dates = expected_publication_dates(requested_from, requested_through)?;
     let source_payload_hash = sha256_hex(payload);
     let mut reader = csv::ReaderBuilder::new().from_reader(payload);
@@ -46,7 +46,7 @@ pub fn parse_ecb_csv(
 
     for (index, result) in reader.deserialize::<CsvObservation>().enumerate() {
         let row_number = index + 2;
-        let row = result.map_err(|error| EcbError::InvalidPayloadRow {
+        let row = result.map_err(|error| ExchangeRateError::InvalidPayloadRow {
             row: row_number,
             reason: error.to_string(),
         })?;
@@ -54,7 +54,7 @@ pub fn parse_ecb_csv(
         if parsed_row.fixture_present {
             let key = (parsed_row.rate_date, parsed_row.source_currency.clone());
             if !seen.insert(key) {
-                return Err(EcbError::DuplicateObservation {
+                return Err(ExchangeRateError::DuplicateObservation {
                     date: parsed_row.rate_date,
                     currency: parsed_row.source_currency,
                 });
@@ -68,14 +68,14 @@ pub fn parse_ecb_csv(
 
     let actual_dates = fixture_counts.keys().copied().collect::<HashSet<_>>();
     if let Some(date) = actual_dates.difference(&expected_dates).copied().min() {
-        return Err(EcbError::UnexpectedFixtureDate(date));
+        return Err(ExchangeRateError::UnexpectedFixtureDate(date));
     }
     if let Some(date) = expected_dates.difference(&actual_dates).copied().min() {
-        return Err(EcbError::MissingFixtureDate(date));
+        return Err(ExchangeRateError::MissingFixtureDate(date));
     }
     for (date, count) in fixture_counts {
         if count < MINIMUM_FIXTURE_CURRENCIES {
-            return Err(EcbError::FixtureTooSmall {
+            return Err(ExchangeRateError::FixtureTooSmall {
                 date,
                 actual: count,
                 minimum: MINIMUM_FIXTURE_CURRENCIES,
@@ -110,7 +110,7 @@ fn parse_row(
     row_number: usize,
     requested_from: Date,
     requested_through: Date,
-) -> Result<ParsedCsvRow, EcbError> {
+) -> Result<ParsedCsvRow, ExchangeRateError> {
     if row.frequency != "D"
         || row.denominator != "EUR"
         || row.exchange_rate_type != "SP00"
@@ -136,16 +136,17 @@ fn parse_row(
             "series key does not match the observation dimensions",
         );
     }
-    let rate_date =
-        Date::strptime("%Y-%m-%d", &row.time_period).map_err(|_| EcbError::InvalidPayloadRow {
+    let rate_date = Date::strptime("%Y-%m-%d", &row.time_period).map_err(|_| {
+        ExchangeRateError::InvalidPayloadRow {
             row: row_number,
             reason: "TIME_PERIOD must use YYYY-MM-DD".to_string(),
-        })?;
+        }
+    })?;
     if rate_date < requested_from || rate_date > requested_through {
         return invalid_row(row_number, "observation is outside the requested range");
     }
     if !is_target_business_day(rate_date) && !row.observation_value.is_empty() {
-        return Err(EcbError::UnexpectedFixtureDate(rate_date));
+        return Err(ExchangeRateError::UnexpectedFixtureDate(rate_date));
     }
     if row.observation_value.is_empty() {
         return Ok(ParsedCsvRow {
@@ -156,7 +157,7 @@ fn parse_row(
         });
     }
     let units_per_eur = parse_exact_observation_decimal(&row.observation_value).map_err(|_| {
-        EcbError::InvalidPayloadRow {
+        ExchangeRateError::InvalidPayloadRow {
             row: row_number,
             reason: "OBS_VALUE must be an exact decimal".to_string(),
         }
@@ -164,7 +165,7 @@ fn parse_row(
     if units_per_eur <= Decimal::ZERO {
         return invalid_row(row_number, "OBS_VALUE must be greater than zero");
     }
-    let Ok(currency) = EcbCurrency::from_stored_code(&row.currency) else {
+    let Ok(currency) = CurrencyCode::from_stored_code(&row.currency) else {
         return Ok(ParsedCsvRow {
             rate_date,
             source_currency: row.currency,
@@ -243,8 +244,8 @@ fn parse_exact_observation_decimal(value: &str) -> Result<Decimal, ()> {
     Decimal::from_str_exact(&expanded).map_err(|_| ())
 }
 
-fn invalid_row<T>(row: usize, reason: &str) -> Result<T, EcbError> {
-    Err(EcbError::InvalidPayloadRow {
+fn invalid_row<T>(row: usize, reason: &str) -> Result<T, ExchangeRateError> {
+    Err(ExchangeRateError::InvalidPayloadRow {
         row,
         reason: reason.to_string(),
     })
@@ -284,7 +285,7 @@ mod tests {
     fn rejects_truncated_but_well_formed_fixture() {
         let date = date(2026, 7, 17);
         let error = parse_ecb_csv(&fixture("2026-07-17", 19), date, date).unwrap_err();
-        assert!(matches!(error, EcbError::FixtureTooSmall { .. }));
+        assert!(matches!(error, ExchangeRateError::FixtureTooSmall { .. }));
     }
 
     #[test]
@@ -356,7 +357,7 @@ mod tests {
         let date = date(2026, 7, 17);
         for value in ["0", "-1.08"] {
             let error = parse_ecb_csv(&single_row_payload(value), date, date).unwrap_err();
-            assert!(matches!(error, EcbError::InvalidPayloadRow { .. }));
+            assert!(matches!(error, ExchangeRateError::InvalidPayloadRow { .. }));
         }
     }
 
@@ -366,14 +367,17 @@ mod tests {
         let mut csv = single_row_payload("1.08");
         csv.extend_from_slice(b"EXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-07-17,1.09\n");
         let error = parse_ecb_csv(&csv, date, date).unwrap_err();
-        assert!(matches!(error, EcbError::DuplicateObservation { .. }));
+        assert!(matches!(
+            error,
+            ExchangeRateError::DuplicateObservation { .. }
+        ));
     }
 
     #[test]
     fn rejects_observation_outside_requested_range() {
         let requested = date(2026, 7, 16);
         let error = parse_ecb_csv(&fixture("2026-07-17", 20), requested, requested).unwrap_err();
-        assert!(matches!(error, EcbError::InvalidPayloadRow { .. }));
+        assert!(matches!(error, ExchangeRateError::InvalidPayloadRow { .. }));
     }
 
     #[test]
@@ -382,6 +386,6 @@ mod tests {
         let payload =
             b"KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\n";
         let error = parse_ecb_csv(payload, date, date).unwrap_err();
-        assert!(matches!(error, EcbError::MissingFixtureDate(_)));
+        assert!(matches!(error, ExchangeRateError::MissingFixtureDate(_)));
     }
 }

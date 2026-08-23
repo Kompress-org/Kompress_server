@@ -7,7 +7,7 @@ use common::proto::komp_ac::accounting::{
     ReopenJournalRequest, SearchJournalsRequest, SearchJournalsResponse,
     SoftDeleteJournalLineRequest, UnbalancedJournalSummary,
 };
-use common::proto::komp_ac::ecb::ExchangeRateSelection;
+use common::proto::komp_ac::exchange_rates::ExchangeRateSelection;
 use common::proto::komp_ac::table_definition::MoneyRounding;
 use common::search::JOURNAL_TABLE_NAME;
 use jiff::civil::Date;
@@ -18,10 +18,10 @@ use std::collections::HashSet;
 use tonic::Status;
 use uuid::Uuid;
 
-use crate::ecb::{
-    EcbError, PostedValueReference, PostingConversion,
-    convert_to_native_currency_with_selection_on_connection, native_currency_rate_source_on_connection,
-    resolve_exchange_rate_selection, save_posting_conversion_evidence_in_transaction,
+use crate::exchange_rates::{
+    ExchangeRateError, DirectConversion, PostedValueReference,
+    convert_to_eur_with_selection_on_connection, resolve_exchange_rate_selection,
+    save_conversion_evidence_in_transaction,
 };
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::column_types::money::{
@@ -36,6 +36,7 @@ use crate::accounting::periods::lifecycle::{
     ensure_accounting_date_mutable, ensure_journal_period_mutable, resolve_create_accounting_date,
     utc_accounting_date,
 };
+use crate::accounting::provisioning::SUPPORTED_ACCOUNTING_CURRENCY;
 use crate::accounting::relations::{
     AccountingRelations, accounting_currency, journal_lines_definition_id,
     find_accounting_relations_in_transaction, resolve_accounting_relations,
@@ -1579,7 +1580,7 @@ async fn convert_posting_line_to_base(
     accounting_currency: &str,
     transaction_date: Date,
     exchange_rate_selection: Option<ExchangeRateSelection>,
-) -> Result<Option<PostingConversion>, Status> {
+) -> Result<Option<DirectConversion>, Status> {
     if money.currency().iso_alpha_code == accounting_currency {
         if exchange_rate_selection.is_some() {
             return Err(Status::invalid_argument(
@@ -1588,21 +1589,30 @@ async fn convert_posting_line_to_base(
         }
         return Ok(None);
     }
-    let (native_currency, native_source) =
-        native_currency_rate_source_on_connection(connection, profile_name, transaction_date)
-            .await
-            .map_err(conversion_evidence_error)?;
+    if accounting_currency != SUPPORTED_ACCOUNTING_CURRENCY {
+        return Err(Status::failed_precondition(format!(
+            "Profile keeps its books in {accounting_currency}, so a {} accounting case cannot be \
+             converted: ECB reference rates are quoted against {SUPPORTED_ACCOUNTING_CURRENCY}",
+            money.currency().iso_alpha_code
+        )));
+    }
+    crate::exchange_rates::settings::require_enabled_currency(
+        connection,
+        profile_name,
+        crate::exchange_rates::CurrencyCode::from_stored_code(
+            money.currency().iso_alpha_code,
+        ).map_err(|error| Status::invalid_argument(error.to_string()))?,
+        true,
+    ).await?;
     let selection = resolve_exchange_rate_selection(
         exchange_rate_selection,
         transaction_date,
     )
     .map_err(conversion_evidence_error)?;
-    let conversion = convert_to_native_currency_with_selection_on_connection(
+    let conversion = convert_to_eur_with_selection_on_connection(
         connection,
         profile_name,
         *money,
-        native_currency,
-        native_source,
         selection,
     )
     .await
@@ -1647,7 +1657,7 @@ pub(super) async fn prepare_journal_amount(
     let selected_by_user_id = selected_by_user_id.ok_or_else(|| {
         crate::error::internal("Currency conversion evidence requires an acting user")
     })?;
-    let conversion_evidence_id = save_posting_conversion_evidence_in_transaction(
+    let conversion_evidence_id = save_conversion_evidence_in_transaction(
         tx,
         &posted_value,
         &conversion,
@@ -1656,7 +1666,7 @@ pub(super) async fn prepare_journal_amount(
     .await
     .map_err(conversion_evidence_error)?;
     Ok(PreparedJournalAmount {
-        amount: *round_money(conversion.native_money(), MoneyRounding::HalfUp).amount(),
+        amount: *round_money(conversion.eur_money(), MoneyRounding::HalfUp).amount(),
         original_amount: Some(*conversion.original_money().amount()),
         original_currency: Some(conversion.original_currency().code().to_string()),
         conversion_evidence_id: Some(conversion_evidence_id),
@@ -1678,18 +1688,17 @@ pub(super) async fn reserve_journal_line_id(
     .map_err(|error| crate::error::internal(format!("Failed to reserve journal line: {error}")))
 }
 
-fn conversion_evidence_error(error: EcbError) -> Status {
+fn conversion_evidence_error(error: ExchangeRateError) -> Status {
     match error {
-        EcbError::CoverageIncomplete { .. }
-        | EcbError::UnsupportedCurrencyForDate { .. }
-        | EcbError::InvalidCustomRate { .. }
-        | EcbError::CustomRateNotEntered { .. }
-        | EcbError::UnknownProfile { .. }
-        | EcbError::CustomRateTableMissing { .. }
-        | EcbError::RateSourcePolicyMissing { .. } => Status::failed_precondition(error.to_string()),
-        EcbError::InvalidCurrency(_)
-        | EcbError::InvalidRateSelection(_)
-        | EcbError::NoRateSourceForCurrency { .. } => Status::invalid_argument(error.to_string()),
+        ExchangeRateError::CoverageIncomplete { .. }
+        | ExchangeRateError::UnsupportedCurrencyForDate { .. }
+        | ExchangeRateError::InvalidCustomRate { .. }
+        | ExchangeRateError::CustomRateNotEntered { .. }
+        | ExchangeRateError::UnknownProfile { .. }
+        | ExchangeRateError::CustomRateTableMissing { .. } => Status::failed_precondition(error.to_string()),
+        ExchangeRateError::InvalidCurrency(_) | ExchangeRateError::InvalidRateSelection(_) => {
+            Status::invalid_argument(error.to_string())
+        }
         other => crate::error::internal(format!("Failed to convert journal line: {other}")),
     }
 }

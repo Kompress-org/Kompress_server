@@ -1,20 +1,22 @@
-use common::proto::komp_ac::ecb::{
-    EcbConversionEvidence, ListEcbConversionEvidenceRequest, ListEcbConversionEvidenceResponse,
+// src/tables_data/operations/get_conversion_evidence.rs
+
+use common::proto::komp_ac::exchange_rates::{
+    ConversionEvidence, ListConversionEvidenceRequest, ListConversionEvidenceResponse,
 };
 use rust_decimal::Decimal;
 use sqlx::{PgPool, Row};
 use tonic::Status;
 
-use crate::column_types::money::money_from_decimal;
 use crate::accounting::JOURNAL_LINES_TABLE_NAME;
+use crate::column_types::money::money_from_decimal;
 
 const DEFAULT_EVIDENCE_LIMIT: i32 = 100;
 const MAX_EVIDENCE_LIMIT: i32 = 500;
 
-pub async fn list_ecb_conversion_evidence(
+pub async fn list_conversion_evidence(
     db_pool: &PgPool,
-    request: ListEcbConversionEvidenceRequest,
-) -> Result<ListEcbConversionEvidenceResponse, Status> {
+    request: ListConversionEvidenceRequest,
+) -> Result<ListConversionEvidenceResponse, Status> {
     if request.record_id <= 0 {
         return Err(Status::invalid_argument(
             "record_id must be greater than zero",
@@ -79,11 +81,11 @@ pub async fn list_ecb_conversion_evidence(
     let has_exchange = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1
-               FROM ecb_conversion_evidence
+               FROM exchange_rate_conversion_evidence
                WHERE table_definition_id = $1
                  AND record_id = $2
                  AND column_physical_name = $3
-                 AND determination_method IN ('official_reference_rate', 'custom_rate', 'manual_rate')
+                 AND determination_method IN ('ecb_reference_rate', 'custom_rate', 'manual_rate')
            )"#,
     )
     .bind(table_definition_id)
@@ -91,7 +93,9 @@ pub async fn list_ecb_conversion_evidence(
     .bind(&physical_column_name)
     .fetch_one(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Conversion-evidence lookup failed: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Conversion-evidence lookup failed: {error}"))
+    })?;
 
     let fetch_limit = i64::from(limit) + 1;
     let rows = sqlx::query(
@@ -99,19 +103,17 @@ pub async fn list_ecb_conversion_evidence(
                   evidence.row_revision,
                   evidence.original_amount,
                   evidence.original_currency,
-                  evidence.converted_amount,
-                  evidence.converted_currency,
-                  evidence.pivot_currency,
-                  evidence.policy_source_id,
-                  evidence.observation_source_id,
-                  evidence.rate_source_policy_id,
-                  evidence.derived_from_evidence_id,
+                  evidence.accounting_amount,
+                  evidence.accounting_currency,
+                  evidence.accounting_units,
+                  evidence.foreign_currency,
+                  evidence.foreign_units,
+                  evidence.source_id,
                   evidence.conversion_context,
                   evidence.conversion_basis_date,
                   evidence.determination_method,
                   evidence.rounding_method,
                   evidence.rate_date,
-                  evidence.units_per_pivot,
                   evidence.rate_observation_id,
                   evidence.custom_rate_table_definition_id,
                   evidence.custom_rate_record_id,
@@ -120,12 +122,16 @@ pub async fn list_ecb_conversion_evidence(
                   evidence.selection_reason,
                   evidence.selected_by_user_id,
                   evidence.created_at AS evidence_created_at,
-                  evidence.observation_hash,
-                  evidence.source_payload_hash,
-                  evidence.rate_fetched_at,
-                  evidence.source_import_batch_id AS import_batch_id,
-                  evidence.source_endpoint
-           FROM ecb_conversion_evidence evidence
+                  observation.observation_hash,
+                  observation.source_payload_hash,
+                  observation.fetched_at AS rate_fetched_at,
+                  observation.import_batch_id,
+                  batch.endpoint AS source_endpoint
+           FROM exchange_rate_conversion_evidence evidence
+           LEFT JOIN ecb_reference_rate_observations observation
+             ON observation.id = evidence.rate_observation_id
+           LEFT JOIN ecb_import_batches batch
+             ON batch.id = observation.import_batch_id
            WHERE evidence.table_definition_id = $1
              AND evidence.record_id = $2
              AND evidence.column_physical_name = $3
@@ -140,7 +146,9 @@ pub async fn list_ecb_conversion_evidence(
     .bind(fetch_limit)
     .fetch_all(db_pool)
     .await
-    .map_err(|error| crate::error::internal(format!("Conversion-evidence history failed: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Conversion-evidence history failed: {error}"))
+    })?;
 
     let has_more = rows.len() > limit as usize;
     let evidence = rows
@@ -149,22 +157,18 @@ pub async fn list_ecb_conversion_evidence(
         .map(row_to_evidence)
         .collect::<Result<Vec<_>, _>>()?;
 
-    Ok(ListEcbConversionEvidenceResponse {
+    Ok(ListConversionEvidenceResponse {
         has_exchange,
         evidence,
         has_more,
     })
 }
 
-fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, Status> {
+fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Status> {
     let rate_date = row
         .try_get::<Option<jiff_sqlx::Date>, _>("rate_date")
         .map_err(row_read_error)?
         .map(|date| date.to_jiff().to_string());
-    let units_per_pivot = row
-        .try_get::<Option<Decimal>, _>("units_per_pivot")
-        .map_err(row_read_error)?
-        .map(|rate| rate.to_string());
     let rate_fetched_at = row
         .try_get::<Option<jiff_sqlx::Timestamp>, _>("rate_fetched_at")
         .map_err(row_read_error)?
@@ -182,32 +186,30 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
         &original_currency,
     )
     .map_err(crate::error::internal)?;
-    let converted_currency: String = row.try_get("converted_currency").map_err(row_read_error)?;
-    let converted_money = money_from_decimal(
-        row.try_get::<Decimal, _>("converted_amount")
+    let accounting_currency: String = row.try_get("accounting_currency").map_err(row_read_error)?;
+    let accounting_money = money_from_decimal(
+        row.try_get::<Decimal, _>("accounting_amount")
             .map_err(row_read_error)?,
-        &converted_currency,
+        &accounting_currency,
     )
     .map_err(crate::error::internal)?;
 
-    Ok(EcbConversionEvidence {
+    Ok(ConversionEvidence {
         evidence_id: row.try_get("id").map_err(row_read_error)?,
         row_revision: row.try_get("row_revision").map_err(row_read_error)?,
         original_amount: original_money.amount().to_string(),
         original_currency,
-        converted_amount: converted_money.amount().to_string(),
-        converted_currency,
-        pivot_currency: row.try_get("pivot_currency").map_err(row_read_error)?,
-        policy_source_id: row.try_get("policy_source_id").map_err(row_read_error)?,
-        observation_source_id: row
-            .try_get("observation_source_id")
-            .map_err(row_read_error)?,
-        rate_source_policy_id: row
-            .try_get("rate_source_policy_id")
-            .map_err(row_read_error)?,
-        derived_from_evidence_id: row
-            .try_get("derived_from_evidence_id")
-            .map_err(row_read_error)?,
+        converted_amount: accounting_money.amount().to_string(),
+        accounting_currency,
+        accounting_units: row
+            .try_get::<Decimal, _>("accounting_units")
+            .map_err(row_read_error)?
+            .to_string(),
+        foreign_currency: row.try_get("foreign_currency").map_err(row_read_error)?,
+        foreign_units: row
+            .try_get::<Decimal, _>("foreign_units")
+            .map_err(row_read_error)?
+            .to_string(),
         conversion_context: row.try_get("conversion_context").map_err(row_read_error)?,
         conversion_basis_date: row
             .try_get::<jiff_sqlx::Date, _>("conversion_basis_date")
@@ -219,7 +221,7 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
             .map_err(row_read_error)?,
         rounding_method: row.try_get("rounding_method").map_err(row_read_error)?,
         rate_date,
-        units_per_pivot,
+        source_id: row.try_get("source_id").map_err(row_read_error)?,
         rate_observation_id: row.try_get("rate_observation_id").map_err(row_read_error)?,
         observation_hash: row.try_get("observation_hash").map_err(row_read_error)?,
         source_payload_hash: row.try_get("source_payload_hash").map_err(row_read_error)?,

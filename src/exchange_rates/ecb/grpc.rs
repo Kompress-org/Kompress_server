@@ -1,15 +1,13 @@
 use crate::auth::rbac;
 use crate::auth::rbac::objects::{ALL_ECB, action};
-use crate::ecb::{EcbImportBatchRow, ecb_pipeline_status, preview_ecb_conversion};
-use crate::tables_data::operations::list_ecb_conversion_evidence;
 use common::proto::komp_ac::ecb::ecb_service_server::EcbService;
 use common::proto::komp_ac::ecb::{
-    EcbImportBatch, GetEcbPipelineStatusRequest, GetEcbPipelineStatusResponse,
-    ListEcbConversionEvidenceRequest, ListEcbConversionEvidenceResponse,
-    PreviewEcbConversionRequest, PreviewEcbConversionResponse,
+    EcbCurrencyCoverage, EcbImportBatch, GetEcbPipelineStatusRequest, GetEcbPipelineStatusResponse,
 };
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use tonic::{Request, Response, Status};
+
+use super::{EcbImportBatchRow, ecb_pipeline_status};
 
 #[derive(Debug)]
 pub struct EcbServiceImpl {
@@ -18,40 +16,33 @@ pub struct EcbServiceImpl {
 
 #[tonic::async_trait]
 impl EcbService for EcbServiceImpl {
-    async fn preview_ecb_conversion(
-        &self,
-        request: Request<PreviewEcbConversionRequest>,
-    ) -> Result<Response<PreviewEcbConversionResponse>, Status> {
-        rbac::authorize_ecb(&self.db_pool, &request, &request.get_ref().profile_name).await?;
-        let response = preview_ecb_conversion(&self.db_pool, request.into_inner()).await?;
-        Ok(Response::new(response))
-    }
-
-    async fn list_ecb_conversion_evidence(
-        &self,
-        request: Request<ListEcbConversionEvidenceRequest>,
-    ) -> Result<Response<ListEcbConversionEvidenceResponse>, Status> {
-        rbac::authorize_ecb(&self.db_pool, &request, &request.get_ref().profile_name).await?;
-        let response = list_ecb_conversion_evidence(&self.db_pool, request.into_inner()).await?;
-        Ok(Response::new(response))
-    }
-
-    /// One pipeline feeds every profile, so this is authorized against the
-    /// whole ECB object rather than one profile's: a caller who may read only
-    /// one profile's conversions has no business reading the import log.
     async fn get_ecb_pipeline_status(
         &self,
         request: Request<GetEcbPipelineStatusRequest>,
     ) -> Result<Response<GetEcbPipelineStatusResponse>, Status> {
         rbac::authorize(&self.db_pool, &request, ALL_ECB, action::READ).await?;
-
-        // Every failure here is the store or the clock, never the caller's
-        // input: the only field is a limit, and it is clamped rather than
-        // rejected.
         let status = ecb_pipeline_status(&self.db_pool, request.into_inner().batch_limit)
             .await
             .map_err(|error| crate::error::internal(error.to_string()))?;
-
+        let rows = sqlx::query(
+            "SELECT currency, status, verified_from_date, verified_through_date FROM ecb_currency_coverage ORDER BY currency",
+        )
+        .fetch_all(&self.db_pool)
+        .await
+        .map_err(|error| crate::error::internal(error.to_string()))?;
+        let currency_coverage = rows
+            .into_iter()
+            .map(|row| EcbCurrencyCoverage {
+                currency: row.get("currency"),
+                status: row.get("status"),
+                verified_from_date: row
+                    .get::<Option<jiff_sqlx::Date>, _>("verified_from_date")
+                    .map(|date| date.to_jiff().to_string()),
+                verified_through_date: row
+                    .get::<Option<jiff_sqlx::Date>, _>("verified_through_date")
+                    .map(|date| date.to_jiff().to_string()),
+            })
+            .collect();
         Ok(Response::new(GetEcbPipelineStatusResponse {
             verified_through_date: status.verified_through_date.map(|date| date.to_string()),
             latest_verifiable_date: status.latest_verifiable_date.to_string(),
@@ -67,6 +58,7 @@ impl EcbService for EcbServiceImpl {
             statements_postable_through: status
                 .statements_postable_through
                 .map(|date| date.to_string()),
+            currency_coverage,
         }))
     }
 }

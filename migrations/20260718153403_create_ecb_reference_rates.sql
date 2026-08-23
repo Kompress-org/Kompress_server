@@ -102,6 +102,23 @@ CREATE TABLE ecb_reference_rate_observations (
     UNIQUE (rate_date, currency, observation_hash)
 );
 
+CREATE TABLE ecb_currency_coverage (
+    currency TEXT PRIMARY KEY CHECK (currency ~ '^[A-Z]{3}$'),
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'complete')),
+    requested_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    verified_from_date DATE,
+    verified_through_date DATE,
+    completed_at TIMESTAMPTZ,
+    CHECK (
+        (status = 'pending' AND verified_from_date IS NULL
+            AND verified_through_date IS NULL AND completed_at IS NULL)
+        OR
+        (status = 'complete' AND verified_from_date IS NOT NULL
+            AND verified_through_date IS NOT NULL AND completed_at IS NOT NULL
+            AND verified_from_date <= verified_through_date)
+    )
+);
+
 COMMENT ON COLUMN ecb_reference_rate_observations.fetched_at IS
     'Database transaction timestamp for the observation import. Import lifecycle timestamps use CURRENT_TIMESTAMP consistently; do not mix clock_timestamp() into only part of the lifecycle.';
 
@@ -127,7 +144,7 @@ BEFORE UPDATE OR DELETE ON ecb_reference_rate_observations
 FOR EACH ROW
 EXECUTE FUNCTION prevent_ecb_reference_rate_observation_mutation();
 
-CREATE TABLE ecb_conversion_evidence (
+CREATE TABLE exchange_rate_conversion_evidence (
     id BIGSERIAL PRIMARY KEY,
     table_definition_id BIGINT NOT NULL
         REFERENCES table_definitions(id) ON DELETE RESTRICT,
@@ -138,7 +155,12 @@ CREATE TABLE ecb_conversion_evidence (
     original_amount NUMERIC NOT NULL,
     original_currency TEXT NOT NULL
         CHECK (original_currency ~ '^[A-Z]{3}$'),
-    eur_amount NUMERIC NOT NULL,
+    accounting_amount NUMERIC NOT NULL,
+    accounting_currency TEXT NOT NULL CHECK (accounting_currency ~ '^[A-Z]{3}$'),
+    accounting_units NUMERIC NOT NULL CHECK (accounting_units > 0),
+    foreign_currency TEXT NOT NULL CHECK (foreign_currency ~ '^[A-Z]{3}$'),
+    foreign_units NUMERIC NOT NULL CHECK (foreign_units > 0),
+    source_id TEXT NOT NULL CHECK (BTRIM(source_id) <> ''),
     conversion_context TEXT NOT NULL
         CHECK (conversion_context IN (
             'ordinary_transaction',
@@ -151,13 +173,11 @@ CREATE TABLE ecb_conversion_evidence (
         CHECK (determination_method IN (
             'ecb_reference_rate',
             'custom_rate',
-            'manual_rate',
-            'already_eur'
+            'manual_rate'
         )),
     rounding_method TEXT NOT NULL
         CHECK (rounding_method = 'none'),
     rate_date DATE,
-    units_per_eur NUMERIC CHECK (units_per_eur > 0),
     rate_observation_id BIGINT
         REFERENCES ecb_reference_rate_observations(id) ON DELETE RESTRICT,
     custom_rate_table_definition_id BIGINT
@@ -168,16 +188,15 @@ CREATE TABLE ecb_conversion_evidence (
     selection_reason TEXT NOT NULL,
     selected_by_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT ecb_conversion_evidence_exception_reason CHECK (
+    CONSTRAINT exchange_rate_evidence_exception_reason CHECK (
         conversion_context <> 'specific_publication_date'
         OR BTRIM(selection_reason) <> ''
     ),
-    CONSTRAINT ecb_conversion_evidence_rate_source_exclusive CHECK (
+    CONSTRAINT exchange_rate_evidence_provenance_exclusive CHECK (
         CASE determination_method
             WHEN 'ecb_reference_rate' THEN
                 rate_observation_id IS NOT NULL
                 AND rate_date IS NOT NULL
-                AND units_per_eur IS NOT NULL
                 AND custom_rate_table_definition_id IS NULL
                 AND custom_rate_record_id IS NULL
                 AND custom_rate_row_revision IS NULL
@@ -185,47 +204,38 @@ CREATE TABLE ecb_conversion_evidence (
             WHEN 'custom_rate' THEN
                 rate_observation_id IS NULL
                 AND rate_date IS NOT NULL
-                AND units_per_eur IS NOT NULL
                 AND custom_rate_table_definition_id IS NOT NULL
                 AND custom_rate_record_id IS NOT NULL
                 AND custom_rate_row_revision IS NOT NULL
             WHEN 'manual_rate' THEN
                 rate_observation_id IS NULL
                 AND rate_date IS NOT NULL
-                AND units_per_eur IS NOT NULL
                 AND custom_rate_table_definition_id IS NULL
                 AND custom_rate_record_id IS NULL
                 AND custom_rate_row_revision IS NULL
                 AND custom_rate_note IS NULL
                 AND BTRIM(selection_reason) <> ''
-            ELSE
-                rate_observation_id IS NULL
-                AND rate_date IS NULL
-                AND units_per_eur IS NULL
-                AND custom_rate_table_definition_id IS NULL
-                AND custom_rate_record_id IS NULL
-                AND custom_rate_row_revision IS NULL
-                AND custom_rate_note IS NULL
+            ELSE FALSE
         END
     )
 );
 
-CREATE INDEX idx_ecb_conversion_evidence_posted_value
-    ON ecb_conversion_evidence
+CREATE INDEX idx_exchange_rate_evidence_posted_value
+    ON exchange_rate_conversion_evidence
        (table_definition_id, record_id, column_physical_name, created_at DESC, id DESC);
 
-CREATE INDEX idx_ecb_conversion_evidence_observation
-    ON ecb_conversion_evidence (rate_observation_id)
+CREATE INDEX idx_exchange_rate_evidence_observation
+    ON exchange_rate_conversion_evidence (rate_observation_id)
     WHERE rate_observation_id IS NOT NULL;
 
-CREATE INDEX idx_ecb_conversion_evidence_custom_rate
-    ON ecb_conversion_evidence (custom_rate_table_definition_id, custom_rate_record_id)
+CREATE INDEX idx_exchange_rate_evidence_custom_rate
+    ON exchange_rate_conversion_evidence (custom_rate_table_definition_id, custom_rate_record_id)
     WHERE custom_rate_table_definition_id IS NOT NULL;
 
-COMMENT ON COLUMN ecb_conversion_evidence.custom_rate_note IS
+COMMENT ON COLUMN exchange_rate_conversion_evidence.custom_rate_note IS
     'Copy of the note on the custom rate row at the moment of posting. The row stays editable, so the explanation is captured here rather than followed by reference.';
 
-CREATE FUNCTION prevent_ecb_conversion_evidence_mutation()
+CREATE FUNCTION prevent_exchange_rate_evidence_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
@@ -235,10 +245,10 @@ BEGIN
 END;
 $$;
 
-CREATE TRIGGER ecb_conversion_evidence_append_only
-BEFORE UPDATE OR DELETE ON ecb_conversion_evidence
+CREATE TRIGGER exchange_rate_conversion_evidence_append_only
+BEFORE UPDATE OR DELETE ON exchange_rate_conversion_evidence
 FOR EACH ROW
-EXECUTE FUNCTION prevent_ecb_conversion_evidence_mutation();
+EXECUTE FUNCTION prevent_exchange_rate_evidence_mutation();
 
 CREATE FUNCTION prevent_ecb_audit_truncation()
 RETURNS TRIGGER
@@ -260,7 +270,7 @@ BEFORE TRUNCATE ON ecb_reference_rate_observations
 FOR EACH STATEMENT
 EXECUTE FUNCTION prevent_ecb_audit_truncation();
 
-CREATE TRIGGER ecb_conversion_evidence_no_truncate
-BEFORE TRUNCATE ON ecb_conversion_evidence
+CREATE TRIGGER exchange_rate_conversion_evidence_no_truncate
+BEFORE TRUNCATE ON exchange_rate_conversion_evidence
 FOR EACH STATEMENT
 EXECUTE FUNCTION prevent_ecb_audit_truncation();

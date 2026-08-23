@@ -20,6 +20,8 @@ async fn create_integer_robustness_tables(pool: &PgPool, profile_name: &str) -> 
 
     // Table with both INTEGER and BIGINT columns
     let mixed_def = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -39,6 +41,8 @@ async fn create_integer_robustness_tables(pool: &PgPool, profile_name: &str) -> 
 
     // Table with only BIGINT columns
     let bigint_def = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -56,6 +60,8 @@ async fn create_integer_robustness_tables(pool: &PgPool, profile_name: &str) -> 
 
     // Table with only INTEGER columns  
     let integer_def = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),

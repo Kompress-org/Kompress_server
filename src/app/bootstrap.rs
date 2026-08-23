@@ -10,8 +10,9 @@ use crate::auth::middleware::AuthLayer;
 use crate::db::DatabaseConfig;
 use crate::document_data::grpc::DocumentDataServiceImpl;
 use crate::dump::grpc::BackupServiceImpl;
-use crate::ecb::grpc::EcbServiceImpl;
-use crate::ecb::spawn_ecb_importer;
+use crate::exchange_rates::ecb::grpc::EcbServiceImpl;
+use crate::exchange_rates::grpc::ExchangeRateServiceImpl;
+use crate::exchange_rates::spawn_ecb_importer;
 use crate::search::structured::Search2Service;
 use crate::search::{
     AuthorizedSearchService, IndexCommand, SearcherServer, indexer_task, initialize_search_indexes,
@@ -28,7 +29,9 @@ use common::proto::komp_ac::{
     accounting::accounting_server::AccountingServer, auth::auth_service_server::AuthServiceServer,
     backup::backup_service_server::BackupServiceServer,
     document_data::document_data_service_server::DocumentDataServiceServer,
-    ecb::ecb_service_server::EcbServiceServer, search2::search2_server::Search2Server,
+    ecb::ecb_service_server::EcbServiceServer,
+    exchange_rates::exchange_rate_service_server::ExchangeRateServiceServer,
+    search2::search2_server::Search2Server,
     table_definition::table_definition_server::TableDefinitionServer,
     table_script::table_script_server::TableScriptServer,
     table_structure::table_structure_service_server::TableStructureServiceServer,
@@ -122,6 +125,9 @@ pub async fn run_server(
     let ecb_service = EcbServiceImpl {
         db_pool: db_pool.clone(),
     };
+    let exchange_rate_service = ExchangeRateServiceImpl {
+        db_pool: db_pool.clone(),
+    };
     let search_service = AuthorizedSearchService::with_readiness(db_pool.clone(), search_ready);
     let search2_service = Search2Service {
         db_pool: db_pool.clone(),
@@ -168,6 +174,7 @@ pub async fn run_server(
         .add_service(auth_layer.wrap(BackupServiceServer::new(backup_service)))
         .add_service(auth_layer.wrap(DocumentDataServiceServer::new(document_data_service)))
         .add_service(auth_layer.wrap(EcbServiceServer::new(ecb_service)))
+        .add_service(auth_layer.wrap(ExchangeRateServiceServer::new(exchange_rate_service)))
         .add_service(auth_layer.wrap(SearcherServer::new(search_service)))
         .add_service(auth_layer.wrap(Search2Server::new(search2_service)))
         .add_service(auth_layer.wrap(AnalyticsServiceServer::new(analytics_service)))

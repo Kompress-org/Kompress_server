@@ -201,12 +201,45 @@ pub async fn create_test_profile(pool: &PgPool) -> String {
         .begin()
         .await
         .expect("Failed to start isolated test profile transaction");
-    sqlx::query("INSERT INTO schemas (name, description) VALUES ($1, $2)")
+    sqlx::query(
+        "INSERT INTO schemas (name, description, accounting_currency, rate_source_id) \
+         VALUES ($1, $2, 'EUR', 'ecb')",
+    )
         .bind(&profile_name)
         .bind(ISOLATED_TEST_PROFILE_DESCRIPTION)
         .execute(&mut *transaction)
         .await
         .expect("Failed to create isolated test profile");
+    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+        .bind(&profile_name)
+        .fetch_one(&mut *transaction)
+        .await
+        .expect("Failed to load isolated test profile");
+    sqlx::query(
+        r#"INSERT INTO profile_enabled_foreign_currencies (schema_id, currency)
+           SELECT $1, currency FROM unnest(ARRAY[
+             'AUD','BGN','BRL','CAD','CHF','CNY','CZK','DKK','GBP','HKD','HUF',
+             'IDR','ILS','INR','ISK','JPY','KRW','MXN','MYR','NOK','NZD','PHP',
+             'PLN','RON','SEK','SGD','THB','TRY','USD','ZAR'
+           ]) currency"#,
+    )
+    .bind(schema_id)
+    .execute(&mut *transaction)
+    .await
+    .expect("Failed to enable isolated test currencies");
+    sqlx::query(
+        r#"INSERT INTO ecb_currency_coverage (
+               currency, status, verified_from_date, verified_through_date, completed_at
+           )
+           SELECT currency, 'complete', DATE '1999-01-04', DATE '9999-12-31', CURRENT_TIMESTAMP
+           FROM profile_enabled_foreign_currencies
+           WHERE schema_id = $1
+           ON CONFLICT (currency) DO NOTHING"#,
+    )
+    .bind(schema_id)
+    .execute(&mut *transaction)
+    .await
+    .expect("Failed to cover isolated test currencies");
     transaction
         .execute(sqlx::AssertSqlSafe(format!(
             "CREATE SCHEMA \"{}\"",
@@ -283,14 +316,6 @@ pub async fn resolve_db_column_names(
 
 /// Provision accounting and explicitly add the administrator-owned custom-rate table.
 pub async fn provision_accounting(pool: &PgPool, profile_name: &str) {
-    provision_accounting_with_currency(pool, profile_name, "EUR").await
-}
-
-/// Same as `provision_accounting`, but keeping the profile's books in `currency`
-/// instead of always EUR -- for exercising a non-EUR-native profile through the
-/// real provisioning path rather than mutating `schemas.accounting_currency`
-/// directly, which would bypass rate-source-policy pinning entirely.
-pub async fn provision_accounting_with_currency(pool: &PgPool, profile_name: &str, currency: &str) {
     use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 
     // These isolated fixtures insert profile metadata directly instead of using
@@ -337,7 +362,8 @@ pub async fn provision_accounting_with_currency(pool: &PgPool, profile_name: &st
             PostTableDefinitionRequest {
                 profile_name: profile_name.to_string(),
                 table_name: "chart_of_accounts".to_string(),
-                accounting_currency: currency.to_string(),
+                accounting_currency: "EUR".to_string(),
+                rate_source_id: String::new(),
                 columns: vec![ColumnDefinition {
                     name: "account".to_string(),
                     field_type: "account".to_string(),

@@ -333,6 +333,8 @@ fn table_request_for_scope(
         indexes: Vec::new(),
         profile_name: request.profile_name.clone(),
         accounting_currency: String::new(),
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         global: false,
         row_display_columns: if parent_table_name.is_some() {
             Vec::new()

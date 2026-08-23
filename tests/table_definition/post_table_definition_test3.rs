@@ -35,6 +35,8 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
     let orders_table = format!("orders_collision_{}", unique_id);
 
     let customers_request = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -53,6 +55,8 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
 
     let fk_column_name = customers_table.to_string();
     let request = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),

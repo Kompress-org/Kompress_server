@@ -7,7 +7,7 @@ use sqlx::{Postgres, Row, Transaction};
 use tonic::Status;
 use uuid::Uuid;
 
-use common::proto::komp_ac::ecb::ExchangeRateSelection;
+use common::proto::komp_ac::exchange_rates::ExchangeRateSelection;
 
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::column_types::money::money_from_decimal;

@@ -48,6 +48,8 @@ struct ForeignKeyTestContext {
 // Create a table with various data types for comprehensive testing
 async fn create_data_type_test_table(pool: &PgPool, table_name: &str, profile_name: &str) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -74,6 +76,8 @@ async fn create_data_type_test_table(pool: &PgPool, table_name: &str, profile_na
 async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, category_table: &str, product_table: &str, order_table: &str) -> Result<(), tonic::Status> {
     // Create category table first (no dependencies)
     let category_def = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -90,6 +94,8 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
 
     // Create product table with a link to category
     let product_def = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -113,6 +119,8 @@ async fn create_foreign_key_test_tables(pool: &PgPool, profile_name: &str, categ
 
     // Create order table with required link to product and optional link to category
     let order_def = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),

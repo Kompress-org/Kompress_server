@@ -72,7 +72,7 @@ pub async fn create_custom_exchange_rates_table(
                 ..Default::default()
             },
             ColumnDefinition {
-                name: "units_per_pivot".into(),
+                name: "units_per_eur".into(),
                 field_type: "numeric".into(),
                 ..Default::default()
             },

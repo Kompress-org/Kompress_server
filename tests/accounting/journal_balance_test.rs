@@ -8,7 +8,7 @@ use common::proto::komp_ac::accounting::{
     ListUnbalancedJournalsRequest, PostJournalRequest, ReopenJournalRequest, SearchJournalsRequest,
     SoftDeleteJournalLineRequest,
 };
-use common::proto::komp_ac::ecb::{
+use common::proto::komp_ac::exchange_rates::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
 };
 use common::proto::komp_ac::table_definition::{
@@ -25,7 +25,7 @@ use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::accounting::{
-    close_journal, correct_journal, get_accounting_status,
+    SUPPORTED_ACCOUNTING_CURRENCY, close_journal, correct_journal, get_accounting_status,
     get_journal, list_unbalanced_journals, post_journal, post_journal_for_actor,
     provision_journal_system_table, reopen_journal, search_journals, soft_delete_journal_line,
 };
@@ -141,6 +141,8 @@ async fn create_accounting_table(pool: &PgPool, profile_name: &str, table_name: 
         PostTableDefinitionRequest {
             global: false,
             accounting_currency: "EUR".into(),
+            rate_source_id: "ecb".to_string(),
+            foreign_currencies: vec!["CZK".to_string(), "USD".to_string()],
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition {
@@ -683,6 +685,8 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
         PostTableDefinitionRequest {
             global: false,
             accounting_currency: "EUR".to_string(),
+            rate_source_id: "ecb".to_string(),
+            foreign_currencies: vec!["CZK".to_string(), "USD".to_string()],
             profile_name: profile_name.clone(),
             table_name: "czk_bank_rows".to_string(),
             columns: vec![ColumnDefinition {
@@ -719,7 +723,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             date_rule: ExchangeRateDateRule::PreviousPublication as i32,
             source: ExchangeRateSource::Official as i32,
             specific_rate_date: None,
-            manual_units_per_pivot: None,
+            manual_foreign_units: None,
             reason: String::new(),
         },
         accountant_id,
@@ -734,11 +738,11 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     let journal_line = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.currency, line.amount, line.original_amount,
                   line.original_currency, evidence.conversion_basis_date::TEXT,
-                  evidence.rate_date::TEXT, evidence.units_per_pivot
+                  evidence.rate_date::TEXT, evidence.units_per_eur
            FROM "{profile_name}".journal_lines line
            JOIN "{profile_name}".general_ledger journal
              ON journal.id = line.journal_entry_id
-           JOIN ecb_conversion_evidence evidence
+           JOIN exchange_rate_conversion_evidence evidence
              ON evidence.id = line.conversion_evidence_id
            WHERE journal.journal_name = 'CZKREC'"#
     )))
@@ -757,7 +761,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
         "2026-07-06"
     );
     assert_eq!(journal_line.get::<String, _>("rate_date"), "2026-07-03");
-    assert_eq!(journal_line.get::<Decimal, _>("units_per_pivot"), dec!(25));
+    assert_eq!(journal_line.get::<Decimal, _>("units_per_eur"), dec!(25));
 
     post_accounting_table_data_idempotent_for_timezone(
         &pool,
@@ -775,7 +779,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             date_rule: ExchangeRateDateRule::PreviousPublication as i32,
             source: ExchangeRateSource::Official as i32,
             specific_rate_date: None,
-            manual_units_per_pivot: None,
+            manual_foreign_units: None,
             reason: String::new(),
         },
         accountant_id,
@@ -848,6 +852,8 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
         PostTableDefinitionRequest {
             global: false,
             accounting_currency: "EUR".to_string(),
+            rate_source_id: "ecb".to_string(),
+            foreign_currencies: vec!["CZK".to_string(), "USD".to_string()],
             profile_name: profile_name.clone(),
             table_name: "manual_rate_rows".to_string(),
             columns: vec![ColumnDefinition {
@@ -889,7 +895,7 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
             date_rule: ExchangeRateDateRule::SpecificPublicationDate as i32,
             source: ExchangeRateSource::Manual as i32,
             specific_rate_date: Some("2026-08-12".to_string()),
-            manual_units_per_pivot: Some("25".to_string()),
+            manual_foreign_units: Some("25".to_string()),
             reason: "Rate stated on the accounting document".to_string(),
         },
         accountant_id,
@@ -902,38 +908,23 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
     .expect("automatic posting must accept an explicit manual rate");
     assert!(inserted.inserted_id > 0);
 
-    let evidence = sqlx::query_as::<
-        _,
-        (
-            Decimal,
-            String,
-            String,
-            Uuid,
-            Option<String>,
-            Option<String>,
-            Option<i64>,
-        ),
-    >(sqlx::AssertSqlSafe(format!(
-        r#"SELECT line.amount, evidence.determination_method,
-                      evidence.selection_reason, evidence.selected_by_user_id,
-                      evidence.policy_source_id, evidence.observation_source_id,
-                      evidence.rate_source_policy_id
+    let evidence =
+        sqlx::query_as::<_, (Decimal, String, String, Uuid)>(sqlx::AssertSqlSafe(format!(
+            r#"SELECT line.amount, evidence.determination_method,
+                      evidence.selection_reason, evidence.selected_by_user_id
                FROM "{profile_name}".journal_lines line
-               JOIN ecb_conversion_evidence evidence
+               JOIN exchange_rate_conversion_evidence evidence
                  ON evidence.id = line.conversion_evidence_id
                WHERE line.source_record_id = $1"#
-    )))
-    .bind(inserted.inserted_id)
-    .fetch_one(&pool)
-    .await
-    .expect("automatic posting evidence must exist");
+        )))
+        .bind(inserted.inserted_id)
+        .fetch_one(&pool)
+        .await
+        .expect("automatic posting evidence must exist");
     assert_eq!(evidence.0, dec!(100));
     assert_eq!(evidence.1, "manual_rate");
     assert_eq!(evidence.2, "Rate stated on the accounting document");
     assert_eq!(evidence.3, accountant_id);
-    assert_eq!(evidence.4.as_deref(), Some("ecb"));
-    assert!(evidence.5.is_none());
-    assert!(evidence.6.is_some());
 }
 
 #[tokio::test]
@@ -958,6 +949,8 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
         PostTableDefinitionRequest {
             global: false,
             accounting_currency: "EUR".to_string(),
+            rate_source_id: "ecb".to_string(),
+            foreign_currencies: vec!["CZK".to_string(), "USD".to_string()],
             profile_name: profile_name.clone(),
             table_name: "closed_source_rows".to_string(),
             columns: vec![ColumnDefinition {
@@ -1080,6 +1073,8 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
         PostTableDefinitionRequest {
             global: false,
             accounting_currency: "EUR".into(),
+            rate_source_id: "ecb".to_string(),
+            foreign_currencies: vec!["CZK".to_string(), "USD".to_string()],
             profile_name: profile_name.clone(),
             table_name: "chart_of_accounts".into(),
             columns: vec![ColumnDefinition {
@@ -2469,7 +2464,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
         &mut tx,
         schema_id,
         &profile_name,
-        Some("EUR"),
+        Some(SUPPORTED_ACCOUNTING_CURRENCY),
     )
     .await
     .expect("first repeated provisioning must succeed");
@@ -2477,7 +2472,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
         &mut tx,
         schema_id,
         &profile_name,
-        Some("EUR"),
+        Some(SUPPORTED_ACCOUNTING_CURRENCY),
     )
     .await
     .expect("second repeated provisioning must succeed");
@@ -2556,7 +2551,7 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
         date_rule: ExchangeRateDateRule::SpecificPublicationDate as i32,
         source: ExchangeRateSource::Manual as i32,
         specific_rate_date: Some("2026-08-12".to_string()),
-        manual_units_per_pivot: Some(rate.to_string()),
+        manual_foreign_units: Some(rate.to_string()),
         reason: reason.to_string(),
     };
     let input_line =
@@ -2703,7 +2698,7 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
 
     let evidence = sqlx::query_as::<_, (String, Uuid)>(
         r#"SELECT selection_reason, selected_by_user_id
-           FROM ecb_conversion_evidence
+           FROM exchange_rate_conversion_evidence
            WHERE id = $1"#,
     )
     .bind(corrected.lines[0].conversion_evidence_id)

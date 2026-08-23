@@ -5,9 +5,9 @@
 use common::proto::komp_ac::accounting::{
     EnsureAccountRequest, JournalLineInput, JournalSide, PostJournalRequest,
 };
-use common::proto::komp_ac::ecb::{
+use common::proto::komp_ac::exchange_rates::{
     ExchangeRateDateRule, ExchangeRateSelection, ExchangeRateSource,
-    ListEcbConversionEvidenceRequest, PreviewEcbConversionRequest,
+    ListConversionEvidenceRequest, PreviewDirectConversionRequest,
 };
 use common::proto::komp_ac::tables_data::{
     DeleteTableDataRequest, PostTableDataRequest, PostTableDataResponse, PutTableDataRequest,
@@ -18,14 +18,14 @@ use prost_types::{Value, value::Kind};
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::accounting::{post_journal, post_journal_for_actor};
-use server::ecb::{
-    ACTIVE_RATE_INDEX, EcbConversionContext, EcbError, PostedValueReference, convert_to_eur,
-    convert_to_eur_with_custom_rate, preview_ecb_conversion,
+use server::exchange_rates::{
+    ACTIVE_RATE_INDEX, DirectConversionContext, ExchangeRateError, PostedValueReference, convert_to_eur,
+    convert_to_eur_with_custom_rate, preview_direct_conversion,
     save_conversion_evidence_in_transaction,
 };
 use server::search::IndexCommand;
 use server::tables_data::{
-    delete_table_data, list_ecb_conversion_evidence, post_table_data, put_table_data,
+    delete_table_data, list_conversion_evidence, post_table_data, put_table_data,
 };
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -46,8 +46,8 @@ fn usd(amount: Decimal) -> rusty_money::Money<'static, rusty_money::iso::Currenc
     rusty_money::Money::from_decimal(amount, rusty_money::iso::USD)
 }
 
-fn ordinary(transaction_date: Date) -> EcbConversionContext {
-    EcbConversionContext::OrdinaryTransaction { transaction_date }
+fn ordinary(transaction_date: Date) -> DirectConversionContext {
+    DirectConversionContext::OrdinaryTransaction { transaction_date }
 }
 
 /// A profile whose administrator explicitly created the custom-rate table.
@@ -99,7 +99,7 @@ async fn administrator_created_dynamic_columns_drive_custom_rate_lookup() {
     .await
     .unwrap();
 
-    assert_eq!(*conversion.pivot_money().amount(), dec!(25));
+    assert_eq!(*conversion.eur_money().amount(), dec!(25));
     assert_eq!(conversion.determination_method(), "custom_rate");
 }
 
@@ -114,15 +114,15 @@ async fn post_custom_rate(
     profile_name: &str,
     rate_date: Date,
     currency: &str,
-    units_per_pivot: Decimal,
+    units_per_eur: Decimal,
     note: &str,
 ) -> Result<PostTableDataResponse, Status> {
     let mut data = HashMap::from([
         ("rate_date".to_string(), string_value(rate_date.to_string())),
         ("currency".to_string(), string_value(currency)),
         (
-            "units_per_pivot".to_string(),
-            string_value(units_per_pivot.to_string()),
+            "units_per_eur".to_string(),
+            string_value(units_per_eur.to_string()),
         ),
     ]);
     if !note.is_empty() {
@@ -146,10 +146,10 @@ async fn enter_custom_rate(
     profile_name: &str,
     rate_date: Date,
     currency: &str,
-    units_per_pivot: Decimal,
+    units_per_eur: Decimal,
     note: &str,
 ) -> PostTableDataResponse {
-    post_custom_rate(pool, profile_name, rate_date, currency, units_per_pivot, note)
+    post_custom_rate(pool, profile_name, rate_date, currency, units_per_eur, note)
         .await
         .unwrap()
 }
@@ -159,7 +159,7 @@ async fn update_custom_rate(
     profile_name: &str,
     rate_id: i64,
     expected_revision: i64,
-    units_per_pivot: Decimal,
+    units_per_eur: Decimal,
     note: &str,
 ) -> i64 {
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
@@ -171,8 +171,8 @@ async fn update_custom_rate(
             id: rate_id,
             data: HashMap::from([
                 (
-                    "units_per_pivot".to_string(),
-                    string_value(units_per_pivot.to_string()),
+                    "units_per_eur".to_string(),
+                    string_value(units_per_eur.to_string()),
                 ),
                 ("note".to_string(), string_value(note)),
             ]),
@@ -281,10 +281,10 @@ async fn a_custom_rate_applies_only_where_the_posting_asks_for_it() {
     .await
     .unwrap();
 
-    assert_eq!(official.determination_method(), "official_reference_rate");
-    assert_eq!(*official.pivot_money().amount(), dec!(50));
+    assert_eq!(official.determination_method(), "ecb_reference_rate");
+    assert_eq!(*official.eur_money().amount(), dec!(50));
     assert_eq!(chosen.determination_method(), "custom_rate");
-    assert_eq!(*chosen.pivot_money().amount(), dec!(25));
+    assert_eq!(*chosen.eur_money().amount(), dec!(25));
 }
 
 #[tokio::test]
@@ -299,8 +299,8 @@ async fn an_entered_rate_never_takes_effect_on_its_own() {
         .await
         .unwrap();
 
-    assert_eq!(conversion.determination_method(), "official_reference_rate");
-    assert_eq!(*conversion.pivot_money().amount(), dec!(50));
+    assert_eq!(conversion.determination_method(), "ecb_reference_rate");
+    assert_eq!(*conversion.eur_money().amount(), dec!(50));
 }
 
 #[tokio::test]
@@ -329,8 +329,8 @@ async fn friday_custom_rate_serves_monday_without_any_ecb_data() {
 
     assert_eq!(conversion.determination_method(), "custom_rate");
     assert_eq!(conversion.rate_date(), Some(date(FRIDAY)));
-    assert_eq!(conversion.units_per_pivot(), Some(dec!(1.10)));
-    assert_eq!(*conversion.pivot_money().amount(), dec!(100));
+    assert_eq!(conversion.units_per_eur(), Some(dec!(1.10)));
+    assert_eq!(*conversion.eur_money().amount(), dec!(100));
     let custom = conversion.custom_rate().unwrap();
     assert_eq!(custom.record_id, rate.inserted_id);
     assert_eq!(custom.note, "contract rate");
@@ -353,14 +353,14 @@ async fn friday_rate_is_not_reached_back_for_from_tuesday() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(error, EcbError::CustomRateNotEntered { .. }));
+    assert!(matches!(error, ExchangeRateError::CustomRateNotEntered { .. }));
 
     // The official rate for that same Tuesday is Monday's, and remains available.
     let official = convert_to_eur(&pool, usd(dec!(100)), ordinary(date(TUESDAY)))
         .await
         .unwrap();
     assert_eq!(official.rate_date(), Some(date(MONDAY)));
-    assert_eq!(*official.pivot_money().amount(), dec!(50));
+    assert_eq!(*official.eur_money().amount(), dec!(50));
 }
 
 #[tokio::test]
@@ -378,7 +378,7 @@ async fn asking_for_a_rate_that_was_never_entered_is_refused() {
     .await
     .unwrap_err();
 
-    assert!(matches!(error, EcbError::CustomRateNotEntered { .. }));
+    assert!(matches!(error, ExchangeRateError::CustomRateNotEntered { .. }));
 }
 
 #[tokio::test]
@@ -396,7 +396,7 @@ async fn a_soft_deleted_rate_is_no_longer_available_to_ask_for() {
     .await
     .unwrap_err();
 
-    assert!(matches!(error, EcbError::CustomRateNotEntered { .. }));
+    assert!(matches!(error, ExchangeRateError::CustomRateNotEntered { .. }));
 }
 
 #[tokio::test]
@@ -415,7 +415,7 @@ async fn a_rate_entered_for_a_non_publication_day_can_never_be_asked_for() {
     .await
     .unwrap_err();
 
-    assert!(matches!(error, EcbError::CustomRateNotEntered { .. }));
+    assert!(matches!(error, ExchangeRateError::CustomRateNotEntered { .. }));
 }
 
 #[tokio::test]
@@ -432,7 +432,7 @@ async fn a_rate_for_another_currency_does_not_answer_for_this_one() {
     .await
     .unwrap_err();
 
-    assert!(matches!(error, EcbError::CustomRateNotEntered { .. }));
+    assert!(matches!(error, ExchangeRateError::CustomRateNotEntered { .. }));
 }
 
 #[tokio::test]
@@ -454,7 +454,7 @@ async fn a_profile_only_sees_its_own_rates() {
     .await
     .unwrap_err();
 
-    assert!(matches!(error, EcbError::CustomRateNotEntered { .. }));
+    assert!(matches!(error, ExchangeRateError::CustomRateNotEntered { .. }));
 }
 
 #[tokio::test]
@@ -473,7 +473,7 @@ async fn an_unknown_profile_is_a_configuration_error_not_a_fallback() {
     .await
     .unwrap_err();
 
-    assert!(matches!(error, EcbError::UnknownProfile { .. }));
+    assert!(matches!(error, ExchangeRateError::UnknownProfile { .. }));
 }
 
 #[tokio::test]
@@ -492,7 +492,7 @@ async fn a_profile_without_the_rate_table_is_reported_rather_than_converted() {
     .await
     .unwrap_err();
 
-    assert!(matches!(error, EcbError::CustomRateTableMissing { .. }));
+    assert!(matches!(error, ExchangeRateError::CustomRateTableMissing { .. }));
 }
 
 #[tokio::test]
@@ -505,8 +505,8 @@ async fn an_ecb_conversion_needs_no_rate_table_at_all() {
         .await
         .unwrap();
 
-    assert_eq!(conversion.determination_method(), "official_reference_rate");
-    assert_eq!(*conversion.pivot_money().amount(), dec!(50));
+    assert_eq!(conversion.determination_method(), "ecb_reference_rate");
+    assert_eq!(*conversion.eur_money().amount(), dec!(50));
 }
 
 #[tokio::test]
@@ -524,9 +524,9 @@ async fn euro_needs_no_rate_and_no_configuration() {
     .await
     .unwrap();
 
-    assert_eq!(conversion.determination_method(), "already_same_currency");
+    assert_eq!(conversion.determination_method(), "already_eur");
     assert_eq!(conversion.rate_date(), None);
-    assert_eq!(*conversion.pivot_money().amount(), dec!(100));
+    assert_eq!(*conversion.eur_money().amount(), dec!(100));
 }
 
 #[tokio::test]
@@ -540,7 +540,7 @@ async fn a_statement_date_uses_its_own_publication_day() {
         &pool,
         &profile_name,
         usd(dec!(100)),
-        EcbConversionContext::FinancialStatement {
+        DirectConversionContext::FinancialStatement {
             statement_date: date(MONDAY),
         },
     )
@@ -548,7 +548,7 @@ async fn a_statement_date_uses_its_own_publication_day() {
     .unwrap();
 
     assert_eq!(conversion.rate_date(), Some(date(MONDAY)));
-    assert_eq!(*conversion.pivot_money().amount(), dec!(20));
+    assert_eq!(*conversion.eur_money().amount(), dec!(20));
 }
 
 #[tokio::test]
@@ -632,7 +632,7 @@ async fn preview_answers_for_whichever_rate_the_posting_will_ask_for() {
     )
     .await;
 
-    let request = |select_saved_custom: bool| PreviewEcbConversionRequest {
+    let request = |select_saved_custom: bool| PreviewDirectConversionRequest {
         profile_name: profile_name.clone(),
         original_amount: "100".to_string(),
         original_currency: "USD".to_string(),
@@ -640,15 +640,15 @@ async fn preview_answers_for_whichever_rate_the_posting_will_ask_for() {
         exchange_rate_selection: select_saved_custom.then(saved_custom_selection),
     };
 
-    let official = preview_ecb_conversion(&pool, request(false)).await.unwrap();
-    assert_eq!(official.determination_method, "official_reference_rate");
+    let official = preview_direct_conversion(&pool, request(false)).await.unwrap();
+    assert_eq!(official.determination_method, "ecb_reference_rate");
     assert_eq!(official.converted_amount, "50");
     assert!(official.custom_rate_record_id.is_none());
 
-    let chosen = preview_ecb_conversion(&pool, request(true)).await.unwrap();
+    let chosen = preview_direct_conversion(&pool, request(true)).await.unwrap();
     assert_eq!(chosen.determination_method, "custom_rate");
     assert_eq!(chosen.converted_amount, "25");
-    assert_eq!(chosen.units_per_pivot.as_deref(), Some("4"));
+    assert_eq!(chosen.foreign_units.as_deref(), Some("4"));
     assert_eq!(chosen.rate_date.as_deref(), Some("2026-07-03"));
     assert_eq!(chosen.custom_rate_note.as_deref(), Some("board minute 12"));
     assert!(chosen.rate_observation_id.is_none());
@@ -659,9 +659,9 @@ async fn official_preview_does_not_require_custom_rate_configuration() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
     import_ecb_rate(&pool, date(FRIDAY), "USD", dec!(2), '9').await;
 
-    let response = preview_ecb_conversion(
+    let response = preview_direct_conversion(
         &pool,
-        PreviewEcbConversionRequest {
+        PreviewDirectConversionRequest {
             profile_name,
             original_amount: "100".to_string(),
             original_currency: "USD".to_string(),
@@ -672,7 +672,7 @@ async fn official_preview_does_not_require_custom_rate_configuration() {
     .await
     .unwrap();
 
-    assert_eq!(response.determination_method, "official_reference_rate");
+    assert_eq!(response.determination_method, "ecb_reference_rate");
     assert_eq!(response.converted_amount, "50");
 }
 
@@ -751,9 +751,9 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
     .await;
     assert_eq!(updated_revision, rate.row_revision + 1);
 
-    let response = list_ecb_conversion_evidence(
+    let response = list_conversion_evidence(
         &pool,
-        ListEcbConversionEvidenceRequest {
+        ListConversionEvidenceRequest {
             profile_name: profile_name.clone(),
             table_name: "invoice".to_string(),
             record_id: 42,
@@ -769,16 +769,13 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
     let evidence = &response.evidence[0];
     assert_eq!(evidence.evidence_id, evidence_id);
     assert_eq!(evidence.determination_method, "custom_rate");
-    assert_eq!(evidence.units_per_pivot.as_deref(), Some("4"));
+    assert_eq!(evidence.foreign_units, "4");
     assert_eq!(evidence.converted_amount, "25");
     assert_eq!(evidence.rate_date.as_deref(), Some("2026-07-03"));
     assert_eq!(evidence.custom_rate_record_id, Some(rate.inserted_id));
     assert_eq!(evidence.custom_rate_row_revision, Some(1));
     assert_eq!(evidence.custom_rate_note.as_deref(), Some("as agreed"));
     assert!(evidence.rate_observation_id.is_none());
-    assert_eq!(evidence.policy_source_id.as_deref(), Some("ecb"));
-    assert!(evidence.observation_source_id.is_none());
-    assert!(evidence.rate_source_policy_id.is_some());
 }
 
 fn foreign_posting(
@@ -808,7 +805,7 @@ fn saved_custom_selection() -> ExchangeRateSelection {
         date_rule: ExchangeRateDateRule::PreviousPublication as i32,
         source: ExchangeRateSource::SavedCustom as i32,
         specific_rate_date: None,
-        manual_units_per_pivot: None,
+        manual_foreign_units: None,
         reason: String::new(),
     }
 }
@@ -827,7 +824,7 @@ async fn posted_line(pool: &PgPool, profile_name: &str, journal_id: i64) -> (Dec
     assert_eq!(line.get::<String, _>("original_currency"), "USD");
 
     let determination_method = sqlx::query_scalar::<_, String>(
-        "SELECT determination_method FROM ecb_conversion_evidence WHERE id = $1",
+        "SELECT determination_method FROM exchange_rate_conversion_evidence WHERE id = $1",
     )
     .bind(line.get::<i64, _>("conversion_evidence_id"))
     .fetch_one(pool)
@@ -886,7 +883,7 @@ async fn two_postings_on_one_day_can_use_different_rates() {
     // Same day, same currency, same amount: each posting got the rate it asked for.
     assert_eq!(
         posted_line(&pool, &profile_name, official.id).await,
-        (dec!(50), "official_reference_rate".to_string())
+        (dec!(50), "ecb_reference_rate".to_string())
     );
     assert_eq!(
         posted_line(&pool, &profile_name, chosen.id).await,

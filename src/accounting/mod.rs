@@ -32,7 +32,7 @@ pub use posting::{
     soft_delete_journal_line, soft_delete_source_lines,
 };
 pub(crate) use posting::journal_id_for_source;
-pub use provisioning::provision_journal_system_table;
+pub use provisioning::{SUPPORTED_ACCOUNTING_CURRENCY, provision_journal_system_table};
 pub use relations::{
     CUSTOM_EXCHANGE_RATES_TABLE_NAME, GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME,
 };

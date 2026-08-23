@@ -47,6 +47,7 @@ pub(crate) struct PreparedTableDefinition {
     /// Currency the profile keeps its books in. Individual MONEY columns may use
     /// any currency, and amounts convert to this one when they reach the ledger.
     accounting_currency: Option<String>,
+    rate_settings: Option<crate::exchange_rates::settings::PreparedProfileRateSettings>,
     row_display_columns: Vec<String>,
     accounting: bool,
     /// What ACCOUNTING's generated columns ended up being called. Only read
@@ -258,6 +259,8 @@ fn prepare_table_definition_with_scope(
     global: bool,
 ) -> Result<PreparedTableDefinition, Status> {
     let accounting_currency = request.accounting_currency.clone();
+    let rate_source_id = request.rate_source_id.clone();
+    let foreign_currencies = request.foreign_currencies.clone();
     let mut row_display_columns = request.row_display_columns.clone();
     // What the generated columns will be called. Resolved once, up front, so
     // every check below reads the name the table will really carry.
@@ -534,6 +537,20 @@ fn prepare_table_definition_with_scope(
     } else {
         Some(normalize_currency_code(&accounting_currency)?)
     };
+    let rate_settings = match (accounting_currency.as_deref(), rate_source_id.as_str()) {
+        (Some(accounting_currency), source_id) if !source_id.is_empty() => Some(
+            crate::exchange_rates::settings::prepare_profile_rate_settings(
+                accounting_currency,
+                source_id,
+                &foreign_currencies,
+            )?,
+        ),
+        (None, "") if foreign_currencies.is_empty() => None,
+        (Some(_), "") => None,
+        _ => return Err(Status::invalid_argument(
+            "accounting_currency and rate_source_id must be supplied together",
+        )),
+    };
 
     let mut seen_indexes = HashSet::new();
     let mut indexes = Vec::new();
@@ -573,6 +590,7 @@ fn prepare_table_definition_with_scope(
         indexes,
         links,
         accounting_currency,
+        rate_settings,
         row_display_columns,
         accounting,
         accounting_columns: AccountingColumnNames::resolve(&aliases),
@@ -638,6 +656,7 @@ pub(crate) async fn execute_table_definition(
         indexes,
         links,
         accounting_currency,
+        rate_settings,
         row_display_columns,
         accounting,
         accounting_columns,
@@ -691,12 +710,13 @@ pub(crate) async fn execute_table_definition(
         Some(schema_id) => schema_id,
         None => {
             let schema_id = sqlx::query_scalar::<_, i64>(
-                "INSERT INTO schemas (name, accounting_currency) VALUES ($1, $2)
+                "INSERT INTO schemas (name, accounting_currency, rate_source_id) VALUES ($1, $2, $3)
                  ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
                  RETURNING id",
             )
             .bind(&profile_name)
             .bind((!global).then_some(accounting_currency.as_deref()).flatten())
+            .bind((!global).then_some(rate_settings.as_ref().map(|settings| settings.source_id.as_str())).flatten())
             .fetch_one(&mut **tx)
             .await
             .map_err(|e| crate::error::internal(format!("Schema error: {}", e)))?;
@@ -705,11 +725,19 @@ pub(crate) async fn execute_table_definition(
     };
     // Record the future books' currency with the profile so accounting can be
     // provisioned lazily when its ACCOUNT catalogue is eventually created.
-    if !global && profile_is_new && accounting_currency.is_none() {
+    if !global && profile_is_new && rate_settings.is_none() {
         return Err(Status::invalid_argument(format!(
-            "Creating profile '{profile_name}' requires accounting_currency, the currency \
-             its books are kept in"
+            "Creating profile '{profile_name}' requires accounting_currency and rate_source_id"
         )));
+    }
+    if !global && profile_is_new {
+        crate::exchange_rates::settings::insert_initial_currencies(
+            tx,
+            schema_id,
+            rate_settings.as_ref().ok_or_else(|| crate::error::internal(
+                "Validated profile rate settings are missing"
+            ))?,
+        ).await?;
     }
     if !global && account_column.is_some() {
         provision_journal_system_table(tx, schema_id, &profile_name, accounting_currency.as_deref())
@@ -787,7 +815,7 @@ pub(crate) async fn execute_table_definition(
     let created_table = create_managed_table(tx, &managed_table).await?;
 
     if managed_table.table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-        crate::ecb::constrain_custom_rate_table(
+        crate::exchange_rates::constrain_custom_rate_table(
             tx,
             &managed_table.profile_name,
             created_table.table_definition_id,
@@ -872,7 +900,7 @@ fn validate_custom_exchange_rate_columns(columns: &[ColumnDefinition]) -> Result
     const REQUIRED_COLUMNS: [(&str, &str); 4] = [
         ("rate_date", "date"),
         ("currency", "text"),
-        ("units_per_pivot", "numeric"),
+        ("units_per_eur", "numeric"),
         ("note", "text"),
     ];
     if columns.len() != REQUIRED_COLUMNS.len()
@@ -883,7 +911,7 @@ fn validate_custom_exchange_rate_columns(columns: &[ColumnDefinition]) -> Result
         })
     {
         return Err(Status::invalid_argument(
-            "custom_exchange_rates must define exactly: rate_date DATE, currency TEXT, units_per_pivot NUMERIC, note TEXT",
+            "custom_exchange_rates must define exactly: rate_date DATE, currency TEXT, units_per_eur NUMERIC, note TEXT",
         ));
     }
     Ok(())
@@ -1016,7 +1044,7 @@ mod tests {
         vec![
             ColumnDefinition { name: "rate_date".into(), field_type: "date".into(), ..Default::default() },
             ColumnDefinition { name: "currency".into(), field_type: "text".into(), ..Default::default() },
-            ColumnDefinition { name: "units_per_pivot".into(), field_type: "numeric".into(), ..Default::default() },
+            ColumnDefinition { name: "units_per_eur".into(), field_type: "numeric".into(), ..Default::default() },
             ColumnDefinition { name: "note".into(), field_type: "text".into(), ..Default::default() },
         ]
     }

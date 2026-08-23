@@ -63,6 +63,8 @@ async fn setup_accounting_db(accounts: &[&str]) -> (PgPool, String) {
         PostTableDefinitionRequest {
             global: false,
             accounting_currency: "EUR".into(),
+            rate_source_id: "ecb".to_string(),
+            foreign_currencies: vec!["CZK".to_string(), "USD".to_string()],
             profile_name: profile_name.clone(),
             table_name: "chart_of_accounts".into(),
             columns: vec![ColumnDefinition {
@@ -396,6 +398,8 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
         PostTableDefinitionRequest {
             global: false,
             accounting_currency: "EUR".into(),
+            rate_source_id: "ecb".to_string(),
+            foreign_currencies: vec!["CZK".to_string(), "USD".to_string()],
             profile_name: profile_name.clone(),
             table_name: "journal_rows".to_string(),
             columns: vec![ColumnDefinition {
@@ -521,6 +525,8 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
         PostTableDefinitionRequest {
             global: false,
             accounting_currency: "EUR".into(),
+            rate_source_id: "ecb".to_string(),
+            foreign_currencies: vec!["CZK".to_string(), "USD".to_string()],
             profile_name: profile_name.clone(),
             table_name: "atomic_journal_rows".to_string(),
             columns: vec![ColumnDefinition {

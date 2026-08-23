@@ -16,8 +16,8 @@ use jiff_sqlx::ToSqlx;
 use sqlx::{PgPool, Row};
 
 use super::{
-    EcbError, expected_publication_dates, latest_verifiable_date, latest_verified_coverage,
-    next_import_at, next_target_business_day_after,
+    ExchangeRateError, expected_publication_dates, latest_verifiable_date,
+    latest_verified_coverage, next_import_at, next_target_business_day_after,
 };
 
 const DEFAULT_BATCH_LIMIT: i32 = 20;
@@ -57,7 +57,7 @@ pub struct EcbPipelineStatus {
 pub async fn ecb_pipeline_status(
     pool: &PgPool,
     batch_limit: i32,
-) -> Result<EcbPipelineStatus, EcbError> {
+) -> Result<EcbPipelineStatus, ExchangeRateError> {
     let limit = match batch_limit {
         limit if limit <= 0 => DEFAULT_BATCH_LIMIT,
         limit => limit.min(MAX_BATCH_LIMIT),
@@ -65,6 +65,21 @@ pub async fn ecb_pipeline_status(
 
     let verified_through_date = latest_verified_coverage(pool).await?;
     let latest = latest_verifiable_date()?;
+    let all_enabled_currency_coverage_complete = sqlx::query_scalar::<_, bool>(
+        r#"SELECT NOT EXISTS (
+               SELECT 1
+               FROM profile_enabled_foreign_currencies enabled
+               JOIN schemas profile ON profile.id = enabled.schema_id
+               LEFT JOIN ecb_currency_coverage coverage
+                 ON coverage.currency = enabled.currency
+               WHERE profile.rate_source_id = 'ecb'
+                 AND (coverage.status IS DISTINCT FROM 'complete'
+                      OR coverage.verified_through_date < $1)
+           )"#,
+    )
+    .bind(latest.to_sqlx())
+    .fetch_one(pool)
+    .await?;
 
     // Publication days, not calendar days: a weekend behind is not a gap,
     // because the ECB publishes nothing on one. Counted strictly after the
@@ -105,19 +120,21 @@ pub async fn ecb_pipeline_status(
     let (transactions_postable_through, statements_postable_through) = match verified_through_date {
         Some(covered) => {
             let uncovered = next_target_business_day_after(covered)?;
-            let statements = uncovered
-                .yesterday()
-                .map_err(|_| EcbError::InvalidDateRange {
-                    from: covered,
-                    through: uncovered,
-                })?;
+            let statements =
+                uncovered
+                    .yesterday()
+                    .map_err(|_| ExchangeRateError::InvalidDateRange {
+                        from: covered,
+                        through: uncovered,
+                    })?;
             (Some(uncovered), Some(statements))
         }
         None => (None, None),
     };
 
     Ok(EcbPipelineStatus {
-        healthy: verified_through_date.is_some_and(|covered| covered >= latest),
+        healthy: verified_through_date.is_some_and(|covered| covered >= latest)
+            && all_enabled_currency_coverage_complete,
         verified_through_date,
         latest_verifiable_date: latest,
         days_behind,
@@ -130,7 +147,10 @@ pub async fn ecb_pipeline_status(
     })
 }
 
-async fn load_batches(pool: &PgPool, limit: i32) -> Result<Vec<EcbImportBatchRow>, EcbError> {
+async fn load_batches(
+    pool: &PgPool,
+    limit: i32,
+) -> Result<Vec<EcbImportBatchRow>, ExchangeRateError> {
     let rows = sqlx::query(
         r#"SELECT id, status, requested_from, requested_through, endpoint,
                   started_at, completed_at, verified_through_date,
@@ -172,7 +192,10 @@ async fn load_batches(pool: &PgPool, limit: i32) -> Result<Vec<EcbImportBatchRow
         .collect()
 }
 
-async fn load_covered_currencies(pool: &PgPool, date: Date) -> Result<Vec<String>, EcbError> {
+async fn load_covered_currencies(
+    pool: &PgPool,
+    date: Date,
+) -> Result<Vec<String>, ExchangeRateError> {
     sqlx::query_scalar::<_, String>(
         r#"SELECT DISTINCT currency
            FROM ecb_reference_rate_observations
@@ -182,5 +205,5 @@ async fn load_covered_currencies(pool: &PgPool, date: Date) -> Result<Vec<String
     .bind(date.to_sqlx())
     .fetch_all(pool)
     .await
-    .map_err(EcbError::from)
+    .map_err(ExchangeRateError::from)
 }

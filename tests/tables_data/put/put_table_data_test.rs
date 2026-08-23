@@ -61,6 +61,8 @@ async fn create_adresar_table(
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -667,6 +669,8 @@ async fn renamed_phone_parent_and_companions_remain_connected_on_put() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: String::new(),
+            foreign_currencies: Vec::new(),
             generated_aliases: vec![
                 GeneratedColumnAlias {
                     generated_name: "work_phone_ext".into(),

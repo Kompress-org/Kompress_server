@@ -1,7 +1,7 @@
 // src/tables_data/operations/post_table_data.rs
 
 use crate::table_definition::models::{is_accounting_transfer_source_type, map_field_type};
-use common::proto::komp_ac::ecb::ExchangeRateSelection;
+use common::proto::komp_ac::exchange_rates::ExchangeRateSelection;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
 use prost::Message;
@@ -36,7 +36,7 @@ use crate::column_types::phone_number::enrich_phone_values;
 use crate::column_types::temporal::{
     TemporalType, add_null_for_sqlx, is_temporal_sql_type, parse_for_sqlx,
 };
-use crate::ecb::{duplicate_custom_rate_status, validate_custom_rate_post_input};
+use crate::exchange_rates::{duplicate_custom_rate_status, validate_custom_rate_post_input};
 use crate::search::{
     IndexCommand, IndexCommandData, SearchIndexOperation, enqueue_search_index_job, notify_indexer,
 };

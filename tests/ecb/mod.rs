@@ -1,33 +1,33 @@
 mod custom_rate_test;
 
-use common::proto::komp_ac::ecb::{
-    ListEcbConversionEvidenceRequest, PreviewEcbConversionRequest,
+use common::proto::komp_ac::exchange_rates::{
+    ListConversionEvidenceRequest, PreviewDirectConversionRequest,
 };
 use jiff::civil::{Date, date};
 use jiff_sqlx::ToSqlx;
 use rust_decimal_macros::dec;
-use server::ecb::{
-    ECB_DATA_ENDPOINT, EcbConversionContext, EcbCurrency, EcbError, EcbRateObservation,
+use server::exchange_rates::{
+    ECB_DATA_ENDPOINT, DirectConversionContext, CurrencyCode, ExchangeRateError, EcbRateObservation,
     PostedValueReference, convert_to_eur, ecb_observation_on, ecb_pipeline_status, parse_ecb_csv,
-    preview_ecb_conversion, required_publication_date, save_conversion_evidence_in_transaction,
+    preview_direct_conversion, required_publication_date, save_conversion_evidence_in_transaction,
     sha256_hex,
 };
-use server::tables_data::list_ecb_conversion_evidence;
+use server::tables_data::list_conversion_evidence;
 use sqlx::{PgPool, Row};
 
 use crate::common::{provision_accounting, setup_isolated_db, test_profile_name};
 
-fn currency(code: &str) -> EcbCurrency {
-    EcbCurrency::from_user_input(code).unwrap()
+fn currency(code: &str) -> CurrencyCode {
+    CurrencyCode::from_user_input(code).unwrap()
 }
 
 /// The ECB observation an ordinary transaction on `transaction_date` is entitled to.
 async fn ordinary_rate(
     pool: &PgPool,
     transaction_date: Date,
-    currency: EcbCurrency,
-) -> Result<EcbRateObservation, EcbError> {
-    let context = EcbConversionContext::OrdinaryTransaction { transaction_date };
+    currency: CurrencyCode,
+) -> Result<EcbRateObservation, ExchangeRateError> {
+    let context = DirectConversionContext::OrdinaryTransaction { transaction_date };
     ecb_observation_on(
         pool,
         required_publication_date(context)?,
@@ -41,9 +41,9 @@ async fn ordinary_rate(
 async fn statement_rate(
     pool: &PgPool,
     statement_date: Date,
-    currency: EcbCurrency,
-) -> Result<EcbRateObservation, EcbError> {
-    let context = EcbConversionContext::FinancialStatement { statement_date };
+    currency: CurrencyCode,
+) -> Result<EcbRateObservation, ExchangeRateError> {
+    let context = DirectConversionContext::FinancialStatement { statement_date };
     ecb_observation_on(
         pool,
         required_publication_date(context)?,
@@ -272,16 +272,17 @@ async fn robust_database_enforces_ecb_append_only_records() {
     .await
     .unwrap();
     let evidence_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO ecb_conversion_evidence (
+        r#"INSERT INTO exchange_rate_conversion_evidence (
                table_definition_id, record_id, row_revision, column_physical_name,
-               original_amount, original_currency, converted_amount, converted_currency,
-               pivot_currency,
+               original_amount, original_currency, accounting_amount,
+               accounting_currency, accounting_units, foreign_currency,
+               foreign_units, source_id, rate_date,
                conversion_context, conversion_basis_date, determination_method, rounding_method,
                selection_reason, selected_by_user_id
            )
-           VALUES ($1, 1, 1, 'column_0', 10, 'EUR', 10, 'EUR',
-                   'EUR',
-                   'financial_statement', $2, 'already_same_currency', 'none', '',
+           VALUES ($1, 1, 1, 'column_0', 250, 'CZK', 10,
+                   'EUR', 1, 'CZK', 25, 'ecb', $2,
+                   'manual_rate', $2, 'manual_rate', 'none', 'fixture',
                    (SELECT id FROM users WHERE username = 'superadmin'))
            RETURNING id"#,
     )
@@ -291,13 +292,13 @@ async fn robust_database_enforces_ecb_append_only_records() {
     .await
     .unwrap();
     let evidence_update =
-        sqlx::query("UPDATE ecb_conversion_evidence SET converted_amount = 11 WHERE id = $1")
+        sqlx::query("UPDATE exchange_rate_conversion_evidence SET accounting_amount = 11 WHERE id = $1")
             .bind(evidence_id)
             .execute(&pool)
             .await
             .unwrap_err();
     assert_ecb_immutability_error(evidence_update);
-    let evidence_delete = sqlx::query("DELETE FROM ecb_conversion_evidence WHERE id = $1")
+    let evidence_delete = sqlx::query("DELETE FROM exchange_rate_conversion_evidence WHERE id = $1")
         .bind(evidence_id)
         .execute(&pool)
         .await
@@ -371,9 +372,9 @@ async fn robust_database_rejects_truncating_every_ecb_audit_table() {
 
     for (table_name, trigger_name, truncate_statement) in [
         (
-            "ecb_conversion_evidence",
-            "ecb_conversion_evidence_no_truncate",
-            "TRUNCATE TABLE ecb_conversion_evidence CASCADE",
+            "exchange_rate_conversion_evidence",
+            "exchange_rate_conversion_evidence_no_truncate",
+            "TRUNCATE TABLE exchange_rate_conversion_evidence CASCADE",
         ),
         (
             "ecb_reference_rate_observations",
@@ -467,7 +468,7 @@ async fn currency_missing_from_expected_fixture_does_not_fall_back() {
     let error = ordinary_rate(&pool, transaction_date, currency("HRK"))
         .await
         .unwrap_err();
-    assert!(matches!(error, EcbError::UnsupportedCurrencyForDate { .. }));
+    assert!(matches!(error, ExchangeRateError::UnsupportedCurrencyForDate { .. }));
 }
 
 #[tokio::test]
@@ -501,7 +502,7 @@ async fn coverage_gap_from_manual_import_fails_instead_of_serving_stale_rate() {
     let error = ordinary_rate(&pool, transaction_date, currency("USD"))
         .await
         .unwrap_err();
-    assert!(matches!(error, EcbError::CoverageIncomplete { .. }));
+    assert!(matches!(error, ExchangeRateError::CoverageIncomplete { .. }));
 }
 
 #[tokio::test]
@@ -552,13 +553,13 @@ async fn eur_amounts_pass_through_untouched_without_coverage() {
     let conversion = convert_to_eur(
         &pool,
         rusty_money::Money::from_decimal(dec!(123.456), rusty_money::iso::EUR),
-        EcbConversionContext::OrdinaryTransaction {
+        DirectConversionContext::OrdinaryTransaction {
             transaction_date: date(2026, 7, 6),
         },
     )
     .await
     .unwrap();
-    assert_eq!(*conversion.pivot_money().amount(), dec!(123.456));
+    assert_eq!(*conversion.eur_money().amount(), dec!(123.456));
     assert_eq!(conversion.original_currency().code(), "EUR");
     assert!(conversion.rate_observation().is_none());
 }
@@ -569,22 +570,22 @@ async fn missing_coverage_is_reported_before_any_rate_is_used() {
     let error = convert_to_eur(
         &pool,
         rusty_money::Money::from_decimal(dec!(100), rusty_money::iso::USD),
-        EcbConversionContext::OrdinaryTransaction {
+        DirectConversionContext::OrdinaryTransaction {
             transaction_date: date(2026, 7, 6),
         },
     )
     .await
     .unwrap_err();
-    assert!(matches!(error, EcbError::CoverageIncomplete { .. }));
+    assert!(matches!(error, ExchangeRateError::CoverageIncomplete { .. }));
 }
 
 #[tokio::test]
 async fn preview_rejects_malformed_amounts_and_dates() {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
-    let bad_amount = preview_ecb_conversion(
+    let bad_amount = preview_direct_conversion(
         &pool,
-        PreviewEcbConversionRequest {
+        PreviewDirectConversionRequest {
             profile_name: profile_name.clone(),
             original_amount: "not-a-number".to_string(),
             original_currency: "USD".to_string(),
@@ -596,9 +597,9 @@ async fn preview_rejects_malformed_amounts_and_dates() {
     .unwrap_err();
     assert_eq!(bad_amount.code(), tonic::Code::InvalidArgument);
 
-    let bad_date = preview_ecb_conversion(
+    let bad_date = preview_direct_conversion(
         &pool,
-        PreviewEcbConversionRequest {
+        PreviewDirectConversionRequest {
             profile_name: profile_name.clone(),
             original_amount: "100".to_string(),
             original_currency: "USD".to_string(),
@@ -611,9 +612,9 @@ async fn preview_rejects_malformed_amounts_and_dates() {
     assert_eq!(bad_date.code(), tonic::Code::InvalidArgument);
 
     for original_amount in [" 100", "100 "] {
-        let error = preview_ecb_conversion(
+        let error = preview_direct_conversion(
             &pool,
-            PreviewEcbConversionRequest {
+            PreviewDirectConversionRequest {
                 profile_name: profile_name.clone(),
                 original_amount: original_amount.to_string(),
                 original_currency: "USD".to_string(),
@@ -627,9 +628,9 @@ async fn preview_rejects_malformed_amounts_and_dates() {
     }
 
     for original_currency in [" USD", "USD "] {
-        let error = preview_ecb_conversion(
+        let error = preview_direct_conversion(
             &pool,
-            PreviewEcbConversionRequest {
+            PreviewDirectConversionRequest {
                 profile_name: profile_name.clone(),
                 original_amount: "100".to_string(),
                 original_currency: original_currency.to_string(),
@@ -643,9 +644,9 @@ async fn preview_rejects_malformed_amounts_and_dates() {
     }
 
     for conversion_basis_date in [" 2026-07-06", "2026-07-06 "] {
-        let error = preview_ecb_conversion(
+        let error = preview_direct_conversion(
             &pool,
-            PreviewEcbConversionRequest {
+            PreviewDirectConversionRequest {
                 profile_name: profile_name.clone(),
                 original_amount: "100".to_string(),
                 original_currency: "USD".to_string(),
@@ -668,9 +669,9 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
     let monday = date(2026, 7, 6);
     import_observations(&pool, friday, friday, 'd', &[(friday, "USD", dec!(2))]).await;
 
-    let response = preview_ecb_conversion(
+    let response = preview_direct_conversion(
         &pool,
-        PreviewEcbConversionRequest {
+        PreviewDirectConversionRequest {
             profile_name: profile_name.clone(),
             original_amount: "100".to_string(),
             original_currency: "USD".to_string(),
@@ -685,113 +686,15 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
     assert_eq!(response.original_currency, "USD");
     assert_eq!(response.converted_amount, "50");
     assert_eq!(response.rate_date.as_deref(), Some("2026-07-03"));
-    assert_eq!(response.units_per_pivot.as_deref(), Some("2"));
+    assert_eq!(response.foreign_units.as_deref(), Some("2"));
     assert_eq!(response.source_endpoint.as_deref(), Some("test"));
     assert_eq!(response.rounding_method, "none");
     let evidence_count =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM ecb_conversion_evidence")
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM exchange_rate_conversion_evidence")
             .fetch_one(&pool)
             .await
             .unwrap();
     assert_eq!(evidence_count, 0);
-}
-
-/// ECB's pivot is EUR, full stop -- it can never be the source pinned for a
-/// native currency other than EUR, because ECB has no rate quoted against
-/// anything else. Choosing an authoritative provider is accounting policy,
-/// not something the generic engine should infer by composing rates from an
-/// unrelated source. Provisioning a CZK-native profile must therefore be
-/// refused today (no CZK-pivot source is registered yet), not silently served
-/// through ECB.
-#[tokio::test]
-async fn a_native_currency_ecb_does_not_pivot_on_is_refused_at_provisioning() {
-    use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
-
-    let pool = setup_isolated_db().await;
-    let profile_name = test_profile_name(&pool).await;
-
-    let error = server::table_definition::post_table_definition(
-        &pool,
-        PostTableDefinitionRequest {
-            profile_name: profile_name.clone(),
-            table_name: "chart_of_accounts".to_string(),
-            accounting_currency: "CZK".to_string(),
-            columns: vec![ColumnDefinition {
-                name: "account".to_string(),
-                field_type: "account".to_string(),
-                ..Default::default()
-            }],
-            row_display_columns: vec!["account".to_string()],
-            ..Default::default()
-        },
-    )
-    .await
-    .expect_err("a CZK-native profile must be refused: no source is pinned to the CZK pivot");
-    assert_eq!(error.code(), tonic::Code::InvalidArgument);
-    assert!(
-        error.message().contains("CZK"),
-        "the refusal must name the unsupported currency, got: {}",
-        error.message()
-    );
-
-    let policy_row_exists = sqlx::query_scalar::<_, bool>(
-        r#"SELECT EXISTS (
-               SELECT 1 FROM profile_rate_source_policy policy
-               JOIN schemas profile ON profile.id = policy.schema_id
-               WHERE profile.name = $1
-           )"#,
-    )
-    .bind(&profile_name)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert!(
-        !policy_row_exists,
-        "a refused provisioning attempt must not leave a half-pinned rate-source policy behind"
-    );
-}
-
-/// A profile natively kept in EUR is unaffected by any of this: ECB's pivot is
-/// EUR, so pinning succeeds exactly as it always did, and a foreign currency
-/// ECB does publish (USD, say) still converts with the single existing hop.
-#[tokio::test]
-async fn a_eur_native_profile_still_pins_and_converts_as_before() {
-    let pool = setup_isolated_db().await;
-    let profile_name = test_profile_name(&pool).await;
-    provision_accounting(&pool, &profile_name).await;
-
-    let (native_currency, source_id) = sqlx::query_as::<_, (String, String)>(
-        r#"SELECT policy.native_currency, policy.source_id
-           FROM profile_rate_source_policy policy
-           JOIN schemas profile ON profile.id = policy.schema_id
-           WHERE profile.name = $1"#,
-    )
-    .bind(&profile_name)
-    .fetch_one(&pool)
-    .await
-    .expect("a provisioned EUR-native profile must have a pinned rate-source policy");
-    assert_eq!(native_currency, "EUR");
-    assert_eq!(source_id, "ecb");
-
-    let friday = date(2026, 7, 3);
-    let monday = date(2026, 7, 6);
-    import_observations(&pool, friday, friday, 'e', &[(friday, "USD", dec!(1.1))]).await;
-
-    let converted = preview_ecb_conversion(
-        &pool,
-        PreviewEcbConversionRequest {
-            profile_name: profile_name.clone(),
-            original_amount: "110".to_string(),
-            original_currency: "USD".to_string(),
-            conversion_basis_date: monday.to_string(),
-            exchange_rate_selection: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(converted.converted_amount, "100");
-    assert_eq!(converted.converted_currency, "EUR");
-    assert!(!converted.via_two_hop_conversion);
 }
 
 #[tokio::test]
@@ -845,7 +748,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     let conversion = convert_to_eur(
         &pool,
         rusty_money::Money::from_decimal(dec!(100), rusty_money::iso::USD),
-        EcbConversionContext::OrdinaryTransaction {
+        DirectConversionContext::OrdinaryTransaction {
             transaction_date: monday,
         },
     )
@@ -871,10 +774,10 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     .unwrap();
     transaction.commit().await.unwrap();
 
-    let response = list_ecb_conversion_evidence(
+    let response = list_conversion_evidence(
         &pool,
-        ListEcbConversionEvidenceRequest {
-            profile_name: profile_name.clone(),
+        ListConversionEvidenceRequest {
+            profile_name,
             table_name: "invoice".to_string(),
             record_id: 42,
             column_name: "total_eur".to_string(),
@@ -889,29 +792,14 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     assert!(!response.has_more);
     assert_eq!(response.evidence.len(), 1);
     let evidence = &response.evidence[0];
-    let expected_policy_id = sqlx::query_scalar::<_, i64>(
-        r#"SELECT policy.id
-           FROM profile_rate_source_policy policy
-           JOIN schemas profile ON profile.id = policy.schema_id
-           WHERE profile.name = $1
-           ORDER BY policy.effective_from DESC
-           LIMIT 1"#,
-    )
-    .bind(&profile_name)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
     assert_eq!(evidence.evidence_id, evidence_id);
     assert_eq!(evidence.row_revision, 7);
     assert_eq!(evidence.original_amount, "100");
     assert_eq!(evidence.original_currency, "USD");
     assert_eq!(evidence.converted_amount, "50");
     assert_eq!(evidence.rate_date.as_deref(), Some("2026-07-03"));
-    assert_eq!(evidence.units_per_pivot.as_deref(), Some("2"));
+    assert_eq!(evidence.foreign_units, "2");
     assert_eq!(evidence.rate_observation_id, Some(observation_id));
-    assert_eq!(evidence.policy_source_id.as_deref(), Some("ecb"));
-    assert_eq!(evidence.observation_source_id.as_deref(), Some("ecb"));
-    assert_eq!(evidence.rate_source_policy_id, Some(expected_policy_id));
     assert_eq!(
         evidence.observation_hash.as_deref(),
         Some(expected_observation_hash.as_str())

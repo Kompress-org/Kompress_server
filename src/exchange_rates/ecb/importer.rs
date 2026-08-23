@@ -7,8 +7,8 @@ use reqwest::Client;
 use sqlx::{Acquire, PgConnection, PgPool, Postgres, QueryBuilder, Row, Transaction};
 
 use super::{
-    EcbError, EcbImportOutcome, ParsedEcbPayload, ecb_history_start, latest_verifiable_date,
-    parse_ecb_csv, sha256_hex,
+    EcbImportOutcome, ExchangeRateError, ParsedEcbPayload, ecb_history_start,
+    latest_verifiable_date, parse_ecb_csv, sha256_hex,
 };
 
 pub const ECB_DATA_ENDPOINT: &str = "https://data-api.ecb.europa.eu/service/data/EXR/D..EUR.SP00.A";
@@ -25,16 +25,16 @@ pub struct EcbImporter {
 }
 
 impl EcbImporter {
-    pub fn new(pool: PgPool) -> Result<Self, EcbError> {
+    pub fn new(pool: PgPool) -> Result<Self, ExchangeRateError> {
         let client = Client::builder()
             .timeout(Duration::from_secs(60))
             .user_agent("komp-ac-ecb-reference-rate-importer")
             .build()
-            .map_err(|error| EcbError::Network(error.to_string()))?;
+            .map_err(|error| ExchangeRateError::Network(error.to_string()))?;
         Ok(Self { pool, client })
     }
 
-    pub async fn sync_catch_up(&self) -> Result<EcbImportOutcome, EcbError> {
+    pub async fn sync_catch_up(&self) -> Result<EcbImportOutcome, ExchangeRateError> {
         let through = latest_verifiable_date()?;
         let mut connection = self.pool.acquire().await?;
         connection.close_on_drop();
@@ -51,9 +51,9 @@ impl EcbImporter {
         &self,
         from: Date,
         through: Date,
-    ) -> Result<EcbImportOutcome, EcbError> {
+    ) -> Result<EcbImportOutcome, ExchangeRateError> {
         if from > through || from < ecb_history_start() {
-            return Err(EcbError::InvalidDateRange { from, through });
+            return Err(ExchangeRateError::InvalidDateRange { from, through });
         }
         let mut connection = self.pool.acquire().await?;
         connection.close_on_drop();
@@ -71,7 +71,17 @@ impl EcbImporter {
         &self,
         connection: &mut PgConnection,
         through: Date,
-    ) -> Result<EcbImportOutcome, EcbError> {
+    ) -> Result<EcbImportOutcome, ExchangeRateError> {
+        let pending_currency = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM ecb_currency_coverage WHERE status = 'pending')",
+        )
+        .fetch_one(&mut *connection)
+        .await?;
+        if pending_currency {
+            return self
+                .import_range_locked(connection, ecb_history_start(), through)
+                .await;
+        }
         let verified_through = sqlx::query_scalar::<_, Option<jiff_sqlx::Date>>(
             r#"SELECT MAX(verified_through_date)
                FROM ecb_import_batches
@@ -98,7 +108,7 @@ impl EcbImporter {
         connection: &mut PgConnection,
         from: Date,
         through: Date,
-    ) -> Result<EcbImportOutcome, EcbError> {
+    ) -> Result<EcbImportOutcome, ExchangeRateError> {
         let payload = match self.fetch_range(from, through).await {
             Ok(payload) => payload,
             Err(error) => {
@@ -124,7 +134,7 @@ impl EcbImporter {
         }
     }
 
-    async fn fetch_range(&self, from: Date, through: Date) -> Result<Vec<u8>, EcbError> {
+    async fn fetch_range(&self, from: Date, through: Date) -> Result<Vec<u8>, ExchangeRateError> {
         let mut response = self
             .client
             .get(ECB_DATA_ENDPOINT)
@@ -136,23 +146,23 @@ impl EcbImporter {
             ])
             .send()
             .await
-            .map_err(|error| EcbError::Network(error.to_string()))?
+            .map_err(|error| ExchangeRateError::Network(error.to_string()))?
             .error_for_status()
-            .map_err(|error| EcbError::Network(error.to_string()))?;
+            .map_err(|error| ExchangeRateError::Network(error.to_string()))?;
         if response
             .content_length()
             .is_some_and(|length| length > MAX_RESPONSE_BYTES)
         {
-            return Err(EcbError::PayloadTooLarge);
+            return Err(ExchangeRateError::PayloadTooLarge);
         }
         let mut bytes = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|error| EcbError::Network(error.to_string()))?
+            .map_err(|error| ExchangeRateError::Network(error.to_string()))?
         {
             if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES as usize {
-                return Err(EcbError::PayloadTooLarge);
+                return Err(ExchangeRateError::PayloadTooLarge);
             }
             bytes.extend_from_slice(&chunk);
         }
@@ -160,12 +170,12 @@ impl EcbImporter {
     }
 }
 
-async fn acquire_import_lock(connection: &mut PgConnection) -> Result<bool, EcbError> {
+async fn acquire_import_lock(connection: &mut PgConnection) -> Result<bool, ExchangeRateError> {
     sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1)")
         .bind(ECB_IMPORT_ADVISORY_LOCK)
         .fetch_one(connection)
         .await
-        .map_err(EcbError::from)
+        .map_err(ExchangeRateError::from)
 }
 
 async fn release_import_lock(connection: &mut PgConnection) {
@@ -183,7 +193,7 @@ async fn persist_successful_batch(
     from: Date,
     through: Date,
     payload: &ParsedEcbPayload,
-) -> Result<EcbImportOutcome, EcbError> {
+) -> Result<EcbImportOutcome, ExchangeRateError> {
     validate_import_payload(from, through, payload)?;
     let mut transaction = connection.begin().await?;
     let result =
@@ -204,7 +214,7 @@ async fn persist_successful_batch_in_transaction(
     from: Date,
     through: Date,
     payload: &ParsedEcbPayload,
-) -> Result<EcbImportOutcome, EcbError> {
+) -> Result<EcbImportOutcome, ExchangeRateError> {
     let batch_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO ecb_import_batches (requested_from, requested_through, endpoint)
            VALUES ($1, $2, $3)
@@ -220,9 +230,24 @@ async fn persist_successful_batch_in_transaction(
     )
     .fetch_one(&mut **transaction)
     .await?;
+    let enabled_currencies = sqlx::query_scalar::<_, String>(
+        r#"SELECT DISTINCT enabled.currency
+           FROM profile_enabled_foreign_currencies enabled
+           JOIN schemas profile ON profile.id = enabled.schema_id
+           WHERE profile.rate_source_id = 'ecb'
+           ORDER BY enabled.currency"#,
+    )
+    .fetch_all(&mut **transaction)
+    .await?;
+    let enabled_currencies = enabled_currencies.into_iter().collect::<HashSet<_>>();
+    let retained = payload
+        .observations
+        .iter()
+        .filter(|observation| enabled_currencies.contains(observation.currency.code()))
+        .collect::<Vec<_>>();
 
     let mut inserted_observation_count = 0_u64;
-    for chunk in payload.observations.chunks(INSERT_CHUNK_SIZE) {
+    for chunk in retained.chunks(INSERT_CHUNK_SIZE) {
         let mut query = QueryBuilder::<Postgres>::new(
             r#"INSERT INTO ecb_reference_rate_observations
                (rate_date, currency, units_per_eur, source_payload_hash,
@@ -251,9 +276,9 @@ async fn persist_successful_batch_in_transaction(
         0
     };
     let observation_count = i32::try_from(payload.observations.len())
-        .map_err(|_| EcbError::ObservationCountOverflow)?;
+        .map_err(|_| ExchangeRateError::ObservationCountOverflow)?;
     let inserted_count = i32::try_from(inserted_observation_count)
-        .map_err(|_| EcbError::ObservationCountOverflow)?;
+        .map_err(|_| ExchangeRateError::ObservationCountOverflow)?;
     let stored_inserted_count = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*)::BIGINT FROM ecb_reference_rate_observations WHERE import_batch_id = $1",
     )
@@ -261,7 +286,7 @@ async fn persist_successful_batch_in_transaction(
     .fetch_one(&mut **transaction)
     .await?;
     if stored_inserted_count != i64::from(inserted_count) {
-        return Err(EcbError::InvalidImport(
+        return Err(ExchangeRateError::InvalidImport(
             "inserted observation count does not match the persisted observations".to_string(),
         ));
     }
@@ -282,9 +307,40 @@ async fn persist_successful_batch_in_transaction(
     .execute(&mut **transaction)
     .await?;
     if completion.rows_affected() != 1 {
-        return Err(EcbError::InvalidImport(
+        return Err(ExchangeRateError::InvalidImport(
             "import batch was not in the running state".to_string(),
         ));
+    }
+
+    if from == ecb_history_start() {
+        sqlx::query(
+            r#"UPDATE ecb_currency_coverage coverage
+               SET status = 'complete',
+                   verified_from_date = observed.first_date,
+                   verified_through_date = $1,
+                   completed_at = CURRENT_TIMESTAMP
+               FROM (
+                   SELECT currency, MIN(rate_date) AS first_date
+                   FROM ecb_reference_rate_observations
+                   WHERE currency = ANY($2)
+                   GROUP BY currency
+               ) observed
+               WHERE coverage.currency = observed.currency"#,
+        )
+        .bind(through.to_sqlx())
+        .bind(enabled_currencies.iter().cloned().collect::<Vec<_>>())
+        .execute(&mut **transaction)
+        .await?;
+    } else {
+        sqlx::query(
+            r#"UPDATE ecb_currency_coverage
+               SET verified_through_date = GREATEST(verified_through_date, $1)
+               WHERE status = 'complete' AND currency = ANY($2)"#,
+        )
+        .bind(through.to_sqlx())
+        .bind(enabled_currencies.iter().cloned().collect::<Vec<_>>())
+        .execute(&mut **transaction)
+        .await?;
     }
 
     Ok(EcbImportOutcome::Imported {
@@ -301,40 +357,40 @@ fn validate_import_payload(
     from: Date,
     through: Date,
     payload: &ParsedEcbPayload,
-) -> Result<(), EcbError> {
+) -> Result<(), ExchangeRateError> {
     if from > through || from < ecb_history_start() {
-        return Err(EcbError::InvalidDateRange { from, through });
+        return Err(ExchangeRateError::InvalidDateRange { from, through });
     }
     if !is_sha256_hex(&payload.source_payload_hash) {
-        return Err(EcbError::InvalidImport(
+        return Err(ExchangeRateError::InvalidImport(
             "source payload hash must be a lowercase SHA-256 hash".to_string(),
         ));
     }
     let mut observations = HashSet::new();
     for observation in &payload.observations {
         if observation.rate_date < from || observation.rate_date > through {
-            return Err(EcbError::InvalidImport(format!(
+            return Err(ExchangeRateError::InvalidImport(format!(
                 "observation {} {} is outside the requested range",
                 observation.rate_date,
                 observation.currency.code()
             )));
         }
         if observation.units_per_eur <= rust_decimal::Decimal::ZERO {
-            return Err(EcbError::InvalidImport(format!(
+            return Err(ExchangeRateError::InvalidImport(format!(
                 "observation {} {} must have a positive rate",
                 observation.rate_date,
                 observation.currency.code()
             )));
         }
         if !is_sha256_hex(&observation.observation_hash) {
-            return Err(EcbError::InvalidImport(format!(
+            return Err(ExchangeRateError::InvalidImport(format!(
                 "observation {} {} has an invalid hash",
                 observation.rate_date,
                 observation.currency.code()
             )));
         }
         if !observations.insert((observation.rate_date, observation.currency)) {
-            return Err(EcbError::DuplicateObservation {
+            return Err(ExchangeRateError::DuplicateObservation {
                 date: observation.rate_date,
                 currency: observation.currency.code().to_string(),
             });
@@ -353,7 +409,7 @@ fn is_sha256_hex(value: &str) -> bool {
 async fn log_corrections(
     transaction: &mut Transaction<'_, Postgres>,
     batch_id: i64,
-) -> Result<usize, EcbError> {
+) -> Result<usize, ExchangeRateError> {
     let rows = sqlx::query(
         r#"SELECT current_observation.id AS new_id,
                   current_observation.rate_date,
@@ -401,8 +457,8 @@ async fn record_failed_batch(
     from: Date,
     through: Date,
     payload_hash: Option<&str>,
-    error: &EcbError,
-) -> Result<(), EcbError> {
+    error: &ExchangeRateError,
+) -> Result<(), ExchangeRateError> {
     let mut message = error.to_string();
     if message.len() > 4_096 {
         let boundary = message
@@ -435,7 +491,7 @@ mod tests {
     use rust_decimal_macros::dec;
 
     use super::*;
-    use crate::ecb::{EcbCurrency, ParsedEcbObservation};
+    use crate::exchange_rates::{CurrencyCode, ParsedEcbObservation};
 
     fn date(day: i8) -> Date {
         jiff::civil::date(2026, 7, day)
@@ -446,7 +502,7 @@ mod tests {
             source_payload_hash: "a".repeat(64),
             observations: vec![ParsedEcbObservation {
                 rate_date: date(3),
-                currency: EcbCurrency::from_user_input("USD").unwrap(),
+                currency: CurrencyCode::from_user_input("USD").unwrap(),
                 units_per_eur: dec!(1.17),
                 observation_hash: "b".repeat(64),
             }],
@@ -464,21 +520,21 @@ mod tests {
         invalid_payload_hash.source_payload_hash = "A".repeat(64);
         assert!(matches!(
             validate_import_payload(date(1), date(5), &invalid_payload_hash),
-            Err(EcbError::InvalidImport(_))
+            Err(ExchangeRateError::InvalidImport(_))
         ));
 
         let mut invalid_observation_hash = payload();
         invalid_observation_hash.observations[0].observation_hash = "invalid".to_string();
         assert!(matches!(
             validate_import_payload(date(1), date(5), &invalid_observation_hash),
-            Err(EcbError::InvalidImport(_))
+            Err(ExchangeRateError::InvalidImport(_))
         ));
 
         let mut invalid_rate = payload();
         invalid_rate.observations[0].units_per_eur = dec!(0);
         assert!(matches!(
             validate_import_payload(date(1), date(5), &invalid_rate),
-            Err(EcbError::InvalidImport(_))
+            Err(ExchangeRateError::InvalidImport(_))
         ));
     }
 
@@ -488,7 +544,7 @@ mod tests {
         outside_range.observations[0].rate_date = date(6);
         assert!(matches!(
             validate_import_payload(date(1), date(5), &outside_range),
-            Err(EcbError::InvalidImport(_))
+            Err(ExchangeRateError::InvalidImport(_))
         ));
 
         let mut duplicate = payload();
@@ -497,7 +553,7 @@ mod tests {
             .push(duplicate.observations[0].clone());
         assert!(matches!(
             validate_import_payload(date(1), date(5), &duplicate),
-            Err(EcbError::DuplicateObservation { .. })
+            Err(ExchangeRateError::DuplicateObservation { .. })
         ));
     }
 }

@@ -278,7 +278,7 @@ async fn execute_copy_profile(
         .await?;
 
         if table.table_name == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-            crate::ecb::constrain_custom_rate_table(
+            crate::exchange_rates::constrain_custom_rate_table(
                 tx,
                 target_profile_name,
                 target_table_id,
@@ -494,8 +494,8 @@ async fn get_or_create_target_schema(
 
     let target_schema_id = sqlx::query(
         r#"
-        INSERT INTO schemas (name, description, is_active, accounting_currency)
-        SELECT $1, description, is_active, accounting_currency
+        INSERT INTO schemas (name, description, is_active, accounting_currency, rate_source_id)
+        SELECT $1, description, is_active, accounting_currency, rate_source_id
         FROM schemas
         WHERE id = $2
         RETURNING id
@@ -507,6 +507,20 @@ async fn get_or_create_target_schema(
     .await
     .map_err(|e| crate::error::internal(format!("Failed to create target profile: {}", e)))?
     .get::<i64, _>("id");
+
+    sqlx::query(
+        r#"INSERT INTO profile_enabled_foreign_currencies (schema_id, currency, enabled_at)
+           SELECT $1, currency, enabled_at
+           FROM profile_enabled_foreign_currencies
+           WHERE schema_id = $2"#,
+    )
+    .bind(target_schema_id)
+    .bind(source_schema_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!(
+        "Failed to copy enabled profile currencies: {error}"
+    )))?;
 
     ensure_physical_schema(tx, target_profile_name).await?;
     Ok((target_schema_id, true))

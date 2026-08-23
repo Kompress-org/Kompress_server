@@ -5,7 +5,6 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::column_types::money::normalize_currency_code;
-use crate::ecb::{EcbCurrency, EcbError, pin_native_currency_rate_source};
 use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
 };
@@ -41,11 +40,13 @@ const LINE_COLUMNS: [(&str, &str); 13] = [
     ("conversion_evidence_id", "BIGINT"),
 ];
 
+/// The only currency a set of books can currently be kept in. Conversion of foreign
+/// accounting cases relies on ECB reference rates, which are quoted against the euro.
+pub const SUPPORTED_ACCOUNTING_CURRENCY: &str = "EUR";
+
 /// A profile keeps one set of books in one currency, the way a legal entity does.
-/// Any ISO-4217 code is syntactically valid here, but provisioning succeeds only
-/// when a registered source uses that currency as its own pivot. That deliberately
-/// prevents silently treating a cross-rate from an unrelated provider as the
-/// profile's authoritative native-currency rate.
+/// Conversion of foreign accounting cases relies on ECB reference rates, which are
+/// quoted against the euro, so euro books are the only ones that can be served today.
 fn require_supported_accounting_currency(
     accounting_currency: Option<&str>,
     profile_name: &str,
@@ -56,7 +57,15 @@ fn require_supported_accounting_currency(
              accounting can be provisioned"
         ))
     })?;
-    normalize_currency_code(accounting_currency)
+    let accounting_currency = normalize_currency_code(accounting_currency)?;
+    if accounting_currency != SUPPORTED_ACCOUNTING_CURRENCY {
+        return Err(Status::failed_precondition(format!(
+            "Accounting is supported only for profiles keeping books in {SUPPORTED_ACCOUNTING_CURRENCY}, \
+             because currency conversion uses ECB reference rates; '{accounting_currency}' would \
+             require a different reference-rate authority"
+        )));
+    }
+    Ok(accounting_currency)
 }
 
 pub async fn provision_journal_system_table(
@@ -65,8 +74,9 @@ pub async fn provision_journal_system_table(
     profile_name: &str,
     accounting_currency: Option<&str>,
 ) -> Result<(), Status> {
-    let profile = sqlx::query_as::<_, (String, String, Option<String>)>(
-        r#"SELECT profile.name, namespace.nspname, profile.accounting_currency
+    let profile = sqlx::query_as::<_, (String, String, Option<String>, Option<String>)>(
+        r#"SELECT profile.name, namespace.nspname, profile.accounting_currency,
+                  profile.rate_source_id
            FROM schemas profile
            JOIN pg_class relation ON relation.oid = profile.tableoid
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
@@ -96,9 +106,7 @@ pub async fn provision_journal_system_table(
     .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to inspect accounting metadata: {error}"))
-    })?;
+    .map_err(|error| crate::error::internal(format!("Failed to inspect accounting metadata: {error}")))?;
     if !existing.is_empty() {
         let complete = existing.len() == 2
             && existing
@@ -115,17 +123,11 @@ pub async fn provision_journal_system_table(
         accounting_currency.or(profile.2.as_deref()),
         profile_name,
     )?;
-    let native_currency = EcbCurrency::from_stored_code(&accounting_currency).map_err(|_| {
-        crate::error::internal(format!(
-            "Accounting currency '{accounting_currency}' is not a valid stored currency code"
-        ))
-    })?;
-    // Pin which rate source prices this profile's native currency before anything
-    // else is provisioned: a currency no source is registered for must fail here,
-    // not later at the first foreign-currency posting.
-    pin_native_currency_rate_source(tx, schema_id, profile_name, native_currency)
-        .await
-        .map_err(rate_source_error)?;
+    if profile.3.as_deref() != Some(crate::exchange_rates::ecb::ECB_SOURCE_ID) {
+        return Err(Status::failed_precondition(format!(
+            "Profile '{profile_name}' must select the ECB direct-rate source"
+        )));
+    }
     sqlx::query("UPDATE schemas SET accounting_currency = $1 WHERE id = $2")
         .bind(&accounting_currency)
         .bind(schema_id)
@@ -235,7 +237,7 @@ pub async fn provision_journal_system_table(
                        REFERENCES {control_schema}.table_definitions(id),
                    ADD CONSTRAINT journal_lines_conversion_evidence_fk
                        FOREIGN KEY (conversion_evidence_id)
-                       REFERENCES {control_schema}.ecb_conversion_evidence(id)
+                       REFERENCES {control_schema}.exchange_rate_conversion_evidence(id)
                        ON DELETE RESTRICT,
                    ADD CONSTRAINT journal_lines_conversion_complete CHECK (
                        (original_amount IS NULL
@@ -365,7 +367,7 @@ fn managed_accounting_table(
                 currency: None,
                 required: false,
                 quantity_ledger: false,
-                // A system table's columns are declared, not generated.
+                            // A system table's columns are declared, not generated.
                 generated_from_display_name: None,
                 generated_role: None,
             })
@@ -401,12 +403,4 @@ async fn execute_ddl(
 
 fn quote_identifier(identifier: &str) -> String {
     format!(r#""{}""#, identifier.replace('"', "\"\""))
-}
-
-fn rate_source_error(error: EcbError) -> Status {
-    match error {
-        EcbError::NoRateSourceForCurrency { .. } => Status::invalid_argument(error.to_string()),
-        EcbError::RateSourcePolicyConflict { .. } => Status::failed_precondition(error.to_string()),
-        other => crate::error::internal(format!("Failed to pin rate-source policy: {other}")),
-    }
 }

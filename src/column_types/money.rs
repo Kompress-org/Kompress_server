@@ -48,13 +48,6 @@ pub fn divide_money(money: IsoMoney, scalar: Decimal) -> Result<IsoMoney, String
     money.div(scalar).map_err(|error| error.to_string())
 }
 
-pub fn multiply_money(money: IsoMoney, scalar: Decimal) -> Result<IsoMoney, String> {
-    if money.amount().checked_mul(scalar).is_none() {
-        return Err("Money multiplication overflow".to_string());
-    }
-    money.mul(scalar).map_err(|error| error.to_string())
-}
-
 pub fn normalize_currency_code(currency_code: &str) -> Result<String, Status> {
     require_iso_currency_code(currency_code)
         .map(|currency| currency.iso_alpha_code.to_string())

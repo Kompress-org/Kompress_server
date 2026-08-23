@@ -15,6 +15,8 @@ async fn test_schema_name_validation_reserved_names(#[future] pool: PgPool) {
     
     for reserved_name in reserved_names {
         let request = PostTableDefinitionRequest {
+            rate_source_id: String::new(),
+            foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
@@ -47,6 +49,8 @@ async fn test_schema_name_validation_sql_injection(#[future] pool: PgPool) {
     
     for malicious_name in malicious_names {
         let request = PostTableDefinitionRequest {
+            rate_source_id: String::new(),
+            foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
@@ -74,6 +78,8 @@ async fn test_schema_name_length_limits(#[future] pool: PgPool) {
 
     let long_name = "a".repeat(64);
     let request = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -106,6 +112,8 @@ async fn test_unicode_in_schema_names_rejected(#[future] pool: PgPool) {
     
     for unicode_name in unicode_names {
         let request = PostTableDefinitionRequest {
+            rate_source_id: String::new(),
+            foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
@@ -132,6 +140,8 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
     let pool = pool.await;
 
     let req1 = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -144,6 +154,8 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
     post_table_definition(&pool, req1).await.unwrap();
 
     let req2 = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -156,6 +168,8 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
     post_table_definition(&pool, req2).await.unwrap();
 
     let request = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -200,6 +214,8 @@ async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
     let profile_b = unique_profile_name();
 
     let req_a = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -212,6 +228,8 @@ async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
     post_table_definition(&pool, req_a).await.unwrap();
 
     let req_b = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -249,6 +267,8 @@ async fn test_concurrent_schema_creation(#[future] pool: PgPool) {
         let profile_name = format!("{profile_prefix}_{i}");
         async move {
             let request = PostTableDefinitionRequest {
+                rate_source_id: String::new(),
+                foreign_currencies: Vec::new(),
                 generated_aliases: Vec::new(),
                 global: false,
                 accounting_currency: "EUR".into(),
@@ -281,6 +301,8 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
 
     for i in 0..5 {
         let request = PostTableDefinitionRequest {
+            rate_source_id: String::new(),
+            foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
             accounting_currency: "EUR".into(),
@@ -304,6 +326,8 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
         .collect();
 
     let request = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -325,6 +349,8 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
 
     let request = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -339,6 +365,8 @@ async fn test_empty_schema_and_table_names_rejected(#[future] pool: PgPool) {
     assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
 
     let request = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -363,6 +391,8 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     let profile_b = unique_profile_name();
 
     let invalid_request = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -379,6 +409,8 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     assert!(err.message().contains("contains invalid characters"));
 
     let request1 = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -391,6 +423,8 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     post_table_definition(&pool, request1).await.unwrap();
 
     let request2 = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -404,6 +438,8 @@ async fn test_schema_name_case_sensitivity(#[future] pool: PgPool) {
     assert!(result2.is_ok(), "Different schemas should allow same table names");
 
     let request3 = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -426,6 +462,8 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
 
     let request = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -440,6 +478,8 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
     assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
 
     let request = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -454,6 +494,8 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
     assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
 
     let request = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
@@ -477,6 +519,8 @@ async fn test_whitespace_in_identifiers_rejected(#[future] pool: PgPool) {
 async fn test_leading_or_trailing_whitespace_is_rejected_without_creation(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        rate_source_id: String::new(),
+        foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
         accounting_currency: "EUR".into(),
