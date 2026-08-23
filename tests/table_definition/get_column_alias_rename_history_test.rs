@@ -25,7 +25,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".to_string(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -33,14 +33,16 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![
-                ColumnDefinition { required: false,
+                ColumnDefinition {
+                    required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "amount".to_string(),
                     field_type: "text".to_string(),
                     currency: String::new(),
                 },
-                ColumnDefinition { required: false,
+                ColumnDefinition {
+                    required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "status".to_string(),
@@ -166,6 +168,7 @@ async fn get_column_alias_rename_history_returns_rows_after_table_and_profile_ar
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
         },
+        true,
     )
     .await
     .expect("table delete should succeed");
@@ -184,6 +187,33 @@ async fn get_column_alias_rename_history_returns_rows_after_table_and_profile_ar
     assert_eq!(response.entries[0].table_definition_id, table_id);
     assert_eq!(response.entries[0].old_column_name, "amount");
     assert_eq!(response.entries[0].new_column_name, "total_amount");
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn deleting_the_final_table_without_superadmin_authority_keeps_the_profile() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("profile_kept");
+    create_table(&pool, &profile_name, "orders").await;
+
+    delete_table(
+        &pool,
+        DeleteTableRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+        },
+        false,
+    )
+    .await
+    .expect("table delete should succeed");
+
+    let profile_exists =
+        sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM schemas WHERE name = $1)")
+            .bind(&profile_name)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(profile_exists);
 }
 
 #[tokio::test]

@@ -1,8 +1,9 @@
 // src/table_definition/grpc.rs
+use crate::auth::rbac;
 use crate::table_definition::operations::{
     add_table_columns, copy_profile, create_custom_exchange_rates_table,
-    create_invoice_template_table, delete_table,
-    get_column_alias_rename_history, get_profile_details, get_profile_tree, get_table_catalog, list_column_types,
+    create_invoice_template_table, delete_table, get_column_alias_rename_history,
+    get_profile_details, get_profile_tree, get_table_catalog, list_column_types,
     post_table_definition, set_column_presentation,
 };
 use common::proto::komp_ac::{
@@ -13,13 +14,12 @@ use common::proto::komp_ac::{
         CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse, DeleteTableRequest,
         DeleteTableResponse, GetColumnAliasRenameHistoryRequest,
         GetColumnAliasRenameHistoryResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
-        GetTableCatalogRequest, GetTableCatalogResponse,
-        ListColumnTypesResponse, PostTableDefinitionRequest, ProfileTreeResponse,
-        SetColumnPresentationRequest, SetColumnPresentationResponse, TableDefinitionResponse,
+        GetTableCatalogRequest, GetTableCatalogResponse, ListColumnTypesResponse,
+        PostTableDefinitionRequest, ProfileTreeResponse, SetColumnPresentationRequest,
+        SetColumnPresentationResponse, TableDefinitionResponse,
         table_definition_server::TableDefinition,
     },
 };
-use crate::auth::rbac;
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
@@ -140,7 +140,10 @@ impl TableDefinition for TableDefinitionService {
         request: Request<DeleteTableRequest>,
     ) -> Result<Response<DeleteTableResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let response = delete_table(&self.db_pool, request.into_inner()).await?;
+        let allow_profile_deletion =
+            rbac::role_of(&self.db_pool, &request).await? == rbac::SUPERADMIN;
+        let response =
+            delete_table(&self.db_pool, request.into_inner(), allow_profile_deletion).await?;
         Ok(Response::new(response))
     }
 }

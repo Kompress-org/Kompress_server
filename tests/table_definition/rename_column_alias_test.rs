@@ -1,14 +1,17 @@
-use crate::common::{SingleColumnAliasChange, provision_accounting, set_single_column_alias, setup_isolated_db, superadmin_request};
+use crate::common::{
+    SingleColumnAliasChange, provision_accounting, set_single_column_alias, setup_isolated_db,
+    superadmin_request,
+};
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, ColumnPresentation, DeleteTableRequest,
     PostTableDefinitionRequest, SetColumnPresentationRequest,
 };
 use common::proto::komp_ac::table_structure::GetTableStructureRequest;
-use server::table_definition::delete_table;
-use server::table_definition::{add_table_columns, post_table_definition};
-use server::table_definition::set_column_presentation;
-use server::table_structure::get_table_structure;
 use server::catalog::object_naming::MAX_TABLE_NAME_LENGTH;
+use server::table_definition::delete_table;
+use server::table_definition::set_column_presentation;
+use server::table_definition::{add_table_columns, post_table_definition};
+use server::table_structure::get_table_structure;
 use sqlx::{PgPool, Row};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::Code;
@@ -28,7 +31,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".to_string(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -36,14 +39,16 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
             profile_name: profile_name.to_string(),
             table_name: table_name.to_string(),
             columns: vec![
-                ColumnDefinition { required: false,
+                ColumnDefinition {
+                    required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "amount".to_string(),
                     field_type: "text".to_string(),
                     currency: String::new(),
                 },
-                ColumnDefinition { required: false,
+                ColumnDefinition {
+                    required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "status".to_string(),
@@ -93,8 +98,14 @@ async fn presentation_reorders_and_renames_without_changing_physical_identity() 
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             columns: vec![
-                ColumnPresentation { column_id: rows[1].0, alias: "customer".to_string() },
-                ColumnPresentation { column_id: rows[0].0, alias: "amount".to_string() },
+                ColumnPresentation {
+                    column_id: rows[1].0,
+                    alias: "customer".to_string(),
+                },
+                ColumnPresentation {
+                    column_id: rows[0].0,
+                    alias: "amount".to_string(),
+                },
             ],
             expected_row_version: 1,
         },
@@ -109,8 +120,14 @@ async fn presentation_reorders_and_renames_without_changing_physical_identity() 
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
             columns: vec![
-                ColumnPresentation { column_id: rows[0].0, alias: "amount".to_string() },
-                ColumnPresentation { column_id: rows[1].0, alias: "status".to_string() },
+                ColumnPresentation {
+                    column_id: rows[0].0,
+                    alias: "amount".to_string(),
+                },
+                ColumnPresentation {
+                    column_id: rows[1].0,
+                    alias: "status".to_string(),
+                },
             ],
             expected_row_version: 1,
         },
@@ -126,18 +143,30 @@ async fn presentation_reorders_and_renames_without_changing_physical_identity() 
     .fetch_all(&pool)
     .await
     .expect("updated columns must load");
-    assert_eq!(presented[0], (rows[1].0, rows[1].1.clone(), "customer".to_string(), 1));
-    assert_eq!(presented[1], (rows[0].0, rows[0].1.clone(), "amount".to_string(), 2));
+    assert_eq!(
+        presented[0],
+        (rows[1].0, rows[1].1.clone(), "customer".to_string(), 1)
+    );
+    assert_eq!(
+        presented[1],
+        (rows[0].0, rows[0].1.clone(), "amount".to_string(), 2)
+    );
 
-    let stored: serde_json::Value = sqlx::query_scalar(
-        "SELECT columns FROM table_definitions WHERE id = $1",
-    )
-    .bind(table_id)
-    .fetch_one(&pool)
-    .await
-    .expect("table definition must load");
-    let columns: Vec<ColumnDefinition> = serde_json::from_value(stored).expect("columns must parse");
-    assert_eq!(columns.iter().map(|column| column.name.as_str()).collect::<Vec<_>>(), ["customer", "amount"]);
+    let stored: serde_json::Value =
+        sqlx::query_scalar("SELECT columns FROM table_definitions WHERE id = $1")
+            .bind(table_id)
+            .fetch_one(&pool)
+            .await
+            .expect("table definition must load");
+    let columns: Vec<ColumnDefinition> =
+        serde_json::from_value(stored).expect("columns must parse");
+    assert_eq!(
+        columns
+            .iter()
+            .map(|column| column.name.as_str())
+            .collect::<Vec<_>>(),
+        ["customer", "amount"]
+    );
 
     let structure = get_table_structure(
         &pool,
@@ -154,7 +183,10 @@ async fn presentation_reorders_and_renames_without_changing_physical_identity() 
         .filter(|column| column.column_id != 0)
         .map(|column| (column.column_id, column.name.as_str()))
         .collect::<Vec<_>>();
-    assert_eq!(public_user_columns, [(rows[1].0, "customer"), (rows[0].0, "amount")]);
+    assert_eq!(
+        public_user_columns,
+        [(rows[1].0, "customer"), (rows[0].0, "amount")]
+    );
 
     add_table_columns(
         &pool,
@@ -283,7 +315,10 @@ async fn accounting_account_link_alias_is_renameable() {
     .fetch_one(&pool)
     .await
     .expect("renamed accounting link metadata must remain readable");
-    assert_eq!(link, ("ledger_account".to_string(), "ledger_accounts".to_string()));
+    assert_eq!(
+        link,
+        ("ledger_account".to_string(), "ledger_accounts".to_string())
+    );
 }
 
 #[tokio::test]
@@ -352,6 +387,7 @@ async fn set_single_column_alias_records_history_and_keeps_it_after_table_delete
             profile_name,
             table_name: "orders".to_string(),
         },
+        true,
     )
     .await
     .expect("table delete should succeed");
@@ -426,11 +462,10 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
     use common::proto::komp_ac::table_definition::AddTableColumnsRequest;
     use common::proto::komp_ac::table_validation::{
         FieldValidation, GetTableValidationRequest, LockFieldValidationRequest,
-        UpdateFieldValidationRequest,
-        table_validation_service_server::TableValidationService,
+        UpdateFieldValidationRequest, table_validation_service_server::TableValidationService,
     };
-    use server::table_validation::grpc::TableValidationSvc;
     use server::table_definition::add_table_columns;
+    use server::table_validation::grpc::TableValidationSvc;
 
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("validation_real_name");
@@ -441,7 +476,8 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
             generated_aliases: Vec::new(),
             profile_name: profile_name.clone(),
             table_name: "orders".to_string(),
-            columns: vec![ColumnDefinition { required: false,
+            columns: vec![ColumnDefinition {
+                required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "reference".to_string(),
@@ -670,7 +706,10 @@ async fn populated_table_data_uses_only_the_current_alias_at_the_api_boundary() 
     )
     .await
     .expect("the existing row should be readable through the new alias");
-    assert_eq!(response.data.get("total_amount"), Some(&"before".to_string()));
+    assert_eq!(
+        response.data.get("total_amount"),
+        Some(&"before".to_string())
+    );
     assert!(!response.data.contains_key("amount"));
     assert!(!response.data.contains_key(&physical_name));
 
@@ -752,14 +791,16 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             columns: vec![
-                ColumnDefinition { required: false,
+                ColumnDefinition {
+                    required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "dodavatel".to_string(),
                     field_type: "link(adresar)".to_string(),
                     currency: String::new(),
                 },
-                ColumnDefinition { required: false,
+                ColumnDefinition {
+                    required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "odberatel".to_string(),
@@ -861,7 +902,8 @@ async fn a_link_added_to_an_existing_table_creates_its_foreign_key() {
             generated_aliases: Vec::new(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
-            columns: vec![ColumnDefinition { required: false,
+            columns: vec![ColumnDefinition {
+                required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "dodavatel".to_string(),
@@ -898,7 +940,10 @@ async fn a_link_added_to_an_existing_table_creates_its_foreign_key() {
     .fetch_one(&pool)
     .await
     .expect("link version column should be readable");
-    assert!(version_column_exists, "the added link must have a hidden version column");
+    assert!(
+        version_column_exists,
+        "the added link must have a hidden version column"
+    );
 
     // Postgres has the constraint, not just a loose BIGINT.
     let fk_count: i64 = sqlx::query_scalar(
@@ -945,7 +990,8 @@ async fn a_column_alias_may_end_in_id() {
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
-            columns: vec![ColumnDefinition { required: false,
+            columns: vec![ColumnDefinition {
+                required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "external_id".to_string(),
@@ -966,11 +1012,11 @@ async fn a_column_alias_may_end_in_id() {
 #[parallel(db)]
 async fn a_link_is_returned_once_and_never_by_its_ordinal() {
     use common::proto::komp_ac::tables_data::{GetTableDataRequest, PostTableDataRequest};
+    use prost_types::Value;
+    use prost_types::value::Kind;
     use server::search::IndexCommand;
     use server::tables_data::get_table_data;
     use server::tables_data::post_table_data;
-    use prost_types::value::Kind;
-    use prost_types::Value;
     use std::collections::HashMap;
     use tokio::sync::mpsc;
 
@@ -989,14 +1035,16 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             columns: vec![
-                ColumnDefinition { required: false,
+                ColumnDefinition {
+                    required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "odberatel".to_string(),
                     field_type: "link(adresar)".to_string(),
                     currency: String::new(),
                 },
-                ColumnDefinition { required: false,
+                ColumnDefinition {
+                    required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "cislo".to_string(),
@@ -1076,7 +1124,8 @@ async fn a_table_name_may_end_in_id() {
             accounting_currency: "EUR".into(),
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
-            columns: vec![ColumnDefinition { required: false,
+            columns: vec![ColumnDefinition {
+                required: false,
                 quantity_ledger: false,
                 rounding: 0,
                 name: "zdroj".to_string(),
@@ -1109,7 +1158,8 @@ async fn a_late_link_is_validated_before_the_table_is_altered() {
         generated_aliases: Vec::new(),
         profile_name: profile_name.clone(),
         table_name: "faktura".into(),
-        columns: vec![ColumnDefinition { required: false,
+        columns: vec![ColumnDefinition {
+            required: false,
             quantity_ledger: false,
             rounding: 0,
             name: name.to_string(),
@@ -1163,9 +1213,9 @@ async fn a_late_link_is_validated_before_the_table_is_altered() {
 #[tokio::test]
 #[parallel(db)]
 async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
+    use common::proto::komp_ac::table_script::table_script_server::TableScript;
     use common::proto::komp_ac::table_script::{GetTableScriptsRequest, PostTableScriptRequest};
-use common::proto::komp_ac::table_script::table_script_server::TableScript;
-use server::table_script::grpc::TableScriptService;
+    use server::table_script::grpc::TableScriptService;
     use server::table_script::post_table_script;
 
     let pool = setup_isolated_db().await;
@@ -1183,21 +1233,24 @@ use server::table_script::grpc::TableScriptService;
             profile_name: profile_name.clone(),
             table_name: "faktura".into(),
             columns: vec![
-                ColumnDefinition { required: false,
+                ColumnDefinition {
+                    required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "total".into(),
                     field_type: "decimal(10,2)".into(),
                     currency: String::new(),
                 },
-                ColumnDefinition { required: false,
+                ColumnDefinition {
+                    required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "dodavatel".into(),
                     field_type: "link(adresar)".into(),
                     currency: String::new(),
                 },
-                ColumnDefinition { required: false,
+                ColumnDefinition {
+                    required: false,
                     quantity_ledger: false,
                     rounding: 0,
                     name: "odberatel".into(),
@@ -1301,8 +1354,7 @@ use server::table_script::grpc::TableScriptService;
         .find(|stored| stored.id == script_id)
         .expect("the script should still be there");
     assert_eq!(
-        stored.script,
-        r#"(steel_get_column "kupujuci" "amount")"#,
+        stored.script, r#"(steel_get_column "kupujuci" "amount")"#,
         "the script should read the way its author would write it now"
     );
     assert_eq!(

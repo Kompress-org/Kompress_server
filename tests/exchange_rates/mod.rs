@@ -162,3 +162,67 @@ async fn non_default_source_override_requires_an_audited_reason() {
     .unwrap_err();
     assert!(error.message().contains("requires a reason"), "{error}");
 }
+
+#[tokio::test]
+async fn direct_configuration_deletion_is_blocked_but_profile_cascade_is_allowed() {
+    let pool = setup_isolated_db().await;
+    let profile_name = format!("cascade_{}", uuid::Uuid::new_v4().simple());
+    let schema_id = sqlx::query_scalar::<_, i64>(
+        "INSERT INTO schemas (name, accounting_currency) VALUES ($1, 'EUR') RETURNING id",
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO profile_enabled_rate_sources (schema_id, source_id) VALUES ($1, 'ecb')",
+    )
+    .bind(schema_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO profile_foreign_currency_sources
+           (schema_id, foreign_currency, source_id) VALUES ($1, 'USD', 'ecb')"#,
+    )
+    .bind(schema_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        r#"INSERT INTO profile_foreign_currency_source_defaults
+           (schema_id, foreign_currency, source_id) VALUES ($1, 'USD', 'ecb')"#,
+    )
+    .bind(schema_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let direct_delete = sqlx::query(
+        "DELETE FROM profile_enabled_rate_sources WHERE schema_id = $1 AND source_id = 'ecb'",
+    )
+    .bind(schema_id)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert!(
+        direct_delete
+            .to_string()
+            .contains("exchange-rate configuration is append-only")
+    );
+
+    let deleted = sqlx::query("DELETE FROM schemas WHERE id = $1")
+        .bind(schema_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(deleted.rows_affected(), 1);
+    let remaining = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM profile_enabled_rate_sources WHERE schema_id = $1",
+    )
+    .bind(schema_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(remaining, 0);
+}

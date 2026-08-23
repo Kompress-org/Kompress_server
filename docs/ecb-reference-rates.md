@@ -43,6 +43,12 @@ the first provider for a currency makes it the default. Adding another provider
 does not change the default unless `make_default` is requested. Neither a
 binding nor a default-history row is updated or deleted.
 
+Direct mutation of these configuration rows is rejected by database triggers.
+They may be removed only by the foreign-key cascade of an authorized profile
+deletion. The table-definition service permits that final profile cleanup only
+for the superadmin; deleting the final user table as another structural user
+leaves the empty profile and its rate configuration in place.
+
 An account may use the accounting currency without a rate binding. A foreign
 currency must have at least one valid direct provider binding. Posting uses the
 current default unless `ExchangeRateSelection.rate_source_id` selects

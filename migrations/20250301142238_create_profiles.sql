@@ -22,7 +22,7 @@ CREATE TABLE profile_foreign_currency_sources (
     enabled_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (schema_id, foreign_currency, source_id),
     FOREIGN KEY (schema_id, source_id)
-        REFERENCES profile_enabled_rate_sources(schema_id, source_id) ON DELETE RESTRICT
+        REFERENCES profile_enabled_rate_sources(schema_id, source_id) ON DELETE CASCADE
 );
 
 CREATE TABLE profile_foreign_currency_source_defaults (
@@ -33,7 +33,7 @@ CREATE TABLE profile_foreign_currency_source_defaults (
     selected_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (schema_id, foreign_currency, source_id)
         REFERENCES profile_foreign_currency_sources(schema_id, foreign_currency, source_id)
-        ON DELETE RESTRICT
+        ON DELETE CASCADE
 );
 CREATE INDEX idx_profile_currency_source_defaults_latest
     ON profile_foreign_currency_source_defaults
@@ -58,6 +58,12 @@ EXECUTE FUNCTION prevent_profile_exchange_rate_fundamental_mutation();
 CREATE FUNCTION prevent_profile_rate_configuration_mutation()
 RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
+    -- A profile deletion is the only supported way to remove these rows.
+    -- PostgreSQL executes ON DELETE CASCADE through nested RI triggers, while
+    -- a direct configuration delete enters this trigger at depth one.
+    IF TG_OP = 'DELETE' AND pg_trigger_depth() > 1 THEN
+        RETURN OLD;
+    END IF;
     RAISE EXCEPTION 'Profile exchange-rate configuration is append-only'
         USING ERRCODE = '55000';
 END;

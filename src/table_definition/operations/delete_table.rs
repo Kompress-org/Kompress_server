@@ -10,6 +10,7 @@ use tonic::Status;
 pub async fn delete_table(
     db_pool: &PgPool,
     request: DeleteTableRequest,
+    allow_profile_deletion: bool,
 ) -> Result<DeleteTableResponse, Status> {
     let profile_name = validate_profile_scope(&request.profile_name)?;
     if is_reserved_schema(&profile_name) {
@@ -104,7 +105,7 @@ pub async fn delete_table(
             .await
             .map_err(|e| crate::error::internal(format!("Count query failed: {}", e)))?;
 
-    if remaining == 0 {
+    if remaining == 0 && allow_profile_deletion {
         // Drop the PostgreSQL schema if empty
         let drop_schema_sql = format!(r#"DROP SCHEMA IF EXISTS "{}" CASCADE"#, schema_name);
         sqlx::query(sqlx::AssertSqlSafe(drop_schema_sql))
