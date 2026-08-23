@@ -18,8 +18,10 @@ mod tests {
     fn installs_the_compiled_provider_set() {
         install_exchange_rate_sources().unwrap();
         let provider = source("ecb").unwrap();
-        assert_eq!(provider.accounting_currency().code(), "EUR");
-        assert!(provider.supports_foreign_currency(CurrencyCode::from_user_input("CZK").unwrap()));
+        assert!(provider.supports_pair(
+            CurrencyCode::from_user_input("EUR").unwrap(),
+            CurrencyCode::from_user_input("CZK").unwrap()
+        ));
         assert!(source("unknown").is_none());
     }
 }

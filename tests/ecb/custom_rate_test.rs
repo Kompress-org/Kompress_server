@@ -818,6 +818,7 @@ fn saved_custom_selection() -> ExchangeRateSelection {
         specific_rate_date: None,
         manual_foreign_units: None,
         reason: String::new(),
+        rate_source_id: None,
     }
 }
 

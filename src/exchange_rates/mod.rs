@@ -19,10 +19,13 @@ use jiff::civil::Date;
 use rust_decimal::Decimal;
 use rusty_money::Money;
 use sqlx::PgConnection;
-use std::sync::OnceLock;
+use std::{
+    collections::BTreeMap,
+    sync::{OnceLock, RwLock},
+};
 
-pub use currency::CurrencyCode;
 pub use conversion::convert_official;
+pub use currency::CurrencyCode;
 pub use custom_rate::{ACTIVE_RATE_INDEX, CustomRateObservation, convert_with_custom_rate};
 pub(crate) use custom_rate::{
     constrain_custom_rate_table, duplicate_custom_rate_status, validate_custom_rate_post_input,
@@ -99,8 +102,11 @@ impl DirectQuote {
 #[tonic::async_trait]
 pub trait DirectRateSource: Send + Sync {
     fn id(&self) -> &'static str;
-    fn accounting_currency(&self) -> CurrencyCode;
-    fn supports_foreign_currency(&self, currency: CurrencyCode) -> bool;
+    fn supports_pair(
+        &self,
+        accounting_currency: CurrencyCode,
+        foreign_currency: CurrencyCode,
+    ) -> bool;
     fn required_rate_date(
         &self,
         context: DirectConversionContext,
@@ -118,7 +124,8 @@ pub trait DirectRateSource: Send + Sync {
     ) -> Result<(), ExchangeRateError>;
 }
 
-static SOURCES: OnceLock<&'static [&'static dyn DirectRateSource]> = OnceLock::new();
+static SOURCES: OnceLock<RwLock<BTreeMap<&'static str, &'static dyn DirectRateSource>>> =
+    OnceLock::new();
 
 /// Installs the providers selected by the application composition root.
 ///
@@ -139,25 +146,21 @@ pub fn install_sources(
             )));
         }
     }
-    let same_as_installed = || {
-        let Some(installed) = SOURCES.get() else {
-            return false;
-        };
-        let same_sources = installed.len() == sources.len()
-            && installed
-                .iter()
-                .zip(sources)
-                .all(|(left, right)| left.id() == right.id());
-        same_sources
-    };
-    if SOURCES.set(sources).is_err() {
-        return if same_as_installed() {
-            Ok(())
+    let registry = SOURCES.get_or_init(|| RwLock::new(BTreeMap::new()));
+    let mut registry = registry.write().map_err(|_| {
+        ExchangeRateError::InvalidConfiguration("exchange-rate registry lock is poisoned".into())
+    })?;
+    for candidate in sources {
+        if let Some(registered) = registry.get(candidate.id()) {
+            if !std::ptr::eq(*registered, *candidate) {
+                return Err(ExchangeRateError::InvalidConfiguration(format!(
+                    "exchange-rate source '{}' is already registered by another implementation",
+                    candidate.id()
+                )));
+            }
         } else {
-            Err(ExchangeRateError::InvalidConfiguration(
-                "exchange-rate sources were already installed".to_string(),
-            ))
-        };
+            registry.insert(candidate.id(), *candidate);
+        }
     }
     Ok(())
 }
@@ -165,7 +168,8 @@ pub fn install_sources(
 pub fn source(source_id: &str) -> Option<&'static dyn DirectRateSource> {
     SOURCES
         .get()
-        .and_then(|sources| sources.iter().copied().find(|source| source.id() == source_id))
+        .and_then(|sources| sources.read().ok())
+        .and_then(|sources| sources.get(source_id).copied())
 }
 
 #[cfg(test)]
@@ -204,5 +208,4 @@ mod tests {
         assert_eq!(accounting.currency().iso_alpha_code, "EUR");
         assert_eq!(*accounting.amount(), dec!(100));
     }
-
 }

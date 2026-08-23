@@ -506,10 +506,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ecb_data_is_withheld_until_granted_and_never_bundled_with_tables() {
+    async fn exchange_rate_data_is_withheld_until_granted_and_never_bundled_with_tables() {
         let e = enforcer_with(&[("clerk", ALL_DATA, action::READ)], &[]).await;
 
-        // A role with the run of every table still cannot see ECB conversions,
+        // A role with the run of every table still cannot see rate conversions,
         // so an admin excludes them simply by not granting them.
         assert!(!e.enforce(("clerk", "exchange-rates:acme", action::READ)).unwrap());
 

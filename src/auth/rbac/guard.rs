@@ -296,7 +296,7 @@ pub async fn may_read_table(
     enforce(role, &object, action::READ).map_err(|e| crate::error::internal(e.to_string()))
 }
 
-/// ECB conversion previews and evidence for one profile.
+/// Exchange-rate previews and evidence for one profile.
 pub async fn authorize_exchange_rates<T>(
     pool: &PgPool,
     request: &Request<T>,

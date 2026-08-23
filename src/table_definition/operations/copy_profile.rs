@@ -494,8 +494,8 @@ async fn get_or_create_target_schema(
 
     let target_schema_id = sqlx::query(
         r#"
-        INSERT INTO schemas (name, description, is_active, accounting_currency, rate_source_id)
-        SELECT $1, description, is_active, accounting_currency, rate_source_id
+        INSERT INTO schemas (name, description, is_active, accounting_currency)
+        SELECT $1, description, is_active, accounting_currency
         FROM schemas
         WHERE id = $2
         RETURNING id
@@ -509,9 +509,9 @@ async fn get_or_create_target_schema(
     .get::<i64, _>("id");
 
     sqlx::query(
-        r#"INSERT INTO profile_enabled_foreign_currencies (schema_id, currency, enabled_at)
-           SELECT $1, currency, enabled_at
-           FROM profile_enabled_foreign_currencies
+        r#"INSERT INTO profile_enabled_rate_sources (schema_id, source_id, enabled_at)
+           SELECT $1, source_id, enabled_at
+           FROM profile_enabled_rate_sources
            WHERE schema_id = $2"#,
     )
     .bind(target_schema_id)
@@ -519,7 +519,36 @@ async fn get_or_create_target_schema(
     .execute(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!(
-        "Failed to copy enabled profile currencies: {error}"
+        "Failed to copy enabled profile rate sources: {error}"
+    )))?;
+
+    sqlx::query(
+        r#"INSERT INTO profile_foreign_currency_sources
+           (schema_id, foreign_currency, source_id, enabled_at)
+           SELECT $1, foreign_currency, source_id, enabled_at
+           FROM profile_foreign_currency_sources WHERE schema_id = $2"#,
+    )
+    .bind(target_schema_id)
+    .bind(source_schema_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!(
+        "Failed to copy profile currency sources: {error}"
+    )))?;
+
+    sqlx::query(
+        r#"INSERT INTO profile_foreign_currency_source_defaults
+           (schema_id, foreign_currency, source_id, selected_at)
+           SELECT $1, foreign_currency, source_id, selected_at
+           FROM profile_foreign_currency_source_defaults
+           WHERE schema_id = $2 ORDER BY id"#,
+    )
+    .bind(target_schema_id)
+    .bind(source_schema_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!(
+        "Failed to copy profile default rate sources: {error}"
     )))?;
 
     ensure_physical_schema(tx, target_profile_name).await?;

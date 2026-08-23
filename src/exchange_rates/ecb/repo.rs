@@ -109,7 +109,10 @@ pub(crate) async fn ecb_observation_on_connection(
 }
 
 pub async fn observation_on(
-    pool: &PgPool, rate_date: Date, currency: CurrencyCode, basis_date: Date,
+    pool: &PgPool,
+    rate_date: Date,
+    currency: CurrencyCode,
+    basis_date: Date,
 ) -> Result<OfficialRateObservation, ExchangeRateError> {
     let mut connection = pool.acquire().await?;
     ecb_observation_on_connection(&mut connection, rate_date, currency, basis_date).await

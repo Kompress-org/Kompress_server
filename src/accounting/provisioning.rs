@@ -60,9 +60,8 @@ pub async fn provision_journal_system_table(
     profile_name: &str,
     accounting_currency: Option<&str>,
 ) -> Result<(), Status> {
-    let profile = sqlx::query_as::<_, (String, String, Option<String>, Option<String>)>(
-        r#"SELECT profile.name, namespace.nspname, profile.accounting_currency,
-                  profile.rate_source_id
+    let profile = sqlx::query_as::<_, (String, String, Option<String>)>(
+        r#"SELECT profile.name, namespace.nspname, profile.accounting_currency
            FROM schemas profile
            JOIN pg_class relation ON relation.oid = profile.tableoid
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
@@ -109,24 +108,6 @@ pub async fn provision_journal_system_table(
     }
     let accounting_currency =
         require_accounting_currency(accounting_currency.or(profile.2.as_deref()), profile_name)?;
-    let source_id = profile.3.as_deref().ok_or_else(|| {
-        Status::failed_precondition(format!(
-            "Profile '{profile_name}' must select an exchange-rate source"
-        ))
-    })?;
-    let source = crate::exchange_rates::source(source_id).ok_or_else(|| {
-        Status::failed_precondition(format!(
-            "Profile '{profile_name}' selects unregistered source '{source_id}'"
-        ))
-    })?;
-    let accounting_code =
-        crate::exchange_rates::CurrencyCode::from_stored_code(&accounting_currency)
-            .map_err(|error| Status::invalid_argument(error.to_string()))?;
-    if source.accounting_currency() != accounting_code {
-        return Err(Status::failed_precondition(format!(
-            "Source '{source_id}' does not support accounting currency {accounting_currency}"
-        )));
-    }
     sqlx::query("UPDATE schemas SET accounting_currency = $1 WHERE id = $2")
         .bind(&accounting_currency)
         .bind(schema_id)

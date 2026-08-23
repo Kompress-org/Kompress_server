@@ -726,6 +726,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             specific_rate_date: None,
             manual_foreign_units: None,
             reason: String::new(),
+            rate_source_id: None,
         },
         accountant_id,
         Uuid::new_v4(),
@@ -782,6 +783,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             specific_rate_date: None,
             manual_foreign_units: None,
             reason: String::new(),
+            rate_source_id: None,
         },
         accountant_id,
         Uuid::new_v4(),
@@ -898,6 +900,7 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
             specific_rate_date: Some("2026-08-12".to_string()),
             manual_foreign_units: Some("25".to_string()),
             reason: "Rate stated on the accounting document".to_string(),
+            rate_source_id: None,
         },
         accountant_id,
         Uuid::new_v4(),
@@ -2554,6 +2557,7 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
         specific_rate_date: Some("2026-08-12".to_string()),
         manual_foreign_units: Some(rate.to_string()),
         reason: reason.to_string(),
+        rate_source_id: None,
     };
     let input_line =
         |side: JournalSide, account: &str, rate: &str, reason: &str| JournalLineInput {

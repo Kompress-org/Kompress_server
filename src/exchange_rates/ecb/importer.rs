@@ -242,11 +242,10 @@ async fn persist_successful_batch_in_transaction(
     .fetch_one(&mut **transaction)
     .await?;
     let enabled_currencies = sqlx::query_scalar::<_, String>(
-        r#"SELECT DISTINCT enabled.currency
-           FROM profile_enabled_foreign_currencies enabled
-           JOIN schemas profile ON profile.id = enabled.schema_id
-           WHERE profile.rate_source_id = $1
-           ORDER BY enabled.currency"#,
+        r#"SELECT DISTINCT binding.foreign_currency
+           FROM profile_foreign_currency_sources binding
+           WHERE binding.source_id = $1
+           ORDER BY binding.foreign_currency"#,
     )
     .bind(super::ECB_SOURCE_ID)
     .fetch_all(&mut **transaction)

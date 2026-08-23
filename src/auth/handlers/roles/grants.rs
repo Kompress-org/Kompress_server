@@ -161,7 +161,7 @@ pub async fn list_grantable_objects(
 
     // Exchange-rate conversion data is imported by the server, so read is the only thing
     // that can be granted on it regardless of the target role's kind.
-    let ecb_actions: Vec<String> = rbac::EXCHANGE_RATE_ACTIONS
+    let exchange_rate_actions: Vec<String> = rbac::EXCHANGE_RATE_ACTIONS
         .iter()
         .map(|action| (*action).to_string())
         .collect();
@@ -227,8 +227,8 @@ pub async fn list_grantable_objects(
             object: rbac::ALL_EXCHANGE_RATES.to_string(),
             profile: String::new(),
             table: String::new(),
-            kind: "global_ecb".to_string(),
-            allowed_actions: ecb_actions.clone(),
+            kind: "global_exchange_rates".to_string(),
+            allowed_actions: exchange_rate_actions.clone(),
         },
     ];
 
@@ -268,8 +268,8 @@ pub async fn list_grantable_objects(
             object: rbac::exchange_rate_object(&profile),
             profile: profile.clone(),
             table: String::new(),
-            kind: "ecb".to_string(),
-            allowed_actions: ecb_actions.clone(),
+            kind: "exchange_rates".to_string(),
+            allowed_actions: exchange_rate_actions.clone(),
         });
         for table in tables {
             objects.push(GrantableObject {

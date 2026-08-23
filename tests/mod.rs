@@ -9,6 +9,7 @@ pub mod auth;
 pub mod analytics;
 pub mod common;
 pub mod ecb;
+pub mod exchange_rates;
 pub mod quantity_ledger;
 pub mod search2;
 pub mod table_definition;

@@ -147,20 +147,38 @@ pub async fn convert_with_custom_rate(
     context: DirectConversionContext,
 ) -> Result<DirectConversion, ExchangeRateError> {
     let mut connection = pool.acquire().await?;
-    let profile = sqlx::query_as::<_, (String, String)>(
-        "SELECT accounting_currency, rate_source_id FROM schemas WHERE name = $1",
+    let profile =
+        sqlx::query_scalar::<_, String>("SELECT accounting_currency FROM schemas WHERE name = $1")
+            .bind(profile_name)
+            .fetch_optional(&mut *connection)
+            .await?
+            .ok_or_else(|| ExchangeRateError::UnknownProfile {
+                profile: profile_name.to_string(),
+            })?;
+    let accounting = CurrencyCode::from_stored_code(&profile)?;
+    let foreign = CurrencyCode::from_iso(original_money.currency());
+    if accounting == foreign {
+        return Ok(DirectConversion {
+            original_money,
+            accounting_money: original_money,
+            context,
+            rate: ConversionRate::SameCurrency,
+            selection_reason: String::new(),
+            source_id: String::new(),
+        });
+    }
+    let (source_id, _) = super::settings::resolve_profile_source(
+        &mut connection,
+        profile_name,
+        accounting,
+        foreign,
+        None,
     )
-    .bind(profile_name)
-    .fetch_optional(&mut *connection)
-    .await?
-    .ok_or_else(|| ExchangeRateError::UnknownProfile {
-        profile: profile_name.to_string(),
-    })?;
-    let accounting = CurrencyCode::from_stored_code(&profile.0)?;
+    .await?;
     convert_with_custom_rate_on_connection(
         &mut connection,
         profile_name,
-        &profile.1,
+        &source_id,
         accounting,
         original_money,
         context,

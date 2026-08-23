@@ -68,13 +68,13 @@ pub async fn ecb_pipeline_status(
     let all_enabled_currency_coverage_complete = sqlx::query_scalar::<_, bool>(
         r#"SELECT NOT EXISTS (
                SELECT 1
-               FROM profile_enabled_foreign_currencies enabled
+               FROM profile_foreign_currency_sources enabled
                JOIN schemas profile ON profile.id = enabled.schema_id
                LEFT JOIN exchange_rate_coverage coverage
-                 ON coverage.source_id = profile.rate_source_id
+                 ON coverage.source_id = enabled.source_id
                 AND coverage.accounting_currency = profile.accounting_currency
-                AND coverage.foreign_currency = enabled.currency
-               WHERE profile.rate_source_id = $2
+                AND coverage.foreign_currency = enabled.foreign_currency
+               WHERE enabled.source_id = $2
                  AND (coverage.status IS DISTINCT FROM 'complete'
                       OR coverage.verified_through_date < $1)
            )"#,

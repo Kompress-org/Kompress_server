@@ -703,13 +703,12 @@ pub(crate) async fn execute_table_definition(
         Some(schema_id) => schema_id,
         None => {
             let schema_id = sqlx::query_scalar::<_, i64>(
-                "INSERT INTO schemas (name, accounting_currency, rate_source_id) VALUES ($1, $2, $3)
+                "INSERT INTO schemas (name, accounting_currency) VALUES ($1, $2)
                  ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
                  RETURNING id",
             )
             .bind(&profile_name)
             .bind((!global).then_some(accounting_currency.as_deref()).flatten())
-            .bind((!global).then_some(rate_settings.as_ref().map(|settings| settings.source_id.as_str())).flatten())
             .fetch_one(&mut **tx)
             .await
             .map_err(|e| crate::error::internal(format!("Schema error: {}", e)))?;
@@ -720,7 +719,7 @@ pub(crate) async fn execute_table_definition(
     // provisioned lazily when its ACCOUNT catalogue is eventually created.
     if !global && profile_is_new && rate_settings.is_none() {
         return Err(Status::invalid_argument(format!(
-            "Creating profile '{profile_name}' requires accounting_currency and rate_source_id"
+            "Creating profile '{profile_name}' requires accounting_currency and an initial rate source"
         )));
     }
     if !global && profile_is_new {

@@ -203,22 +203,29 @@ pub async fn create_test_profile(pool: &PgPool) -> String {
         .await
         .expect("Failed to start isolated test profile transaction");
     sqlx::query(
-        "INSERT INTO schemas (name, description, accounting_currency, rate_source_id) \
-         VALUES ($1, $2, 'EUR', 'ecb')",
+        "INSERT INTO schemas (name, description, accounting_currency) \
+         VALUES ($1, $2, 'EUR')",
     )
-        .bind(&profile_name)
-        .bind(ISOLATED_TEST_PROFILE_DESCRIPTION)
-        .execute(&mut *transaction)
-        .await
-        .expect("Failed to create isolated test profile");
+    .bind(&profile_name)
+    .bind(ISOLATED_TEST_PROFILE_DESCRIPTION)
+    .execute(&mut *transaction)
+    .await
+    .expect("Failed to create isolated test profile");
     let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
         .bind(&profile_name)
         .fetch_one(&mut *transaction)
         .await
         .expect("Failed to load isolated test profile");
     sqlx::query(
-        r#"INSERT INTO profile_enabled_foreign_currencies (schema_id, currency)
-           SELECT $1, currency FROM unnest(ARRAY[
+        r#"INSERT INTO profile_enabled_rate_sources (schema_id, source_id) VALUES ($1, 'ecb')"#,
+    )
+    .bind(schema_id)
+    .execute(&mut *transaction)
+    .await
+    .expect("Failed to enable isolated test source");
+    sqlx::query(
+        r#"INSERT INTO profile_foreign_currency_sources (schema_id, foreign_currency, source_id)
+           SELECT $1, currency, 'ecb' FROM unnest(ARRAY[
              'AUD','BGN','BRL','CAD','CHF','CNY','CZK','DKK','GBP','HKD','HUF',
              'IDR','ILS','INR','ISK','JPY','KRW','MXN','MYR','NOK','NZD','PHP',
              'PLN','RON','SEK','SGD','THB','TRY','USD','ZAR'
@@ -227,7 +234,17 @@ pub async fn create_test_profile(pool: &PgPool) -> String {
     .bind(schema_id)
     .execute(&mut *transaction)
     .await
-    .expect("Failed to enable isolated test currencies");
+    .expect("Failed to enable isolated test currency sources");
+    sqlx::query(
+        r#"INSERT INTO profile_foreign_currency_source_defaults
+           (schema_id, foreign_currency, source_id)
+           SELECT schema_id, foreign_currency, source_id
+           FROM profile_foreign_currency_sources WHERE schema_id = $1"#,
+    )
+    .bind(schema_id)
+    .execute(&mut *transaction)
+    .await
+    .expect("Failed to select isolated test default sources");
     sqlx::query(
         r#"INSERT INTO exchange_rate_coverage (
                source_id, accounting_currency, foreign_currency, status,
@@ -235,8 +252,9 @@ pub async fn create_test_profile(pool: &PgPool) -> String {
            )
            SELECT 'ecb', 'EUR', currency, 'complete',
                   DATE '1999-01-04', DATE '9999-12-31', CURRENT_TIMESTAMP
-           FROM profile_enabled_foreign_currencies
+           FROM (SELECT foreign_currency AS currency FROM profile_foreign_currency_sources
            WHERE schema_id = $1
+           ) enabled
            ON CONFLICT (source_id, accounting_currency, foreign_currency) DO NOTHING"#,
     )
     .bind(schema_id)

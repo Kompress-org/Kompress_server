@@ -32,8 +32,8 @@ async fn provision_profile(pool: &PgPool, profile_name: &str, create: bool) {
         .expect("physical profile schema must be created");
     }
     let schema_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO schemas (name, accounting_currency, rate_source_id)
-           VALUES ($1, 'EUR', 'ecb')
+        r#"INSERT INTO schemas (name, accounting_currency)
+           VALUES ($1, 'EUR')
            ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
            RETURNING id"#,
     )
@@ -42,13 +42,36 @@ async fn provision_profile(pool: &PgPool, profile_name: &str, create: bool) {
     .await
     .expect("profile metadata must exist");
     sqlx::query(
-        r#"INSERT INTO profile_enabled_foreign_currencies (schema_id, currency)
-           VALUES ($1, 'CZK'), ($1, 'USD') ON CONFLICT DO NOTHING"#,
+        r#"INSERT INTO profile_enabled_rate_sources (schema_id, source_id)
+           VALUES ($1, 'ecb') ON CONFLICT DO NOTHING"#,
     )
     .bind(schema_id)
     .execute(&mut *tx)
     .await
-    .expect("profile foreign currencies must exist");
+    .expect("profile rate source must exist");
+    sqlx::query(
+        r#"INSERT INTO profile_foreign_currency_sources
+           (schema_id, foreign_currency, source_id)
+           VALUES ($1, 'CZK', 'ecb'), ($1, 'USD', 'ecb') ON CONFLICT DO NOTHING"#,
+    )
+    .bind(schema_id)
+    .execute(&mut *tx)
+    .await
+    .expect("profile currency sources must exist");
+    sqlx::query(
+        r#"INSERT INTO profile_foreign_currency_source_defaults
+           (schema_id, foreign_currency, source_id)
+           SELECT schema_id, foreign_currency, source_id
+           FROM profile_foreign_currency_sources binding
+           WHERE schema_id = $1 AND NOT EXISTS (
+             SELECT 1 FROM profile_foreign_currency_source_defaults defaults
+             WHERE defaults.schema_id = binding.schema_id
+               AND defaults.foreign_currency = binding.foreign_currency)"#,
+    )
+    .bind(schema_id)
+    .execute(&mut *tx)
+    .await
+    .expect("profile default sources must exist");
     sqlx::query(
         r#"INSERT INTO exchange_rate_coverage (
                source_id, accounting_currency, foreign_currency, status,

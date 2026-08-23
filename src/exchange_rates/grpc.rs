@@ -1,6 +1,6 @@
 use common::proto::komp_ac::exchange_rates::exchange_rate_service_server::ExchangeRateService;
 use common::proto::komp_ac::exchange_rates::{
-    AddProfileForeignCurrencyRequest, GetProfileExchangeRateSettingsRequest,
+    AddProfileCurrencySourceRequest, GetProfileExchangeRateSettingsRequest,
     ListConversionEvidenceRequest, ListConversionEvidenceResponse, PreviewDirectConversionRequest,
     PreviewDirectConversionResponse, ProfileExchangeRateSettings, ProfileForeignCurrency,
 };
@@ -52,16 +52,18 @@ impl ExchangeRateService for ExchangeRateServiceImpl {
         Ok(Response::new(result))
     }
 
-    async fn add_profile_foreign_currency(
+    async fn add_profile_currency_source(
         &self,
-        request: Request<AddProfileForeignCurrencyRequest>,
+        request: Request<AddProfileCurrencySourceRequest>,
     ) -> Result<Response<ProfileForeignCurrency>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let request = request.into_inner();
-        let result = super::settings::add_foreign_currency(
+        let result = super::settings::add_currency_source(
             &self.db_pool,
             &request.profile_name,
             &request.currency,
+            &request.source_id,
+            request.make_default,
         )
         .await?;
         Ok(Response::new(result))

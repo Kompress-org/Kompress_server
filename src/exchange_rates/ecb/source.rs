@@ -23,12 +23,13 @@ impl DirectRateSource for EcbDirectRateSource {
         ECB_SOURCE_ID
     }
 
-    fn accounting_currency(&self) -> CurrencyCode {
-        CurrencyCode::from_stored_code("EUR").expect("EUR is an ISO currency")
-    }
-
-    fn supports_foreign_currency(&self, currency: CurrencyCode) -> bool {
-        ECB_PUBLISHED_CURRENCIES.contains(&currency.code())
+    fn supports_pair(
+        &self,
+        accounting_currency: CurrencyCode,
+        foreign_currency: CurrencyCode,
+    ) -> bool {
+        accounting_currency.code() == "EUR"
+            && ECB_PUBLISHED_CURRENCIES.contains(&foreign_currency.code())
     }
 
     fn required_rate_date(
@@ -43,9 +44,7 @@ impl DirectRateSource for EcbDirectRateSource {
         connection: &mut PgConnection,
         request: DirectRateRequest,
     ) -> Result<OfficialRateObservation, ExchangeRateError> {
-        if request.accounting_currency != self.accounting_currency()
-            || !self.supports_foreign_currency(request.foreign_currency)
-        {
+        if !self.supports_pair(request.accounting_currency, request.foreign_currency) {
             return Err(ExchangeRateError::InvalidRateSelection(format!(
                 "ECB supports direct conversion from its published currencies into EUR, not {}/{}",
                 request.foreign_currency, request.accounting_currency
@@ -69,9 +68,12 @@ impl DirectRateSource for EcbDirectRateSource {
         context: super::DirectConversionContext,
     ) -> Result<(), ExchangeRateError> {
         if observation.source_id != ECB_SOURCE_ID
-            || observation.quote.accounting_currency != self.accounting_currency()
+            || observation.quote.accounting_currency.code() != "EUR"
             || observation.quote.accounting_units != rust_decimal::Decimal::ONE
-            || !self.supports_foreign_currency(observation.quote.foreign_currency)
+            || !self.supports_pair(
+                observation.quote.accounting_currency,
+                observation.quote.foreign_currency,
+            )
             || observation.rate_date != required_publication_date(context)?
         {
             return Err(ExchangeRateError::InvalidEvidence(

@@ -19,6 +19,7 @@ pub struct ResolvedExchangeRateSelection {
     pub(crate) context: DirectConversionContext,
     source: ExchangeRateSource,
     manual_foreign_units: Option<Decimal>,
+    requested_source_id: Option<String>,
     reason: String,
 }
 impl ResolvedExchangeRateSelection {
@@ -30,6 +31,7 @@ impl ResolvedExchangeRateSelection {
             },
             source: ExchangeRateSource::Official,
             manual_foreign_units: None,
+            requested_source_id: None,
             reason: String::new(),
         }
     }
@@ -70,6 +72,24 @@ pub fn resolve_exchange_rate_selection(
         .specific_rate_date
         .as_deref()
         .map(parse_date)
+        .transpose()?;
+    let requested_source_id = selection
+        .rate_source_id
+        .as_deref()
+        .map(|value| {
+            if value.is_empty()
+                || value != value.trim()
+                || value
+                    .chars()
+                    .any(|character| character.is_ascii_uppercase())
+            {
+                Err(invalid(
+                    "rate_source_id must be a lowercase source identifier",
+                ))
+            } else {
+                Ok(value.to_string())
+            }
+        })
         .transpose()?;
     let mut context = match date_rule {
         ExchangeRateDateRule::PreviousPublication => {
@@ -134,6 +154,7 @@ pub fn resolve_exchange_rate_selection(
         context,
         source: source_kind,
         manual_foreign_units,
+        requested_source_id,
         reason,
     })
 }
@@ -144,20 +165,18 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
     original_money: IsoMoney,
     selection: ResolvedExchangeRateSelection,
 ) -> Result<DirectConversion, ExchangeRateError> {
-    let profile =
-        sqlx::query("SELECT accounting_currency, rate_source_id FROM schemas WHERE name = $1")
-            .bind(profile_name)
-            .fetch_optional(&mut *connection)
-            .await?
-            .ok_or_else(|| ExchangeRateError::UnknownProfile {
-                profile: profile_name.to_string(),
-            })?;
+    let profile = sqlx::query("SELECT accounting_currency FROM schemas WHERE name = $1")
+        .bind(profile_name)
+        .fetch_optional(&mut *connection)
+        .await?
+        .ok_or_else(|| ExchangeRateError::UnknownProfile {
+            profile: profile_name.to_string(),
+        })?;
     let accounting_currency = CurrencyCode::from_stored_code(
         profile
             .try_get::<String, _>("accounting_currency")?
             .as_str(),
     )?;
-    let source_id: String = profile.try_get("rate_source_id")?;
     let original_currency = CurrencyCode::from_iso(original_money.currency());
     if original_currency == accounting_currency {
         if selection.source == ExchangeRateSource::Manual {
@@ -171,8 +190,21 @@ pub(crate) async fn convert_to_accounting_with_selection_on_connection(
             context: selection.context,
             rate: ConversionRate::SameCurrency,
             selection_reason: selection.reason,
-            source_id,
+            source_id: String::new(),
         });
+    }
+    let (source_id, source_override) = super::settings::resolve_profile_source(
+        &mut *connection,
+        profile_name,
+        accounting_currency,
+        original_currency,
+        selection.requested_source_id.as_deref(),
+    )
+    .await?;
+    if source_override && selection.reason.is_empty() {
+        return Err(invalid(
+            "selecting a non-default rate source requires a reason",
+        ));
     }
     let mut conversion = match selection.source {
         ExchangeRateSource::Official => {
