@@ -27,8 +27,23 @@ ALTER TABLE ecb_conversion_evidence
     ADD COLUMN observation_source_id TEXT
         CHECK (observation_source_id IS NULL OR BTRIM(observation_source_id) <> '');
 
+ALTER TABLE ecb_conversion_evidence
+    ADD COLUMN rate_source_policy_id BIGINT
+        REFERENCES profile_rate_source_policy(id) ON DELETE RESTRICT;
+
 COMMENT ON COLUMN ecb_conversion_evidence.observation_source_id IS
     'Which rate source actually supplied this hop''s rate as its own official observation. Present only for official_reference_rate; a custom or manual rate was entered by a human, not produced by the policy''s source, so this stays NULL even though policy_source_id is set.';
+
+-- Snapshot provider-neutral provenance on the evidence row. The provider's raw
+-- observation table remains available for validation, but evidence retrieval no
+-- longer needs an ECB-specific join and future providers need no new evidence
+-- columns merely to expose their immutable provenance.
+ALTER TABLE ecb_conversion_evidence
+    ADD COLUMN observation_hash TEXT,
+    ADD COLUMN source_payload_hash TEXT,
+    ADD COLUMN rate_fetched_at TIMESTAMPTZ,
+    ADD COLUMN source_import_batch_id BIGINT,
+    ADD COLUMN source_endpoint TEXT;
 
 ALTER TABLE ecb_conversion_evidence
     DISABLE TRIGGER ecb_conversion_evidence_append_only;
@@ -37,6 +52,30 @@ UPDATE ecb_conversion_evidence
     SET observation_source_id = policy_source_id
     WHERE determination_method = 'official_reference_rate';
 
+UPDATE ecb_conversion_evidence evidence
+SET observation_hash = observation.observation_hash,
+    source_payload_hash = observation.source_payload_hash,
+    rate_fetched_at = observation.fetched_at,
+    source_import_batch_id = observation.import_batch_id,
+    source_endpoint = batch.endpoint
+FROM ecb_reference_rate_observations observation
+JOIN ecb_import_batches batch ON batch.id = observation.import_batch_id
+WHERE evidence.rate_observation_id = observation.id
+  AND evidence.determination_method = 'official_reference_rate';
+
+UPDATE ecb_conversion_evidence evidence
+SET rate_source_policy_id = policy.id
+FROM table_definitions definition
+JOIN profile_rate_source_policy policy ON policy.schema_id = definition.schema_id
+WHERE definition.id = evidence.table_definition_id
+  AND policy.effective_from <= evidence.conversion_basis_date
+  AND policy.effective_from = (
+      SELECT MAX(selected.effective_from)
+      FROM profile_rate_source_policy selected
+      WHERE selected.schema_id = definition.schema_id
+        AND selected.effective_from <= evidence.conversion_basis_date
+  );
+
 ALTER TABLE ecb_conversion_evidence
     ENABLE TRIGGER ecb_conversion_evidence_append_only;
 
@@ -44,6 +83,23 @@ ALTER TABLE ecb_conversion_evidence
     ADD CONSTRAINT ecb_conversion_evidence_observation_source_exclusive CHECK (
         (determination_method = 'official_reference_rate') = (observation_source_id IS NOT NULL)
     );
+
+ALTER TABLE ecb_conversion_evidence
+    ADD CONSTRAINT ecb_conversion_evidence_official_provenance CHECK (
+        determination_method <> 'official_reference_rate'
+        OR (
+            observation_hash IS NOT NULL
+            AND source_payload_hash IS NOT NULL
+            AND rate_fetched_at IS NOT NULL
+            AND source_endpoint IS NOT NULL
+        )
+    );
+
+-- `rate_observation_id` is provider-local and is disambiguated by
+-- observation_source_id. Referential validation is delegated to the registered
+-- provider because a single FK cannot target several provider-owned tables.
+ALTER TABLE ecb_conversion_evidence
+    DROP CONSTRAINT ecb_conversion_evidence_rate_observation_id_fkey;
 
 -- ecb_conversion_evidence_rate_source_exclusive was never updated when an
 -- earlier migration renamed determination_method's values ('ecb_reference_rate'
@@ -91,3 +147,13 @@ ALTER TABLE ecb_conversion_evidence
                 AND custom_rate_note IS NULL
         END
     );
+
+-- Existing administrator-managed custom-rate tables store logical column names
+-- in metadata while their physical PostgreSQL columns remain stable. Upgrade the
+-- logical name so existing profiles keep working with the generic API.
+UPDATE table_definition_columns column_definition
+SET display_name = 'units_per_pivot'
+FROM table_definitions definition
+WHERE definition.id = column_definition.table_definition_id
+  AND definition.table_name = 'custom_exchange_rates'
+  AND column_definition.display_name = 'units_per_eur';

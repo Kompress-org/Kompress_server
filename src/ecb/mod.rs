@@ -40,8 +40,8 @@ pub(crate) use evidence::save_posting_conversion_evidence_in_transaction;
 pub use importer::{ECB_DATA_ENDPOINT, EcbImporter};
 pub use models::{
     ConversionRate, EcbConversionContext, EcbError, EcbImportOutcome, EcbRateObservation,
-    IntoPivotConversion, ManualRateObservation, FromPivotConversion, ParsedEcbObservation,
-    ParsedEcbPayload, PostedValueReference, PostingConversion,
+    FromPivotConversion, IntoPivotConversion, ManualRateObservation, OfficialRateObservation,
+    ParsedEcbObservation, ParsedEcbPayload, PivotQuote, PostedValueReference, PostingConversion,
 };
 pub(crate) use native_conversion::{
     convert_to_native_currency_with_selection, convert_to_native_currency_with_selection_on_connection,

@@ -8,13 +8,16 @@
 //! new native currency; from then on the profile's own pinned policy is asked
 //! directly whether it covers a given transaction's currency, never the registry.
 
-use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
+use jiff::civil::Date;
+use jiff_sqlx::ToSqlx;
 
 use super::native_conversion::ECB_PIVOT_SOURCE;
 use super::{EcbCurrency, EcbError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RateSourceInfo {
+    pub policy_id: i64,
     pub id: &'static str,
     pub pivot_currency: EcbCurrency,
 }
@@ -48,10 +51,8 @@ fn known_source(id: &str) -> Option<&'static dyn RateSourceDescriptor> {
 }
 
 /// Pin a profile's native-currency rate source at provisioning time. Pinning is
-/// permanent: a profile that already has a policy keeps it, and provisioning with
-/// a different native currency than the one pinned is refused rather than
-/// silently repinned -- the same idempotency contract `provision_journal_system_table`
-/// already applies to the rest of accounting setup.
+/// Provisioning creates the initial immutable version. Later policy changes are
+/// represented by new effective-dated rows rather than mutating this one.
 ///
 /// This is the one place the registry is searched by currency alone: choosing
 /// which source a brand-new native currency should be pinned to. Every later
@@ -80,13 +81,17 @@ pub(crate) async fn pin_native_currency_rate_source(
         .ok_or_else(|| EcbError::NoRateSourceForCurrency {
             currency: native_currency.code().to_string(),
         })?;
-    let existing = sqlx::query_as::<_, (String,)>(
-        r#"SELECT native_currency FROM profile_rate_source_policy WHERE schema_id = $1"#,
+    let existing = sqlx::query_as::<_, (i64, String, String, String)>(
+        r#"SELECT id, native_currency, source_id, pivot_currency
+           FROM profile_rate_source_policy
+           WHERE schema_id = $1
+           ORDER BY effective_from DESC
+           LIMIT 1"#,
     )
     .bind(schema_id)
     .fetch_optional(&mut **tx)
     .await?;
-    if let Some((pinned_currency,)) = existing {
+    if let Some((policy_id, pinned_currency, source_id, pivot_currency)) = existing {
         if pinned_currency != native_currency.code() {
             return Err(EcbError::RateSourcePolicyConflict {
                 profile: profile_name.to_string(),
@@ -94,22 +99,41 @@ pub(crate) async fn pin_native_currency_rate_source(
                 requested: native_currency.code().to_string(),
             });
         }
+        if source_id != source.id() || pivot_currency != source.pivot_currency().code() {
+            return Err(EcbError::RateSourcePolicyConflict {
+                profile: profile_name.to_string(),
+                pinned: format!("{pinned_currency} via {source_id}/{pivot_currency}"),
+                requested: format!(
+                    "{} via {}/{}",
+                    native_currency.code(),
+                    source.id(),
+                    source.pivot_currency().code()
+                ),
+            });
+        }
         return Ok(RateSourceInfo {
+            policy_id,
             id: source.id(),
             pivot_currency: source.pivot_currency(),
         });
     }
-    sqlx::query(
-        r#"INSERT INTO profile_rate_source_policy (schema_id, native_currency, source_id, pivot_currency)
-           VALUES ($1, $2, $3, $4)"#,
+    let inserted = sqlx::query(
+        r#"INSERT INTO profile_rate_source_policy (
+               schema_id, native_currency, source_id, pivot_currency,
+               effective_from, reason
+           )
+           VALUES ($1, $2, $3, $4, '-infinity'::DATE, $5)
+           RETURNING id"#,
     )
     .bind(schema_id)
     .bind(native_currency.code())
     .bind(source.id())
     .bind(source.pivot_currency().code())
-    .execute(&mut **tx)
+    .bind("Initial accounting provisioning")
+    .fetch_one(&mut **tx)
     .await?;
     Ok(RateSourceInfo {
+        policy_id: inserted.try_get("id")?,
         id: source.id(),
         pivot_currency: source.pivot_currency(),
     })
@@ -123,33 +147,39 @@ pub(crate) async fn pin_native_currency_rate_source(
 pub(crate) async fn native_currency_rate_source_on_connection(
     connection: &mut PgConnection,
     profile_name: &str,
+    effective_on: Date,
 ) -> Result<(EcbCurrency, RateSourceInfo), EcbError> {
-    let row = sqlx::query_as::<_, (String, String, String)>(
-        r#"SELECT policy.native_currency, policy.source_id, policy.pivot_currency
+    let row = sqlx::query_as::<_, (i64, String, String, String)>(
+        r#"SELECT policy.id, policy.native_currency, policy.source_id, policy.pivot_currency
            FROM profile_rate_source_policy policy
            JOIN schemas profile ON profile.id = policy.schema_id
-           WHERE profile.name = $1"#,
+           WHERE profile.name = $1
+             AND policy.effective_from <= $2
+           ORDER BY policy.effective_from DESC
+           LIMIT 1"#,
     )
     .bind(profile_name)
+    .bind(effective_on.to_sqlx())
     .fetch_optional(&mut *connection)
     .await?
     .ok_or_else(|| EcbError::RateSourcePolicyMissing {
         profile: profile_name.to_string(),
     })?;
-    let native_currency = EcbCurrency::from_stored_code(&row.0)?;
-    let pivot_currency = EcbCurrency::from_stored_code(&row.2)?;
-    let id = known_source(&row.1)
-        .ok_or_else(|| EcbError::Database(format!("Unknown rate source '{}' pinned for a profile", row.1)))?
+    let native_currency = EcbCurrency::from_stored_code(&row.1)?;
+    let pivot_currency = EcbCurrency::from_stored_code(&row.3)?;
+    let id = known_source(&row.2)
+        .ok_or_else(|| EcbError::Database(format!("Unknown rate source '{}' pinned for a profile", row.2)))?
         .id();
-    Ok((native_currency, RateSourceInfo { id, pivot_currency }))
+    Ok((native_currency, RateSourceInfo { policy_id: row.0, id, pivot_currency }))
 }
 
 pub(crate) async fn native_currency_rate_source(
     pool: &PgPool,
     profile_name: &str,
+    effective_on: Date,
 ) -> Result<(EcbCurrency, RateSourceInfo), EcbError> {
     let mut connection = pool.acquire().await?;
-    native_currency_rate_source_on_connection(&mut connection, profile_name).await
+    native_currency_rate_source_on_connection(&mut connection, profile_name, effective_on).await
 }
 
 /// Ask the specific source named by `source.id` (the one already pinned for a
@@ -177,6 +207,7 @@ mod tests {
     fn the_ecb_source_is_registered_and_covers_eur() {
         assert!(pinned_source_covers_currency(
             RateSourceInfo {
+                policy_id: 1,
                 id: "ecb",
                 pivot_currency: EcbCurrency::eur(),
             },
@@ -188,6 +219,7 @@ mod tests {
     fn an_unknown_pinned_source_covers_nothing() {
         assert!(!pinned_source_covers_currency(
             RateSourceInfo {
+                policy_id: 1,
                 id: "not-a-real-source",
                 pivot_currency: EcbCurrency::eur(),
             },

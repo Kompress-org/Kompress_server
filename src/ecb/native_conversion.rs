@@ -16,8 +16,8 @@ use super::pivot_engine::{PivotRateSource, convert_via_pivot};
 use super::selection::ResolvedExchangeRateSelection;
 use super::{
     ConversionRate, EcbConversionContext, EcbCurrency, EcbError, FromPivotConversion,
-    IntoPivotConversion, ManualRateObservation, PostingConversion, RateSourceDescriptor,
-    RateSourceInfo, convert_to_eur_on_connection, custom_rate_on_connection,
+    IntoPivotConversion, ManualRateObservation, OfficialRateObservation, PivotQuote,
+    PostingConversion, RateSourceDescriptor, RateSourceInfo, convert_to_eur_on_connection, custom_rate_on_connection,
     ecb_observation_on_connection, required_publication_date,
 };
 use crate::column_types::money::IsoMoney;
@@ -47,7 +47,7 @@ pub(crate) async fn convert_from_eur_on_connection(
         pivot_money,
         native_money,
         context,
-        rate: ConversionRate::Official(observation),
+        rate: ConversionRate::Official(ecb_official_observation(observation)?),
         selection_reason: String::new(),
         source_id: Some(ECB_SOURCE_ID),
     })
@@ -178,6 +178,27 @@ pub(crate) static ECB_PIVOT_SOURCE: EcbPivotSource = EcbPivotSource;
 /// string literal.
 pub(crate) const ECB_SOURCE_ID: &str = "ecb";
 
+pub(crate) fn ecb_official_observation(
+    observation: super::EcbRateObservation,
+) -> Result<OfficialRateObservation, EcbError> {
+    let quote = PivotQuote::new(
+        EcbCurrency::eur(),
+        observation.currency,
+        observation.units_per_eur,
+    )?;
+    Ok(OfficialRateObservation {
+        source_id: ECB_SOURCE_ID,
+        observation_id: observation.id,
+        quote,
+        rate_date: observation.rate_date,
+        fetched_at: observation.fetched_at,
+        source_payload_hash: observation.source_payload_hash,
+        observation_hash: observation.observation_hash,
+        import_batch_id: Some(observation.import_batch_id),
+        source_endpoint: observation.source_endpoint,
+    })
+}
+
 impl RateSourceDescriptor for EcbPivotSource {
     fn id(&self) -> &'static str {
         ECB_SOURCE_ID
@@ -281,7 +302,7 @@ pub(crate) async fn convert_to_native_currency_with_selection_on_connection(
         )));
     }
 
-    match native_source.id {
+    let conversion = match native_source.id {
         "ecb" => {
             convert_via_pivot(
                 &EcbPivotSource,
@@ -291,12 +312,15 @@ pub(crate) async fn convert_to_native_currency_with_selection_on_connection(
                 native_currency,
                 selection,
             )
-            .await
+            .await?
         }
-        other => Err(EcbError::Database(format!(
-            "Rate source '{other}' has no conversion implementation"
-        ))),
-    }
+        other => {
+            return Err(EcbError::Database(format!(
+                "Rate source '{other}' has no conversion implementation"
+            )));
+        }
+    };
+    Ok(conversion.attach_policy(native_source.policy_id))
 }
 
 pub(crate) async fn convert_to_native_currency_with_selection(

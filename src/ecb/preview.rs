@@ -1,6 +1,6 @@
 use common::proto::komp_ac::ecb::{PreviewEcbConversionRequest, PreviewEcbConversionResponse};
 use jiff::civil::Date;
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 use tonic::Status;
 
 use super::{
@@ -35,9 +35,13 @@ pub async fn preview_ecb_conversion(
     }
     let original_money =
         money_from_decimal(amount, &request.original_currency).map_err(Status::invalid_argument)?;
-    let (native_currency, native_source) = native_currency_rate_source(pool, &request.profile_name)
-        .await
-        .map_err(conversion_error_to_status)?;
+    let (native_currency, native_source) = native_currency_rate_source(
+        pool,
+        &request.profile_name,
+        conversion_basis_date,
+    )
+    .await
+    .map_err(conversion_error_to_status)?;
     if request.exchange_rate_selection.is_some()
         && EcbCurrency::from_iso(original_money.currency()) == native_currency
     {
@@ -81,7 +85,9 @@ pub async fn preview_ecb_conversion(
             from_eur.determination_method().to_string(),
             from_eur.rate_date(),
             from_eur.units_per_pivot(),
-            from_eur.rate_observation().map(|observation| observation.id),
+            from_eur
+                .rate_observation()
+                .map(|observation| observation.observation_id),
             from_eur.custom_rate().map(|custom| custom.table_definition_id),
             from_eur.custom_rate().map(|custom| custom.record_id),
             from_eur.custom_rate().map(|custom| custom.row_revision),
@@ -93,7 +99,9 @@ pub async fn preview_ecb_conversion(
             to_eur.determination_method().to_string(),
             to_eur.rate_date(),
             to_eur.units_per_pivot(),
-            to_eur.rate_observation().map(|observation| observation.id),
+            to_eur
+                .rate_observation()
+                .map(|observation| observation.observation_id),
             to_eur.custom_rate().map(|custom| custom.table_definition_id),
             to_eur.custom_rate().map(|custom| custom.record_id),
             to_eur.custom_rate().map(|custom| custom.row_revision),
@@ -113,37 +121,20 @@ pub async fn preview_ecb_conversion(
             String::new(),
         )
     };
-    let (observation_hash, source_payload_hash, rate_fetched_at, import_batch_id, source_endpoint) =
-        if let Some(observation_id) = rate_observation_id {
-            let row = sqlx::query(
-                r#"SELECT observation.observation_hash, observation.source_payload_hash,
-                          observation.fetched_at, observation.import_batch_id, batch.endpoint
-                   FROM ecb_reference_rate_observations observation
-                   JOIN ecb_import_batches batch ON batch.id = observation.import_batch_id
-                   WHERE observation.id = $1"#,
-            )
-            .bind(observation_id)
-            .fetch_one(pool)
-            .await
-            .map_err(|error| crate::error::internal(format!("ECB source lookup failed: {error}")))?;
-            (
-                Some(row.try_get::<String, _>("observation_hash").map_err(row_error)?),
-                Some(
-                    row.try_get::<String, _>("source_payload_hash")
-                        .map_err(row_error)?,
-                ),
-                Some(
-                    row.try_get::<jiff_sqlx::Timestamp, _>("fetched_at")
-                        .map_err(row_error)?
-                        .to_jiff()
-                        .to_string(),
-                ),
-                Some(row.try_get::<i64, _>("import_batch_id").map_err(row_error)?),
-                Some(row.try_get::<String, _>("endpoint").map_err(row_error)?),
-            )
-        } else {
-            (None, None, None, None, None)
-        };
+    let official_observation = conversion
+        .from_pivot()
+        .and_then(|hop| hop.rate_observation())
+        .or_else(|| {
+            conversion
+                .into_pivot()
+                .and_then(|hop| hop.rate_observation())
+        });
+    let observation_hash = official_observation.map(|value| value.observation_hash.clone());
+    let source_payload_hash =
+        official_observation.map(|value| value.source_payload_hash.clone());
+    let rate_fetched_at = official_observation.map(|value| value.fetched_at.to_string());
+    let import_batch_id = official_observation.and_then(|value| value.import_batch_id);
+    let source_endpoint = official_observation.map(|value| value.source_endpoint.clone());
 
     Ok(PreviewEcbConversionResponse {
         original_amount: conversion.original_money().amount().to_string(),
@@ -170,10 +161,6 @@ pub async fn preview_ecb_conversion(
         converted_currency: conversion.native_money().currency().iso_alpha_code.to_string(),
         via_two_hop_conversion: conversion.into_pivot().is_some() && conversion.from_pivot().is_some(),
     })
-}
-
-fn row_error(error: sqlx::Error) -> Status {
-    crate::error::internal(format!("ECB source lookup failed: {error}"))
 }
 
 fn conversion_error_to_status(error: EcbError) -> Status {

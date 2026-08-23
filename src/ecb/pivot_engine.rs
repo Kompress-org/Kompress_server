@@ -150,21 +150,20 @@ mod tests {
 
     use rust_decimal::Decimal;
     use rust_decimal_macros::dec;
-    use rusty_money::Money;
     use sqlx::postgres::PgPoolOptions;
 
     use super::*;
-    use crate::column_types::money::{divide_money, money_from_decimal, multiply_money};
+    use crate::column_types::money::money_from_decimal;
     use crate::ecb::{ConversionRate, EcbConversionContext, ManualRateObservation};
 
     struct FakeCzkPivotSource;
 
-    /// Fixed, made-up "units of CZK per one unit of currency" rates, entirely
-    /// local to this test.
+    /// Fixed, made-up foreign-currency units per one CZK, matching the same
+    /// normalized quote contract used by every real provider adapter.
     fn fake_units_per_czk(currency: EcbCurrency) -> Decimal {
         match currency.code() {
-            "USD" => dec!(20),
-            "JPY" => dec!(0.2),
+            "USD" => dec!(0.05),
+            "JPY" => dec!(5),
             other => panic!("no fake CZK rate defined for {other}"),
         }
     }
@@ -202,9 +201,13 @@ mod tests {
             money: IsoMoney,
             context: EcbConversionContext,
         ) -> Result<IntoPivotConversion, EcbError> {
-            let units_per_czk = fake_units_per_czk(EcbCurrency::from_iso(money.currency()));
-            let converted = multiply_money(money, units_per_czk).unwrap();
-            let pivot_money = Money::from_decimal(*converted.amount(), self.pivot_currency().as_iso());
+            let foreign_currency = EcbCurrency::from_iso(money.currency());
+            let units_per_czk = fake_units_per_czk(foreign_currency);
+            let pivot_money = foreign_currency.checked_money_into_pivot(
+                money,
+                self.pivot_currency(),
+                units_per_czk,
+            )?;
             Ok(IntoPivotConversion {
                 original_money: money,
                 pivot_money,
@@ -226,8 +229,11 @@ mod tests {
             context: EcbConversionContext,
         ) -> Result<FromPivotConversion, EcbError> {
             let units_per_czk = fake_units_per_czk(target_currency);
-            let converted = divide_money(pivot_money, units_per_czk).unwrap();
-            let native_money = Money::from_decimal(*converted.amount(), target_currency.as_iso());
+            let native_money = target_currency.checked_money_from_pivot(
+                pivot_money,
+                self.pivot_currency(),
+                units_per_czk,
+            )?;
             Ok(FromPivotConversion {
                 pivot_money,
                 native_money,

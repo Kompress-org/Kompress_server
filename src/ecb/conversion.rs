@@ -1,7 +1,7 @@
 use rust_decimal::Decimal;
 use sqlx::{PgConnection, PgPool};
 
-use super::native_conversion::ECB_SOURCE_ID;
+use super::native_conversion::{ECB_SOURCE_ID, ecb_official_observation};
 use super::{
     ConversionRate, EcbConversionContext, EcbCurrency, EcbError, IntoPivotConversion,
     ecb_observation_on_connection, required_publication_date,
@@ -49,7 +49,7 @@ pub(crate) async fn convert_to_eur_on_connection(
         original_money,
         pivot_money,
         context,
-        rate: ConversionRate::Official(observation),
+        rate: ConversionRate::Official(ecb_official_observation(observation)?),
         selection_reason: String::new(),
         source_id: Some(ECB_SOURCE_ID),
     })

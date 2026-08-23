@@ -5,7 +5,7 @@ use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::{
-    ConversionRate, CustomRateObservation, EcbCurrency, EcbError, EcbRateObservation,
+    ConversionRate, CustomRateObservation, EcbCurrency, EcbError, OfficialRateObservation,
     IntoPivotConversion, FromPivotConversion, PostedValueReference, PostingConversion,
     required_publication_date,
 };
@@ -21,6 +21,7 @@ pub async fn save_conversion_evidence(
         &mut connection,
         posted_value,
         conversion,
+        None,
         selected_by_user_id,
     )
     .await
@@ -36,6 +37,7 @@ pub async fn save_conversion_evidence_in_transaction(
         &mut **transaction,
         posted_value,
         conversion,
+        None,
         selected_by_user_id,
     )
     .await
@@ -61,6 +63,7 @@ pub async fn save_posting_conversion_evidence_in_transaction(
                 &mut **transaction,
                 posted_value,
                 to_eur,
+                conversion.policy_id(),
                 selected_by_user_id,
             )
             .await
@@ -71,6 +74,7 @@ pub async fn save_posting_conversion_evidence_in_transaction(
                 posted_value,
                 from_eur,
                 None,
+                conversion.policy_id(),
                 selected_by_user_id,
             )
             .await
@@ -80,6 +84,7 @@ pub async fn save_posting_conversion_evidence_in_transaction(
                 &mut **transaction,
                 posted_value,
                 to_eur,
+                conversion.policy_id(),
                 selected_by_user_id,
             )
             .await?;
@@ -88,6 +93,7 @@ pub async fn save_posting_conversion_evidence_in_transaction(
                 posted_value,
                 from_eur,
                 Some(first_leg_id),
+                conversion.policy_id(),
                 selected_by_user_id,
             )
             .await
@@ -106,6 +112,7 @@ struct EvidenceRow<'a> {
     pivot_currency: &'a str,
     policy_source_id: Option<&'static str>,
     observation_source_id: Option<&'static str>,
+    rate_source_policy_id: Option<i64>,
     conversion_context: &'static str,
     conversion_basis_date: Date,
     determination_method: &'static str,
@@ -113,6 +120,11 @@ struct EvidenceRow<'a> {
     rate_date: Option<Date>,
     units_per_pivot: Option<Decimal>,
     rate_observation_id: Option<i64>,
+    observation_hash: Option<&'a str>,
+    source_payload_hash: Option<&'a str>,
+    rate_fetched_at: Option<jiff::Timestamp>,
+    source_import_batch_id: Option<i64>,
+    source_endpoint: Option<&'a str>,
     custom_rate_table_definition_id: Option<i64>,
     custom_rate_record_id: Option<i64>,
     custom_rate_row_revision: Option<i64>,
@@ -132,14 +144,18 @@ async fn insert_evidence_row(
                table_definition_id, record_id, row_revision, column_physical_name,
                original_amount, original_currency, converted_amount, converted_currency,
                pivot_currency, policy_source_id, observation_source_id,
+               rate_source_policy_id,
                conversion_context, conversion_basis_date, determination_method,
                rounding_method, rate_date, units_per_pivot, rate_observation_id,
+               observation_hash, source_payload_hash, rate_fetched_at,
+               source_import_batch_id, source_endpoint,
                custom_rate_table_definition_id, custom_rate_record_id,
                custom_rate_row_revision, custom_rate_note, selection_reason,
                selected_by_user_id, derived_from_evidence_id
            )
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
-                   $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+                   $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
+                   $27, $28, $29, $30, $31)
            RETURNING id"#,
     )
     .bind(posted_value.table_definition_id)
@@ -153,6 +169,7 @@ async fn insert_evidence_row(
     .bind(row.pivot_currency)
     .bind(row.policy_source_id)
     .bind(row.observation_source_id)
+    .bind(row.rate_source_policy_id)
     .bind(row.conversion_context)
     .bind(row.conversion_basis_date.to_sqlx())
     .bind(row.determination_method)
@@ -160,6 +177,11 @@ async fn insert_evidence_row(
     .bind(row.rate_date.map(|date| date.to_sqlx()))
     .bind(row.units_per_pivot)
     .bind(row.rate_observation_id)
+    .bind(row.observation_hash)
+    .bind(row.source_payload_hash)
+    .bind(row.rate_fetched_at.map(|timestamp| timestamp.to_sqlx()))
+    .bind(row.source_import_batch_id)
+    .bind(row.source_endpoint)
     .bind(row.custom_rate_table_definition_id)
     .bind(row.custom_rate_record_id)
     .bind(row.custom_rate_row_revision)
@@ -226,14 +248,14 @@ async fn save_conversion_evidence_on_connection(
     connection: &mut PgConnection,
     posted_value: &PostedValueReference,
     conversion: &IntoPivotConversion,
+    rate_source_policy_id: Option<i64>,
     selected_by_user_id: Uuid,
 ) -> Result<i64, EcbError> {
     require_money_column(connection, posted_value).await?;
     validate_conversion(connection, conversion).await?;
 
-    let rate_observation_id = conversion
-        .rate_observation()
-        .map(|observation| observation.id);
+    let official = conversion.rate_observation();
+    let rate_observation_id = official.map(|observation| observation.observation_id);
     // The custom row stays editable after posting, so the figures that were actually
     // applied are copied into evidence and the identifiers below only say where to find
     // what the user typed.
@@ -249,6 +271,7 @@ async fn save_conversion_evidence_on_connection(
             pivot_currency: conversion.pivot_currency().code(),
             policy_source_id: conversion.policy_source_id(),
             observation_source_id: conversion.observation_source_id(),
+            rate_source_policy_id,
             conversion_context: conversion.context().database_name(),
             conversion_basis_date: conversion.context().conversion_basis_date(),
             determination_method: conversion.determination_method(),
@@ -256,6 +279,11 @@ async fn save_conversion_evidence_on_connection(
             rate_date: conversion.rate_date(),
             units_per_pivot: conversion.units_per_pivot(),
             rate_observation_id,
+            observation_hash: official.map(|value| value.observation_hash.as_str()),
+            source_payload_hash: official.map(|value| value.source_payload_hash.as_str()),
+            rate_fetched_at: official.map(|value| value.fetched_at),
+            source_import_batch_id: official.and_then(|value| value.import_batch_id),
+            source_endpoint: official.map(|value| value.source_endpoint.as_str()),
             custom_rate_table_definition_id: custom.map(|custom| custom.table_definition_id),
             custom_rate_record_id: custom.map(|custom| custom.record_id),
             custom_rate_row_revision: custom.map(|custom| custom.row_revision),
@@ -277,14 +305,14 @@ async fn save_native_conversion_evidence_on_connection(
     posted_value: &PostedValueReference,
     conversion: &FromPivotConversion,
     derived_from_evidence_id: Option<i64>,
+    rate_source_policy_id: Option<i64>,
     selected_by_user_id: Uuid,
 ) -> Result<i64, EcbError> {
     require_money_column(connection, posted_value).await?;
     validate_native_conversion(connection, conversion).await?;
 
-    let rate_observation_id = conversion
-        .rate_observation()
-        .map(|observation| observation.id);
+    let official = conversion.rate_observation();
+    let rate_observation_id = official.map(|observation| observation.observation_id);
     let custom = conversion.custom_rate();
     insert_evidence_row(
         connection,
@@ -297,6 +325,7 @@ async fn save_native_conversion_evidence_on_connection(
             pivot_currency: conversion.pivot_currency().code(),
             policy_source_id: conversion.policy_source_id(),
             observation_source_id: conversion.observation_source_id(),
+            rate_source_policy_id,
             conversion_context: conversion.context().database_name(),
             conversion_basis_date: conversion.context().conversion_basis_date(),
             determination_method: conversion.determination_method(),
@@ -304,6 +333,11 @@ async fn save_native_conversion_evidence_on_connection(
             rate_date: conversion.rate_date(),
             units_per_pivot: conversion.units_per_pivot(),
             rate_observation_id,
+            observation_hash: official.map(|value| value.observation_hash.as_str()),
+            source_payload_hash: official.map(|value| value.source_payload_hash.as_str()),
+            rate_fetched_at: official.map(|value| value.fetched_at),
+            source_import_batch_id: official.and_then(|value| value.import_batch_id),
+            source_endpoint: official.map(|value| value.source_endpoint.as_str()),
             custom_rate_table_definition_id: custom.map(|custom| custom.table_definition_id),
             custom_rate_record_id: custom.map(|custom| custom.record_id),
             custom_rate_row_revision: custom.map(|custom| custom.row_revision),
@@ -440,24 +474,24 @@ async fn validate_conversion(
         ConversionRate::Official(observation) => observation,
     };
 
-    if conversion.original_currency().is_eur()
-        || conversion.original_currency() != observation.currency
+    if conversion.pivot_currency() != observation.quote.pivot_currency
+        || conversion.original_currency() != observation.quote.foreign_currency
     {
         return Err(EcbError::InvalidEvidence(
-            "conversion currency must match its ECB observation".to_string(),
+            "conversion currencies must match the official quote".to_string(),
         ));
     }
-    let expected_eur_amount = conversion.original_currency().checked_money_into_pivot(
+    let expected_pivot_amount = conversion.original_currency().checked_money_into_pivot(
         conversion.original_money(),
-        EcbCurrency::eur(),
-        observation.units_per_eur,
+        observation.quote.pivot_currency,
+        observation.quote.units_per_pivot,
     )?;
-    if conversion.pivot_money() != expected_eur_amount {
+    if conversion.pivot_money() != expected_pivot_amount {
         return Err(EcbError::InvalidEvidence(
-            "EUR amount does not match the ECB rate".to_string(),
+            "pivot amount does not match the official rate".to_string(),
         ));
     }
-    validate_stored_observation(connection, observation, conversion.context()).await
+    validate_official_observation(connection, observation, conversion.context()).await
 }
 
 async fn validate_native_conversion(
@@ -507,35 +541,53 @@ async fn validate_native_conversion(
         ConversionRate::Official(observation) => observation,
     };
 
-    if conversion.native_currency().is_eur() || conversion.native_currency() != observation.currency
+    if conversion.pivot_currency() != observation.quote.pivot_currency
+        || conversion.native_currency() != observation.quote.foreign_currency
     {
         return Err(EcbError::InvalidEvidence(
-            "conversion currency must match its ECB observation".to_string(),
+            "conversion currencies must match the official quote".to_string(),
         ));
     }
     let expected_native_amount = conversion.native_currency().checked_money_from_pivot(
         conversion.pivot_money(),
-        EcbCurrency::eur(),
-        observation.units_per_eur,
+        observation.quote.pivot_currency,
+        observation.quote.units_per_pivot,
     )?;
     if conversion.native_money() != expected_native_amount {
         return Err(EcbError::InvalidEvidence(
-            "native-currency amount does not match the ECB rate".to_string(),
+            "native-currency amount does not match the official rate".to_string(),
         ));
     }
-    validate_stored_observation(connection, observation, conversion.context()).await
+    validate_official_observation(connection, observation, conversion.context()).await
 }
 
-/// Check an ECB-sourced rate's provenance: the observation named in the conversion
-/// matches the immutable row stored under its id, its publication date is the one
-/// the conversion context actually requires, and it belongs to a successful,
-/// consistent import batch. Shared by both conversion directions -- an ECB
-/// observation carries no notion of which way it was applied.
-async fn validate_stored_observation(
+/// Dispatch official provenance validation to the provider adapter. The generic
+/// conversion model never contains a provider-specific observation type.
+async fn validate_official_observation(
     connection: &mut PgConnection,
-    observation: &EcbRateObservation,
+    observation: &OfficialRateObservation,
     context: super::EcbConversionContext,
 ) -> Result<(), EcbError> {
+    match observation.source_id {
+        super::native_conversion::ECB_SOURCE_ID => {
+            validate_stored_ecb_observation(connection, observation, context).await
+        }
+        source_id => Err(EcbError::InvalidEvidence(format!(
+            "official rate source '{source_id}' has no provenance validator"
+        ))),
+    }
+}
+
+async fn validate_stored_ecb_observation(
+    connection: &mut PgConnection,
+    observation: &OfficialRateObservation,
+    context: super::EcbConversionContext,
+) -> Result<(), EcbError> {
+    if observation.quote.pivot_currency != EcbCurrency::eur() {
+        return Err(EcbError::InvalidEvidence(
+            "ECB official evidence must use EUR as its pivot".to_string(),
+        ));
+    }
     let conversion_basis_date = context.conversion_basis_date();
     let rate_date_is_valid = match context {
         super::EcbConversionContext::OrdinaryTransaction { .. } => {
@@ -562,28 +614,32 @@ async fn validate_stored_observation(
                   observation.import_batch_id, batch.status AS batch_status,
                   batch.source_payload_hash AS batch_payload_hash,
                   batch.requested_from, batch.requested_through,
-                  batch.started_at, batch.completed_at
+                  batch.started_at, batch.completed_at, batch.endpoint
            FROM ecb_reference_rate_observations observation
            JOIN ecb_import_batches batch ON batch.id = observation.import_batch_id
            WHERE observation.id = $1"#,
     )
-    .bind(observation.id)
+    .bind(observation.observation_id)
     .fetch_optional(&mut *connection)
     .await?
     .ok_or_else(|| {
-        EcbError::InvalidEvidence(format!("ECB observation {} does not exist", observation.id))
+        EcbError::InvalidEvidence(format!(
+            "ECB observation {} does not exist",
+            observation.observation_id
+        ))
     })?;
     let stored_currency = stored.try_get::<String, _>("currency")?;
     if stored.try_get::<jiff_sqlx::Date, _>("rate_date")?.to_jiff() != observation.rate_date
-        || stored_currency != observation.currency.code()
-        || stored.try_get::<rust_decimal::Decimal, _>("units_per_eur")? != observation.units_per_eur
+        || stored_currency != observation.quote.foreign_currency.code()
+        || stored.try_get::<rust_decimal::Decimal, _>("units_per_eur")?
+            != observation.quote.units_per_pivot
         || stored
             .try_get::<jiff_sqlx::Timestamp, _>("fetched_at")?
             .to_jiff()
             != observation.fetched_at
         || stored.try_get::<String, _>("source_payload_hash")? != observation.source_payload_hash
         || stored.try_get::<String, _>("observation_hash")? != observation.observation_hash
-        || stored.try_get::<i64, _>("import_batch_id")? != observation.import_batch_id
+        || Some(stored.try_get::<i64, _>("import_batch_id")?) != observation.import_batch_id
     {
         return Err(EcbError::InvalidEvidence(
             "ECB observation does not match the stored immutable observation".to_string(),
@@ -614,6 +670,11 @@ async fn validate_stored_observation(
     {
         return Err(EcbError::InvalidEvidence(
             "ECB observation does not belong to a consistent successful import batch".to_string(),
+        ));
+    }
+    if stored.try_get::<String, _>("endpoint")? != observation.source_endpoint {
+        return Err(EcbError::InvalidEvidence(
+            "ECB observation endpoint does not match its immutable import batch".to_string(),
         ));
     }
     Ok(())

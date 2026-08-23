@@ -5,22 +5,30 @@
 -- national central bank whose own currency is the pivot) be added later without
 -- reworking this table or the evidence schema again.
 CREATE TABLE profile_rate_source_policy (
-    schema_id BIGINT PRIMARY KEY REFERENCES schemas(id) ON DELETE CASCADE,
+    id BIGSERIAL PRIMARY KEY,
+    schema_id BIGINT NOT NULL REFERENCES schemas(id) ON DELETE RESTRICT,
     native_currency TEXT NOT NULL CHECK (native_currency ~ '^[A-Z]{3}$'),
     source_id TEXT NOT NULL CHECK (BTRIM(source_id) <> ''),
     pivot_currency TEXT NOT NULL CHECK (pivot_currency ~ '^[A-Z]{3}$'),
-    pinned_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    effective_from DATE NOT NULL,
+    reason TEXT NOT NULL CHECK (BTRIM(reason) <> ''),
+    created_by_user_id UUID REFERENCES users(id) ON DELETE RESTRICT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (schema_id, effective_from)
 );
 
 COMMENT ON TABLE profile_rate_source_policy IS
-    'Pinned once when accounting is provisioned for a profile: which rate source prices its native currency, and that source''s pivot currency. Never updated -- a profile that needs a different source is a new profile, not an edit here.';
+    'Immutable, effective-dated profile policy. Changes append a new version; historical versions and the conversions that reference them never change.';
+
+CREATE INDEX idx_profile_rate_source_policy_effective
+    ON profile_rate_source_policy (schema_id, effective_from DESC);
 
 CREATE FUNCTION prevent_profile_rate_source_policy_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 BEGIN
-    RAISE EXCEPTION 'A profile''s rate-source policy is pinned once at provisioning and cannot change'
+    RAISE EXCEPTION 'Rate-source policy versions are immutable; append a new effective-dated version'
         USING ERRCODE = '55000';
 END;
 $$;
@@ -39,11 +47,15 @@ EXECUTE FUNCTION prevent_ecb_audit_truncation();
 -- existed was, in practice, priced by ECB -- it was the only rate source there
 -- ever was. Backfill their policy so posting continues to resolve a pinned
 -- source instead of finding none and refusing every future conversion.
-INSERT INTO profile_rate_source_policy (schema_id, native_currency, source_id, pivot_currency)
-SELECT id, accounting_currency, 'ecb', 'EUR'
+INSERT INTO profile_rate_source_policy (
+    schema_id, native_currency, source_id, pivot_currency,
+    effective_from, reason
+)
+SELECT id, accounting_currency, 'ecb', 'EUR', '-infinity'::DATE,
+       'Backfilled from the pre-policy ECB accounting configuration'
 FROM schemas
 WHERE accounting_currency IS NOT NULL
-ON CONFLICT (schema_id) DO NOTHING;
+ON CONFLICT (schema_id, effective_from) DO NOTHING;
 
 -- ecb_conversion_evidence generalization: record the pivot a hop's rate was quoted
 -- against, and which rate source produced it, as data rather than assuming both
@@ -71,6 +83,12 @@ COMMENT ON COLUMN ecb_conversion_evidence.source_id IS
 
 ALTER TABLE ecb_conversion_evidence
     DISABLE TRIGGER ecb_conversion_evidence_append_only;
+
+-- The original constraint branches on the old determination-method names. Drop
+-- it before renaming those values; otherwise updating an existing official row
+-- falls through to its no-rate ELSE branch and the migration fails.
+ALTER TABLE ecb_conversion_evidence
+    DROP CONSTRAINT ecb_conversion_evidence_rate_source_exclusive;
 
 UPDATE ecb_conversion_evidence
     SET determination_method = 'already_same_currency'
@@ -103,6 +121,44 @@ ALTER TABLE ecb_conversion_evidence
 ALTER TABLE ecb_conversion_evidence
     ADD CONSTRAINT ecb_conversion_evidence_source_id_exclusive CHECK (
         (determination_method = 'already_same_currency') = (source_id IS NULL)
+    );
+
+ALTER TABLE ecb_conversion_evidence
+    ADD CONSTRAINT ecb_conversion_evidence_rate_source_exclusive CHECK (
+        CASE determination_method
+            WHEN 'official_reference_rate' THEN
+                rate_observation_id IS NOT NULL
+                AND rate_date IS NOT NULL
+                AND units_per_eur IS NOT NULL
+                AND custom_rate_table_definition_id IS NULL
+                AND custom_rate_record_id IS NULL
+                AND custom_rate_row_revision IS NULL
+                AND custom_rate_note IS NULL
+            WHEN 'custom_rate' THEN
+                rate_observation_id IS NULL
+                AND rate_date IS NOT NULL
+                AND units_per_eur IS NOT NULL
+                AND custom_rate_table_definition_id IS NOT NULL
+                AND custom_rate_record_id IS NOT NULL
+                AND custom_rate_row_revision IS NOT NULL
+            WHEN 'manual_rate' THEN
+                rate_observation_id IS NULL
+                AND rate_date IS NOT NULL
+                AND units_per_eur IS NOT NULL
+                AND custom_rate_table_definition_id IS NULL
+                AND custom_rate_record_id IS NULL
+                AND custom_rate_row_revision IS NULL
+                AND custom_rate_note IS NULL
+                AND BTRIM(selection_reason) <> ''
+            ELSE
+                rate_observation_id IS NULL
+                AND rate_date IS NULL
+                AND units_per_eur IS NULL
+                AND custom_rate_table_definition_id IS NULL
+                AND custom_rate_record_id IS NULL
+                AND custom_rate_row_revision IS NULL
+                AND custom_rate_note IS NULL
+        END
     );
 
 ALTER TABLE ecb_conversion_evidence

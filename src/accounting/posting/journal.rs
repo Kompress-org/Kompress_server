@@ -1589,7 +1589,7 @@ async fn convert_posting_line_to_base(
         return Ok(None);
     }
     let (native_currency, native_source) =
-        native_currency_rate_source_on_connection(connection, profile_name)
+        native_currency_rate_source_on_connection(connection, profile_name, transaction_date)
             .await
             .map_err(conversion_evidence_error)?;
     let selection = resolve_exchange_rate_selection(

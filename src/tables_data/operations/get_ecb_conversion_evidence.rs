@@ -104,6 +104,7 @@ pub async fn list_ecb_conversion_evidence(
                   evidence.pivot_currency,
                   evidence.policy_source_id,
                   evidence.observation_source_id,
+                  evidence.rate_source_policy_id,
                   evidence.derived_from_evidence_id,
                   evidence.conversion_context,
                   evidence.conversion_basis_date,
@@ -119,16 +120,12 @@ pub async fn list_ecb_conversion_evidence(
                   evidence.selection_reason,
                   evidence.selected_by_user_id,
                   evidence.created_at AS evidence_created_at,
-                  observation.observation_hash,
-                  observation.source_payload_hash,
-                  observation.fetched_at AS rate_fetched_at,
-                  observation.import_batch_id,
-                  batch.endpoint AS source_endpoint
+                  evidence.observation_hash,
+                  evidence.source_payload_hash,
+                  evidence.rate_fetched_at,
+                  evidence.source_import_batch_id AS import_batch_id,
+                  evidence.source_endpoint
            FROM ecb_conversion_evidence evidence
-           LEFT JOIN ecb_reference_rate_observations observation
-             ON observation.id = evidence.rate_observation_id
-           LEFT JOIN ecb_import_batches batch
-             ON batch.id = observation.import_batch_id
            WHERE evidence.table_definition_id = $1
              AND evidence.record_id = $2
              AND evidence.column_physical_name = $3
@@ -204,6 +201,9 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
         policy_source_id: row.try_get("policy_source_id").map_err(row_read_error)?,
         observation_source_id: row
             .try_get("observation_source_id")
+            .map_err(row_read_error)?,
+        rate_source_policy_id: row
+            .try_get("rate_source_policy_id")
             .map_err(row_read_error)?,
         derived_from_evidence_id: row
             .try_get("derived_from_evidence_id")

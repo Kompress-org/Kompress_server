@@ -29,6 +29,53 @@ pub struct EcbRateObservation {
     pub source_payload_hash: String,
     pub observation_hash: String,
     pub import_batch_id: i64,
+    pub source_endpoint: String,
+}
+
+/// One normalized quote published by a single-pivot source. Every provider
+/// adapter must normalize its raw convention (including lot sizes such as
+/// "100 JPY") to `foreign units per one pivot unit` before the quote reaches
+/// the conversion engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PivotQuote {
+    pub pivot_currency: EcbCurrency,
+    pub foreign_currency: EcbCurrency,
+    pub units_per_pivot: Decimal,
+}
+
+impl PivotQuote {
+    pub fn new(
+        pivot_currency: EcbCurrency,
+        foreign_currency: EcbCurrency,
+        units_per_pivot: Decimal,
+    ) -> Result<Self, EcbError> {
+        if pivot_currency == foreign_currency || units_per_pivot <= Decimal::ZERO {
+            return Err(EcbError::InvalidRateSelection(
+                "a pivot quote requires two different currencies and a positive rate".to_string(),
+            ));
+        }
+        Ok(Self {
+            pivot_currency,
+            foreign_currency,
+            units_per_pivot,
+        })
+    }
+}
+
+/// Provider-neutral official observation used by conversion and evidence. Raw
+/// provider records remain provider-specific; an adapter snapshots their common
+/// immutable provenance into this shape before entering the generic core.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfficialRateObservation {
+    pub source_id: &'static str,
+    pub observation_id: i64,
+    pub quote: PivotQuote,
+    pub rate_date: Date,
+    pub fetched_at: Timestamp,
+    pub source_payload_hash: String,
+    pub observation_hash: String,
+    pub import_batch_id: Option<i64>,
+    pub source_endpoint: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,7 +139,7 @@ pub struct ManualRateObservation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConversionRate {
     AlreadySameCurrency,
-    Official(EcbRateObservation),
+    Official(OfficialRateObservation),
     Custom(CustomRateObservation),
     Manual(ManualRateObservation),
 }
@@ -161,12 +208,12 @@ impl IntoPivotConversion {
     /// the profile it was entered under.
     pub fn observation_source_id(&self) -> Option<&'static str> {
         match &self.rate {
-            ConversionRate::Official(_) => self.source_id,
+            ConversionRate::Official(observation) => Some(observation.source_id),
             _ => None,
         }
     }
 
-    pub fn rate_observation(&self) -> Option<&EcbRateObservation> {
+    pub fn rate_observation(&self) -> Option<&OfficialRateObservation> {
         match &self.rate {
             ConversionRate::Official(observation) => Some(observation),
             _ => None,
@@ -205,7 +252,7 @@ impl IntoPivotConversion {
     pub fn units_per_pivot(&self) -> Option<Decimal> {
         match &self.rate {
             ConversionRate::AlreadySameCurrency => None,
-            ConversionRate::Official(observation) => Some(observation.units_per_eur),
+            ConversionRate::Official(observation) => Some(observation.quote.units_per_pivot),
             ConversionRate::Custom(custom) => Some(custom.units_per_pivot),
             ConversionRate::Manual(manual) => Some(manual.units_per_pivot),
         }
@@ -241,7 +288,7 @@ fn rate_date_of(rate: &ConversionRate) -> Option<Date> {
 fn units_per_pivot_of(rate: &ConversionRate) -> Option<Decimal> {
     match rate {
         ConversionRate::AlreadySameCurrency => None,
-        ConversionRate::Official(observation) => Some(observation.units_per_eur),
+        ConversionRate::Official(observation) => Some(observation.quote.units_per_pivot),
         ConversionRate::Custom(custom) => Some(custom.units_per_pivot),
         ConversionRate::Manual(manual) => Some(manual.units_per_pivot),
     }
@@ -295,12 +342,12 @@ impl FromPivotConversion {
     /// See [`IntoPivotConversion::observation_source_id`].
     pub fn observation_source_id(&self) -> Option<&'static str> {
         match &self.rate {
-            ConversionRate::Official(_) => self.source_id,
+            ConversionRate::Official(observation) => Some(observation.source_id),
             _ => None,
         }
     }
 
-    pub fn rate_observation(&self) -> Option<&EcbRateObservation> {
+    pub fn rate_observation(&self) -> Option<&OfficialRateObservation> {
         match &self.rate {
             ConversionRate::Official(observation) => Some(observation),
             _ => None,
@@ -356,6 +403,7 @@ pub struct PostingConversion {
     pub(super) native_money: IsoMoney,
     pub(super) into_pivot: Option<IntoPivotConversion>,
     pub(super) from_pivot: Option<FromPivotConversion>,
+    pub(super) policy_id: Option<i64>,
 }
 
 impl PostingConversion {
@@ -365,6 +413,7 @@ impl PostingConversion {
             native_money: money,
             into_pivot: None,
             from_pivot: None,
+            policy_id: None,
         }
     }
 
@@ -374,6 +423,7 @@ impl PostingConversion {
             native_money: hop.pivot_money(),
             into_pivot: Some(hop),
             from_pivot: None,
+            policy_id: None,
         }
     }
 
@@ -383,6 +433,7 @@ impl PostingConversion {
             native_money: hop.native_money(),
             into_pivot: None,
             from_pivot: Some(hop),
+            policy_id: None,
         }
     }
 
@@ -393,6 +444,7 @@ impl PostingConversion {
             native_money: from_pivot.native_money(),
             into_pivot: Some(into_pivot),
             from_pivot: Some(from_pivot),
+            policy_id: None,
         }
     }
 
@@ -414,6 +466,15 @@ impl PostingConversion {
 
     pub fn from_pivot(&self) -> Option<&FromPivotConversion> {
         self.from_pivot.as_ref()
+    }
+
+    pub fn policy_id(&self) -> Option<i64> {
+        self.policy_id
+    }
+
+    pub(super) fn attach_policy(mut self, policy_id: i64) -> Self {
+        self.policy_id = Some(policy_id);
+        self
     }
 }
 

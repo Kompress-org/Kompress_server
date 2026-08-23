@@ -146,11 +146,14 @@ async fn load_observation(
     rate_date: Date,
 ) -> Result<Option<EcbRateObservation>, EcbError> {
     let row = sqlx::query(
-        r#"SELECT id, rate_date, currency, units_per_eur, fetched_at,
-                  source_payload_hash, observation_hash, import_batch_id
-           FROM ecb_reference_rate_observations
-           WHERE currency = $1 AND rate_date = $2
-           ORDER BY fetched_at DESC, id DESC
+        r#"SELECT observation.id, observation.rate_date, observation.currency,
+                  observation.units_per_eur, observation.fetched_at,
+                  observation.source_payload_hash, observation.observation_hash,
+                  observation.import_batch_id, batch.endpoint AS source_endpoint
+           FROM ecb_reference_rate_observations observation
+           JOIN ecb_import_batches batch ON batch.id = observation.import_batch_id
+           WHERE observation.currency = $1 AND observation.rate_date = $2
+           ORDER BY observation.fetched_at DESC, observation.id DESC
            LIMIT 1"#,
     )
     .bind(currency.code())
@@ -173,5 +176,6 @@ fn row_to_observation(row: sqlx::postgres::PgRow) -> Result<EcbRateObservation, 
         source_payload_hash: row.try_get("source_payload_hash")?,
         observation_hash: row.try_get("observation_hash")?,
         import_batch_id: row.try_get("import_batch_id")?,
+        source_endpoint: row.try_get("source_endpoint")?,
     })
 }
