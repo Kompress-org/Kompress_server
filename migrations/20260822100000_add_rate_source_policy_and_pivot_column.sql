@@ -1,5 +1,6 @@
--- A profile's native currency is priced by exactly one rate source, decided once
--- when accounting is provisioned and never changed silently afterward. Today only
+-- A profile's native currency is priced by exactly one effective rate source. The
+-- initial choice is made when accounting is provisioned and never changes silently.
+-- A deliberate change appends an effective-dated immutable version. Today only
 -- ECB is implemented (pivot EUR), but pinning the source and its pivot explicitly,
 -- rather than assuming EUR everywhere, is what lets a second source (for example a
 -- national central bank whose own currency is the pivot) be added later without
@@ -54,7 +55,7 @@ INSERT INTO profile_rate_source_policy (
 SELECT id, accounting_currency, 'ecb', 'EUR', '-infinity'::DATE,
        'Backfilled from the pre-policy ECB accounting configuration'
 FROM schemas
-WHERE accounting_currency IS NOT NULL
+WHERE accounting_currency = 'EUR'
 ON CONFLICT (schema_id, effective_from) DO NOTHING;
 
 -- ecb_conversion_evidence generalization: record the pivot a hop's rate was quoted

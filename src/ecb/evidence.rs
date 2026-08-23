@@ -5,8 +5,8 @@ use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::{
-    ConversionRate, CustomRateObservation, EcbCurrency, EcbError, OfficialRateObservation,
-    IntoPivotConversion, FromPivotConversion, PostedValueReference, PostingConversion,
+    ConversionRate, CustomRateObservation, EcbCurrency, EcbError, FromPivotConversion,
+    IntoPivotConversion, OfficialRateObservation, PostedValueReference, PostingConversion,
     required_publication_date,
 };
 
@@ -244,6 +244,60 @@ async fn require_money_column(
     Ok(())
 }
 
+/// Resolve and verify the immutable policy version that governed this value on
+/// its conversion basis date. Posting normally supplies the already-resolved ID,
+/// while the standalone evidence API reaches the same answer from the value's
+/// table. Keeping this check here prevents either call path from writing an
+/// unpinned rate or associating evidence with another profile's policy.
+async fn require_rate_source_policy(
+    connection: &mut PgConnection,
+    posted_value: &PostedValueReference,
+    policy_source_id: Option<&str>,
+    pivot_currency: EcbCurrency,
+    conversion_basis_date: Date,
+    supplied_policy_id: Option<i64>,
+) -> Result<Option<i64>, EcbError> {
+    let Some(policy_source_id) = policy_source_id else {
+        if supplied_policy_id.is_some() {
+            return Err(EcbError::InvalidEvidence(
+                "same-currency evidence must not reference a rate-source policy".to_string(),
+            ));
+        }
+        return Ok(None);
+    };
+
+    let policy = sqlx::query_as::<_, (i64, String, String)>(
+        r#"SELECT policy.id, policy.source_id, policy.pivot_currency
+           FROM table_definitions definition
+           JOIN profile_rate_source_policy policy
+             ON policy.schema_id = definition.schema_id
+           WHERE definition.id = $1
+             AND policy.effective_from <= $2
+           ORDER BY policy.effective_from DESC
+           LIMIT 1"#,
+    )
+    .bind(posted_value.table_definition_id)
+    .bind(conversion_basis_date.to_sqlx())
+    .fetch_optional(&mut *connection)
+    .await?
+    .ok_or_else(|| {
+        EcbError::InvalidEvidence(
+            "the evidence target has no effective rate-source policy".to_string(),
+        )
+    })?;
+
+    if supplied_policy_id.is_some_and(|id| id != policy.0)
+        || policy.1 != policy_source_id
+        || policy.2 != pivot_currency.code()
+    {
+        return Err(EcbError::InvalidEvidence(
+            "conversion does not match the target profile's effective rate-source policy"
+                .to_string(),
+        ));
+    }
+    Ok(Some(policy.0))
+}
+
 async fn save_conversion_evidence_on_connection(
     connection: &mut PgConnection,
     posted_value: &PostedValueReference,
@@ -253,6 +307,15 @@ async fn save_conversion_evidence_on_connection(
 ) -> Result<i64, EcbError> {
     require_money_column(connection, posted_value).await?;
     validate_conversion(connection, conversion).await?;
+    let rate_source_policy_id = require_rate_source_policy(
+        connection,
+        posted_value,
+        conversion.policy_source_id(),
+        conversion.pivot_currency(),
+        conversion.context().conversion_basis_date(),
+        rate_source_policy_id,
+    )
+    .await?;
 
     let official = conversion.rate_observation();
     let rate_observation_id = official.map(|observation| observation.observation_id);
@@ -310,6 +373,15 @@ async fn save_native_conversion_evidence_on_connection(
 ) -> Result<i64, EcbError> {
     require_money_column(connection, posted_value).await?;
     validate_native_conversion(connection, conversion).await?;
+    let rate_source_policy_id = require_rate_source_policy(
+        connection,
+        posted_value,
+        conversion.policy_source_id(),
+        conversion.pivot_currency(),
+        conversion.context().conversion_basis_date(),
+        rate_source_policy_id,
+    )
+    .await?;
 
     let official = conversion.rate_observation();
     let rate_observation_id = official.map(|observation| observation.observation_id);
@@ -491,7 +563,12 @@ async fn validate_conversion(
             "pivot amount does not match the official rate".to_string(),
         ));
     }
-    validate_official_observation(connection, observation, conversion.context()).await
+    super::rate_source::validate_official_rate_observation(
+        connection,
+        observation,
+        conversion.context(),
+    )
+    .await
 }
 
 async fn validate_native_conversion(
@@ -504,7 +581,9 @@ async fn validate_native_conversion(
                 "a euro-to-native-currency conversion always applies a rate".to_string(),
             ));
         }
-        ConversionRate::Custom(custom) => return validate_native_custom_conversion(conversion, custom),
+        ConversionRate::Custom(custom) => {
+            return validate_native_custom_conversion(conversion, custom);
+        }
         ConversionRate::Manual(manual) => {
             if conversion.native_currency().is_eur() {
                 return Err(EcbError::InvalidEvidence(
@@ -558,27 +637,15 @@ async fn validate_native_conversion(
             "native-currency amount does not match the official rate".to_string(),
         ));
     }
-    validate_official_observation(connection, observation, conversion.context()).await
+    super::rate_source::validate_official_rate_observation(
+        connection,
+        observation,
+        conversion.context(),
+    )
+    .await
 }
 
-/// Dispatch official provenance validation to the provider adapter. The generic
-/// conversion model never contains a provider-specific observation type.
-async fn validate_official_observation(
-    connection: &mut PgConnection,
-    observation: &OfficialRateObservation,
-    context: super::EcbConversionContext,
-) -> Result<(), EcbError> {
-    match observation.source_id {
-        super::native_conversion::ECB_SOURCE_ID => {
-            validate_stored_ecb_observation(connection, observation, context).await
-        }
-        source_id => Err(EcbError::InvalidEvidence(format!(
-            "official rate source '{source_id}' has no provenance validator"
-        ))),
-    }
-}
-
-async fn validate_stored_ecb_observation(
+pub(crate) async fn validate_stored_ecb_observation(
     connection: &mut PgConnection,
     observation: &OfficialRateObservation,
     context: super::EcbConversionContext,

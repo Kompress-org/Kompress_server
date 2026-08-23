@@ -17,8 +17,8 @@ use super::selection::ResolvedExchangeRateSelection;
 use super::{
     ConversionRate, EcbConversionContext, EcbCurrency, EcbError, FromPivotConversion,
     IntoPivotConversion, ManualRateObservation, OfficialRateObservation, PivotQuote,
-    PostingConversion, RateSourceDescriptor, RateSourceInfo, convert_to_eur_on_connection, custom_rate_on_connection,
-    ecb_observation_on_connection, required_publication_date,
+    PostingConversion, RateSourceDescriptor, RateSourceInfo, convert_to_eur_on_connection,
+    custom_rate_on_connection, ecb_observation_on_connection, required_publication_date,
 };
 use crate::column_types::money::IsoMoney;
 
@@ -66,9 +66,9 @@ async fn convert_from_eur_with_custom_rate_on_connection(
     let custom = custom_rate_on_connection(connection, profile_name, native_currency, rate_date)
         .await?
         .ok_or_else(|| EcbError::CustomRateNotEntered {
-        currency: native_currency.code().to_string(),
-        date: rate_date,
-    })?;
+            currency: native_currency.code().to_string(),
+            date: rate_date,
+        })?;
     let native_money = native_currency.checked_money_from_pivot(
         pivot_money,
         EcbCurrency::eur(),
@@ -91,8 +91,11 @@ fn convert_from_eur_with_manual_rate(
     rate_date: Date,
     context: EcbConversionContext,
 ) -> Result<FromPivotConversion, EcbError> {
-    let native_money =
-        native_currency.checked_money_from_pivot(pivot_money, EcbCurrency::eur(), units_per_pivot)?;
+    let native_money = native_currency.checked_money_from_pivot(
+        pivot_money,
+        EcbCurrency::eur(),
+        units_per_pivot,
+    )?;
     Ok(FromPivotConversion {
         pivot_money,
         native_money,
@@ -117,8 +120,13 @@ async fn convert_from_eur_with_selection_on_connection(
 ) -> Result<FromPivotConversion, EcbError> {
     let mut conversion = match selection.source() {
         ExchangeRateSource::Official => {
-            convert_from_eur_on_connection(connection, pivot_money, native_currency, selection.context())
-                .await?
+            convert_from_eur_on_connection(
+                connection,
+                pivot_money,
+                native_currency,
+                selection.context(),
+            )
+            .await?
         }
         ExchangeRateSource::SavedCustom => {
             convert_from_eur_with_custom_rate_on_connection(
@@ -144,7 +152,9 @@ async fn convert_from_eur_with_selection_on_connection(
             )?
         }
         ExchangeRateSource::Unspecified => {
-            return Err(EcbError::InvalidRateSelection("source is required".to_string()));
+            return Err(EcbError::InvalidRateSelection(
+                "source is required".to_string(),
+            ));
         }
     };
     conversion.selection_reason = selection.reason().to_string();
@@ -199,6 +209,7 @@ pub(crate) fn ecb_official_observation(
     })
 }
 
+#[tonic::async_trait]
 impl RateSourceDescriptor for EcbPivotSource {
     fn id(&self) -> &'static str {
         ECB_SOURCE_ID
@@ -215,8 +226,22 @@ impl RateSourceDescriptor for EcbPivotSource {
     fn describe_coverage(&self) -> &'static str {
         "EUR and whatever ECB publishes a reference rate for"
     }
+
+    fn converter(&self) -> &dyn PivotRateSource {
+        self
+    }
+
+    async fn validate_official_observation(
+        &self,
+        connection: &mut PgConnection,
+        observation: &OfficialRateObservation,
+        context: EcbConversionContext,
+    ) -> Result<(), EcbError> {
+        super::evidence::validate_stored_ecb_observation(connection, observation, context).await
+    }
 }
 
+#[tonic::async_trait]
 impl PivotRateSource for EcbPivotSource {
     fn pivot_currency(&self) -> EcbCurrency {
         EcbCurrency::eur()
@@ -229,8 +254,13 @@ impl PivotRateSource for EcbPivotSource {
         money: IsoMoney,
         selection: ResolvedExchangeRateSelection,
     ) -> Result<IntoPivotConversion, EcbError> {
-        super::convert_to_eur_with_selection_on_connection(connection, profile_name, money, selection)
-            .await
+        super::convert_to_eur_with_selection_on_connection(
+            connection,
+            profile_name,
+            money,
+            selection,
+        )
+        .await
     }
 
     async fn from_pivot(
@@ -292,7 +322,9 @@ pub(crate) async fn convert_to_native_currency_with_selection_on_connection(
     selection: ResolvedExchangeRateSelection,
 ) -> Result<PostingConversion, EcbError> {
     let source_currency = EcbCurrency::from_iso(original_money.currency());
-    if source_currency != native_currency && !super::pinned_source_covers_currency(native_source, source_currency) {
+    if source_currency != native_currency
+        && !super::pinned_source_covers_currency(native_source, source_currency)
+    {
         return Err(EcbError::InvalidRateSelection(format!(
             "'{}' cannot be converted for this profile: its pinned rate source '{}' covers only \
              {}",
@@ -302,24 +334,16 @@ pub(crate) async fn convert_to_native_currency_with_selection_on_connection(
         )));
     }
 
-    let conversion = match native_source.id {
-        "ecb" => {
-            convert_via_pivot(
-                &EcbPivotSource,
-                connection,
-                profile_name,
-                original_money,
-                native_currency,
-                selection,
-            )
-            .await?
-        }
-        other => {
-            return Err(EcbError::Database(format!(
-                "Rate source '{other}' has no conversion implementation"
-            )));
-        }
-    };
+    let source = super::rate_source::registered_conversion_source(native_source)?;
+    let conversion = convert_via_pivot(
+        source,
+        connection,
+        profile_name,
+        original_money,
+        native_currency,
+        selection,
+    )
+    .await?;
     Ok(conversion.attach_policy(native_source.policy_id))
 }
 
@@ -367,9 +391,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(*conversion.native_money().amount(), dec!(250));
-        assert_eq!(
-            conversion.native_money().currency().iso_alpha_code,
-            "CZK"
-        );
+        assert_eq!(conversion.native_money().currency().iso_alpha_code, "CZK");
     }
 }

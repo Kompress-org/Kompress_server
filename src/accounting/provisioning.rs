@@ -42,13 +42,10 @@ const LINE_COLUMNS: [(&str, &str); 13] = [
 ];
 
 /// A profile keeps one set of books in one currency, the way a legal entity does.
-/// Any ISO-4217 currency may be chosen: conversion of a foreign accounting case
-/// relies on ECB reference rates, which are always quoted against the euro, so a
-/// non-EUR native currency is reached by an extra euro hop rather than a direct
-/// rate. Whether ECB actually publishes a rate for a given currency (and for a
-/// given foreign currency the books need to convert from) is a per-date data
-/// question, not a provisioning-time one -- it is checked the same way for every
-/// currency, native or foreign, the moment a conversion is actually needed.
+/// Any ISO-4217 code is syntactically valid here, but provisioning succeeds only
+/// when a registered source uses that currency as its own pivot. That deliberately
+/// prevents silently treating a cross-rate from an unrelated provider as the
+/// profile's authoritative native-currency rate.
 fn require_supported_accounting_currency(
     accounting_currency: Option<&str>,
     profile_name: &str,
@@ -99,7 +96,9 @@ pub async fn provision_journal_system_table(
     .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to inspect accounting metadata: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to inspect accounting metadata: {error}"))
+    })?;
     if !existing.is_empty() {
         let complete = existing.len() == 2
             && existing
@@ -366,7 +365,7 @@ fn managed_accounting_table(
                 currency: None,
                 required: false,
                 quantity_ledger: false,
-                            // A system table's columns are declared, not generated.
+                // A system table's columns are declared, not generated.
                 generated_from_display_name: None,
                 generated_role: None,
             })

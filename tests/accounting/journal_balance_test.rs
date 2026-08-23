@@ -902,23 +902,38 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
     .expect("automatic posting must accept an explicit manual rate");
     assert!(inserted.inserted_id > 0);
 
-    let evidence =
-        sqlx::query_as::<_, (Decimal, String, String, Uuid)>(sqlx::AssertSqlSafe(format!(
-            r#"SELECT line.amount, evidence.determination_method,
-                      evidence.selection_reason, evidence.selected_by_user_id
+    let evidence = sqlx::query_as::<
+        _,
+        (
+            Decimal,
+            String,
+            String,
+            Uuid,
+            Option<String>,
+            Option<String>,
+            Option<i64>,
+        ),
+    >(sqlx::AssertSqlSafe(format!(
+        r#"SELECT line.amount, evidence.determination_method,
+                      evidence.selection_reason, evidence.selected_by_user_id,
+                      evidence.policy_source_id, evidence.observation_source_id,
+                      evidence.rate_source_policy_id
                FROM "{profile_name}".journal_lines line
                JOIN ecb_conversion_evidence evidence
                  ON evidence.id = line.conversion_evidence_id
                WHERE line.source_record_id = $1"#
-        )))
-        .bind(inserted.inserted_id)
-        .fetch_one(&pool)
-        .await
-        .expect("automatic posting evidence must exist");
+    )))
+    .bind(inserted.inserted_id)
+    .fetch_one(&pool)
+    .await
+    .expect("automatic posting evidence must exist");
     assert_eq!(evidence.0, dec!(100));
     assert_eq!(evidence.1, "manual_rate");
     assert_eq!(evidence.2, "Rate stated on the accounting document");
     assert_eq!(evidence.3, accountant_id);
+    assert_eq!(evidence.4.as_deref(), Some("ecb"));
+    assert!(evidence.5.is_none());
+    assert!(evidence.6.is_some());
 }
 
 #[tokio::test]

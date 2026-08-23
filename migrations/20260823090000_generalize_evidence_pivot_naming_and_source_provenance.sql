@@ -85,14 +85,68 @@ ALTER TABLE ecb_conversion_evidence
     );
 
 ALTER TABLE ecb_conversion_evidence
+    ADD CONSTRAINT ecb_conversion_evidence_policy_reference_exclusive CHECK (
+        (determination_method = 'already_same_currency') = (rate_source_policy_id IS NULL)
+    );
+
+-- A plain FK proves that the policy version exists, but not that it belongs to
+-- this value's profile or governed this date/source/pivot. Enforce those
+-- cross-table invariants at the database boundary as well as in Rust so audit
+-- correctness does not depend on every future writer using one code path.
+CREATE FUNCTION validate_conversion_evidence_rate_source_policy()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    selected_policy profile_rate_source_policy%ROWTYPE;
+    target_schema_id BIGINT;
+BEGIN
+    IF NEW.determination_method = 'already_same_currency' THEN
+        RETURN NEW;
+    END IF;
+
+    SELECT schema_id
+      INTO target_schema_id
+      FROM table_definitions
+     WHERE id = NEW.table_definition_id;
+
+    SELECT *
+      INTO selected_policy
+      FROM profile_rate_source_policy
+     WHERE id = NEW.rate_source_policy_id;
+
+    IF selected_policy.id IS NULL
+       OR selected_policy.schema_id IS DISTINCT FROM target_schema_id
+       OR selected_policy.source_id IS DISTINCT FROM NEW.policy_source_id
+       OR selected_policy.pivot_currency IS DISTINCT FROM NEW.pivot_currency
+       OR selected_policy.effective_from > NEW.conversion_basis_date
+       OR EXISTS (
+            SELECT 1
+              FROM profile_rate_source_policy later_policy
+             WHERE later_policy.schema_id = selected_policy.schema_id
+               AND later_policy.effective_from <= NEW.conversion_basis_date
+               AND later_policy.effective_from > selected_policy.effective_from
+       )
+    THEN
+        RAISE EXCEPTION 'Conversion evidence does not reference its profile''s effective rate-source policy'
+            USING ERRCODE = '23514';
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER ecb_conversion_evidence_policy_valid
+BEFORE INSERT ON ecb_conversion_evidence
+FOR EACH ROW
+EXECUTE FUNCTION validate_conversion_evidence_rate_source_policy();
+
+ALTER TABLE ecb_conversion_evidence
     ADD CONSTRAINT ecb_conversion_evidence_official_provenance CHECK (
-        determination_method <> 'official_reference_rate'
-        OR (
-            observation_hash IS NOT NULL
-            AND source_payload_hash IS NOT NULL
-            AND rate_fetched_at IS NOT NULL
-            AND source_endpoint IS NOT NULL
-        )
+        (determination_method = 'official_reference_rate') = (observation_hash IS NOT NULL)
+        AND (determination_method = 'official_reference_rate') = (source_payload_hash IS NOT NULL)
+        AND (determination_method = 'official_reference_rate') = (rate_fetched_at IS NOT NULL)
+        AND (determination_method = 'official_reference_rate') = (source_endpoint IS NOT NULL)
     );
 
 -- `rate_observation_id` is provider-local and is disambiguated by

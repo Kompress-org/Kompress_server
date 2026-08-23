@@ -776,6 +776,9 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
     assert_eq!(evidence.custom_rate_row_revision, Some(1));
     assert_eq!(evidence.custom_rate_note.as_deref(), Some("as agreed"));
     assert!(evidence.rate_observation_id.is_none());
+    assert_eq!(evidence.policy_source_id.as_deref(), Some("ecb"));
+    assert!(evidence.observation_source_id.is_none());
+    assert!(evidence.rate_source_policy_id.is_some());
 }
 
 fn foreign_posting(

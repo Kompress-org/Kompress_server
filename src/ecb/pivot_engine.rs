@@ -15,7 +15,10 @@ use common::proto::komp_ac::ecb::ExchangeRateSource;
 use sqlx::PgConnection;
 
 use super::selection::ResolvedExchangeRateSelection;
-use super::{EcbConversionContext, EcbCurrency, EcbError, FromPivotConversion, IntoPivotConversion, PostingConversion};
+use super::{
+    EcbConversionContext, EcbCurrency, EcbError, FromPivotConversion, IntoPivotConversion,
+    PostingConversion,
+};
 use crate::column_types::money::IsoMoney;
 
 /// A single-pivot rate source: every rate it publishes is quoted against its own
@@ -23,7 +26,8 @@ use crate::column_types::money::IsoMoney;
 /// so a second source (for example a national central bank whose own currency is
 /// the pivot, publishing rates ECB does not) plugs in by implementing it, not by
 /// touching the conversion algorithm.
-pub(crate) trait PivotRateSource {
+#[tonic::async_trait]
+pub(crate) trait PivotRateSource: Sync {
     /// The currency every rate this source publishes is quoted against.
     fn pivot_currency(&self) -> EcbCurrency;
 
@@ -77,7 +81,7 @@ pub(crate) trait PivotRateSource {
 /// purely from comparing `original_money`'s currency, `native_currency`, and
 /// `source.pivot_currency()` -- the only three currencies that can ever matter
 /// for a single-pivot source.
-pub(crate) async fn convert_via_pivot<S: PivotRateSource>(
+pub(crate) async fn convert_via_pivot<S: PivotRateSource + ?Sized>(
     source: &S,
     connection: &mut PgConnection,
     profile_name: &str,
@@ -91,8 +95,7 @@ pub(crate) async fn convert_via_pivot<S: PivotRateSource>(
     if source_currency == native_currency {
         if selection.source() == ExchangeRateSource::Manual {
             return Err(EcbError::InvalidRateSelection(
-                "a manual rate cannot be applied when no currency conversion is needed"
-                    .to_string(),
+                "a manual rate cannot be applied when no currency conversion is needed".to_string(),
             ));
         }
         return Ok(PostingConversion::unchanged(original_money));
@@ -106,7 +109,13 @@ pub(crate) async fn convert_via_pivot<S: PivotRateSource>(
     }
     if source_currency == pivot_currency {
         let hop = source
-            .from_pivot(connection, profile_name, original_money, native_currency, &selection)
+            .from_pivot(
+                connection,
+                profile_name,
+                original_money,
+                native_currency,
+                &selection,
+            )
             .await?;
         return Ok(PostingConversion::single_hop_from_pivot(hop));
     }
@@ -168,6 +177,7 @@ mod tests {
         }
     }
 
+    #[tonic::async_trait]
     impl PivotRateSource for FakeCzkPivotSource {
         fn pivot_currency(&self) -> EcbCurrency {
             EcbCurrency::from_user_input("CZK").unwrap()
@@ -180,7 +190,8 @@ mod tests {
             money: IsoMoney,
             selection: ResolvedExchangeRateSelection,
         ) -> Result<IntoPivotConversion, EcbError> {
-            self.into_pivot_official(connection, money, selection.context()).await
+            self.into_pivot_official(connection, money, selection.context())
+                .await
         }
 
         async fn from_pivot(
@@ -191,8 +202,13 @@ mod tests {
             target_currency: EcbCurrency,
             selection: &ResolvedExchangeRateSelection,
         ) -> Result<FromPivotConversion, EcbError> {
-            self.from_pivot_official(connection, pivot_money, target_currency, selection.context())
-                .await
+            self.from_pivot_official(
+                connection,
+                pivot_money,
+                target_currency,
+                selection.context(),
+            )
+            .await
         }
 
         async fn into_pivot_official(
@@ -355,7 +371,9 @@ mod tests {
         .unwrap();
 
         let into_pivot = conversion.into_pivot().expect("first hop into the pivot");
-        let from_pivot = conversion.from_pivot().expect("second hop out of the pivot");
+        let from_pivot = conversion
+            .from_pivot()
+            .expect("second hop out of the pivot");
         assert_eq!(into_pivot.pivot_money(), from_pivot.pivot_money());
         assert_eq!(*into_pivot.pivot_money().amount(), dec!(2000));
         assert_eq!(into_pivot.pivot_money().currency().iso_alpha_code, "CZK");

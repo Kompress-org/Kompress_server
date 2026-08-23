@@ -698,12 +698,11 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
 
 /// ECB's pivot is EUR, full stop -- it can never be the source pinned for a
 /// native currency other than EUR, because ECB has no rate quoted against
-/// anything else. This matters for more than tidiness: Czech law requires a
-/// CZK-native profile to translate foreign currency at CNB's own directly
-/// published rate (zakon o ucetnictvi Sec. 24(6)-(7)), not a rate derived by
-/// composing two other institutions' rates through EUR. Provisioning a
-/// CZK-native profile must therefore be refused today (no CNB source is
-/// registered yet), not silently served through ECB.
+/// anything else. Choosing an authoritative provider is accounting policy,
+/// not something the generic engine should infer by composing rates from an
+/// unrelated source. Provisioning a CZK-native profile must therefore be
+/// refused today (no CZK-pivot source is registered yet), not silently served
+/// through ECB.
 #[tokio::test]
 async fn a_native_currency_ecb_does_not_pivot_on_is_refused_at_provisioning() {
     use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
@@ -875,7 +874,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     let response = list_ecb_conversion_evidence(
         &pool,
         ListEcbConversionEvidenceRequest {
-            profile_name,
+            profile_name: profile_name.clone(),
             table_name: "invoice".to_string(),
             record_id: 42,
             column_name: "total_eur".to_string(),
@@ -890,6 +889,18 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     assert!(!response.has_more);
     assert_eq!(response.evidence.len(), 1);
     let evidence = &response.evidence[0];
+    let expected_policy_id = sqlx::query_scalar::<_, i64>(
+        r#"SELECT policy.id
+           FROM profile_rate_source_policy policy
+           JOIN schemas profile ON profile.id = policy.schema_id
+           WHERE profile.name = $1
+           ORDER BY policy.effective_from DESC
+           LIMIT 1"#,
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(evidence.evidence_id, evidence_id);
     assert_eq!(evidence.row_revision, 7);
     assert_eq!(evidence.original_amount, "100");
@@ -898,6 +909,9 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     assert_eq!(evidence.rate_date.as_deref(), Some("2026-07-03"));
     assert_eq!(evidence.units_per_pivot.as_deref(), Some("2"));
     assert_eq!(evidence.rate_observation_id, Some(observation_id));
+    assert_eq!(evidence.policy_source_id.as_deref(), Some("ecb"));
+    assert_eq!(evidence.observation_source_id.as_deref(), Some("ecb"));
+    assert_eq!(evidence.rate_source_policy_id, Some(expected_policy_id));
     assert_eq!(
         evidence.observation_hash.as_deref(),
         Some(expected_observation_hash.as_str())

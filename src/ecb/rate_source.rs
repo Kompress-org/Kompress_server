@@ -8,12 +8,13 @@
 //! new native currency; from then on the profile's own pinned policy is asked
 //! directly whether it covers a given transaction's currency, never the registry.
 
-use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
+use sqlx::{PgConnection, PgPool, Postgres, Row, Transaction};
 
 use super::native_conversion::ECB_PIVOT_SOURCE;
-use super::{EcbCurrency, EcbError};
+use super::pivot_engine::PivotRateSource;
+use super::{EcbConversionContext, EcbCurrency, EcbError, OfficialRateObservation};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RateSourceInfo {
@@ -27,6 +28,7 @@ pub struct RateSourceInfo {
 /// object-safe (unlike [`super::pivot_engine::PivotRateSource`], which needs
 /// async methods to actually perform a conversion) so a plain registry of
 /// trait objects can hold every implemented source.
+#[tonic::async_trait]
 pub(crate) trait RateSourceDescriptor: Sync {
     fn id(&self) -> &'static str;
     fn pivot_currency(&self) -> EcbCurrency;
@@ -37,6 +39,21 @@ pub(crate) trait RateSourceDescriptor: Sync {
     /// Human-readable description of what this source covers, for error
     /// messages naming what actually is supported.
     fn describe_coverage(&self) -> &'static str;
+
+    /// The provider's conversion adapter. Returning it from the registry keeps
+    /// conversion orchestration free of a source-ID switch.
+    fn converter(&self) -> &dyn PivotRateSource;
+
+    /// Verify that an official observation still matches the provider's own
+    /// immutable raw store and publication rules before evidence is appended.
+    /// The generic evidence engine dispatches through this hook and therefore
+    /// never needs to know a provider's tables or provenance format.
+    async fn validate_official_observation(
+        &self,
+        connection: &mut PgConnection,
+        observation: &OfficialRateObservation,
+        context: EcbConversionContext,
+    ) -> Result<(), EcbError>;
 }
 
 /// Every currently-implemented rate source. Adding a second one (for example a
@@ -47,10 +64,42 @@ pub(crate) trait RateSourceDescriptor: Sync {
 static REGISTERED_SOURCES: &[&dyn RateSourceDescriptor] = &[&ECB_PIVOT_SOURCE];
 
 fn known_source(id: &str) -> Option<&'static dyn RateSourceDescriptor> {
-    REGISTERED_SOURCES.iter().copied().find(|source| source.id() == id)
+    REGISTERED_SOURCES
+        .iter()
+        .copied()
+        .find(|source| source.id() == id)
 }
 
-/// Pin a profile's native-currency rate source at provisioning time. Pinning is
+pub(crate) async fn validate_official_rate_observation(
+    connection: &mut PgConnection,
+    observation: &OfficialRateObservation,
+    context: EcbConversionContext,
+) -> Result<(), EcbError> {
+    let source = known_source(observation.source_id).ok_or_else(|| {
+        EcbError::InvalidEvidence(format!(
+            "official rate source '{}' is not registered",
+            observation.source_id
+        ))
+    })?;
+    source
+        .validate_official_observation(connection, observation, context)
+        .await
+}
+
+pub(crate) fn registered_conversion_source(
+    source: RateSourceInfo,
+) -> Result<&'static dyn PivotRateSource, EcbError> {
+    known_source(source.id)
+        .map(RateSourceDescriptor::converter)
+        .ok_or_else(|| {
+            EcbError::Database(format!(
+                "Rate source '{}' has no registered conversion implementation",
+                source.id
+            ))
+        })
+}
+
+/// Pin a profile's native-currency rate source at provisioning time.
 /// Provisioning creates the initial immutable version. Later policy changes are
 /// represented by new effective-dated rows rather than mutating this one.
 ///
@@ -61,14 +110,11 @@ fn known_source(id: &str) -> Option<&'static dyn RateSourceDescriptor> {
 ///
 /// A currency can only be *natively* pinned to a source whose own pivot it is
 /// -- `covers_currency` is not enough here. ECB covers CZK (it publishes a
-/// euro-referenced CZK rate), but ECB's pivot is EUR, not CZK; pinning a CZK
-/// native currency to ECB would mean pricing every foreign transaction as a
-/// derived cross-rate through EUR, which is not what Czech law requires and
-/// not the rate a CZK-native profile is legally entitled to book at (CZK
-/// bookkeeping must translate foreign currency at CNB's own directly
-/// published rate for that currency -- zakon o ucetnictvi Sec. 24(6)-(7)).
-/// Only a source whose pivot equals the requested native currency may be
-/// pinned as its source.
+/// euro-referenced CZK rate), but ECB's pivot is EUR, not CZK. Pinning a CZK
+/// native currency to ECB would silently choose a derived cross-rate policy.
+/// That policy decision belongs in an explicit CZK source implementation, not
+/// in generic conversion plumbing. Only a source whose pivot equals the
+/// requested native currency may be pinned here.
 pub(crate) async fn pin_native_currency_rate_source(
     tx: &mut Transaction<'_, Postgres>,
     schema_id: i64,
@@ -168,9 +214,21 @@ pub(crate) async fn native_currency_rate_source_on_connection(
     let native_currency = EcbCurrency::from_stored_code(&row.1)?;
     let pivot_currency = EcbCurrency::from_stored_code(&row.3)?;
     let id = known_source(&row.2)
-        .ok_or_else(|| EcbError::Database(format!("Unknown rate source '{}' pinned for a profile", row.2)))?
+        .ok_or_else(|| {
+            EcbError::Database(format!(
+                "Unknown rate source '{}' pinned for a profile",
+                row.2
+            ))
+        })?
         .id();
-    Ok((native_currency, RateSourceInfo { policy_id: row.0, id, pivot_currency }))
+    Ok((
+        native_currency,
+        RateSourceInfo {
+            policy_id: row.0,
+            id,
+            pivot_currency,
+        },
+    ))
 }
 
 pub(crate) async fn native_currency_rate_source(
