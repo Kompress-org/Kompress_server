@@ -83,7 +83,7 @@ pub async fn list_ecb_conversion_evidence(
                WHERE table_definition_id = $1
                  AND record_id = $2
                  AND column_physical_name = $3
-                 AND determination_method IN ('ecb_reference_rate', 'custom_rate', 'manual_rate')
+                 AND determination_method IN ('official_reference_rate', 'custom_rate', 'manual_rate')
            )"#,
     )
     .bind(table_definition_id)
@@ -101,13 +101,16 @@ pub async fn list_ecb_conversion_evidence(
                   evidence.original_currency,
                   evidence.converted_amount,
                   evidence.converted_currency,
+                  evidence.pivot_currency,
+                  evidence.policy_source_id,
+                  evidence.observation_source_id,
                   evidence.derived_from_evidence_id,
                   evidence.conversion_context,
                   evidence.conversion_basis_date,
                   evidence.determination_method,
                   evidence.rounding_method,
                   evidence.rate_date,
-                  evidence.units_per_eur,
+                  evidence.units_per_pivot,
                   evidence.rate_observation_id,
                   evidence.custom_rate_table_definition_id,
                   evidence.custom_rate_record_id,
@@ -161,8 +164,8 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
         .try_get::<Option<jiff_sqlx::Date>, _>("rate_date")
         .map_err(row_read_error)?
         .map(|date| date.to_jiff().to_string());
-    let units_per_eur = row
-        .try_get::<Option<Decimal>, _>("units_per_eur")
+    let units_per_pivot = row
+        .try_get::<Option<Decimal>, _>("units_per_pivot")
         .map_err(row_read_error)?
         .map(|rate| rate.to_string());
     let rate_fetched_at = row
@@ -197,6 +200,11 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
         original_currency,
         converted_amount: converted_money.amount().to_string(),
         converted_currency,
+        pivot_currency: row.try_get("pivot_currency").map_err(row_read_error)?,
+        policy_source_id: row.try_get("policy_source_id").map_err(row_read_error)?,
+        observation_source_id: row
+            .try_get("observation_source_id")
+            .map_err(row_read_error)?,
         derived_from_evidence_id: row
             .try_get("derived_from_evidence_id")
             .map_err(row_read_error)?,
@@ -211,7 +219,7 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<EcbConversionEvidence, 
             .map_err(row_read_error)?,
         rounding_method: row.try_get("rounding_method").map_err(row_read_error)?,
         rate_date,
-        units_per_eur,
+        units_per_pivot,
         rate_observation_id: row.try_get("rate_observation_id").map_err(row_read_error)?,
         observation_hash: row.try_get("observation_hash").map_err(row_read_error)?,
         source_payload_hash: row.try_get("source_payload_hash").map_err(row_read_error)?,

@@ -84,29 +84,43 @@ impl EcbConversionContext {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManualRateObservation {
     pub rate_date: Date,
-    pub units_per_eur: Decimal,
+    pub units_per_pivot: Decimal,
 }
 
 /// Where the rate that produced a euro figure came from. Euro input needs no rate; a
 /// foreign amount records whichever conversion path the caller explicitly selected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConversionRate {
-    AlreadyEur,
-    Ecb(EcbRateObservation),
+    AlreadySameCurrency,
+    Official(EcbRateObservation),
     Custom(CustomRateObservation),
     Manual(ManualRateObservation),
 }
 
+/// One hop of a pivot-based conversion: `original_money`, in some currency other
+/// than the pivot, converted into `pivot_money`, in the pivot currency. Reusable
+/// by any single-pivot rate source (see `PivotRateSource` in `pivot_engine.rs`);
+/// ECB is the only one that constructs it today, and its pivot is always EUR, but
+/// nothing here assumes that -- `pivot_money.currency()` is the pivot.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EurConversion {
+pub struct IntoPivotConversion {
     pub(super) original_money: IsoMoney,
-    pub(super) eur_money: IsoMoney,
+    pub(super) pivot_money: IsoMoney,
     pub(super) context: EcbConversionContext,
     pub(super) rate: ConversionRate,
     pub(super) selection_reason: String,
+    /// Which rate source's policy governs this hop's profile ("ecb" for every
+    /// hop today), or `None` for an `already_same_currency` hop, where no
+    /// source was consulted at all. This is about which policy applies, not
+    /// about whether *this particular* rate was actually supplied by that
+    /// source -- a custom or manual override still happens under the
+    /// profile's pinned policy, but the policy's source did not itself
+    /// produce the override. See [`Self::observation_source_id`] for that
+    /// narrower question.
+    pub(super) source_id: Option<&'static str>,
 }
 
-impl EurConversion {
+impl IntoPivotConversion {
     pub fn original_money(&self) -> IsoMoney {
         self.original_money
     }
@@ -115,8 +129,12 @@ impl EurConversion {
         EcbCurrency::from_iso(self.original_money.currency())
     }
 
-    pub fn eur_money(&self) -> IsoMoney {
-        self.eur_money
+    pub fn pivot_money(&self) -> IsoMoney {
+        self.pivot_money
+    }
+
+    pub fn pivot_currency(&self) -> EcbCurrency {
+        EcbCurrency::from_iso(self.pivot_money.currency())
     }
 
     pub fn context(&self) -> EcbConversionContext {
@@ -127,9 +145,30 @@ impl EurConversion {
         &self.rate
     }
 
+    /// The rate source whose policy governs this hop's profile, or `None` for
+    /// an `already_same_currency` hop. See [`Self::observation_source_id`]
+    /// for whether that source actually supplied this specific rate.
+    pub fn policy_source_id(&self) -> Option<&'static str> {
+        self.source_id
+    }
+
+    /// The rate source that actually supplied this hop's rate as its own
+    /// official observation -- `None` for a custom or manual override (a
+    /// human entered those, not the policy's source) and for
+    /// `already_same_currency` (nothing was consulted). Recording this
+    /// separately from [`Self::policy_source_id`] is what keeps a manual
+    /// override from being misattributed to the source that merely governs
+    /// the profile it was entered under.
+    pub fn observation_source_id(&self) -> Option<&'static str> {
+        match &self.rate {
+            ConversionRate::Official(_) => self.source_id,
+            _ => None,
+        }
+    }
+
     pub fn rate_observation(&self) -> Option<&EcbRateObservation> {
         match &self.rate {
-            ConversionRate::Ecb(observation) => Some(observation),
+            ConversionRate::Official(observation) => Some(observation),
             _ => None,
         }
     }
@@ -155,20 +194,20 @@ impl EurConversion {
     /// Publication date of the rate that was applied, whoever supplied it.
     pub fn rate_date(&self) -> Option<Date> {
         match &self.rate {
-            ConversionRate::AlreadyEur => None,
-            ConversionRate::Ecb(observation) => Some(observation.rate_date),
+            ConversionRate::AlreadySameCurrency => None,
+            ConversionRate::Official(observation) => Some(observation.rate_date),
             ConversionRate::Custom(custom) => Some(custom.rate_date),
             ConversionRate::Manual(manual) => Some(manual.rate_date),
         }
     }
 
-    /// The rate that was applied, quoted as foreign units per euro.
-    pub fn units_per_eur(&self) -> Option<Decimal> {
+    /// The rate that was applied, quoted as foreign units per one pivot unit.
+    pub fn units_per_pivot(&self) -> Option<Decimal> {
         match &self.rate {
-            ConversionRate::AlreadyEur => None,
-            ConversionRate::Ecb(observation) => Some(observation.units_per_eur),
-            ConversionRate::Custom(custom) => Some(custom.units_per_eur),
-            ConversionRate::Manual(manual) => Some(manual.units_per_eur),
+            ConversionRate::AlreadySameCurrency => None,
+            ConversionRate::Official(observation) => Some(observation.units_per_eur),
+            ConversionRate::Custom(custom) => Some(custom.units_per_pivot),
+            ConversionRate::Manual(manual) => Some(manual.units_per_pivot),
         }
     }
 
@@ -183,8 +222,8 @@ impl EurConversion {
 
 fn determination_method_of(rate: &ConversionRate) -> &'static str {
     match rate {
-        ConversionRate::AlreadyEur => super::EUR_DETERMINATION_METHOD,
-        ConversionRate::Ecb(_) => super::ECB_DETERMINATION_METHOD,
+        ConversionRate::AlreadySameCurrency => super::SAME_CURRENCY_DETERMINATION_METHOD,
+        ConversionRate::Official(_) => super::OFFICIAL_DETERMINATION_METHOD,
         ConversionRate::Custom(_) => super::CUSTOM_DETERMINATION_METHOD,
         ConversionRate::Manual(_) => super::MANUAL_DETERMINATION_METHOD,
     }
@@ -192,41 +231,44 @@ fn determination_method_of(rate: &ConversionRate) -> &'static str {
 
 fn rate_date_of(rate: &ConversionRate) -> Option<Date> {
     match rate {
-        ConversionRate::AlreadyEur => None,
-        ConversionRate::Ecb(observation) => Some(observation.rate_date),
+        ConversionRate::AlreadySameCurrency => None,
+        ConversionRate::Official(observation) => Some(observation.rate_date),
         ConversionRate::Custom(custom) => Some(custom.rate_date),
         ConversionRate::Manual(manual) => Some(manual.rate_date),
     }
 }
 
-fn units_per_eur_of(rate: &ConversionRate) -> Option<Decimal> {
+fn units_per_pivot_of(rate: &ConversionRate) -> Option<Decimal> {
     match rate {
-        ConversionRate::AlreadyEur => None,
-        ConversionRate::Ecb(observation) => Some(observation.units_per_eur),
-        ConversionRate::Custom(custom) => Some(custom.units_per_eur),
-        ConversionRate::Manual(manual) => Some(manual.units_per_eur),
+        ConversionRate::AlreadySameCurrency => None,
+        ConversionRate::Official(observation) => Some(observation.units_per_eur),
+        ConversionRate::Custom(custom) => Some(custom.units_per_pivot),
+        ConversionRate::Manual(manual) => Some(manual.units_per_pivot),
     }
 }
 
-/// The euro amount converted into a profile's native currency, for a profile whose
-/// books are kept in a currency other than EUR. ECB (and anything standing in for
-/// it) only ever quotes rates against the euro, so reaching a native currency other
-/// than EUR is always this: one hop out of EUR, using that native currency's own
-/// `units_per_eur` rate. It never appears for a profile that keeps its books in EUR,
-/// and it is never itself an `already_eur`-style passthrough, because it only exists
-/// when the native currency is not EUR.
+/// The mirror of `IntoPivotConversion`: `pivot_money`, in the pivot currency,
+/// converted into `native_money`, in a profile's native currency. Reusable by any
+/// single-pivot rate source; it never appears when the native currency already
+/// is the pivot, and never as an `already_same_currency`-style passthrough,
+/// because that case needs no rate at all.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NativeCurrencyConversion {
-    pub(super) eur_money: IsoMoney,
+pub struct FromPivotConversion {
+    pub(super) pivot_money: IsoMoney,
     pub(super) native_money: IsoMoney,
     pub(super) context: EcbConversionContext,
     pub(super) rate: ConversionRate,
     pub(super) selection_reason: String,
+    pub(super) source_id: Option<&'static str>,
 }
 
-impl NativeCurrencyConversion {
-    pub fn eur_money(&self) -> IsoMoney {
-        self.eur_money
+impl FromPivotConversion {
+    pub fn pivot_money(&self) -> IsoMoney {
+        self.pivot_money
+    }
+
+    pub fn pivot_currency(&self) -> EcbCurrency {
+        EcbCurrency::from_iso(self.pivot_money.currency())
     }
 
     pub fn native_money(&self) -> IsoMoney {
@@ -245,9 +287,22 @@ impl NativeCurrencyConversion {
         &self.rate
     }
 
+    /// See [`IntoPivotConversion::policy_source_id`].
+    pub fn policy_source_id(&self) -> Option<&'static str> {
+        self.source_id
+    }
+
+    /// See [`IntoPivotConversion::observation_source_id`].
+    pub fn observation_source_id(&self) -> Option<&'static str> {
+        match &self.rate {
+            ConversionRate::Official(_) => self.source_id,
+            _ => None,
+        }
+    }
+
     pub fn rate_observation(&self) -> Option<&EcbRateObservation> {
         match &self.rate {
-            ConversionRate::Ecb(observation) => Some(observation),
+            ConversionRate::Official(observation) => Some(observation),
             _ => None,
         }
     }
@@ -274,8 +329,8 @@ impl NativeCurrencyConversion {
         rate_date_of(&self.rate)
     }
 
-    pub fn units_per_eur(&self) -> Option<Decimal> {
-        units_per_eur_of(&self.rate)
+    pub fn units_per_pivot(&self) -> Option<Decimal> {
+        units_per_pivot_of(&self.rate)
     }
 
     pub fn determination_method(&self) -> &'static str {
@@ -288,17 +343,19 @@ impl NativeCurrencyConversion {
 }
 
 /// The full conversion of a posting line into whatever currency a profile keeps its
-/// books in. Most profiles keep euro books, so `to_eur` alone carries the entire
-/// conversion the way it always has. A profile whose native currency is not EUR
-/// needs `from_eur` too: ECB has no direct rate between two non-euro currencies, so
-/// such a case is always reached by two hops, original currency to EUR and then EUR
-/// to the native currency, chained through the same euro amount.
+/// books in, entirely in terms of a pivot currency rather than any specific one.
+/// Most profiles keep pivot-currency books, so `into_pivot` alone carries the
+/// entire conversion. A profile whose native currency is not the pivot needs
+/// `from_pivot` too: a single-pivot source has no direct rate between two
+/// non-pivot currencies, so that case is always reached by two hops, original
+/// currency into the pivot and then the pivot into the native currency, chained
+/// through the same pivot-currency amount.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PostingConversion {
     pub(super) original_money: IsoMoney,
     pub(super) native_money: IsoMoney,
-    pub(super) to_eur: Option<EurConversion>,
-    pub(super) from_eur: Option<NativeCurrencyConversion>,
+    pub(super) into_pivot: Option<IntoPivotConversion>,
+    pub(super) from_pivot: Option<FromPivotConversion>,
 }
 
 impl PostingConversion {
@@ -306,36 +363,36 @@ impl PostingConversion {
         Self {
             original_money: money,
             native_money: money,
-            to_eur: None,
-            from_eur: None,
+            into_pivot: None,
+            from_pivot: None,
         }
     }
 
-    pub(super) fn single_hop_to_eur(hop: EurConversion) -> Self {
+    pub(super) fn single_hop_into_pivot(hop: IntoPivotConversion) -> Self {
         Self {
             original_money: hop.original_money(),
-            native_money: hop.eur_money(),
-            to_eur: Some(hop),
-            from_eur: None,
+            native_money: hop.pivot_money(),
+            into_pivot: Some(hop),
+            from_pivot: None,
         }
     }
 
-    pub(super) fn single_hop_from_eur(hop: NativeCurrencyConversion) -> Self {
+    pub(super) fn single_hop_from_pivot(hop: FromPivotConversion) -> Self {
         Self {
-            original_money: hop.eur_money(),
+            original_money: hop.pivot_money(),
             native_money: hop.native_money(),
-            to_eur: None,
-            from_eur: Some(hop),
+            into_pivot: None,
+            from_pivot: Some(hop),
         }
     }
 
-    pub(super) fn chained(to_eur: EurConversion, from_eur: NativeCurrencyConversion) -> Self {
-        debug_assert_eq!(to_eur.eur_money(), from_eur.eur_money());
+    pub(super) fn chained(into_pivot: IntoPivotConversion, from_pivot: FromPivotConversion) -> Self {
+        debug_assert_eq!(into_pivot.pivot_money(), from_pivot.pivot_money());
         Self {
-            original_money: to_eur.original_money(),
-            native_money: from_eur.native_money(),
-            to_eur: Some(to_eur),
-            from_eur: Some(from_eur),
+            original_money: into_pivot.original_money(),
+            native_money: from_pivot.native_money(),
+            into_pivot: Some(into_pivot),
+            from_pivot: Some(from_pivot),
         }
     }
 
@@ -351,12 +408,12 @@ impl PostingConversion {
         self.native_money
     }
 
-    pub fn to_eur(&self) -> Option<&EurConversion> {
-        self.to_eur.as_ref()
+    pub fn into_pivot(&self) -> Option<&IntoPivotConversion> {
+        self.into_pivot.as_ref()
     }
 
-    pub fn from_eur(&self) -> Option<&NativeCurrencyConversion> {
-        self.from_eur.as_ref()
+    pub fn from_pivot(&self) -> Option<&FromPivotConversion> {
+        self.from_pivot.as_ref()
     }
 }
 
@@ -433,6 +490,25 @@ pub enum EcbError {
     InvalidImport(String),
     #[error("ECB conversion evidence is invalid: {0}")]
     InvalidEvidence(String),
+    #[error(
+        "No rate source is registered for currency {currency}; supported currencies are EUR and \
+         whatever ECB publishes a reference rate for"
+    )]
+    NoRateSourceForCurrency { currency: String },
+    #[error(
+        "Profile '{profile}' pinned its native currency as {pinned}, which cannot change to \
+         {requested} -- a profile's rate-source policy is fixed at provisioning"
+    )]
+    RateSourcePolicyConflict {
+        profile: String,
+        pinned: String,
+        requested: String,
+    },
+    #[error(
+        "Profile '{profile}' has not pinned a rate-source policy; accounting must be provisioned \
+         before conversions can be resolved"
+    )]
+    RateSourcePolicyMissing { profile: String },
 }
 
 impl From<sqlx::Error> for EcbError {

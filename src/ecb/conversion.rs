@@ -1,14 +1,15 @@
 use rust_decimal::Decimal;
 use sqlx::{PgConnection, PgPool};
 
+use super::native_conversion::ECB_SOURCE_ID;
 use super::{
-    ConversionRate, EcbConversionContext, EcbCurrency, EcbError, EurConversion,
+    ConversionRate, EcbConversionContext, EcbCurrency, EcbError, IntoPivotConversion,
     ecb_observation_on_connection, required_publication_date,
 };
 use crate::column_types::money::IsoMoney;
 
-pub const ECB_DETERMINATION_METHOD: &str = "ecb_reference_rate";
-pub const EUR_DETERMINATION_METHOD: &str = "already_eur";
+pub const OFFICIAL_DETERMINATION_METHOD: &str = "official_reference_rate";
+pub const SAME_CURRENCY_DETERMINATION_METHOD: &str = "already_same_currency";
 pub const MANUAL_DETERMINATION_METHOD: &str = "manual_rate";
 pub const NO_ROUNDING_METHOD: &str = "none";
 
@@ -17,9 +18,9 @@ pub async fn convert_to_eur(
     pool: &PgPool,
     original_money: IsoMoney,
     context: EcbConversionContext,
-) -> Result<EurConversion, EcbError> {
+) -> Result<IntoPivotConversion, EcbError> {
     if EcbCurrency::from_iso(original_money.currency()).is_eur() {
-        return Ok(already_eur_conversion(original_money, context));
+        return Ok(already_same_currency_conversion(original_money, context));
     }
     let mut connection = pool.acquire().await?;
     convert_to_eur_on_connection(&mut connection, original_money, context).await
@@ -29,10 +30,10 @@ pub(crate) async fn convert_to_eur_on_connection(
     connection: &mut PgConnection,
     original_money: IsoMoney,
     context: EcbConversionContext,
-) -> Result<EurConversion, EcbError> {
+) -> Result<IntoPivotConversion, EcbError> {
     let currency = EcbCurrency::from_iso(original_money.currency());
     if currency.is_eur() {
-        return Ok(already_eur_conversion(original_money, context));
+        return Ok(already_same_currency_conversion(original_money, context));
     }
 
     let rate_date = required_publication_date(context)?;
@@ -43,26 +44,28 @@ pub(crate) async fn convert_to_eur_on_connection(
         context.conversion_basis_date(),
     )
     .await?;
-    let eur_money = convert_foreign_money_to_eur(original_money, observation.units_per_eur)?;
-    Ok(EurConversion {
+    let pivot_money = convert_foreign_money_to_eur(original_money, observation.units_per_eur)?;
+    Ok(IntoPivotConversion {
         original_money,
-        eur_money,
+        pivot_money,
         context,
-        rate: ConversionRate::Ecb(observation),
+        rate: ConversionRate::Official(observation),
         selection_reason: String::new(),
+        source_id: Some(ECB_SOURCE_ID),
     })
 }
 
-fn already_eur_conversion(
+fn already_same_currency_conversion(
     original_money: IsoMoney,
     context: EcbConversionContext,
-) -> EurConversion {
-    EurConversion {
+) -> IntoPivotConversion {
+    IntoPivotConversion {
         original_money,
-        eur_money: original_money,
+        pivot_money: original_money,
         context,
-        rate: ConversionRate::AlreadyEur,
+        rate: ConversionRate::AlreadySameCurrency,
         selection_reason: String::new(),
+        source_id: None,
     }
 }
 
@@ -70,7 +73,11 @@ pub(crate) fn convert_foreign_money_to_eur(
     money: IsoMoney,
     units_per_eur: Decimal,
 ) -> Result<IsoMoney, EcbError> {
-    EcbCurrency::from_iso(money.currency()).checked_eur_money(money, units_per_eur)
+    EcbCurrency::from_iso(money.currency()).checked_money_into_pivot(
+        money,
+        EcbCurrency::eur(),
+        units_per_eur,
+    )
 }
 
 #[cfg(test)]

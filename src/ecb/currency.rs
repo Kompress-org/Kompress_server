@@ -42,10 +42,17 @@ impl EcbCurrency {
         Self(currency)
     }
 
-    pub fn checked_eur_money(
+    /// `self` is the foreign currency `money` is denominated in; `pivot` is the
+    /// currency being produced. `units_per_pivot` is always "how many units of
+    /// `self` equal one unit of `pivot`," which is how every single-pivot rate
+    /// source (ECB against EUR, or anything else against its own pivot) quotes
+    /// a currency. Nothing here assumes the pivot is EUR -- callers that only
+    /// ever deal with ECB simply always pass [`Self::eur`].
+    pub fn checked_money_into_pivot(
         self,
         money: IsoMoney,
-        units_per_eur: rust_decimal::Decimal,
+        pivot: EcbCurrency,
+        units_per_pivot: rust_decimal::Decimal,
     ) -> Result<IsoMoney, EcbError> {
         if money.currency() != self.as_iso() {
             return Err(EcbError::InvalidCurrency(
@@ -53,28 +60,26 @@ impl EcbCurrency {
             ));
         }
         let converted =
-            divide_money(money, units_per_eur).map_err(|_| EcbError::ArithmeticOverflow)?;
-        Ok(Money::from_decimal(*converted.amount(), iso::EUR))
+            divide_money(money, units_per_pivot).map_err(|_| EcbError::ArithmeticOverflow)?;
+        Ok(Money::from_decimal(*converted.amount(), pivot.as_iso()))
     }
 
-    /// The mirror of [`Self::checked_eur_money`]: `self` names the currency being
-    /// produced rather than the one being consumed. ECB (and anything standing in
-    /// for it, such as a custom or manual rate) only ever quotes a currency against
-    /// the euro, so a native currency other than EUR is always reached by applying
-    /// its own `units_per_eur` rate to a euro amount, never by combining two
-    /// non-euro currencies' rates directly.
-    pub fn checked_money_from_eur(
+    /// The mirror of [`Self::checked_money_into_pivot`]: `self` names the
+    /// currency being produced rather than the one being consumed, and
+    /// `pivot_money` must already be denominated in `pivot`.
+    pub fn checked_money_from_pivot(
         self,
-        eur_money: IsoMoney,
-        units_per_eur: rust_decimal::Decimal,
+        pivot_money: IsoMoney,
+        pivot: EcbCurrency,
+        units_per_pivot: rust_decimal::Decimal,
     ) -> Result<IsoMoney, EcbError> {
-        if eur_money.currency() != iso::EUR {
+        if pivot_money.currency() != pivot.as_iso() {
             return Err(EcbError::InvalidCurrency(
-                eur_money.currency().iso_alpha_code.to_string(),
+                pivot_money.currency().iso_alpha_code.to_string(),
             ));
         }
         let converted =
-            multiply_money(eur_money, units_per_eur).map_err(|_| EcbError::ArithmeticOverflow)?;
+            multiply_money(pivot_money, units_per_pivot).map_err(|_| EcbError::ArithmeticOverflow)?;
         Ok(Money::from_decimal(*converted.amount(), self.as_iso()))
     }
 }

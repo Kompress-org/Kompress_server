@@ -283,6 +283,14 @@ pub async fn resolve_db_column_names(
 
 /// Provision accounting and explicitly add the administrator-owned custom-rate table.
 pub async fn provision_accounting(pool: &PgPool, profile_name: &str) {
+    provision_accounting_with_currency(pool, profile_name, "EUR").await
+}
+
+/// Same as `provision_accounting`, but keeping the profile's books in `currency`
+/// instead of always EUR -- for exercising a non-EUR-native profile through the
+/// real provisioning path rather than mutating `schemas.accounting_currency`
+/// directly, which would bypass rate-source-policy pinning entirely.
+pub async fn provision_accounting_with_currency(pool: &PgPool, profile_name: &str, currency: &str) {
     use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 
     // These isolated fixtures insert profile metadata directly instead of using
@@ -329,7 +337,7 @@ pub async fn provision_accounting(pool: &PgPool, profile_name: &str) {
             PostTableDefinitionRequest {
                 profile_name: profile_name.to_string(),
                 table_name: "chart_of_accounts".to_string(),
-                accounting_currency: "EUR".to_string(),
+                accounting_currency: currency.to_string(),
                 columns: vec![ColumnDefinition {
                     name: "account".to_string(),
                     field_type: "account".to_string(),

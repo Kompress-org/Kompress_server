@@ -3,7 +3,10 @@ use jiff::civil::Date;
 use sqlx::{PgPool, Row};
 use tonic::Status;
 
-use super::{EcbCurrency, EcbError, convert_to_native_currency_with_selection, resolve_exchange_rate_selection};
+use super::{
+    EcbCurrency, EcbError, convert_to_native_currency_with_selection, native_currency_rate_source,
+    resolve_exchange_rate_selection,
+};
 use crate::column_types::money::{money_from_decimal, parse_decimal_exact};
 
 pub async fn preview_ecb_conversion(
@@ -32,7 +35,9 @@ pub async fn preview_ecb_conversion(
     }
     let original_money =
         money_from_decimal(amount, &request.original_currency).map_err(Status::invalid_argument)?;
-    let native_currency = profile_native_currency(pool, &request.profile_name).await?;
+    let (native_currency, native_source) = native_currency_rate_source(pool, &request.profile_name)
+        .await
+        .map_err(conversion_error_to_status)?;
     if request.exchange_rate_selection.is_some()
         && EcbCurrency::from_iso(original_money.currency()) == native_currency
     {
@@ -52,6 +57,7 @@ pub async fn preview_ecb_conversion(
         &request.profile_name,
         original_money,
         native_currency,
+        native_source,
         selection,
     )
     .await
@@ -63,18 +69,18 @@ pub async fn preview_ecb_conversion(
     let (
         determination_method,
         rate_date,
-        units_per_eur,
+        units_per_pivot,
         rate_observation_id,
         custom_rate_table_definition_id,
         custom_rate_record_id,
         custom_rate_row_revision,
         custom_rate_note,
         selection_reason,
-    ) = if let Some(from_eur) = conversion.from_eur() {
+    ) = if let Some(from_eur) = conversion.from_pivot() {
         (
             from_eur.determination_method().to_string(),
             from_eur.rate_date(),
-            from_eur.units_per_eur(),
+            from_eur.units_per_pivot(),
             from_eur.rate_observation().map(|observation| observation.id),
             from_eur.custom_rate().map(|custom| custom.table_definition_id),
             from_eur.custom_rate().map(|custom| custom.record_id),
@@ -82,11 +88,11 @@ pub async fn preview_ecb_conversion(
             from_eur.custom_rate().map(|custom| custom.note.clone()),
             from_eur.selection_reason().to_string(),
         )
-    } else if let Some(to_eur) = conversion.to_eur() {
+    } else if let Some(to_eur) = conversion.into_pivot() {
         (
             to_eur.determination_method().to_string(),
             to_eur.rate_date(),
-            to_eur.units_per_eur(),
+            to_eur.units_per_pivot(),
             to_eur.rate_observation().map(|observation| observation.id),
             to_eur.custom_rate().map(|custom| custom.table_definition_id),
             to_eur.custom_rate().map(|custom| custom.record_id),
@@ -147,7 +153,7 @@ pub async fn preview_ecb_conversion(
         determination_method,
         rounding_method: super::NO_ROUNDING_METHOD.to_string(),
         rate_date: rate_date.map(|date| date.to_string()),
-        units_per_eur: units_per_eur.map(|rate| rate.to_string()),
+        units_per_pivot: units_per_pivot.map(|rate| rate.to_string()),
         rate_observation_id,
         observation_hash,
         source_payload_hash,
@@ -162,32 +168,8 @@ pub async fn preview_ecb_conversion(
         applied_source,
         selection_reason,
         converted_currency: conversion.native_money().currency().iso_alpha_code.to_string(),
-        via_two_hop_conversion: conversion.to_eur().is_some() && conversion.from_eur().is_some(),
+        via_two_hop_conversion: conversion.into_pivot().is_some() && conversion.from_pivot().is_some(),
     })
-}
-
-/// The currency a profile keeps its books in, so a preview reflects what posting
-/// would actually do for that profile. A profile whose accounting has not been
-/// provisioned yet has no recorded currency; previewing then defaults to EUR, the
-/// same currency every profile was limited to before native currencies other than
-/// EUR were supported.
-async fn profile_native_currency(pool: &PgPool, profile_name: &str) -> Result<EcbCurrency, Status> {
-    let accounting_currency = sqlx::query_scalar::<_, Option<String>>(
-        r#"SELECT accounting_currency FROM schemas WHERE name = $1"#,
-    )
-    .bind(profile_name)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to resolve profile: {error}")))?
-    .ok_or_else(|| Status::not_found(format!("Profile '{profile_name}' was not found")))?;
-    match accounting_currency {
-        Some(currency) => EcbCurrency::from_stored_code(&currency).map_err(|_| {
-            crate::error::internal(format!(
-                "Profile '{profile_name}' has an invalid stored accounting currency"
-            ))
-        }),
-        None => Ok(EcbCurrency::eur()),
-    }
 }
 
 fn row_error(error: sqlx::Error) -> Status {
@@ -206,7 +188,9 @@ fn conversion_error_to_status(error: EcbError) -> Status {
         | EcbError::UnsupportedCurrencyForDate { .. }
         | EcbError::InvalidCustomRate { .. }
         | EcbError::CustomRateNotEntered { .. }
-        | EcbError::CustomRateTableMissing { .. } => Status::failed_precondition(error.to_string()),
+        | EcbError::CustomRateTableMissing { .. }
+        | EcbError::RateSourcePolicyMissing { .. } => Status::failed_precondition(error.to_string()),
+        EcbError::NoRateSourceForCurrency { .. } => Status::invalid_argument(error.to_string()),
         EcbError::ArithmeticOverflow => Status::out_of_range(error.to_string()),
         _ => crate::error::internal(error.to_string()),
     }

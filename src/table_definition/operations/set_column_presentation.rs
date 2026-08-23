@@ -174,7 +174,7 @@ async fn execute_set_column_presentation(
         if table_name == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME
             && matches!(
                 stored.display_name.as_str(),
-                "rate_date" | "currency" | "units_per_eur" | "note"
+                "rate_date" | "currency" | "units_per_pivot" | "note"
             )
             && stored.display_name != alias
         {

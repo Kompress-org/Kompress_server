@@ -19,9 +19,9 @@ use tonic::Status;
 use uuid::Uuid;
 
 use crate::ecb::{
-    EcbCurrency, EcbError, PostedValueReference, PostingConversion,
-    convert_to_native_currency_with_selection_on_connection, resolve_exchange_rate_selection,
-    save_posting_conversion_evidence_in_transaction,
+    EcbError, PostedValueReference, PostingConversion,
+    convert_to_native_currency_with_selection_on_connection, native_currency_rate_source_on_connection,
+    resolve_exchange_rate_selection, save_posting_conversion_evidence_in_transaction,
 };
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
 use crate::column_types::money::{
@@ -1588,11 +1588,10 @@ async fn convert_posting_line_to_base(
         }
         return Ok(None);
     }
-    let native_currency = EcbCurrency::from_stored_code(accounting_currency).map_err(|_| {
-        crate::error::internal(format!(
-            "Profile's accounting currency '{accounting_currency}' is not a valid stored currency code"
-        ))
-    })?;
+    let (native_currency, native_source) =
+        native_currency_rate_source_on_connection(connection, profile_name)
+            .await
+            .map_err(conversion_evidence_error)?;
     let selection = resolve_exchange_rate_selection(
         exchange_rate_selection,
         transaction_date,
@@ -1603,6 +1602,7 @@ async fn convert_posting_line_to_base(
         profile_name,
         *money,
         native_currency,
+        native_source,
         selection,
     )
     .await
@@ -1685,10 +1685,11 @@ fn conversion_evidence_error(error: EcbError) -> Status {
         | EcbError::InvalidCustomRate { .. }
         | EcbError::CustomRateNotEntered { .. }
         | EcbError::UnknownProfile { .. }
-        | EcbError::CustomRateTableMissing { .. } => Status::failed_precondition(error.to_string()),
-        EcbError::InvalidCurrency(_) | EcbError::InvalidRateSelection(_) => {
-            Status::invalid_argument(error.to_string())
-        }
+        | EcbError::CustomRateTableMissing { .. }
+        | EcbError::RateSourcePolicyMissing { .. } => Status::failed_precondition(error.to_string()),
+        EcbError::InvalidCurrency(_)
+        | EcbError::InvalidRateSelection(_)
+        | EcbError::NoRateSourceForCurrency { .. } => Status::invalid_argument(error.to_string()),
         other => crate::error::internal(format!("Failed to convert journal line: {other}")),
     }
 }

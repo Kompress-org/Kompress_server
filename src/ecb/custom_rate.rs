@@ -10,7 +10,7 @@ use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
 use crate::column_types::money::parse_decimal_exact;
 
 use super::{
-    ConversionRate, EcbConversionContext, EcbCurrency, EcbError, EurConversion,
+    ConversionRate, EcbConversionContext, EcbCurrency, EcbError, IntoPivotConversion,
     convert_foreign_money_to_eur, required_publication_date,
 };
 
@@ -22,6 +22,8 @@ pub const CUSTOM_DETERMINATION_METHOD: &str = "custom_rate";
 /// concurrent posts would each read no conflicting rate and then each insert
 /// one; only the index sees both.
 pub const ACTIVE_RATE_INDEX: &str = "custom_exchange_rates_active_rate";
+
+use super::native_conversion::ECB_SOURCE_ID;
 
 pub(crate) async fn constrain_custom_rate_table(
     tx: &mut Transaction<'_, Postgres>,
@@ -70,7 +72,7 @@ pub(crate) fn duplicate_custom_rate_status(error: &sqlx::Error) -> Option<Status
 pub(crate) fn validate_custom_rate_post_input(data: &HashMap<String, Value>) -> Result<(), Status> {
     validate_rate_date(required_string(data, "rate_date")?)?;
     validate_currency(required_string(data, "currency")?)?;
-    validate_units_per_eur(required_string(data, "units_per_eur")?)?;
+    validate_units_per_pivot(required_string(data, "units_per_pivot")?)?;
     Ok(())
 }
 
@@ -81,8 +83,8 @@ pub(crate) fn validate_custom_rate_put_input(data: &HashMap<String, Value>) -> R
     if data.contains_key("currency") {
         validate_currency(required_string(data, "currency")?)?;
     }
-    if data.contains_key("units_per_eur") {
-        validate_units_per_eur(required_string(data, "units_per_eur")?)?;
+    if data.contains_key("units_per_pivot") {
+        validate_units_per_pivot(required_string(data, "units_per_pivot")?)?;
     }
     Ok(())
 }
@@ -117,12 +119,12 @@ fn validate_currency(value: &str) -> Result<(), Status> {
     Ok(())
 }
 
-fn validate_units_per_eur(value: &str) -> Result<(), Status> {
+fn validate_units_per_pivot(value: &str) -> Result<(), Status> {
     let rate = parse_decimal_exact(value)
-        .map_err(|_| Status::invalid_argument("units_per_eur must be an exact decimal string"))?;
+        .map_err(|_| Status::invalid_argument("units_per_pivot must be an exact decimal string"))?;
     if rate <= Decimal::ZERO {
         return Err(Status::invalid_argument(
-            "units_per_eur must be greater than zero",
+            "units_per_pivot must be greater than zero",
         ));
     }
     Ok(())
@@ -141,7 +143,7 @@ pub struct CustomRateObservation {
     pub row_revision: i64,
     pub rate_date: Date,
     pub currency: EcbCurrency,
-    pub units_per_eur: Decimal,
+    pub units_per_pivot: Decimal,
     pub note: String,
 }
 
@@ -154,14 +156,15 @@ pub async fn convert_to_eur_with_custom_rate(
     profile_name: &str,
     original_money: crate::column_types::money::IsoMoney,
     context: EcbConversionContext,
-) -> Result<EurConversion, EcbError> {
+) -> Result<IntoPivotConversion, EcbError> {
     if EcbCurrency::from_iso(original_money.currency()).is_eur() {
-        return Ok(EurConversion {
+        return Ok(IntoPivotConversion {
             original_money,
-            eur_money: original_money,
+            pivot_money: original_money,
             context,
-            rate: ConversionRate::AlreadyEur,
+            rate: ConversionRate::AlreadySameCurrency,
             selection_reason: String::new(),
+            source_id: None,
         });
     }
     let mut connection = pool.acquire().await?;
@@ -179,15 +182,16 @@ pub(crate) async fn convert_to_eur_with_custom_rate_on_connection(
     profile_name: &str,
     original_money: crate::column_types::money::IsoMoney,
     context: EcbConversionContext,
-) -> Result<EurConversion, EcbError> {
+) -> Result<IntoPivotConversion, EcbError> {
     let currency = EcbCurrency::from_iso(original_money.currency());
     if currency.is_eur() {
-        return Ok(EurConversion {
+        return Ok(IntoPivotConversion {
             original_money,
-            eur_money: original_money,
+            pivot_money: original_money,
             context,
-            rate: ConversionRate::AlreadyEur,
+            rate: ConversionRate::AlreadySameCurrency,
             selection_reason: String::new(),
+            source_id: None,
         });
     }
 
@@ -198,14 +202,15 @@ pub(crate) async fn convert_to_eur_with_custom_rate_on_connection(
             currency: currency.code().to_string(),
             date: rate_date,
         })?;
-    let eur_money = convert_foreign_money_to_eur(original_money, custom.units_per_eur)?;
+    let pivot_money = convert_foreign_money_to_eur(original_money, custom.units_per_pivot)?;
 
-    Ok(EurConversion {
+    Ok(IntoPivotConversion {
         original_money,
-        eur_money,
+        pivot_money,
         context,
         rate: ConversionRate::Custom(custom),
         selection_reason: String::new(),
+        source_id: Some(ECB_SOURCE_ID),
     })
 }
 
@@ -245,7 +250,7 @@ pub(crate) async fn custom_rate_on_connection(
         })?;
 
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id, row_revision, {units_per_eur} AS units_per_eur,
+        r#"SELECT id, row_revision, {units_per_pivot} AS units_per_pivot,
                   COALESCE({note}, '') AS note
            FROM {}.{}
            WHERE {rate_date} = $1 AND {currency} = $2 AND deleted = FALSE"#,
@@ -253,7 +258,7 @@ pub(crate) async fn custom_rate_on_connection(
         quote_identifier(CUSTOM_EXCHANGE_RATES_TABLE_NAME),
         rate_date = quote_identifier(&columns.rate_date),
         currency = quote_identifier(&columns.currency),
-        units_per_eur = quote_identifier(&columns.units_per_eur),
+        units_per_pivot = quote_identifier(&columns.units_per_pivot),
         note = quote_identifier(&columns.note),
     )))
     .bind(rate_date.to_sqlx())
@@ -262,8 +267,8 @@ pub(crate) async fn custom_rate_on_connection(
     .await?;
 
     let Some(row) = row else { return Ok(None) };
-    let units_per_eur = row.try_get::<Decimal, _>("units_per_eur")?;
-    if units_per_eur <= Decimal::ZERO {
+    let units_per_pivot = row.try_get::<Decimal, _>("units_per_pivot")?;
+    if units_per_pivot <= Decimal::ZERO {
         return Err(EcbError::InvalidCustomRate {
             currency: currency.code().to_string(),
             date: rate_date,
@@ -277,7 +282,7 @@ pub(crate) async fn custom_rate_on_connection(
         row_revision: row.try_get("row_revision")?,
         rate_date,
         currency,
-        units_per_eur,
+        units_per_pivot,
         note: row.try_get("note")?,
     }))
 }
@@ -316,7 +321,7 @@ async fn custom_rate_definition_id(
 struct CustomRatePhysicalColumns {
     rate_date: String,
     currency: String,
-    units_per_eur: String,
+    units_per_pivot: String,
     note: String,
 }
 
@@ -331,7 +336,7 @@ where
         r#"SELECT display_name, physical_name
            FROM table_definition_columns
            WHERE table_definition_id = $1
-             AND display_name IN ('rate_date', 'currency', 'units_per_eur', 'note')"#,
+             AND display_name IN ('rate_date', 'currency', 'units_per_pivot', 'note')"#,
     )
     .bind(table_definition_id)
     .fetch_all(executor)
@@ -346,7 +351,7 @@ where
     Ok(CustomRatePhysicalColumns {
         rate_date: physical("rate_date")?,
         currency: physical("currency")?,
-        units_per_eur: physical("units_per_eur")?,
+        units_per_pivot: physical("units_per_pivot")?,
         note: physical("note")?,
     })
 }

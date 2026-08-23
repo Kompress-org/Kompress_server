@@ -717,9 +717,9 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
         },
         ExchangeRateSelection {
             date_rule: ExchangeRateDateRule::PreviousPublication as i32,
-            source: ExchangeRateSource::Ecb as i32,
+            source: ExchangeRateSource::Official as i32,
             specific_rate_date: None,
-            manual_units_per_eur: None,
+            manual_units_per_pivot: None,
             reason: String::new(),
         },
         accountant_id,
@@ -734,7 +734,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     let journal_line = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.currency, line.amount, line.original_amount,
                   line.original_currency, evidence.conversion_basis_date::TEXT,
-                  evidence.rate_date::TEXT, evidence.units_per_eur
+                  evidence.rate_date::TEXT, evidence.units_per_pivot
            FROM "{profile_name}".journal_lines line
            JOIN "{profile_name}".general_ledger journal
              ON journal.id = line.journal_entry_id
@@ -757,7 +757,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
         "2026-07-06"
     );
     assert_eq!(journal_line.get::<String, _>("rate_date"), "2026-07-03");
-    assert_eq!(journal_line.get::<Decimal, _>("units_per_eur"), dec!(25));
+    assert_eq!(journal_line.get::<Decimal, _>("units_per_pivot"), dec!(25));
 
     post_accounting_table_data_idempotent_for_timezone(
         &pool,
@@ -773,9 +773,9 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
         },
         ExchangeRateSelection {
             date_rule: ExchangeRateDateRule::PreviousPublication as i32,
-            source: ExchangeRateSource::Ecb as i32,
+            source: ExchangeRateSource::Official as i32,
             specific_rate_date: None,
-            manual_units_per_eur: None,
+            manual_units_per_pivot: None,
             reason: String::new(),
         },
         accountant_id,
@@ -889,7 +889,7 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
             date_rule: ExchangeRateDateRule::SpecificPublicationDate as i32,
             source: ExchangeRateSource::Manual as i32,
             specific_rate_date: Some("2026-08-12".to_string()),
-            manual_units_per_eur: Some("25".to_string()),
+            manual_units_per_pivot: Some("25".to_string()),
             reason: "Rate stated on the accounting document".to_string(),
         },
         accountant_id,
@@ -2541,7 +2541,7 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
         date_rule: ExchangeRateDateRule::SpecificPublicationDate as i32,
         source: ExchangeRateSource::Manual as i32,
         specific_rate_date: Some("2026-08-12".to_string()),
-        manual_units_per_eur: Some(rate.to_string()),
+        manual_units_per_pivot: Some(rate.to_string()),
         reason: reason.to_string(),
     };
     let input_line =

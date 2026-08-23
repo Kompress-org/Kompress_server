@@ -4,8 +4,9 @@ use common::proto::komp_ac::ecb::{
 use jiff::civil::Date;
 use sqlx::{PgConnection, PgPool};
 
+use super::native_conversion::ECB_SOURCE_ID;
 use super::{
-    ConversionRate, EcbConversionContext, EcbCurrency, EcbError, EurConversion,
+    ConversionRate, EcbConversionContext, EcbCurrency, EcbError, IntoPivotConversion,
     ManualRateObservation, convert_foreign_money_to_eur, convert_to_eur_on_connection,
     convert_to_eur_with_custom_rate_on_connection,
 };
@@ -18,7 +19,7 @@ pub struct ResolvedExchangeRateSelection {
     date_rule: ExchangeRateDateRule,
     context: EcbConversionContext,
     source: ExchangeRateSource,
-    manual_units_per_eur: Option<rust_decimal::Decimal>,
+    manual_units_per_pivot: Option<rust_decimal::Decimal>,
     reason: String,
 }
 
@@ -29,8 +30,8 @@ impl ResolvedExchangeRateSelection {
             context: EcbConversionContext::OrdinaryTransaction {
                 transaction_date: basis_date,
             },
-            source: ExchangeRateSource::Ecb,
-            manual_units_per_eur: None,
+            source: ExchangeRateSource::Official,
+            manual_units_per_pivot: None,
             reason: String::new(),
         }
     }
@@ -43,12 +44,20 @@ impl ResolvedExchangeRateSelection {
         self.source
     }
 
+    /// True for the rate source's own published rate, as opposed to a
+    /// saved-custom or manual override. The generic pivot-conversion engine
+    /// checks this, not the concrete source, when deciding whether a two-hop
+    /// conversion may proceed (see `pivot_engine::convert_via_pivot`).
+    pub(crate) fn is_official(&self) -> bool {
+        self.source == ExchangeRateSource::Official
+    }
+
     pub(crate) fn context(&self) -> EcbConversionContext {
         self.context
     }
 
-    pub(crate) fn manual_units_per_eur(&self) -> Option<rust_decimal::Decimal> {
-        self.manual_units_per_eur
+    pub(crate) fn manual_units_per_pivot(&self) -> Option<rust_decimal::Decimal> {
+        self.manual_units_per_pivot
     }
 
     pub(crate) fn reason(&self) -> &str {
@@ -117,7 +126,7 @@ pub fn resolve_exchange_rate_selection(
         ExchangeRateDateRule::Unspecified => unreachable!(),
     };
 
-    let manual_units_per_eur = match source {
+    let manual_units_per_pivot = match source {
         ExchangeRateSource::Manual => {
             require_reason(&reason, "manual rate")?;
             let EcbConversionContext::SpecificPublicationDate {
@@ -133,27 +142,27 @@ pub fn resolve_exchange_rate_selection(
                 basis_date,
                 rate_date,
             };
-            let text = selection.manual_units_per_eur.as_deref().ok_or_else(|| {
+            let text = selection.manual_units_per_pivot.as_deref().ok_or_else(|| {
                 EcbError::InvalidRateSelection(
-                    "manual_units_per_eur is required for a manual rate".to_string(),
+                    "manual_units_per_pivot is required for a manual rate".to_string(),
                 )
             })?;
             let rate = parse_decimal_exact(text).map_err(|_| {
                 EcbError::InvalidRateSelection(
-                    "manual_units_per_eur must be an exact decimal".to_string(),
+                    "manual_units_per_pivot must be an exact decimal".to_string(),
                 )
             })?;
             if rate <= rust_decimal::Decimal::ZERO {
                 return Err(EcbError::InvalidRateSelection(
-                    "manual_units_per_eur must be greater than zero".to_string(),
+                    "manual_units_per_pivot must be greater than zero".to_string(),
                 ));
             }
             Some(rate)
         }
-        ExchangeRateSource::Ecb | ExchangeRateSource::SavedCustom => {
-            if selection.manual_units_per_eur.is_some() {
+        ExchangeRateSource::Official | ExchangeRateSource::SavedCustom => {
+            if selection.manual_units_per_pivot.is_some() {
                 return Err(EcbError::InvalidRateSelection(
-                    "manual_units_per_eur is allowed only for a manual rate".to_string(),
+                    "manual_units_per_pivot is allowed only for a manual rate".to_string(),
                 ));
             }
             None
@@ -165,7 +174,7 @@ pub fn resolve_exchange_rate_selection(
         date_rule,
         context,
         source,
-        manual_units_per_eur,
+        manual_units_per_pivot,
         reason,
     })
 }
@@ -175,7 +184,7 @@ pub async fn convert_to_eur_with_selection(
     profile_name: &str,
     original_money: IsoMoney,
     selection: ResolvedExchangeRateSelection,
-) -> Result<EurConversion, EcbError> {
+) -> Result<IntoPivotConversion, EcbError> {
     if let Some(conversion) = convert_without_database(original_money, &selection)? {
         return Ok(conversion);
     }
@@ -194,12 +203,12 @@ pub(crate) async fn convert_to_eur_with_selection_on_connection(
     profile_name: &str,
     original_money: IsoMoney,
     selection: ResolvedExchangeRateSelection,
-) -> Result<EurConversion, EcbError> {
+) -> Result<IntoPivotConversion, EcbError> {
     if let Some(conversion) = convert_without_database(original_money, &selection)? {
         return Ok(conversion);
     }
     let mut conversion = match selection.source {
-        ExchangeRateSource::Ecb => {
+        ExchangeRateSource::Official => {
             convert_to_eur_on_connection(connection, original_money, selection.context).await?
         }
         ExchangeRateSource::SavedCustom => {
@@ -223,7 +232,7 @@ pub(crate) async fn convert_to_eur_with_selection_on_connection(
 fn convert_without_database(
     original_money: IsoMoney,
     selection: &ResolvedExchangeRateSelection,
-) -> Result<Option<EurConversion>, EcbError> {
+) -> Result<Option<IntoPivotConversion>, EcbError> {
     let currency = EcbCurrency::from_iso(original_money.currency());
     if currency.is_eur() {
         if selection.source == ExchangeRateSource::Manual {
@@ -231,31 +240,33 @@ fn convert_without_database(
                 "a manual rate cannot be applied to EUR input".to_string(),
             ));
         }
-        return Ok(Some(EurConversion {
+        return Ok(Some(IntoPivotConversion {
             original_money,
-            eur_money: original_money,
+            pivot_money: original_money,
             context: selection.context,
-            rate: ConversionRate::AlreadyEur,
+            rate: ConversionRate::AlreadySameCurrency,
             selection_reason: selection.reason.clone(),
+            source_id: None,
         }));
     }
     if selection.source != ExchangeRateSource::Manual {
         return Ok(None);
     }
-    let units_per_eur = selection.manual_units_per_eur.ok_or_else(|| {
+    let units_per_pivot = selection.manual_units_per_pivot.ok_or_else(|| {
         EcbError::InvalidRateSelection("manual rate is missing".to_string())
     })?;
     let rate_date = super::required_publication_date(selection.context)?;
-    let eur_money = convert_foreign_money_to_eur(original_money, units_per_eur)?;
-    Ok(Some(EurConversion {
+    let pivot_money = convert_foreign_money_to_eur(original_money, units_per_pivot)?;
+    Ok(Some(IntoPivotConversion {
         original_money,
-        eur_money,
+        pivot_money,
         context: selection.context,
         rate: ConversionRate::Manual(ManualRateObservation {
             rate_date,
-            units_per_eur,
+            units_per_pivot,
         }),
         selection_reason: selection.reason.clone(),
+        source_id: Some(ECB_SOURCE_ID),
     }))
 }
 
@@ -312,7 +323,7 @@ mod tests {
             date_rule: date_rule as i32,
             source: source as i32,
             specific_rate_date: None,
-            manual_units_per_eur: None,
+            manual_units_per_pivot: None,
             reason: String::new(),
         }
     }
@@ -321,7 +332,7 @@ mod tests {
     fn absent_selection_is_previous_publication_ecb() {
         let resolved = resolve_exchange_rate_selection(None, date(2026, 8, 13)).unwrap();
         assert_eq!(resolved.date_rule(), ExchangeRateDateRule::PreviousPublication);
-        assert_eq!(resolved.source(), ExchangeRateSource::Ecb);
+        assert_eq!(resolved.source(), ExchangeRateSource::Official);
         assert_eq!(
             resolved.context,
             EcbConversionContext::OrdinaryTransaction {
@@ -353,13 +364,13 @@ mod tests {
     fn specific_publication_requires_a_date_and_reason() {
         let missing = selection(
             ExchangeRateDateRule::SpecificPublicationDate,
-            ExchangeRateSource::Ecb,
+            ExchangeRateSource::Official,
         );
         assert!(resolve_exchange_rate_selection(Some(missing), date(2026, 8, 13)).is_err());
 
         let mut valid = selection(
             ExchangeRateDateRule::SpecificPublicationDate,
-            ExchangeRateSource::Ecb,
+            ExchangeRateSource::Official,
         );
         valid.specific_rate_date = Some("2026-08-12".to_string());
         valid.reason = "contract requires this publication".to_string();
@@ -378,11 +389,11 @@ mod tests {
             ExchangeRateSource::Manual,
         );
         manual.specific_rate_date = Some("2026-08-12".to_string());
-        manual.manual_units_per_eur = Some("2.5".to_string());
+        manual.manual_units_per_pivot = Some("2.5".to_string());
         manual.reason = "documented statutory exception".to_string();
         let resolved =
             resolve_exchange_rate_selection(Some(manual), date(2026, 8, 13)).unwrap();
-        assert_eq!(resolved.manual_units_per_eur, Some(dec!(2.5)));
+        assert_eq!(resolved.manual_units_per_pivot, Some(dec!(2.5)));
         assert_eq!(resolved.source(), ExchangeRateSource::Manual);
 
         let mut invalid = selection(
@@ -390,7 +401,7 @@ mod tests {
             ExchangeRateSource::Manual,
         );
         invalid.specific_rate_date = Some("2026-08-12".to_string());
-        invalid.manual_units_per_eur = Some("0".to_string());
+        invalid.manual_units_per_pivot = Some("0".to_string());
         invalid.reason = "exception".to_string();
         assert!(resolve_exchange_rate_selection(Some(invalid), date(2026, 8, 13)).is_err());
     }
@@ -402,7 +413,7 @@ mod tests {
             ExchangeRateSource::Manual,
         );
         manual.specific_rate_date = Some("2026-08-12".to_string());
-        manual.manual_units_per_eur = Some("2.5".to_string());
+        manual.manual_units_per_pivot = Some("2.5".to_string());
         manual.reason = "exception".to_string();
         let resolved =
             resolve_exchange_rate_selection(Some(manual), date(2026, 8, 13)).unwrap();

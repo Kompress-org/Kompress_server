@@ -275,11 +275,13 @@ async fn robust_database_enforces_ecb_append_only_records() {
         r#"INSERT INTO ecb_conversion_evidence (
                table_definition_id, record_id, row_revision, column_physical_name,
                original_amount, original_currency, converted_amount, converted_currency,
+               pivot_currency,
                conversion_context, conversion_basis_date, determination_method, rounding_method,
                selection_reason, selected_by_user_id
            )
            VALUES ($1, 1, 1, 'column_0', 10, 'EUR', 10, 'EUR',
-                   'financial_statement', $2, 'already_eur', 'none', '',
+                   'EUR',
+                   'financial_statement', $2, 'already_same_currency', 'none', '',
                    (SELECT id FROM users WHERE username = 'superadmin'))
            RETURNING id"#,
     )
@@ -556,7 +558,7 @@ async fn eur_amounts_pass_through_untouched_without_coverage() {
     )
     .await
     .unwrap();
-    assert_eq!(*conversion.eur_money().amount(), dec!(123.456));
+    assert_eq!(*conversion.pivot_money().amount(), dec!(123.456));
     assert_eq!(conversion.original_currency().code(), "EUR");
     assert!(conversion.rate_observation().is_none());
 }
@@ -683,7 +685,7 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
     assert_eq!(response.original_currency, "USD");
     assert_eq!(response.converted_amount, "50");
     assert_eq!(response.rate_date.as_deref(), Some("2026-07-03"));
-    assert_eq!(response.units_per_eur.as_deref(), Some("2"));
+    assert_eq!(response.units_per_pivot.as_deref(), Some("2"));
     assert_eq!(response.source_endpoint.as_deref(), Some("test"));
     assert_eq!(response.rounding_method, "none");
     let evidence_count =
@@ -694,34 +696,89 @@ async fn preview_returns_exact_conversion_without_persisting_evidence() {
     assert_eq!(evidence_count, 0);
 }
 
-/// A profile whose books are kept in a currency other than EUR is the whole point
-/// of generalizing accounting currency support: ECB only ever quotes a currency
-/// against the euro, so a profile with, say, CZK books needs to reach USD by two
-/// hops (USD to EUR, then EUR to CZK) rather than one, and a EUR amount needs only
-/// the second hop.
+/// ECB's pivot is EUR, full stop -- it can never be the source pinned for a
+/// native currency other than EUR, because ECB has no rate quoted against
+/// anything else. This matters for more than tidiness: Czech law requires a
+/// CZK-native profile to translate foreign currency at CNB's own directly
+/// published rate (zakon o ucetnictvi Sec. 24(6)-(7)), not a rate derived by
+/// composing two other institutions' rates through EUR. Provisioning a
+/// CZK-native profile must therefore be refused today (no CNB source is
+/// registered yet), not silently served through ECB.
 #[tokio::test]
-async fn a_non_eur_native_profile_converts_through_the_euro_pivot() {
+async fn a_native_currency_ecb_does_not_pivot_on_is_refused_at_provisioning() {
+    use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
+
+    let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
+
+    let error = server::table_definition::post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "chart_of_accounts".to_string(),
+            accounting_currency: "CZK".to_string(),
+            columns: vec![ColumnDefinition {
+                name: "account".to_string(),
+                field_type: "account".to_string(),
+                ..Default::default()
+            }],
+            row_display_columns: vec!["account".to_string()],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect_err("a CZK-native profile must be refused: no source is pinned to the CZK pivot");
+    assert_eq!(error.code(), tonic::Code::InvalidArgument);
+    assert!(
+        error.message().contains("CZK"),
+        "the refusal must name the unsupported currency, got: {}",
+        error.message()
+    );
+
+    let policy_row_exists = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM profile_rate_source_policy policy
+               JOIN schemas profile ON profile.id = policy.schema_id
+               WHERE profile.name = $1
+           )"#,
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        !policy_row_exists,
+        "a refused provisioning attempt must not leave a half-pinned rate-source policy behind"
+    );
+}
+
+/// A profile natively kept in EUR is unaffected by any of this: ECB's pivot is
+/// EUR, so pinning succeeds exactly as it always did, and a foreign currency
+/// ECB does publish (USD, say) still converts with the single existing hop.
+#[tokio::test]
+async fn a_eur_native_profile_still_pins_and_converts_as_before() {
     let pool = setup_isolated_db().await;
     let profile_name = test_profile_name(&pool).await;
     provision_accounting(&pool, &profile_name).await;
-    sqlx::query("UPDATE schemas SET accounting_currency = 'CZK' WHERE name = $1")
-        .bind(&profile_name)
-        .execute(&pool)
-        .await
-        .unwrap();
+
+    let (native_currency, source_id) = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT policy.native_currency, policy.source_id
+           FROM profile_rate_source_policy policy
+           JOIN schemas profile ON profile.id = policy.schema_id
+           WHERE profile.name = $1"#,
+    )
+    .bind(&profile_name)
+    .fetch_one(&pool)
+    .await
+    .expect("a provisioned EUR-native profile must have a pinned rate-source policy");
+    assert_eq!(native_currency, "EUR");
+    assert_eq!(source_id, "ecb");
+
     let friday = date(2026, 7, 3);
     let monday = date(2026, 7, 6);
-    import_observations(
-        &pool,
-        friday,
-        friday,
-        'e',
-        &[(friday, "USD", dec!(1.1)), (friday, "CZK", dec!(25))],
-    )
-    .await;
+    import_observations(&pool, friday, friday, 'e', &[(friday, "USD", dec!(1.1))]).await;
 
-    // Two hops: 110 USD / 1.1 = 100 EUR, then 100 EUR * 25 = 2500 CZK.
-    let cross_rate = preview_ecb_conversion(
+    let converted = preview_ecb_conversion(
         &pool,
         PreviewEcbConversionRequest {
             profile_name: profile_name.clone(),
@@ -733,44 +790,9 @@ async fn a_non_eur_native_profile_converts_through_the_euro_pivot() {
     )
     .await
     .unwrap();
-    assert_eq!(cross_rate.converted_amount, "2500");
-    assert_eq!(cross_rate.converted_currency, "CZK");
-    assert!(cross_rate.via_two_hop_conversion);
-
-    // One hop: EUR is already the pivot, so only the EUR-to-CZK leg is needed.
-    let single_hop = preview_ecb_conversion(
-        &pool,
-        PreviewEcbConversionRequest {
-            profile_name: profile_name.clone(),
-            original_amount: "100".to_string(),
-            original_currency: "EUR".to_string(),
-            conversion_basis_date: monday.to_string(),
-            exchange_rate_selection: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(single_hop.converted_amount, "2500");
-    assert_eq!(single_hop.converted_currency, "CZK");
-    assert!(!single_hop.via_two_hop_conversion);
-    assert_eq!(single_hop.units_per_eur.as_deref(), Some("25"));
-
-    // Already the native currency: no rate is applied at all.
-    let unchanged = preview_ecb_conversion(
-        &pool,
-        PreviewEcbConversionRequest {
-            profile_name: profile_name.clone(),
-            original_amount: "42".to_string(),
-            original_currency: "CZK".to_string(),
-            conversion_basis_date: monday.to_string(),
-            exchange_rate_selection: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(unchanged.converted_amount, "42");
-    assert_eq!(unchanged.converted_currency, "CZK");
-    assert_eq!(unchanged.determination_method, "already_native_currency");
+    assert_eq!(converted.converted_amount, "100");
+    assert_eq!(converted.converted_currency, "EUR");
+    assert!(!converted.via_two_hop_conversion);
 }
 
 #[tokio::test]
@@ -874,7 +896,7 @@ async fn evidence_api_returns_the_exact_recorded_ecb_observation() {
     assert_eq!(evidence.original_currency, "USD");
     assert_eq!(evidence.converted_amount, "50");
     assert_eq!(evidence.rate_date.as_deref(), Some("2026-07-03"));
-    assert_eq!(evidence.units_per_eur.as_deref(), Some("2"));
+    assert_eq!(evidence.units_per_pivot.as_deref(), Some("2"));
     assert_eq!(evidence.rate_observation_id, Some(observation_id));
     assert_eq!(
         evidence.observation_hash.as_deref(),

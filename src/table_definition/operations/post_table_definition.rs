@@ -872,7 +872,7 @@ fn validate_custom_exchange_rate_columns(columns: &[ColumnDefinition]) -> Result
     const REQUIRED_COLUMNS: [(&str, &str); 4] = [
         ("rate_date", "date"),
         ("currency", "text"),
-        ("units_per_eur", "numeric"),
+        ("units_per_pivot", "numeric"),
         ("note", "text"),
     ];
     if columns.len() != REQUIRED_COLUMNS.len()
@@ -883,7 +883,7 @@ fn validate_custom_exchange_rate_columns(columns: &[ColumnDefinition]) -> Result
         })
     {
         return Err(Status::invalid_argument(
-            "custom_exchange_rates must define exactly: rate_date DATE, currency TEXT, units_per_eur NUMERIC, note TEXT",
+            "custom_exchange_rates must define exactly: rate_date DATE, currency TEXT, units_per_pivot NUMERIC, note TEXT",
         ));
     }
     Ok(())
@@ -1016,7 +1016,7 @@ mod tests {
         vec![
             ColumnDefinition { name: "rate_date".into(), field_type: "date".into(), ..Default::default() },
             ColumnDefinition { name: "currency".into(), field_type: "text".into(), ..Default::default() },
-            ColumnDefinition { name: "units_per_eur".into(), field_type: "numeric".into(), ..Default::default() },
+            ColumnDefinition { name: "units_per_pivot".into(), field_type: "numeric".into(), ..Default::default() },
             ColumnDefinition { name: "note".into(), field_type: "text".into(), ..Default::default() },
         ]
     }

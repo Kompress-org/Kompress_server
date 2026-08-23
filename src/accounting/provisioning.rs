@@ -5,6 +5,7 @@ use sqlx::{Postgres, Transaction};
 use tonic::Status;
 
 use crate::column_types::money::normalize_currency_code;
+use crate::ecb::{EcbCurrency, EcbError, pin_native_currency_rate_source};
 use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
 };
@@ -115,6 +116,17 @@ pub async fn provision_journal_system_table(
         accounting_currency.or(profile.2.as_deref()),
         profile_name,
     )?;
+    let native_currency = EcbCurrency::from_stored_code(&accounting_currency).map_err(|_| {
+        crate::error::internal(format!(
+            "Accounting currency '{accounting_currency}' is not a valid stored currency code"
+        ))
+    })?;
+    // Pin which rate source prices this profile's native currency before anything
+    // else is provisioned: a currency no source is registered for must fail here,
+    // not later at the first foreign-currency posting.
+    pin_native_currency_rate_source(tx, schema_id, profile_name, native_currency)
+        .await
+        .map_err(rate_source_error)?;
     sqlx::query("UPDATE schemas SET accounting_currency = $1 WHERE id = $2")
         .bind(&accounting_currency)
         .bind(schema_id)
@@ -390,4 +402,12 @@ async fn execute_ddl(
 
 fn quote_identifier(identifier: &str) -> String {
     format!(r#""{}""#, identifier.replace('"', "\"\""))
+}
+
+fn rate_source_error(error: EcbError) -> Status {
+    match error {
+        EcbError::NoRateSourceForCurrency { .. } => Status::invalid_argument(error.to_string()),
+        EcbError::RateSourcePolicyConflict { .. } => Status::failed_precondition(error.to_string()),
+        other => crate::error::internal(format!("Failed to pin rate-source policy: {other}")),
+    }
 }
