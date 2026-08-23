@@ -4,7 +4,7 @@ use crate::table_definition::operations::{
     add_table_columns, copy_profile, create_custom_exchange_rates_table,
     create_invoice_template_table, delete_table, get_column_alias_rename_history,
     get_profile_details, get_profile_tree, get_table_catalog, list_column_types,
-    post_table_definition, set_column_presentation,
+    post_table_definition, put_table_definition, set_column_presentation,
 };
 use common::proto::komp_ac::{
     common::Empty,
@@ -15,9 +15,9 @@ use common::proto::komp_ac::{
         DeleteTableResponse, GetColumnAliasRenameHistoryRequest,
         GetColumnAliasRenameHistoryResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
         GetTableCatalogRequest, GetTableCatalogResponse, ListColumnTypesResponse,
-        PostTableDefinitionRequest, ProfileTreeResponse, SetColumnPresentationRequest,
-        SetColumnPresentationResponse, TableDefinitionResponse,
-        table_definition_server::TableDefinition,
+        PostTableDefinitionRequest, ProfileTreeResponse, PutTableDefinitionRequest,
+        PutTableDefinitionResponse, SetColumnPresentationRequest, SetColumnPresentationResponse,
+        TableDefinitionResponse, table_definition_server::TableDefinition,
     },
 };
 use sqlx::PgPool;
@@ -61,6 +61,15 @@ impl TableDefinition for TableDefinitionService {
     ) -> Result<Response<TableDefinitionResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = add_table_columns(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn put_table_definition(
+        &self,
+        request: Request<PutTableDefinitionRequest>,
+    ) -> Result<Response<PutTableDefinitionResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let response = put_table_definition(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

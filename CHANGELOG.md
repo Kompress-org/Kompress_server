@@ -12,6 +12,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Atomic empty-table definition updates** — `TableDefinition.PutTableDefinition`
+  can remove columns by stable identity and append new columns in one
+  transaction while a dynamic table has no physical rows. It uses optimistic
+  definition revisions, locks out concurrent inserts, and keeps physical DDL,
+  column metadata, validation rules, indexes, display columns, links,
+  projections, and search reindexing consistent.
 - **`server dump` / `server restore` command-line administration** — the binary
   now parses its arguments with clap and exposes `server server`, `server
   migrate`, `server psql`, `server dump`, `server restore`, `server sync-ecb`

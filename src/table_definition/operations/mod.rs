@@ -11,6 +11,7 @@ pub mod get_table_catalog;
 pub mod list_column_types;
 pub mod link_column_projection;
 pub mod post_table_definition;
+pub mod put_table_definition;
 pub mod set_column_presentation;
 
 pub use add_table_columns::add_table_columns;
@@ -24,4 +25,5 @@ pub use get_profile_tree::get_profile_tree;
 pub use get_table_catalog::get_table_catalog;
 pub use list_column_types::list_column_types;
 pub use post_table_definition::post_table_definition;
+pub use put_table_definition::put_table_definition;
 pub use set_column_presentation::set_column_presentation;

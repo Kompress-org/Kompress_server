@@ -115,18 +115,29 @@ pub(crate) async fn post_table_definition(
 
 pub(crate) async fn add_table_columns(
     db_pool: &PgPool,
+    request: AddTableColumnsRequest,
+) -> Result<TableDefinitionResponse, Status> {
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+    let response = execute_add_table_columns_with_projections(&mut tx, request).await?;
+    tx.commit()
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to commit transaction: {error}")))?;
+    Ok(response)
+}
+
+pub(crate) async fn execute_add_table_columns_with_projections(
+    tx: &mut Transaction<'_, Postgres>,
     mut request: AddTableColumnsRequest,
 ) -> Result<TableDefinitionResponse, Status> {
     let projection_columns = request
         .columns
         .extract_if(.., |column| has_projection_type(&column.field_type))
         .collect::<Vec<_>>();
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
     let source = crate::catalog::table_resolution::resolve_visible_table(
-        &mut *tx,
+        &mut **tx,
         &request.profile_name,
         &request.table_name,
     )
@@ -134,7 +145,7 @@ pub(crate) async fn add_table_columns(
     let mut resolved = Vec::with_capacity(projection_columns.len());
     for column in projection_columns {
         let item = resolve_for_existing_table(
-            &mut tx,
+            tx,
             source.table_definition_id,
             projection_from_column(column)?,
         )
@@ -143,11 +154,11 @@ pub(crate) async fn add_table_columns(
         resolved.push(item);
     }
     let prepared = prepare_add_columns(request)?;
-    let response = execute_add_columns(&mut tx, prepared).await?;
+    let response = execute_add_columns(tx, prepared).await?;
     for projection in &resolved {
-        register_projection(&mut tx, source.table_definition_id, projection).await?;
+        register_projection(tx, source.table_definition_id, projection).await?;
         backfill_projection(
-            &mut tx,
+            tx,
             &source.schema_name,
             &source.table_name,
             source.table_definition_id,
@@ -155,9 +166,6 @@ pub(crate) async fn add_table_columns(
         )
         .await?;
     }
-    tx.commit()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to commit transaction: {error}")))?;
     Ok(response)
 }
 
