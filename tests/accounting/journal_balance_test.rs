@@ -25,7 +25,7 @@ use prost_types::value::Kind;
 use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::accounting::{
-    SUPPORTED_ACCOUNTING_CURRENCY, close_journal, correct_journal, get_accounting_status,
+    close_journal, correct_journal, get_accounting_status,
     get_journal, list_unbalanced_journals, post_journal, post_journal_for_actor,
     provision_journal_system_table, reopen_journal, search_journals, soft_delete_journal_line,
 };
@@ -81,8 +81,8 @@ fn text_value(value: &str) -> Value {
 async fn import_ecb_rate(pool: &PgPool, rate_date: Date, currency: &str, units_per_eur: Decimal) {
     let payload_hash = "a".repeat(64);
     let batch_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO ecb_import_batches (requested_from, requested_through, endpoint)
-           VALUES ($1, $1, 'test')
+        r#"INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint)
+           VALUES ('ecb', $1, $1, 'test')
            RETURNING id"#,
     )
     .bind(rate_date.to_sqlx())
@@ -90,11 +90,12 @@ async fn import_ecb_rate(pool: &PgPool, rate_date: Date, currency: &str, units_p
     .await
     .expect("ECB import batch must be created");
     sqlx::query(
-        r#"INSERT INTO ecb_reference_rate_observations (
-               rate_date, currency, units_per_eur, source_payload_hash,
-               observation_hash, import_batch_id
+        r#"INSERT INTO official_direct_rate_observations (
+               source_id, rate_date, accounting_currency, accounting_units,
+               foreign_currency, foreign_units, source_record_key,
+               source_payload_hash, observation_hash, import_batch_id
            )
-           VALUES ($1, $2, $3, $4, $5, $6)"#,
+           VALUES ('ecb', $1, 'EUR', 1, $2, $3, $1::TEXT || ':' || $2, $4, $5, $6)"#,
     )
     .bind(rate_date.to_sqlx())
     .bind(currency)
@@ -106,7 +107,7 @@ async fn import_ecb_rate(pool: &PgPool, rate_date: Date, currency: &str, units_p
     .await
     .expect("ECB observation must be created");
     sqlx::query(
-        r#"UPDATE ecb_import_batches
+        r#"UPDATE exchange_rate_import_batches
            SET status = 'succeeded',
                completed_at = CURRENT_TIMESTAMP,
                verified_through_date = requested_through,
@@ -738,7 +739,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
     let journal_line = sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"SELECT journal.currency, line.amount, line.original_amount,
                   line.original_currency, evidence.conversion_basis_date::TEXT,
-                  evidence.rate_date::TEXT, evidence.units_per_eur
+                  evidence.rate_date::TEXT, evidence.foreign_units
            FROM "{profile_name}".journal_lines line
            JOIN "{profile_name}".general_ledger journal
              ON journal.id = line.journal_entry_id
@@ -761,7 +762,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
         "2026-07-06"
     );
     assert_eq!(journal_line.get::<String, _>("rate_date"), "2026-07-03");
-    assert_eq!(journal_line.get::<Decimal, _>("units_per_eur"), dec!(25));
+    assert_eq!(journal_line.get::<Decimal, _>("foreign_units"), dec!(25));
 
     post_accounting_table_data_idempotent_for_timezone(
         &pool,
@@ -922,7 +923,7 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
         .await
         .expect("automatic posting evidence must exist");
     assert_eq!(evidence.0, dec!(100));
-    assert_eq!(evidence.1, "manual_rate");
+    assert_eq!(evidence.1, "manual");
     assert_eq!(evidence.2, "Rate stated on the accounting document");
     assert_eq!(evidence.3, accountant_id);
 }
@@ -2464,7 +2465,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
         &mut tx,
         schema_id,
         &profile_name,
-        Some(SUPPORTED_ACCOUNTING_CURRENCY),
+        Some("EUR"),
     )
     .await
     .expect("first repeated provisioning must succeed");
@@ -2472,7 +2473,7 @@ async fn robust_rust_journal_system_provisioning_is_idempotent() {
         &mut tx,
         schema_id,
         &profile_name,
-        Some(SUPPORTED_ACCOUNTING_CURRENCY),
+        Some("EUR"),
     )
     .await
     .expect("second repeated provisioning must succeed");

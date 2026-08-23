@@ -67,11 +67,11 @@ pub const STRUCTURAL_ACTIONS: [&str; 3] = [action::READ, action::EXPORT, action:
 
 pub const ALL_DATA: &str = "data:*";
 pub const ALL_JOURNALS: &str = "journal:*";
-pub const ALL_ECB: &str = "ecb:*";
+pub const ALL_EXCHANGE_RATES: &str = "exchange-rates:*";
 
-/// ECB conversion data is imported and written by the server alone, so its
+/// Exchange-rate conversion data is imported and written by the server alone, so its
 /// objects only ever carry `read`.
-pub const ECB_ACTIONS: [&str; 1] = [action::READ];
+pub const EXCHANGE_RATE_ACTIONS: [&str; 1] = [action::READ];
 
 /// The permission object for one table. `root_table` must already be the family
 /// root -- use [`resolve_table_object`](super::guard::resolve_table_object) when
@@ -88,15 +88,15 @@ pub fn journal_object(profile: &str) -> String {
     format!("journal:{profile}")
 }
 
-/// ECB previews and conversion evidence for one profile. Separate from the
+/// Exchange-rate previews and conversion evidence for one profile. Separate from the
 /// profile's tables so a role can hold one without the other.
-pub fn ecb_object(profile: &str) -> String {
-    format!("ecb:{profile}")
+pub fn exchange_rate_object(profile: &str) -> String {
+    format!("exchange-rates:{profile}")
 }
 
-/// Whether an object names ECB conversion data.
-pub fn is_ecb_object(object: &str) -> bool {
-    object == ALL_ECB || object.starts_with("ecb:")
+/// Whether an object names Exchange-rate conversion data.
+pub fn is_exchange_rate_object(object: &str) -> bool {
+    object == ALL_EXCHANGE_RATES || object.starts_with("exchange-rates:")
 }
 
 fn is_identifier(value: &str) -> bool {
@@ -110,13 +110,13 @@ fn is_identifier(value: &str) -> bool {
 /// Whether an object string is one an admin is allowed to grant. Structural
 /// areas are excluded on purpose: they exist only in the Rust base policy.
 pub fn is_grantable_object(object: &str) -> bool {
-    if object == ALL_DATA || object == ALL_JOURNALS || object == ALL_ECB {
+    if object == ALL_DATA || object == ALL_JOURNALS || object == ALL_EXCHANGE_RATES {
         return true;
     }
     if let Some(profile) = object.strip_prefix("journal:") {
         return is_identifier(profile);
     }
-    if let Some(profile) = object.strip_prefix("ecb:") {
+    if let Some(profile) = object.strip_prefix("exchange-rates:") {
         return is_identifier(profile);
     }
     let Some(rest) = object.strip_prefix("data:") else {
@@ -130,13 +130,13 @@ pub fn is_grantable_object(object: &str) -> bool {
 
 /// The profile an object refers to, or `None` for the all-profiles wildcards.
 pub fn object_profile(object: &str) -> Option<&str> {
-    if object == ALL_DATA || object == ALL_JOURNALS || object == ALL_ECB {
+    if object == ALL_DATA || object == ALL_JOURNALS || object == ALL_EXCHANGE_RATES {
         return None;
     }
     if let Some(profile) = object.strip_prefix("journal:") {
         return Some(profile);
     }
-    if let Some(profile) = object.strip_prefix("ecb:") {
+    if let Some(profile) = object.strip_prefix("exchange-rates:") {
         return Some(profile);
     }
     let rest = object.strip_prefix("data:")?;

@@ -20,9 +20,9 @@ impl ExchangeRateService for ExchangeRateServiceImpl {
         &self,
         request: Request<PreviewDirectConversionRequest>,
     ) -> Result<Response<PreviewDirectConversionResponse>, Status> {
-        rbac::authorize_ecb(&self.db_pool, &request, &request.get_ref().profile_name).await?;
-        let result =
-            super::ecb::preview_direct_conversion(&self.db_pool, request.into_inner()).await?;
+        rbac::authorize_exchange_rates(&self.db_pool, &request, &request.get_ref().profile_name)
+            .await?;
+        let result = super::preview_direct_conversion(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(result))
     }
 
@@ -30,7 +30,8 @@ impl ExchangeRateService for ExchangeRateServiceImpl {
         &self,
         request: Request<ListConversionEvidenceRequest>,
     ) -> Result<Response<ListConversionEvidenceResponse>, Status> {
-        rbac::authorize_ecb(&self.db_pool, &request, &request.get_ref().profile_name).await?;
+        rbac::authorize_exchange_rates(&self.db_pool, &request, &request.get_ref().profile_name)
+            .await?;
         let result =
             crate::tables_data::list_conversion_evidence(&self.db_pool, request.into_inner())
                 .await?;
@@ -41,7 +42,8 @@ impl ExchangeRateService for ExchangeRateServiceImpl {
         &self,
         request: Request<GetProfileExchangeRateSettingsRequest>,
     ) -> Result<Response<ProfileExchangeRateSettings>, Status> {
-        rbac::authorize_ecb(&self.db_pool, &request, &request.get_ref().profile_name).await?;
+        rbac::authorize_exchange_rates(&self.db_pool, &request, &request.get_ref().profile_name)
+            .await?;
         let result = super::settings::get_profile_settings(
             &self.db_pool,
             &request.into_inner().profile_name,

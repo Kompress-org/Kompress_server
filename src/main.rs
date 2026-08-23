@@ -9,7 +9,7 @@ use tracing_subscriber::EnvFilter;
 
 use server::db::{self, DatabaseMode, DatabaseRuntime};
 use server::dump::{self, DumpConfig};
-use server::exchange_rates::{EcbImporter, ecb_history_start, latest_verifiable_date};
+use server::exchange_rates::ecb::{EcbImporter, ecb_history_start, latest_verifiable_date};
 use server::run_server;
 
 mod cli;

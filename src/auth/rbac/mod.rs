@@ -30,8 +30,8 @@
 //   data:*                     every table everywhere
 //   journal:<profile>          the accounting journal of one profile
 //   journal:*                  every profile's journal
-//   ecb:<profile>              ECB conversion previews and evidence, one profile
-//   ecb:*                      ECB conversion data everywhere
+//   exchange-rates:<profile>              Conversion previews and evidence, one profile
+//   exchange-rates:*                      Exchange-rate conversion data everywhere
 //
 // `keyMatch` gives the wildcards their meaning, so a grant on `data:acme/*`
 // automatically covers a table defined in `acme` tomorrow.
@@ -52,14 +52,14 @@ pub mod roles;
 
 pub use grants::validate_grant_rules;
 pub use guard::{
-    authorize, authorize_area, authorize_ecb, authorize_journal, authorize_table,
+    authorize, authorize_area, authorize_exchange_rates, authorize_journal, authorize_table,
     authorize_table_for_role, authorize_table_for_role_any, claims, may_read_any_in_profile,
     may_read_table, may_read_table_definition, may_see_table_definition, resolve_table_object,
     role_of,
 };
 pub use objects::{
-    ALL_DATA, ALL_ECB, ALL_JOURNALS, DATA_ACTIONS, ECB_ACTIONS, MANAGE, STRUCTURAL_ACTIONS,
-    WRITE_ACTIONS, action, area, ecb_object, is_ecb_object, is_grantable_object, journal_object,
+    ALL_DATA, ALL_EXCHANGE_RATES, ALL_JOURNALS, DATA_ACTIONS, EXCHANGE_RATE_ACTIONS, MANAGE, STRUCTURAL_ACTIONS,
+    WRITE_ACTIONS, action, area, exchange_rate_object, is_exchange_rate_object, is_grantable_object, journal_object,
     object_profile, object_table, profile_object, table_object,
 };
 pub use policy::{effective_permissions, enforce, init_rbac, reload};

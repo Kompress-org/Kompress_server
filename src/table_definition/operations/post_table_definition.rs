@@ -5,18 +5,17 @@ use crate::accounting::{
     provision_accounts_system_table, provision_journal_system_table,
     register_accounting_definition, register_accounting_transfer_definition,
 };
-use crate::quantity_ledger::{QUANTITY_LEDGER_TABLE_NAME, provision_quantity_ledger_system_table};
-use crate::column_types::money::normalize_currency_code;
 use crate::catalog::object_naming::{MAX_IDENTIFIER_LENGTH, MAX_TABLE_NAME_LENGTH};
 use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
+use crate::column_types::money::normalize_currency_code;
+use crate::quantity_ledger::{QUANTITY_LEDGER_TABLE_NAME, provision_quantity_ledger_system_table};
 use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
 };
 use crate::table_definition::models::{
-    ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN, ACCOUNTING_NAME_COLUMN,
-    ACCOUNTING_TAX_POINT_DATE_COLUMN, ACCOUNTING_TRANSFER_COLUMNS,
-    ACCOUNTING_TRANSFER_FIELD_TYPE, GeneratedAliases, expand_generated_columns,
-    ACCOUNT_FIELD_TYPE, has_account_column, has_accounting_column,
+    ACCOUNT_FIELD_TYPE, ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN, ACCOUNTING_NAME_COLUMN,
+    ACCOUNTING_TAX_POINT_DATE_COLUMN, ACCOUNTING_TRANSFER_COLUMNS, ACCOUNTING_TRANSFER_FIELD_TYPE,
+    GeneratedAliases, expand_generated_columns, has_account_column, has_accounting_column,
     has_accounting_transfer_column, is_accounting_transfer_generated_type, link_target,
     map_field_type, validate_quantity_ledger_column,
 };
@@ -396,11 +395,7 @@ fn prepare_table_definition_with_scope(
     }
     if accounting_transfer {
         requested_column_names.remove(ACCOUNTING_TRANSFER_FIELD_TYPE);
-        requested_column_names.extend(
-            ACCOUNTING_TRANSFER_COLUMNS
-                .into_iter()
-                .map(str::to_string),
-        );
+        requested_column_names.extend(ACCOUNTING_TRANSFER_COLUMNS.into_iter().map(str::to_string));
     }
     let columns = expand_generated_columns(request.columns, &aliases)?;
     // A link is a column like any other, so it is picked out of the column list
@@ -547,9 +542,11 @@ fn prepare_table_definition_with_scope(
         ),
         (None, "") if foreign_currencies.is_empty() => None,
         (Some(_), "") => None,
-        _ => return Err(Status::invalid_argument(
-            "accounting_currency and rate_source_id must be supplied together",
-        )),
+        _ => {
+            return Err(Status::invalid_argument(
+                "accounting_currency and rate_source_id must be supplied together",
+            ));
+        }
     };
 
     let mut seen_indexes = HashSet::new();
@@ -631,9 +628,9 @@ async fn save_table_definition(
 
     match execute_table_definition(&mut tx, prepared).await {
         Ok(response) => {
-            tx.commit()
-                .await
-                .map_err(|e| crate::error::internal(format!("Failed to commit transaction: {}", e)))?;
+            tx.commit().await.map_err(|e| {
+                crate::error::internal(format!("Failed to commit transaction: {}", e))
+            })?;
             Ok(response)
         }
         Err(e) => {
@@ -670,13 +667,9 @@ pub(crate) async fn execute_table_definition(
         .bind(&table_name)
         .execute(&mut **tx)
         .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to lock table scope: {error}"))
-        })?;
+        .map_err(|error| crate::error::internal(format!("Failed to lock table scope: {error}")))?;
 
-    let existing_schema = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM schemas WHERE name = $1",
-    )
+    let existing_schema = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
         .bind(&profile_name)
         .fetch_optional(&mut **tx)
         .await
@@ -734,14 +727,20 @@ pub(crate) async fn execute_table_definition(
         crate::exchange_rates::settings::insert_initial_currencies(
             tx,
             schema_id,
-            rate_settings.as_ref().ok_or_else(|| crate::error::internal(
-                "Validated profile rate settings are missing"
-            ))?,
-        ).await?;
+            rate_settings.as_ref().ok_or_else(|| {
+                crate::error::internal("Validated profile rate settings are missing")
+            })?,
+        )
+        .await?;
     }
     if !global && account_column.is_some() {
-        provision_journal_system_table(tx, schema_id, &profile_name, accounting_currency.as_deref())
-            .await?;
+        provision_journal_system_table(
+            tx,
+            schema_id,
+            &profile_name,
+            accounting_currency.as_deref(),
+        )
+        .await?;
         provision_accounts_system_table(tx, schema_id, &profile_name).await?;
     }
     if !global && (profile_is_new || uses_quantity_ledger) {
@@ -752,7 +751,11 @@ pub(crate) async fn execute_table_definition(
         .bind(&profile_name)
         .execute(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to lock profile accounting definition: {error}")))?;
+        .map_err(|error| {
+            crate::error::internal(format!(
+                "Failed to lock profile accounting definition: {error}"
+            ))
+        })?;
     if accounting || accounting_transfer {
         crate::accounting::require_account_catalog(tx, schema_id).await?;
     }
@@ -768,7 +771,9 @@ pub(crate) async fn execute_table_definition(
         .bind(schema_id)
         .fetch_one(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Accounting definition lookup failed: {error}")))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Accounting definition lookup failed: {error}"))
+        })?;
         if exists {
             return Err(Status::already_exists(
                 "A profile can contain only one ACCOUNTING definition",
@@ -897,10 +902,12 @@ pub(crate) async fn execute_table_definition(
 }
 
 fn validate_custom_exchange_rate_columns(columns: &[ColumnDefinition]) -> Result<(), Status> {
-    const REQUIRED_COLUMNS: [(&str, &str); 4] = [
+    const REQUIRED_COLUMNS: [(&str, &str); 6] = [
         ("rate_date", "date"),
-        ("currency", "text"),
-        ("units_per_eur", "numeric"),
+        ("accounting_currency", "text"),
+        ("accounting_units", "numeric"),
+        ("foreign_currency", "text"),
+        ("foreign_units", "numeric"),
         ("note", "text"),
     ];
     if columns.len() != REQUIRED_COLUMNS.len()
@@ -911,7 +918,7 @@ fn validate_custom_exchange_rate_columns(columns: &[ColumnDefinition]) -> Result
         })
     {
         return Err(Status::invalid_argument(
-            "custom_exchange_rates must define exactly: rate_date DATE, currency TEXT, units_per_eur NUMERIC, note TEXT",
+            "custom_exchange_rates must define exactly the direct quote fields and note",
         ));
     }
     Ok(())
@@ -924,7 +931,10 @@ mod tests {
 
     #[test]
     fn existing_table_scope_accepts_only_the_internal_global_profile() {
-        assert_eq!(validate_profile_scope(GLOBAL_SCHEMA_NAME).unwrap(), GLOBAL_SCHEMA_NAME);
+        assert_eq!(
+            validate_profile_scope(GLOBAL_SCHEMA_NAME).unwrap(),
+            GLOBAL_SCHEMA_NAME
+        );
         assert_eq!(validate_profile_scope("billing").unwrap(), "billing");
         assert!(validate_profile_scope("_private").is_err());
     }
@@ -940,7 +950,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: "EUR".to_string(),
-            required: false,
+                required: false,
             }],
             ..Default::default()
         }
@@ -955,7 +965,7 @@ mod tests {
                 rounding: MoneyRounding::HalfUp.into(),
                 quantity_ledger: false,
                 currency: "EUR".to_string(),
-            required: false,
+                required: false,
             }],
             ..money_request()
         })
@@ -1009,7 +1019,10 @@ mod tests {
 
         assert_eq!(prepared.account_column.as_deref(), Some("c_uctu"));
         assert_eq!(prepared.sql_columns[0].field_type, ACCOUNT_FIELD_TYPE);
-        assert_eq!(map_field_type(&prepared.sql_columns[0].field_type).unwrap(), "BIGINT");
+        assert_eq!(
+            map_field_type(&prepared.sql_columns[0].field_type).unwrap(),
+            "BIGINT"
+        );
         assert!(prepared.sql_columns[0].required);
         assert!(prepared.stored_columns[0].required);
     }
@@ -1037,15 +1050,45 @@ mod tests {
         .unwrap_err();
 
         assert_eq!(error.code(), tonic::Code::InvalidArgument);
-        assert!(error.message().contains("after the profile's ACCOUNT table"));
+        assert!(
+            error
+                .message()
+                .contains("after the profile's ACCOUNT table")
+        );
     }
 
     fn custom_rate_columns() -> Vec<ColumnDefinition> {
         vec![
-            ColumnDefinition { name: "rate_date".into(), field_type: "date".into(), ..Default::default() },
-            ColumnDefinition { name: "currency".into(), field_type: "text".into(), ..Default::default() },
-            ColumnDefinition { name: "units_per_eur".into(), field_type: "numeric".into(), ..Default::default() },
-            ColumnDefinition { name: "note".into(), field_type: "text".into(), ..Default::default() },
+            ColumnDefinition {
+                name: "rate_date".into(),
+                field_type: "date".into(),
+                ..Default::default()
+            },
+            ColumnDefinition {
+                name: "accounting_currency".into(),
+                field_type: "text".into(),
+                ..Default::default()
+            },
+            ColumnDefinition {
+                name: "accounting_units".into(),
+                field_type: "numeric".into(),
+                ..Default::default()
+            },
+            ColumnDefinition {
+                name: "foreign_currency".into(),
+                field_type: "text".into(),
+                ..Default::default()
+            },
+            ColumnDefinition {
+                name: "foreign_units".into(),
+                field_type: "numeric".into(),
+                ..Default::default()
+            },
+            ColumnDefinition {
+                name: "note".into(),
+                field_type: "text".into(),
+                ..Default::default()
+            },
         ]
     }
 
@@ -1143,7 +1186,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: String::new(),
-            required: false,
+                required: false,
             }],
             ..money_request()
         })
@@ -1294,7 +1337,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: "EUR".to_string(),
-            required: false,
+                required: false,
             }],
             ..Default::default()
         })
@@ -1303,7 +1346,10 @@ mod tests {
         assert!(prepared.accounting);
         assert_eq!(
             prepared.links,
-            vec![(LEDGER_ACCOUNTS_TABLE_NAME.to_string(), ACCOUNT_API_COLUMN.to_string())]
+            vec![(
+                LEDGER_ACCOUNTS_TABLE_NAME.to_string(),
+                ACCOUNT_API_COLUMN.to_string()
+            )]
         );
         let account = prepared
             .sql_columns
@@ -1333,7 +1379,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: String::new(),
-            required: false,
+                required: false,
             }],
             ..Default::default()
         })
@@ -1353,10 +1399,9 @@ mod tests {
 
     #[test]
     fn creation_only_definition_rows_cannot_be_indexed() {
-        for (definition_name, currency) in [
-            ("accounting", "EUR"),
-            (ACCOUNTING_TRANSFER_FIELD_TYPE, ""),
-        ] {
+        for (definition_name, currency) in
+            [("accounting", "EUR"), (ACCOUNTING_TRANSFER_FIELD_TYPE, "")]
+        {
             let error = prepare_table_definition(PostTableDefinitionRequest {
                 profile_name: "default".into(),
                 table_name: "journal_rows".into(),
@@ -1366,7 +1411,7 @@ mod tests {
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: currency.into(),
-                required: false,
+                    required: false,
                 }],
                 indexes: vec![definition_name.into()],
                 ..Default::default()
@@ -1393,7 +1438,7 @@ mod tests {
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: "EUR".to_string(),
-                required: false,
+                    required: false,
                 },
                 ColumnDefinition {
                     name: "ucet".into(),
@@ -1401,7 +1446,7 @@ mod tests {
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: String::new(),
-                required: false,
+                    required: false,
                 },
             ],
             ..Default::default()
@@ -1426,7 +1471,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: String::new(),
-            required: false,
+                required: false,
             }],
             ..Default::default()
         })
@@ -1448,7 +1493,7 @@ mod tests {
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: String::new(),
-                required: false,
+                    required: false,
                 },
                 ColumnDefinition {
                     name: "name".into(),
@@ -1456,7 +1501,7 @@ mod tests {
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
                     currency: String::new(),
-                required: false,
+                    required: false,
                 },
             ],
             ..Default::default()
@@ -1479,7 +1524,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: String::new(),
-            required: false,
+                required: false,
             }],
             ..Default::default()
         })
@@ -1500,7 +1545,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: String::new(),
-            required: false,
+                required: false,
             }],
             ..Default::default()
         })
@@ -1524,7 +1569,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: String::new(),
-            required: false,
+                required: false,
             }],
             ..Default::default()
         })
@@ -1559,7 +1604,7 @@ mod tests {
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
                 currency: String::new(),
-            required: false,
+                required: false,
             }],
             ..Default::default()
         })
@@ -1578,7 +1623,7 @@ mod tests {
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
             currency: String::new(),
-        required: false,
+            required: false,
         }
     }
 

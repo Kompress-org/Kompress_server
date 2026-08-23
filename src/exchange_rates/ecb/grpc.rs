@@ -1,5 +1,5 @@
 use crate::auth::rbac;
-use crate::auth::rbac::objects::{ALL_ECB, action};
+use crate::auth::rbac::objects::{ALL_EXCHANGE_RATES, action};
 use common::proto::komp_ac::ecb::ecb_service_server::EcbService;
 use common::proto::komp_ac::ecb::{
     EcbCurrencyCoverage, EcbImportBatch, GetEcbPipelineStatusRequest, GetEcbPipelineStatusResponse,
@@ -20,13 +20,16 @@ impl EcbService for EcbServiceImpl {
         &self,
         request: Request<GetEcbPipelineStatusRequest>,
     ) -> Result<Response<GetEcbPipelineStatusResponse>, Status> {
-        rbac::authorize(&self.db_pool, &request, ALL_ECB, action::READ).await?;
+        rbac::authorize(&self.db_pool, &request, ALL_EXCHANGE_RATES, action::READ).await?;
         let status = ecb_pipeline_status(&self.db_pool, request.into_inner().batch_limit)
             .await
             .map_err(|error| crate::error::internal(error.to_string()))?;
         let rows = sqlx::query(
-            "SELECT currency, status, verified_from_date, verified_through_date FROM ecb_currency_coverage ORDER BY currency",
+            r#"SELECT foreign_currency AS currency, status, verified_from_date, verified_through_date
+               FROM exchange_rate_coverage WHERE source_id = $1 AND accounting_currency = $2
+               ORDER BY foreign_currency"#,
         )
+        .bind(super::ECB_SOURCE_ID).bind("EUR")
         .fetch_all(&self.db_pool)
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;

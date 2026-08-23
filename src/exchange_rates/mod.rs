@@ -4,30 +4,38 @@
 //! accounting currency from one bilateral observation. There is deliberately
 //! no route graph, pivot, triangulation, or chained evidence model here.
 
+mod conversion;
 mod currency;
+mod custom_rate;
 pub mod ecb;
+mod evidence;
 pub mod grpc;
+mod models;
+mod preview;
+mod selection;
 pub mod settings;
 
-use jiff::{Timestamp, civil::Date};
+use jiff::civil::Date;
 use rust_decimal::Decimal;
+use rusty_money::Money;
 use sqlx::PgConnection;
+use std::sync::OnceLock;
 
 pub use currency::CurrencyCode;
-pub use ecb::{
-    ACTIVE_RATE_INDEX, ConversionRate, CustomRateObservation, DirectConversion,
-    DirectConversionContext, ECB_DATA_ENDPOINT, EcbImportOutcome, EcbImporter, EcbPipelineStatus,
-    EcbRateObservation, ExchangeRateError, ManualRateObservation, ParsedEcbObservation,
-    PostedValueReference, ResolvedExchangeRateSelection, convert_to_eur,
-    convert_to_eur_with_custom_rate, ecb_history_start, ecb_observation_on, ecb_pipeline_status,
-    latest_verifiable_date, next_import_at, parse_ecb_csv, preview_direct_conversion,
-    required_publication_date, resolve_exchange_rate_selection, save_conversion_evidence,
-    save_conversion_evidence_in_transaction, sha256_hex, spawn_ecb_importer,
+pub use conversion::convert_official;
+pub use custom_rate::{ACTIVE_RATE_INDEX, CustomRateObservation, convert_with_custom_rate};
+pub(crate) use custom_rate::{
+    constrain_custom_rate_table, duplicate_custom_rate_status, validate_custom_rate_post_input,
+    validate_custom_rate_put_input,
 };
-pub(crate) use ecb::{
-    constrain_custom_rate_table, convert_to_eur_with_selection_on_connection,
-    duplicate_custom_rate_status, validate_custom_rate_post_input, validate_custom_rate_put_input,
+pub use evidence::{save_conversion_evidence, save_conversion_evidence_in_transaction};
+pub use models::{
+    ConversionRate, DirectConversion, DirectConversionContext, ExchangeRateError,
+    ManualRateObservation, OfficialRateObservation, PostedValueReference,
 };
+pub use preview::preview_direct_conversion;
+pub(crate) use selection::convert_to_accounting_with_selection_on_connection;
+pub use selection::{ResolvedExchangeRateSelection, resolve_exchange_rate_selection};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DirectRateRequest {
@@ -66,19 +74,26 @@ impl DirectQuote {
             foreign_units,
         })
     }
-}
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DirectOfficialObservation {
-    pub source_id: &'static str,
-    pub observation_id: i64,
-    pub quote: DirectQuote,
-    pub rate_date: Date,
-    pub fetched_at: Timestamp,
-    pub source_payload_hash: String,
-    pub observation_hash: String,
-    pub import_batch_id: i64,
-    pub source_endpoint: String,
+    pub fn convert(
+        self,
+        money: crate::column_types::money::IsoMoney,
+    ) -> Result<crate::column_types::money::IsoMoney, ExchangeRateError> {
+        if money.currency() != self.foreign_currency.as_iso() {
+            return Err(ExchangeRateError::InvalidCurrency(
+                money.currency().iso_alpha_code.to_string(),
+            ));
+        }
+        let amount = money
+            .amount()
+            .checked_mul(self.accounting_units)
+            .and_then(|value| value.checked_div(self.foreign_units))
+            .ok_or(ExchangeRateError::ArithmeticOverflow)?;
+        Ok(Money::from_decimal(
+            amount,
+            self.accounting_currency.as_iso(),
+        ))
+    }
 }
 
 #[tonic::async_trait]
@@ -86,24 +101,71 @@ pub trait DirectRateSource: Send + Sync {
     fn id(&self) -> &'static str;
     fn accounting_currency(&self) -> CurrencyCode;
     fn supports_foreign_currency(&self, currency: CurrencyCode) -> bool;
+    fn required_rate_date(
+        &self,
+        context: DirectConversionContext,
+    ) -> Result<Date, ExchangeRateError>;
     async fn resolve_official(
         &self,
         connection: &mut PgConnection,
         request: DirectRateRequest,
-    ) -> Result<DirectOfficialObservation, ExchangeRateError>;
+    ) -> Result<OfficialRateObservation, ExchangeRateError>;
     async fn validate_official(
         &self,
         connection: &mut PgConnection,
-        observation: &DirectOfficialObservation,
+        observation: &OfficialRateObservation,
         context: DirectConversionContext,
     ) -> Result<(), ExchangeRateError>;
 }
 
-pub fn source(source_id: &str) -> Option<&'static dyn DirectRateSource> {
-    match source_id {
-        ecb::ECB_SOURCE_ID => Some(&ecb::ECB_DIRECT_RATE_SOURCE),
-        _ => None,
+static SOURCES: OnceLock<&'static [&'static dyn DirectRateSource]> = OnceLock::new();
+
+/// Installs the providers selected by the application composition root.
+///
+/// The direct-rate core deliberately does not import any provider module. A
+/// binary chooses its compiled providers once during startup.
+pub fn install_sources(
+    sources: &'static [&'static dyn DirectRateSource],
+) -> Result<(), ExchangeRateError> {
+    for (index, candidate) in sources.iter().enumerate() {
+        if candidate.id().trim().is_empty()
+            || sources[..index]
+                .iter()
+                .any(|registered| registered.id() == candidate.id())
+        {
+            return Err(ExchangeRateError::InvalidConfiguration(format!(
+                "exchange-rate source IDs must be non-empty and unique; got '{}'",
+                candidate.id()
+            )));
+        }
     }
+    let same_as_installed = || {
+        let Some(installed) = SOURCES.get() else {
+            return false;
+        };
+        let same_sources = installed.len() == sources.len()
+            && installed
+                .iter()
+                .zip(sources)
+                .all(|(left, right)| left.id() == right.id());
+        same_sources
+    };
+    if SOURCES.set(sources).is_err() {
+        return if same_as_installed() {
+            Ok(())
+        } else {
+            Err(ExchangeRateError::InvalidConfiguration(
+                "exchange-rate sources were already installed".to_string(),
+            ))
+        };
+    }
+    Ok(())
+}
+
+pub fn source(source_id: &str) -> Option<&'static dyn DirectRateSource> {
+    SOURCES
+        .get()
+        .and_then(|sources| sources.iter().copied().find(|source| source.id() == source_id))
 }
 
 #[cfg(test)]
@@ -114,23 +176,33 @@ mod tests {
     #[test]
     fn direct_quote_names_both_sides_without_a_route() {
         let quote = DirectQuote::new(
-            CurrencyCode::eur(),
+            CurrencyCode::from_user_input("USD").unwrap(),
+            dec!(1),
+            CurrencyCode::from_user_input("MXN").unwrap(),
+            dec!(18.5),
+        )
+        .unwrap();
+        assert_eq!(quote.accounting_currency.code(), "USD");
+        assert_eq!(quote.accounting_units, dec!(1));
+        assert_eq!(quote.foreign_currency.code(), "MXN");
+        assert_eq!(quote.foreign_units, dec!(18.5));
+    }
+
+    #[test]
+    fn direct_quote_divides_by_the_published_foreign_units_exactly() {
+        let quote = DirectQuote::new(
+            CurrencyCode::from_user_input("EUR").unwrap(),
             dec!(1),
             CurrencyCode::from_user_input("CZK").unwrap(),
             dec!(24.153),
         )
         .unwrap();
-        assert_eq!(quote.accounting_currency.code(), "EUR");
-        assert_eq!(quote.accounting_units, dec!(1));
-        assert_eq!(quote.foreign_currency.code(), "CZK");
-        assert_eq!(quote.foreign_units, dec!(24.153));
+        let foreign = Money::from_decimal(dec!(2415.30), rusty_money::iso::CZK);
+
+        let accounting = quote.convert(foreign).unwrap();
+
+        assert_eq!(accounting.currency().iso_alpha_code, "EUR");
+        assert_eq!(*accounting.amount(), dec!(100));
     }
 
-    #[test]
-    fn ecb_is_registered_only_for_eur_accounting() {
-        let provider = source("ecb").unwrap();
-        assert_eq!(provider.accounting_currency(), CurrencyCode::eur());
-        assert!(provider.supports_foreign_currency(CurrencyCode::from_user_input("CZK").unwrap()));
-        assert!(source("unknown").is_none());
-    }
 }

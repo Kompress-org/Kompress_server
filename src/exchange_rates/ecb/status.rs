@@ -1,6 +1,6 @@
 //! Health of the reference-rate import pipeline.
 //!
-//! Everything here is read from `ecb_import_batches`, which is the append-only
+//! Everything here is read from the provider-neutral import audit tables.
 //! audit log the importer writes as it runs, plus the observations that log
 //! produced. Nothing is recomputed from the ECB endpoint: the question this
 //! answers is "what does the local store actually hold", which is also the
@@ -70,14 +70,17 @@ pub async fn ecb_pipeline_status(
                SELECT 1
                FROM profile_enabled_foreign_currencies enabled
                JOIN schemas profile ON profile.id = enabled.schema_id
-               LEFT JOIN ecb_currency_coverage coverage
-                 ON coverage.currency = enabled.currency
-               WHERE profile.rate_source_id = 'ecb'
+               LEFT JOIN exchange_rate_coverage coverage
+                 ON coverage.source_id = profile.rate_source_id
+                AND coverage.accounting_currency = profile.accounting_currency
+                AND coverage.foreign_currency = enabled.currency
+               WHERE profile.rate_source_id = $2
                  AND (coverage.status IS DISTINCT FROM 'complete'
                       OR coverage.verified_through_date < $1)
            )"#,
     )
     .bind(latest.to_sqlx())
+    .bind(super::ECB_SOURCE_ID)
     .fetch_one(pool)
     .await?;
 
@@ -155,11 +158,13 @@ async fn load_batches(
         r#"SELECT id, status, requested_from, requested_through, endpoint,
                   started_at, completed_at, verified_through_date,
                   observation_count, inserted_observation_count, error_message
-           FROM ecb_import_batches
+           FROM exchange_rate_import_batches
+           WHERE source_id = $2
            ORDER BY started_at DESC, id DESC
            LIMIT $1"#,
     )
     .bind(i64::from(limit))
+    .bind(super::ECB_SOURCE_ID)
     .fetch_all(pool)
     .await?;
 
@@ -197,11 +202,13 @@ async fn load_covered_currencies(
     date: Date,
 ) -> Result<Vec<String>, ExchangeRateError> {
     sqlx::query_scalar::<_, String>(
-        r#"SELECT DISTINCT currency
-           FROM ecb_reference_rate_observations
-           WHERE rate_date = $1
-           ORDER BY currency"#,
+        r#"SELECT DISTINCT foreign_currency
+           FROM official_direct_rate_observations
+           WHERE source_id = $1 AND accounting_currency = $2 AND rate_date = $3
+           ORDER BY foreign_currency"#,
     )
+    .bind(super::ECB_SOURCE_ID)
+    .bind("EUR")
     .bind(date.to_sqlx())
     .fetch_all(pool)
     .await

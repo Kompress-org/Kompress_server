@@ -11,8 +11,8 @@ use crate::db::DatabaseConfig;
 use crate::document_data::grpc::DocumentDataServiceImpl;
 use crate::dump::grpc::BackupServiceImpl;
 use crate::exchange_rates::ecb::grpc::EcbServiceImpl;
+use crate::exchange_rates::ecb::spawn_ecb_importer;
 use crate::exchange_rates::grpc::ExchangeRateServiceImpl;
-use crate::exchange_rates::spawn_ecb_importer;
 use crate::search::structured::Search2Service;
 use crate::search::{
     AuthorizedSearchService, IndexCommand, SearcherServer, indexer_task, initialize_search_indexes,
@@ -50,6 +50,8 @@ pub async fn run_server(
     db_config: &DatabaseConfig,
     postgres_binary_dir: Option<&Path>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    super::install_exchange_rate_sources()?;
+
     // Initialize JWT for authentication
     crate::auth::jwt::init_jwt()?;
 

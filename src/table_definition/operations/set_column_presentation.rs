@@ -55,9 +55,9 @@ pub async fn set_column_presentation(
         request.columns,
     )
     .await?;
-    tx.commit()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to commit transaction: {error}")))?;
+    tx.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to commit transaction: {error}"))
+    })?;
     Ok(response)
 }
 
@@ -174,7 +174,12 @@ async fn execute_set_column_presentation(
         if table_name == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME
             && matches!(
                 stored.display_name.as_str(),
-                "rate_date" | "currency" | "units_per_eur" | "note"
+                "rate_date"
+                    | "accounting_currency"
+                    | "accounting_units"
+                    | "foreign_currency"
+                    | "foreign_units"
+                    | "note"
             )
             && stored.display_name != alias
         {
@@ -226,7 +231,9 @@ async fn execute_set_column_presentation(
     .bind(table.id)
     .execute(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to stage column presentation: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to stage column presentation: {error}"))
+    })?;
 
     for (index, column) in normalized.iter().enumerate() {
         let ordinal = i32::try_from(index + 1)
@@ -239,7 +246,9 @@ async fn execute_set_column_presentation(
         .bind(column.column_id)
         .execute(&mut **tx)
         .await
-        .map_err(|error| crate::error::internal(format!("Failed to update column presentation: {error}")))?;
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to update column presentation: {error}"))
+        })?;
     }
 
     let rename_list = |names: Vec<String>| {
@@ -252,8 +261,9 @@ async fn execute_set_column_presentation(
         .map(rename_list)
         .and_then(serde_json::to_value)
         .map_err(|error| crate::error::internal(format!("Failed to update indexes: {error}")))?;
-    let columns = serde_json::to_value(&ordered_definitions)
-        .map_err(|error| crate::error::internal(format!("Failed to serialize table columns: {error}")))?;
+    let columns = serde_json::to_value(&ordered_definitions).map_err(|error| {
+        crate::error::internal(format!("Failed to serialize table columns: {error}"))
+    })?;
     let row_display_columns = rename_list(table.row_display_columns);
     let row_version = sqlx::query_scalar::<_, i64>(
         r#"UPDATE table_definitions
@@ -267,7 +277,9 @@ async fn execute_set_column_presentation(
     .bind(table.id)
     .fetch_one(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to update table presentation: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to update table presentation: {error}"))
+    })?;
 
     for column in &normalized {
         let old_name = &stored_by_id[&column.column_id].display_name;

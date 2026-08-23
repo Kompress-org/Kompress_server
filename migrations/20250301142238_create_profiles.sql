@@ -10,12 +10,6 @@ CREATE TABLE schemas (
     CONSTRAINT schemas_exchange_rate_fundamentals_complete CHECK (
         (accounting_currency IS NULL AND rate_source_id IS NULL)
         OR (accounting_currency IS NOT NULL AND rate_source_id IS NOT NULL)
-    ),
-    CONSTRAINT schemas_ecb_requires_eur CHECK (
-        rate_source_id IS DISTINCT FROM 'ecb' OR accounting_currency = 'EUR'
-    ),
-    CONSTRAINT schemas_known_rate_source CHECK (
-        rate_source_id IS NULL OR rate_source_id IN ('ecb')
     )
 );
 

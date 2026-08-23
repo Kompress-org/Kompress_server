@@ -986,8 +986,10 @@ async fn accounting_system_tables_are_provisioned_only_by_an_account_catalog(
             table_name: "custom_exchange_rates".into(),
             columns: vec![
                 ColumnDefinition { name: "rate_date".into(), field_type: "date".into(), ..Default::default() },
-                ColumnDefinition { name: "currency".into(), field_type: "text".into(), ..Default::default() },
-                ColumnDefinition { name: "units_per_eur".into(), field_type: "numeric".into(), ..Default::default() },
+                ColumnDefinition { name: "accounting_currency".into(), field_type: "text".into(), ..Default::default() },
+                ColumnDefinition { name: "accounting_units".into(), field_type: "numeric".into(), ..Default::default() },
+                ColumnDefinition { name: "foreign_currency".into(), field_type: "text".into(), ..Default::default() },
+                ColumnDefinition { name: "foreign_units".into(), field_type: "numeric".into(), ..Default::default() },
                 ColumnDefinition { name: "note".into(), field_type: "text".into(), ..Default::default() },
             ],
             ..Default::default()

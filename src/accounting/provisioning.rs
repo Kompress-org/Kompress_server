@@ -40,14 +40,7 @@ const LINE_COLUMNS: [(&str, &str); 13] = [
     ("conversion_evidence_id", "BIGINT"),
 ];
 
-/// The only currency a set of books can currently be kept in. Conversion of foreign
-/// accounting cases relies on ECB reference rates, which are quoted against the euro.
-pub const SUPPORTED_ACCOUNTING_CURRENCY: &str = "EUR";
-
-/// A profile keeps one set of books in one currency, the way a legal entity does.
-/// Conversion of foreign accounting cases relies on ECB reference rates, which are
-/// quoted against the euro, so euro books are the only ones that can be served today.
-fn require_supported_accounting_currency(
+fn require_accounting_currency(
     accounting_currency: Option<&str>,
     profile_name: &str,
 ) -> Result<String, Status> {
@@ -58,13 +51,6 @@ fn require_supported_accounting_currency(
         ))
     })?;
     let accounting_currency = normalize_currency_code(accounting_currency)?;
-    if accounting_currency != SUPPORTED_ACCOUNTING_CURRENCY {
-        return Err(Status::failed_precondition(format!(
-            "Accounting is supported only for profiles keeping books in {SUPPORTED_ACCOUNTING_CURRENCY}, \
-             because currency conversion uses ECB reference rates; '{accounting_currency}' would \
-             require a different reference-rate authority"
-        )));
-    }
     Ok(accounting_currency)
 }
 
@@ -106,7 +92,9 @@ pub async fn provision_journal_system_table(
     .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_all(&mut **tx)
     .await
-    .map_err(|error| crate::error::internal(format!("Failed to inspect accounting metadata: {error}")))?;
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to inspect accounting metadata: {error}"))
+    })?;
     if !existing.is_empty() {
         let complete = existing.len() == 2
             && existing
@@ -119,13 +107,24 @@ pub async fn provision_journal_system_table(
             "Profile '{profile_name}' contains an incomplete or conflicting accounting bundle"
         )));
     }
-    let accounting_currency = require_supported_accounting_currency(
-        accounting_currency.or(profile.2.as_deref()),
-        profile_name,
-    )?;
-    if profile.3.as_deref() != Some(crate::exchange_rates::ecb::ECB_SOURCE_ID) {
+    let accounting_currency =
+        require_accounting_currency(accounting_currency.or(profile.2.as_deref()), profile_name)?;
+    let source_id = profile.3.as_deref().ok_or_else(|| {
+        Status::failed_precondition(format!(
+            "Profile '{profile_name}' must select an exchange-rate source"
+        ))
+    })?;
+    let source = crate::exchange_rates::source(source_id).ok_or_else(|| {
+        Status::failed_precondition(format!(
+            "Profile '{profile_name}' selects unregistered source '{source_id}'"
+        ))
+    })?;
+    let accounting_code =
+        crate::exchange_rates::CurrencyCode::from_stored_code(&accounting_currency)
+            .map_err(|error| Status::invalid_argument(error.to_string()))?;
+    if source.accounting_currency() != accounting_code {
         return Err(Status::failed_precondition(format!(
-            "Profile '{profile_name}' must select the ECB direct-rate source"
+            "Source '{source_id}' does not support accounting currency {accounting_currency}"
         )));
     }
     sqlx::query("UPDATE schemas SET accounting_currency = $1 WHERE id = $2")
@@ -367,7 +366,7 @@ fn managed_accounting_table(
                 currency: None,
                 required: false,
                 quantity_ledger: false,
-                            // A system table's columns are declared, not generated.
+                // A system table's columns are declared, not generated.
                 generated_from_display_name: None,
                 generated_role: None,
             })

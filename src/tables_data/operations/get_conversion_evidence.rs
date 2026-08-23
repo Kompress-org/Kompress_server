@@ -85,7 +85,7 @@ pub async fn list_conversion_evidence(
                WHERE table_definition_id = $1
                  AND record_id = $2
                  AND column_physical_name = $3
-                 AND determination_method IN ('ecb_reference_rate', 'custom_rate', 'manual_rate')
+                 AND determination_method IN ('official', 'saved_custom', 'manual')
            )"#,
     )
     .bind(table_definition_id)
@@ -114,7 +114,7 @@ pub async fn list_conversion_evidence(
                   evidence.determination_method,
                   evidence.rounding_method,
                   evidence.rate_date,
-                  evidence.rate_observation_id,
+                  evidence.official_observation_id,
                   evidence.custom_rate_table_definition_id,
                   evidence.custom_rate_record_id,
                   evidence.custom_rate_row_revision,
@@ -128,9 +128,9 @@ pub async fn list_conversion_evidence(
                   observation.import_batch_id,
                   batch.endpoint AS source_endpoint
            FROM exchange_rate_conversion_evidence evidence
-           LEFT JOIN ecb_reference_rate_observations observation
-             ON observation.id = evidence.rate_observation_id
-           LEFT JOIN ecb_import_batches batch
+           LEFT JOIN official_direct_rate_observations observation
+             ON observation.id = evidence.official_observation_id
+           LEFT JOIN exchange_rate_import_batches batch
              ON batch.id = observation.import_batch_id
            WHERE evidence.table_definition_id = $1
              AND evidence.record_id = $2
@@ -222,7 +222,9 @@ fn row_to_evidence(row: sqlx::postgres::PgRow) -> Result<ConversionEvidence, Sta
         rounding_method: row.try_get("rounding_method").map_err(row_read_error)?,
         rate_date,
         source_id: row.try_get("source_id").map_err(row_read_error)?,
-        rate_observation_id: row.try_get("rate_observation_id").map_err(row_read_error)?,
+        official_observation_id: row
+            .try_get("official_observation_id")
+            .map_err(row_read_error)?,
         observation_hash: row.try_get("observation_hash").map_err(row_read_error)?,
         source_payload_hash: row.try_get("source_payload_hash").map_err(row_read_error)?,
         rate_fetched_at,

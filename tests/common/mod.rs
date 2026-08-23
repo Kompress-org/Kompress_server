@@ -129,6 +129,7 @@ pub async fn setup_isolated_db() -> PgPool {
 }
 
 pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> PgPool {
+    server::app::install_exchange_rate_sources().expect("Exchange-rate sources must install");
     let mut root_conn = get_root_connection().await;
 
     // Make schema names more unique - include timestamp + random
@@ -228,13 +229,15 @@ pub async fn create_test_profile(pool: &PgPool) -> String {
     .await
     .expect("Failed to enable isolated test currencies");
     sqlx::query(
-        r#"INSERT INTO ecb_currency_coverage (
-               currency, status, verified_from_date, verified_through_date, completed_at
+        r#"INSERT INTO exchange_rate_coverage (
+               source_id, accounting_currency, foreign_currency, status,
+               verified_from_date, verified_through_date, completed_at
            )
-           SELECT currency, 'complete', DATE '1999-01-04', DATE '9999-12-31', CURRENT_TIMESTAMP
+           SELECT 'ecb', 'EUR', currency, 'complete',
+                  DATE '1999-01-04', DATE '9999-12-31', CURRENT_TIMESTAMP
            FROM profile_enabled_foreign_currencies
            WHERE schema_id = $1
-           ON CONFLICT (currency) DO NOTHING"#,
+           ON CONFLICT (source_id, accounting_currency, foreign_currency) DO NOTHING"#,
     )
     .bind(schema_id)
     .execute(&mut *transaction)
@@ -363,7 +366,8 @@ pub async fn provision_accounting(pool: &PgPool, profile_name: &str) {
                 profile_name: profile_name.to_string(),
                 table_name: "chart_of_accounts".to_string(),
                 accounting_currency: "EUR".to_string(),
-                rate_source_id: String::new(),
+                rate_source_id: "ecb".to_string(),
+                foreign_currencies: vec!["CZK".to_string(), "USD".to_string()],
                 columns: vec![ColumnDefinition {
                     name: "account".to_string(),
                     field_type: "account".to_string(),

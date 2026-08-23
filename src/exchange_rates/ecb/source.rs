@@ -4,9 +4,7 @@ use sqlx::{PgConnection, Row};
 use super::{
     CurrencyCode, ExchangeRateError, ecb_observation_on_connection, required_publication_date,
 };
-use crate::exchange_rates::{
-    DirectOfficialObservation, DirectQuote, DirectRateRequest, DirectRateSource,
-};
+use crate::exchange_rates::{DirectRateRequest, DirectRateSource, OfficialRateObservation};
 
 pub const ECB_SOURCE_ID: &str = "ecb";
 
@@ -26,18 +24,25 @@ impl DirectRateSource for EcbDirectRateSource {
     }
 
     fn accounting_currency(&self) -> CurrencyCode {
-        CurrencyCode::eur()
+        CurrencyCode::from_stored_code("EUR").expect("EUR is an ISO currency")
     }
 
     fn supports_foreign_currency(&self, currency: CurrencyCode) -> bool {
         ECB_PUBLISHED_CURRENCIES.contains(&currency.code())
     }
 
+    fn required_rate_date(
+        &self,
+        context: super::DirectConversionContext,
+    ) -> Result<jiff::civil::Date, ExchangeRateError> {
+        required_publication_date(context)
+    }
+
     async fn resolve_official(
         &self,
         connection: &mut PgConnection,
         request: DirectRateRequest,
-    ) -> Result<DirectOfficialObservation, ExchangeRateError> {
+    ) -> Result<OfficialRateObservation, ExchangeRateError> {
         if request.accounting_currency != self.accounting_currency()
             || !self.supports_foreign_currency(request.foreign_currency)
         {
@@ -54,34 +59,13 @@ impl DirectRateSource for EcbDirectRateSource {
             request.context.conversion_basis_date(),
         )
         .await?;
-        let endpoint = sqlx::query_scalar::<_, String>(
-            "SELECT endpoint FROM ecb_import_batches WHERE id = $1",
-        )
-        .bind(observation.import_batch_id)
-        .fetch_one(&mut *connection)
-        .await?;
-        Ok(DirectOfficialObservation {
-            source_id: ECB_SOURCE_ID,
-            observation_id: observation.id,
-            quote: DirectQuote::new(
-                self.accounting_currency(),
-                rust_decimal::Decimal::ONE,
-                observation.currency,
-                observation.units_per_eur,
-            )?,
-            rate_date: observation.rate_date,
-            fetched_at: observation.fetched_at,
-            source_payload_hash: observation.source_payload_hash,
-            observation_hash: observation.observation_hash,
-            import_batch_id: observation.import_batch_id,
-            source_endpoint: endpoint,
-        })
+        Ok(observation)
     }
 
     async fn validate_official(
         &self,
         connection: &mut PgConnection,
-        observation: &DirectOfficialObservation,
+        observation: &OfficialRateObservation,
         context: super::DirectConversionContext,
     ) -> Result<(), ExchangeRateError> {
         if observation.source_id != ECB_SOURCE_ID
@@ -95,26 +79,37 @@ impl DirectRateSource for EcbDirectRateSource {
             ));
         }
         let row = sqlx::query(
-            r#"SELECT observation.currency, observation.units_per_eur,
+            r#"SELECT observation.source_id, observation.accounting_currency,
+                      observation.accounting_units, observation.foreign_currency,
+                      observation.foreign_units, observation.source_record_key,
                       observation.source_payload_hash, observation.observation_hash,
-                      observation.import_batch_id, batch.endpoint, batch.status
-               FROM ecb_reference_rate_observations observation
-               JOIN ecb_import_batches batch ON batch.id = observation.import_batch_id
+                      observation.import_batch_id, batch.source_id AS batch_source_id,
+                      batch.endpoint, batch.status
+               FROM official_direct_rate_observations observation
+               JOIN exchange_rate_import_batches batch ON batch.id = observation.import_batch_id
                WHERE observation.id = $1 AND observation.rate_date = $2"#,
         )
-        .bind(observation.observation_id)
+        .bind(observation.id)
         .bind(observation.rate_date.to_sqlx())
         .fetch_optional(&mut *connection)
         .await?
         .ok_or_else(|| {
             ExchangeRateError::InvalidEvidence("ECB observation does not exist".to_string())
         })?;
-        if row.try_get::<String, _>("currency")? != observation.quote.foreign_currency.code()
-            || row.try_get::<rust_decimal::Decimal, _>("units_per_eur")?
+        if row.try_get::<String, _>("source_id")? != observation.source_id
+            || row.try_get::<String, _>("accounting_currency")?
+                != observation.quote.accounting_currency.code()
+            || row.try_get::<rust_decimal::Decimal, _>("accounting_units")?
+                != observation.quote.accounting_units
+            || row.try_get::<String, _>("foreign_currency")?
+                != observation.quote.foreign_currency.code()
+            || row.try_get::<rust_decimal::Decimal, _>("foreign_units")?
                 != observation.quote.foreign_units
+            || row.try_get::<String, _>("source_record_key")? != observation.source_record_key
             || row.try_get::<String, _>("source_payload_hash")? != observation.source_payload_hash
             || row.try_get::<String, _>("observation_hash")? != observation.observation_hash
             || row.try_get::<i64, _>("import_batch_id")? != observation.import_batch_id
+            || row.try_get::<String, _>("batch_source_id")? != observation.source_id
             || row.try_get::<String, _>("endpoint")? != observation.source_endpoint
             || row.try_get::<String, _>("status")? != "succeeded"
         {

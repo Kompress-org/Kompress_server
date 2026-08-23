@@ -26,14 +26,13 @@ pub async fn create_custom_exchange_rates_table(
         .begin()
         .await
         .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
-    let schema_id = sqlx::query_scalar::<_, i64>(
-        "SELECT id FROM schemas WHERE name = $1 FOR UPDATE",
-    )
-        .bind(&profile_name)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
-        .ok_or_else(|| Status::not_found(format!("Profile '{profile_name}' does not exist")))?;
+    let schema_id =
+        sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1 FOR UPDATE")
+            .bind(&profile_name)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
+            .ok_or_else(|| Status::not_found(format!("Profile '{profile_name}' does not exist")))?;
 
     let existing = sqlx::query_scalar::<_, String>(
         "SELECT table_kind FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
@@ -67,12 +66,22 @@ pub async fn create_custom_exchange_rates_table(
                 ..Default::default()
             },
             ColumnDefinition {
-                name: "currency".into(),
+                name: "accounting_currency".into(),
                 field_type: "text".into(),
                 ..Default::default()
             },
             ColumnDefinition {
-                name: "units_per_eur".into(),
+                name: "accounting_units".into(),
+                field_type: "numeric".into(),
+                ..Default::default()
+            },
+            ColumnDefinition {
+                name: "foreign_currency".into(),
+                field_type: "text".into(),
+                ..Default::default()
+            },
+            ColumnDefinition {
+                name: "foreign_units".into(),
                 field_type: "numeric".into(),
                 ..Default::default()
             },
@@ -82,7 +91,7 @@ pub async fn create_custom_exchange_rates_table(
                 ..Default::default()
             },
         ],
-        row_display_columns: vec!["currency".into(), "rate_date".into()],
+        row_display_columns: vec!["foreign_currency".into(), "rate_date".into()],
         ..Default::default()
     })?;
     if let Err(error) = execute_table_definition(&mut tx, prepared).await {
@@ -98,11 +107,13 @@ pub async fn create_custom_exchange_rates_table(
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| {
-        crate::error::internal(format!("Created custom exchange-rate table lookup failed: {error}"))
+        crate::error::internal(format!(
+            "Created custom exchange-rate table lookup failed: {error}"
+        ))
     })?;
-    tx.commit()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to commit transaction: {error}")))?;
+    tx.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to commit transaction: {error}"))
+    })?;
 
     Ok(CreateCustomExchangeRatesTableResponse {
         table_definition_id,

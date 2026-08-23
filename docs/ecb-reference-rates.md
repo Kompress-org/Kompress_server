@@ -12,12 +12,12 @@ then later inspect the immutable evidence recorded for a committed money cell.
 
 ## Stored data
 
-`ecb_import_batches` is the audit record for synchronization attempts. A
+`exchange_rate_import_batches` is the provider-neutral audit record for synchronization attempts. An
 successful batch proves that the complete requested range was fetched and
 validated through `verified_through_date`. A failed request or invalid payload
 creates a failed batch and never advances coverage.
 
-`ecb_reference_rate_observations` stores immutable ECB observations as:
+`official_direct_rate_observations` stores immutable normalized ECB observations as:
 
 ```text
 publication date + currency + exact units per EUR

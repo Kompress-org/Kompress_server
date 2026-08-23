@@ -7,7 +7,7 @@
 use tonic::Status;
 
 use crate::auth::rbac::objects::{
-    DATA_ACTIONS, STRUCTURAL_ACTIONS, action, is_ecb_object, is_grantable_object,
+    DATA_ACTIONS, STRUCTURAL_ACTIONS, action, is_exchange_rate_object, is_grantable_object,
 };
 use crate::auth::rbac::roles::{RoleKind, outranks};
 
@@ -33,13 +33,13 @@ pub fn validate_grant_rules(
     if !is_grantable_object(object) {
         return Err(Status::invalid_argument(format!(
             "'{object}' is not a grantable object; expected data:<profile>/<table>, \
-             data:<profile>/*, data:*, journal:<profile>, journal:*, ecb:<profile> \
-             or ecb:*"
+             data:<profile>/*, data:*, journal:<profile>, journal:*, exchange-rates:<profile> \
+             or exchange-rates:*"
         )));
     }
-    if is_ecb_object(object) && action != action::READ {
+    if is_exchange_rate_object(object) && action != action::READ {
         return Err(Status::invalid_argument(
-            "ECB conversion data is written by the server and can only be granted for reading",
+            "Exchange-rate conversion data is written by the server and can only be granted for reading",
         ));
     }
     if !outranks(actor, target) {
@@ -64,7 +64,7 @@ pub fn validate_grant_rules(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::rbac::objects::{ALL_ECB, WRITE_ACTIONS, area};
+    use crate::auth::rbac::objects::{ALL_EXCHANGE_RATES, WRITE_ACTIONS, area};
     use crate::auth::rbac::roles::{ADMIN, SUPERADMIN};
 
     #[test]
@@ -172,18 +172,18 @@ mod tests {
     }
 
     #[test]
-    fn ecb_objects_are_grantable_for_reading_only() {
-        assert!(is_grantable_object(ALL_ECB));
-        assert!(is_grantable_object("ecb:acme"));
-        assert!(!is_grantable_object("ecb:Acme"));
+    fn exchange_rate_objects_are_grantable_for_reading_only() {
+        assert!(is_grantable_object(ALL_EXCHANGE_RATES));
+        assert!(is_grantable_object("exchange-rates:acme"));
+        assert!(!is_grantable_object("exchange-rates:Acme"));
 
         assert!(
-            validate_grant_rules(ADMIN, "clerk", RoleKind::Data, "ecb:acme", action::READ).is_ok()
+            validate_grant_rules(ADMIN, "clerk", RoleKind::Data, "exchange-rates:acme", action::READ).is_ok()
         );
         for act in WRITE_ACTIONS {
             let error =
-                validate_grant_rules(ADMIN, "clerk", RoleKind::Data, "ecb:acme", act)
-                    .expect_err("ECB data is written by the server alone");
+                validate_grant_rules(ADMIN, "clerk", RoleKind::Data, "exchange-rates:acme", act)
+                    .expect_err("Exchange-rate data is written by the server alone");
             assert_eq!(error.code(), tonic::Code::InvalidArgument, "{act}");
         }
     }

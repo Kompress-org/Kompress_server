@@ -19,8 +19,9 @@ use rust_decimal::Decimal;
 use rust_decimal_macros::dec;
 use server::accounting::{post_journal, post_journal_for_actor};
 use server::exchange_rates::{
-    ACTIVE_RATE_INDEX, DirectConversionContext, ExchangeRateError, PostedValueReference, convert_to_eur,
-    convert_to_eur_with_custom_rate, preview_direct_conversion,
+    ACTIVE_RATE_INDEX, DirectConversion, DirectConversionContext, CurrencyCode,
+    ExchangeRateError, PostedValueReference, convert_official,
+    convert_with_custom_rate as convert_to_eur_with_custom_rate, preview_direct_conversion,
     save_conversion_evidence_in_transaction,
 };
 use server::search::IndexCommand;
@@ -48,6 +49,16 @@ fn usd(amount: Decimal) -> rusty_money::Money<'static, rusty_money::iso::Currenc
 
 fn ordinary(transaction_date: Date) -> DirectConversionContext {
     DirectConversionContext::OrdinaryTransaction { transaction_date }
+}
+
+async fn convert_to_eur(
+    pool: &PgPool,
+    money: rusty_money::Money<'static, rusty_money::iso::Currency>,
+    context: DirectConversionContext,
+) -> Result<DirectConversion, ExchangeRateError> {
+    convert_official(
+        pool, "ecb", CurrencyCode::from_user_input("EUR").unwrap(), money, context,
+    ).await
 }
 
 /// A profile whose administrator explicitly created the custom-rate table.
@@ -78,7 +89,8 @@ async fn administrator_created_dynamic_columns_drive_custom_rate_lookup() {
     assert_eq!(metadata.0, "dynamic");
     assert_eq!(
         metadata.1,
-        vec!["1".to_string(), "2".to_string(), "3".to_string(), "4".to_string()]
+        vec!["1".to_string(), "2".to_string(), "3".to_string(), "4".to_string(),
+             "5".to_string(), "6".to_string()]
     );
 
     enter_custom_rate(
@@ -99,8 +111,8 @@ async fn administrator_created_dynamic_columns_drive_custom_rate_lookup() {
     .await
     .unwrap();
 
-    assert_eq!(*conversion.eur_money().amount(), dec!(25));
-    assert_eq!(conversion.determination_method(), "custom_rate");
+    assert_eq!(*conversion.accounting_money().amount(), dec!(25));
+    assert_eq!(conversion.determination_method(), "saved_custom");
 }
 
 fn string_value(value: impl Into<String>) -> Value {
@@ -119,9 +131,11 @@ async fn post_custom_rate(
 ) -> Result<PostTableDataResponse, Status> {
     let mut data = HashMap::from([
         ("rate_date".to_string(), string_value(rate_date.to_string())),
-        ("currency".to_string(), string_value(currency)),
+        ("accounting_currency".to_string(), string_value("EUR")),
+        ("accounting_units".to_string(), string_value("1")),
+        ("foreign_currency".to_string(), string_value(currency)),
         (
-            "units_per_eur".to_string(),
+            "foreign_units".to_string(),
             string_value(units_per_eur.to_string()),
         ),
     ]);
@@ -171,7 +185,7 @@ async fn update_custom_rate(
             id: rate_id,
             data: HashMap::from([
                 (
-                    "units_per_eur".to_string(),
+                    "foreign_units".to_string(),
                     string_value(units_per_eur.to_string()),
                 ),
                 ("note".to_string(), string_value(note)),
@@ -220,8 +234,8 @@ async fn import_ecb_rate(
     assert!(marker.is_ascii_hexdigit() && !marker.is_ascii_uppercase());
     let payload_hash = marker.to_string().repeat(64);
     let batch_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO ecb_import_batches (requested_from, requested_through, endpoint)
-           VALUES ($1, $1, 'test')
+        r#"INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint)
+           VALUES ('ecb', $1, $1, 'test')
            RETURNING id"#,
     )
     .bind(rate_date.to_sqlx())
@@ -229,11 +243,12 @@ async fn import_ecb_rate(
     .await
     .unwrap();
     sqlx::query(
-        r#"INSERT INTO ecb_reference_rate_observations (
-               rate_date, currency, units_per_eur, source_payload_hash,
-               observation_hash, import_batch_id
+        r#"INSERT INTO official_direct_rate_observations (
+               source_id, rate_date, accounting_currency, accounting_units,
+               foreign_currency, foreign_units, source_record_key,
+               source_payload_hash, observation_hash, import_batch_id
            )
-           VALUES ($1, $2, $3, $4, $5, $6)"#,
+           VALUES ('ecb', $1, 'EUR', 1, $2, $3, $1::TEXT || ':' || $2, $4, $5, $6)"#,
     )
     .bind(rate_date.to_sqlx())
     .bind(currency)
@@ -245,7 +260,7 @@ async fn import_ecb_rate(
     .await
     .unwrap();
     sqlx::query(
-        r#"UPDATE ecb_import_batches
+        r#"UPDATE exchange_rate_import_batches
            SET status = 'succeeded',
                completed_at = CURRENT_TIMESTAMP,
                verified_through_date = requested_through,
@@ -281,10 +296,10 @@ async fn a_custom_rate_applies_only_where_the_posting_asks_for_it() {
     .await
     .unwrap();
 
-    assert_eq!(official.determination_method(), "ecb_reference_rate");
-    assert_eq!(*official.eur_money().amount(), dec!(50));
-    assert_eq!(chosen.determination_method(), "custom_rate");
-    assert_eq!(*chosen.eur_money().amount(), dec!(25));
+    assert_eq!(official.determination_method(), "official");
+    assert_eq!(*official.accounting_money().amount(), dec!(50));
+    assert_eq!(chosen.determination_method(), "saved_custom");
+    assert_eq!(*chosen.accounting_money().amount(), dec!(25));
 }
 
 #[tokio::test]
@@ -299,8 +314,8 @@ async fn an_entered_rate_never_takes_effect_on_its_own() {
         .await
         .unwrap();
 
-    assert_eq!(conversion.determination_method(), "ecb_reference_rate");
-    assert_eq!(*conversion.eur_money().amount(), dec!(50));
+    assert_eq!(conversion.determination_method(), "official");
+    assert_eq!(*conversion.accounting_money().amount(), dec!(50));
 }
 
 #[tokio::test]
@@ -327,10 +342,10 @@ async fn friday_custom_rate_serves_monday_without_any_ecb_data() {
     .await
     .unwrap();
 
-    assert_eq!(conversion.determination_method(), "custom_rate");
+    assert_eq!(conversion.determination_method(), "saved_custom");
     assert_eq!(conversion.rate_date(), Some(date(FRIDAY)));
-    assert_eq!(conversion.units_per_eur(), Some(dec!(1.10)));
-    assert_eq!(*conversion.eur_money().amount(), dec!(100));
+    assert_eq!(conversion.quote().map(|quote| quote.foreign_units), Some(dec!(1.10)));
+    assert_eq!(*conversion.accounting_money().amount(), dec!(100));
     let custom = conversion.custom_rate().unwrap();
     assert_eq!(custom.record_id, rate.inserted_id);
     assert_eq!(custom.note, "contract rate");
@@ -360,7 +375,7 @@ async fn friday_rate_is_not_reached_back_for_from_tuesday() {
         .await
         .unwrap();
     assert_eq!(official.rate_date(), Some(date(MONDAY)));
-    assert_eq!(*official.eur_money().amount(), dec!(50));
+    assert_eq!(*official.accounting_money().amount(), dec!(50));
 }
 
 #[tokio::test]
@@ -505,28 +520,24 @@ async fn an_ecb_conversion_needs_no_rate_table_at_all() {
         .await
         .unwrap();
 
-    assert_eq!(conversion.determination_method(), "ecb_reference_rate");
-    assert_eq!(*conversion.eur_money().amount(), dec!(50));
+    assert_eq!(conversion.determination_method(), "official");
+    assert_eq!(*conversion.accounting_money().amount(), dec!(50));
 }
 
 #[tokio::test]
-async fn euro_needs_no_rate_and_no_configuration() {
+async fn same_currency_still_requires_a_real_profile() {
     let pool = setup_isolated_db().await;
 
-    // Euro is not converted, so neither the request nor the configuration can change its
-    // outcome, and neither may make it fail.
-    let conversion = convert_to_eur_with_custom_rate(
+    let error = convert_to_eur_with_custom_rate(
         &pool,
         "no_such_profile",
         rusty_money::Money::from_decimal(dec!(100), rusty_money::iso::EUR),
         ordinary(date(MONDAY)),
     )
     .await
-    .unwrap();
+    .unwrap_err();
 
-    assert_eq!(conversion.determination_method(), "already_eur");
-    assert_eq!(conversion.rate_date(), None);
-    assert_eq!(*conversion.eur_money().amount(), dec!(100));
+    assert!(matches!(error, ExchangeRateError::UnknownProfile { .. }));
 }
 
 #[tokio::test]
@@ -548,7 +559,7 @@ async fn a_statement_date_uses_its_own_publication_day() {
     .unwrap();
 
     assert_eq!(conversion.rate_date(), Some(date(MONDAY)));
-    assert_eq!(*conversion.eur_money().amount(), dec!(20));
+    assert_eq!(*conversion.accounting_money().amount(), dec!(20));
 }
 
 #[tokio::test]
@@ -641,17 +652,17 @@ async fn preview_answers_for_whichever_rate_the_posting_will_ask_for() {
     };
 
     let official = preview_direct_conversion(&pool, request(false)).await.unwrap();
-    assert_eq!(official.determination_method, "ecb_reference_rate");
+    assert_eq!(official.determination_method, "official");
     assert_eq!(official.converted_amount, "50");
     assert!(official.custom_rate_record_id.is_none());
 
     let chosen = preview_direct_conversion(&pool, request(true)).await.unwrap();
-    assert_eq!(chosen.determination_method, "custom_rate");
+    assert_eq!(chosen.determination_method, "saved_custom");
     assert_eq!(chosen.converted_amount, "25");
     assert_eq!(chosen.foreign_units.as_deref(), Some("4"));
     assert_eq!(chosen.rate_date.as_deref(), Some("2026-07-03"));
     assert_eq!(chosen.custom_rate_note.as_deref(), Some("board minute 12"));
-    assert!(chosen.rate_observation_id.is_none());
+    assert!(chosen.official_observation_id.is_none());
 }
 
 #[tokio::test]
@@ -672,7 +683,7 @@ async fn official_preview_does_not_require_custom_rate_configuration() {
     .await
     .unwrap();
 
-    assert_eq!(response.determination_method, "ecb_reference_rate");
+    assert_eq!(response.determination_method, "official");
     assert_eq!(response.converted_amount, "50");
 }
 
@@ -768,14 +779,14 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
     assert!(response.has_exchange);
     let evidence = &response.evidence[0];
     assert_eq!(evidence.evidence_id, evidence_id);
-    assert_eq!(evidence.determination_method, "custom_rate");
+    assert_eq!(evidence.determination_method, "saved_custom");
     assert_eq!(evidence.foreign_units, "4");
     assert_eq!(evidence.converted_amount, "25");
     assert_eq!(evidence.rate_date.as_deref(), Some("2026-07-03"));
     assert_eq!(evidence.custom_rate_record_id, Some(rate.inserted_id));
     assert_eq!(evidence.custom_rate_row_revision, Some(1));
     assert_eq!(evidence.custom_rate_note.as_deref(), Some("as agreed"));
-    assert!(evidence.rate_observation_id.is_none());
+    assert!(evidence.official_observation_id.is_none());
 }
 
 fn foreign_posting(
@@ -883,11 +894,11 @@ async fn two_postings_on_one_day_can_use_different_rates() {
     // Same day, same currency, same amount: each posting got the rate it asked for.
     assert_eq!(
         posted_line(&pool, &profile_name, official.id).await,
-        (dec!(50), "ecb_reference_rate".to_string())
+        (dec!(50), "official".to_string())
     );
     assert_eq!(
         posted_line(&pool, &profile_name, chosen.id).await,
-        (dec!(25), "custom_rate".to_string())
+        (dec!(25), "saved_custom".to_string())
     );
 }
 

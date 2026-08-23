@@ -1,18 +1,14 @@
 use std::fmt;
 
-use rusty_money::{Money, iso};
+use rusty_money::iso;
 
 use super::ExchangeRateError;
-use crate::column_types::money::{IsoMoney, divide_money, require_iso_currency_code};
+use crate::column_types::money::require_iso_currency_code;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CurrencyCode(&'static iso::Currency);
 
 impl CurrencyCode {
-    pub fn eur() -> Self {
-        Self(iso::EUR)
-    }
-
     pub fn from_user_input(value: &str) -> Result<Self, ExchangeRateError> {
         if value != value.trim() {
             return Err(ExchangeRateError::InvalidCurrency(value.to_string()));
@@ -30,31 +26,12 @@ impl CurrencyCode {
         self.0.iso_alpha_code
     }
 
-    pub fn is_eur(self) -> bool {
-        self.0 == iso::EUR
-    }
-
     pub fn as_iso(self) -> &'static iso::Currency {
         self.0
     }
 
     pub(crate) fn from_iso(currency: &'static iso::Currency) -> Self {
         Self(currency)
-    }
-
-    pub fn checked_eur_money(
-        self,
-        money: IsoMoney,
-        units_per_eur: rust_decimal::Decimal,
-    ) -> Result<IsoMoney, ExchangeRateError> {
-        if money.currency() != self.as_iso() {
-            return Err(ExchangeRateError::InvalidCurrency(
-                money.currency().iso_alpha_code.to_string(),
-            ));
-        }
-        let converted = divide_money(money, units_per_eur)
-            .map_err(|_| ExchangeRateError::ArithmeticOverflow)?;
-        Ok(Money::from_decimal(*converted.amount(), iso::EUR))
     }
 }
 

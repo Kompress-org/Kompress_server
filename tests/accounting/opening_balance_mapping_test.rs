@@ -31,15 +31,35 @@ async fn provision_profile(pool: &PgPool, profile_name: &str, create: bool) {
         .await
         .expect("physical profile schema must be created");
     }
-    sqlx::query(
-        r#"INSERT INTO schemas (name)
-           VALUES ($1)
-           ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name"#,
+    let schema_id = sqlx::query_scalar::<_, i64>(
+        r#"INSERT INTO schemas (name, accounting_currency, rate_source_id)
+           VALUES ($1, 'EUR', 'ecb')
+           ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+           RETURNING id"#,
     )
     .bind(profile_name)
-    .execute(&mut *tx)
+    .fetch_one(&mut *tx)
     .await
     .expect("profile metadata must exist");
+    sqlx::query(
+        r#"INSERT INTO profile_enabled_foreign_currencies (schema_id, currency)
+           VALUES ($1, 'CZK'), ($1, 'USD') ON CONFLICT DO NOTHING"#,
+    )
+    .bind(schema_id)
+    .execute(&mut *tx)
+    .await
+    .expect("profile foreign currencies must exist");
+    sqlx::query(
+        r#"INSERT INTO exchange_rate_coverage (
+               source_id, accounting_currency, foreign_currency, status,
+               verified_from_date, verified_through_date, completed_at)
+           VALUES ('ecb', 'EUR', 'CZK', 'complete', DATE '1999-01-04', DATE '9999-12-31', CURRENT_TIMESTAMP),
+                  ('ecb', 'EUR', 'USD', 'complete', DATE '1999-01-04', DATE '9999-12-31', CURRENT_TIMESTAMP)
+           ON CONFLICT DO NOTHING"#,
+    )
+    .execute(&mut *tx)
+    .await
+    .expect("profile rate coverage must exist");
     tx.commit().await.expect("profile provisioning must commit");
     provision_accounting(pool, profile_name).await;
 }
@@ -138,8 +158,8 @@ async fn post_closed_in_currency(
 async fn import_ecb_rate(pool: &PgPool, rate_date: Date, currency: &str, units_per_eur: Decimal) {
     let payload_hash = "b".repeat(64);
     let batch_id = sqlx::query_scalar::<_, i64>(
-        r#"INSERT INTO ecb_import_batches (requested_from, requested_through, endpoint)
-           VALUES ($1, $1, 'opening-balance-test')
+        r#"INSERT INTO exchange_rate_import_batches (source_id, requested_from, requested_through, endpoint)
+           VALUES ('ecb', $1, $1, 'opening-balance-test')
            RETURNING id"#,
     )
     .bind(rate_date.to_sqlx())
@@ -147,10 +167,11 @@ async fn import_ecb_rate(pool: &PgPool, rate_date: Date, currency: &str, units_p
     .await
     .expect("ECB import batch must be created");
     sqlx::query(
-        r#"INSERT INTO ecb_reference_rate_observations (
-               rate_date, currency, units_per_eur, source_payload_hash,
-               observation_hash, import_batch_id
-           ) VALUES ($1, $2, $3, $4, $5, $6)"#,
+        r#"INSERT INTO official_direct_rate_observations (
+               source_id, rate_date, accounting_currency, accounting_units,
+               foreign_currency, foreign_units, source_record_key,
+               source_payload_hash, observation_hash, import_batch_id
+           ) VALUES ('ecb', $1, 'EUR', 1, $2, $3, $1::TEXT || ':' || $2, $4, $5, $6)"#,
     )
     .bind(rate_date.to_sqlx())
     .bind(currency)
@@ -162,7 +183,7 @@ async fn import_ecb_rate(pool: &PgPool, rate_date: Date, currency: &str, units_p
     .await
     .expect("ECB observation must be created");
     sqlx::query(
-        r#"UPDATE ecb_import_batches
+        r#"UPDATE exchange_rate_import_batches
            SET status = 'succeeded', completed_at = CURRENT_TIMESTAMP,
                verified_through_date = requested_through,
                source_payload_hash = $2, observation_count = 1,

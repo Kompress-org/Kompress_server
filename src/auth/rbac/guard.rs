@@ -10,7 +10,7 @@ use tonic::{Request, Status};
 use crate::auth::jwt::Claims;
 use crate::auth::middleware::AuthenticatedUser;
 use crate::auth::rbac::objects::{
-    MANAGE, WRITE_ACTIONS, action, ecb_object, journal_object, profile_object, table_object,
+    MANAGE, WRITE_ACTIONS, action, exchange_rate_object, journal_object, profile_object, table_object,
 };
 use crate::auth::rbac::policy::enforce;
 use crate::auth::rbac::roles::{SUPERADMIN, is_structural};
@@ -297,13 +297,13 @@ pub async fn may_read_table(
 }
 
 /// ECB conversion previews and evidence for one profile.
-pub async fn authorize_ecb<T>(
+pub async fn authorize_exchange_rates<T>(
     pool: &PgPool,
     request: &Request<T>,
     profile: &str,
 ) -> Result<(), Status> {
     let role = role_of(pool, request).await?;
-    let object = ecb_object(profile);
+    let object = exchange_rate_object(profile);
 
     if enforce(&role, &object, action::READ).map_err(|e| crate::error::internal(e.to_string()))? {
         Ok(())

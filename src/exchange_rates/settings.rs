@@ -1,7 +1,7 @@
 use sqlx::{PgConnection, Postgres, Row, Transaction};
 use tonic::Status;
 
-use super::{CurrencyCode, ecb};
+use super::CurrencyCode;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreparedProfileRateSettings {
@@ -79,27 +79,38 @@ pub async fn insert_initial_currencies(
                 "Failed to enable profile foreign currency: {error}"
             ))
         })?;
-        ensure_ecb_coverage_requested(&mut **tx, &settings.source_id, currency).await?;
+        ensure_coverage_requested(
+            &mut **tx,
+            &settings.source_id,
+            &settings.accounting_currency,
+            currency,
+        )
+        .await?;
     }
     Ok(())
 }
 
-async fn ensure_ecb_coverage_requested(
+async fn ensure_coverage_requested(
     connection: &mut PgConnection,
     source_id: &str,
+    accounting_currency: &str,
     currency: &str,
 ) -> Result<(), Status> {
-    if source_id == ecb::ECB_SOURCE_ID {
-        sqlx::query(
-            "INSERT INTO ecb_currency_coverage (currency) VALUES ($1) ON CONFLICT (currency) DO NOTHING",
-        )
-        .bind(currency)
-        .execute(connection)
-        .await
-        .map_err(|error| crate::error::internal(format!(
-            "Failed to schedule ECB currency coverage: {error}"
-        )))?;
-    }
+    sqlx::query(
+        r#"INSERT INTO exchange_rate_coverage
+        (source_id, accounting_currency, foreign_currency) VALUES ($1, $2, $3)
+        ON CONFLICT DO NOTHING"#,
+    )
+    .bind(source_id)
+    .bind(accounting_currency)
+    .bind(currency)
+    .execute(connection)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!(
+            "Failed to schedule exchange-rate coverage: {error}"
+        ))
+    })?;
     Ok(())
 }
 
@@ -117,7 +128,10 @@ pub async fn require_enabled_currency(
            FROM schemas profile
            LEFT JOIN profile_enabled_foreign_currencies enabled
              ON enabled.schema_id = profile.id AND enabled.currency = $2
-           LEFT JOIN ecb_currency_coverage coverage ON coverage.currency = $2
+           LEFT JOIN exchange_rate_coverage coverage
+             ON coverage.source_id = profile.rate_source_id
+            AND coverage.accounting_currency = profile.accounting_currency
+            AND coverage.foreign_currency = $2
            WHERE profile.name = $1"#,
     )
     .bind(profile_name)
@@ -194,20 +208,26 @@ pub async fn add_foreign_currency(
     .execute(&mut *tx)
     .await
     .map_err(|error| crate::error::internal(error.to_string()))?;
-    ensure_ecb_coverage_requested(&mut *tx, &profile.2, currency.code()).await?;
+    ensure_coverage_requested(&mut *tx, &profile.2, &profile.1, currency.code()).await?;
     tx.commit()
         .await
         .map_err(|error| crate::error::internal(error.to_string()))?;
-    profile_currency(pool, currency.code()).await
+    profile_currency(pool, &profile.2, &profile.1, currency.code()).await
 }
 
 async fn profile_currency(
     pool: &sqlx::PgPool,
+    source_id: &str,
+    accounting_currency: &str,
     currency: &str,
 ) -> Result<common::proto::komp_ac::exchange_rates::ProfileForeignCurrency, Status> {
     let row = sqlx::query(
-        "SELECT status, verified_from_date, verified_through_date FROM ecb_currency_coverage WHERE currency = $1",
+        r#"SELECT status, verified_from_date, verified_through_date
+           FROM exchange_rate_coverage
+           WHERE source_id = $1 AND accounting_currency = $2 AND foreign_currency = $3"#,
     )
+    .bind(source_id)
+    .bind(accounting_currency)
     .bind(currency)
     .fetch_optional(pool)
     .await
@@ -260,7 +280,7 @@ pub async fn get_profile_settings(
     .map_err(|error| crate::error::internal(error.to_string()))?;
     let mut foreign_currencies = Vec::with_capacity(currencies.len());
     for currency in currencies {
-        foreign_currencies.push(profile_currency(pool, &currency).await?);
+        foreign_currencies.push(profile_currency(pool, &profile.1, &profile.0, &currency).await?);
     }
     Ok(
         common::proto::komp_ac::exchange_rates::ProfileExchangeRateSettings {
@@ -270,32 +290,4 @@ pub async fn get_profile_settings(
             foreign_currencies,
         },
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ecb_profile_requires_eur_accounting() {
-        let error = prepare_profile_rate_settings("CZK", "ecb", &[]).unwrap_err();
-        assert!(error.message().contains("requires accounting currency EUR"));
-    }
-
-    #[test]
-    fn ecb_rejects_unsupported_and_accounting_currencies() {
-        assert!(prepare_profile_rate_settings("EUR", "ecb", &["EUR".to_string()]).is_err());
-        assert!(prepare_profile_rate_settings("EUR", "ecb", &["AED".to_string()]).is_err());
-    }
-
-    #[test]
-    fn enabled_currencies_are_normalized_sorted_and_unique() {
-        let settings = prepare_profile_rate_settings(
-            "EUR",
-            "ecb",
-            &["USD".to_string(), "CZK".to_string(), "USD".to_string()],
-        )
-        .unwrap();
-        assert_eq!(settings.foreign_currencies, ["CZK", "USD"]);
-    }
 }

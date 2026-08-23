@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use crate::auth::error::AuthError;
 use crate::auth::rbac::objects::{
-    ALL_DATA, ALL_ECB, ALL_JOURNALS, DATA_ACTIONS, MANAGE, STRUCTURAL_ACTIONS, action, area,
+    ALL_DATA, ALL_EXCHANGE_RATES, ALL_JOURNALS, DATA_ACTIONS, MANAGE, STRUCTURAL_ACTIONS, action, area,
     is_grantable_object,
 };
 use crate::auth::rbac::roles::{ADMIN, RoleKind, SUPERADMIN, is_structural, kind_of};
@@ -70,7 +70,7 @@ fn base_policies() -> Vec<Vec<String>> {
     ]);
     policies.push(vec![
         ADMIN.to_string(),
-        ALL_ECB.to_string(),
+        ALL_EXCHANGE_RATES.to_string(),
         action::READ.to_string(),
     ]);
     policies.push(vec![
@@ -337,7 +337,7 @@ mod tests {
         let e = enforcer_with(&[], &[]).await;
         assert!(e.enforce((ADMIN, area::TABLE, MANAGE)).unwrap());
         assert!(e.enforce((ADMIN, area::ROLE, MANAGE)).unwrap());
-        assert!(e.enforce((ADMIN, ALL_ECB, action::READ)).unwrap());
+        assert!(e.enforce((ADMIN, ALL_EXCHANGE_RATES, action::READ)).unwrap());
         assert!(e.enforce((ADMIN, "data:acme/invoices", action::READ)).unwrap());
         assert!(
             !e.enforce((ADMIN, "data:acme/invoices", action::INSERT))
@@ -511,13 +511,13 @@ mod tests {
 
         // A role with the run of every table still cannot see ECB conversions,
         // so an admin excludes them simply by not granting them.
-        assert!(!e.enforce(("clerk", "ecb:acme", action::READ)).unwrap());
+        assert!(!e.enforce(("clerk", "exchange-rates:acme", action::READ)).unwrap());
 
-        let granted = enforcer_with(&[("analyst", "ecb:acme", action::READ)], &[]).await;
-        assert!(granted.enforce(("analyst", "ecb:acme", action::READ)).unwrap());
-        assert!(!granted.enforce(("analyst", "ecb:other", action::READ)).unwrap());
+        let granted = enforcer_with(&[("analyst", "exchange-rates:acme", action::READ)], &[]).await;
+        assert!(granted.enforce(("analyst", "exchange-rates:acme", action::READ)).unwrap());
+        assert!(!granted.enforce(("analyst", "exchange-rates:other", action::READ)).unwrap());
 
         // superadmin reads it everywhere, like the rest of the data plane.
-        assert!(e.enforce((SUPERADMIN, "ecb:acme", action::READ)).unwrap());
+        assert!(e.enforce((SUPERADMIN, "exchange-rates:acme", action::READ)).unwrap());
     }
 }
