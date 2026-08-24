@@ -165,6 +165,77 @@ async fn put_atomically_removes_and_adds_columns_on_an_empty_table() {
 
 #[tokio::test]
 #[parallel(db)]
+async fn put_renames_an_empty_table_and_releases_its_old_physical_names() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("put_definition_rename");
+    let table_id = create_table(&pool, &profile_name).await;
+
+    let response = put_table_definition(
+        &pool,
+        PutTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            new_table_name: "purchases".to_string(),
+            expected_row_version: 1,
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("an empty table should be renameable");
+
+    assert!(response.success);
+    assert!(response.sql.contains("RENAME TO \"purchases\""));
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT table_name FROM table_definitions WHERE id = $1")
+            .bind(table_id)
+            .fetch_one(&pool)
+            .await
+            .expect("renamed definition should load"),
+        "purchases"
+    );
+    let physical_tables = sqlx::query_scalar::<_, String>(
+        "SELECT tablename FROM pg_tables WHERE schemaname = $1 ORDER BY tablename",
+    )
+    .bind(&profile_name)
+    .fetch_all(&pool)
+    .await
+    .expect("physical tables should load");
+    assert!(physical_tables.iter().any(|name| name == "purchases"));
+    assert!(!physical_tables.iter().any(|name| name == "orders"));
+
+    let indexes = sqlx::query_scalar::<_, String>(
+        "SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND tablename = 'purchases'",
+    )
+    .bind(&profile_name)
+    .fetch_all(&pool)
+    .await
+    .expect("renamed indexes should load");
+    assert!(indexes.iter().any(|name| name == "purchases_pkey"));
+    assert!(
+        indexes
+            .iter()
+            .any(|name| name.starts_with("idx_purchases_"))
+    );
+    assert!(!indexes.iter().any(|name| name.contains("orders")));
+
+    // Old schema-level index names no longer collide when the released table
+    // name is used again.
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            table_name: "orders".to_string(),
+            profile_name,
+            columns: vec![text_column("number")],
+            indexes: vec!["number".to_string()],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("the old table name should be reusable");
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn put_rejects_a_table_with_even_one_physical_row_and_rolls_back_every_change() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("put_definition_data");

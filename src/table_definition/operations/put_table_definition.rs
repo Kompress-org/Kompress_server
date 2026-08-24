@@ -60,14 +60,27 @@ pub async fn put_table_definition(
         ));
     }
     let table_name = validate_table_identifier(&request.table_name, "Table name")?;
+    let new_table_name = if request.new_table_name.is_empty() {
+        table_name.clone()
+    } else {
+        validate_table_identifier(&request.new_table_name, "Table name")?
+    };
+    if new_table_name == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+        return Err(Status::invalid_argument(
+            "Table name 'custom_exchange_rates' is reserved",
+        ));
+    }
     if request.expected_row_version < 1 {
         return Err(Status::invalid_argument(
             "Expected table-definition row version must be positive",
         ));
     }
-    if request.remove_column_ids.is_empty() && request.add_columns.is_empty() {
+    if request.remove_column_ids.is_empty()
+        && request.add_columns.is_empty()
+        && new_table_name == table_name
+    {
         return Err(Status::invalid_argument(
-            "At least one column must be added or removed",
+            "At least one column must be added or removed, or the table must be renamed",
         ));
     }
     if request.add_columns.is_empty()
@@ -122,6 +135,7 @@ pub async fn put_table_definition(
         &mut tx,
         &profile_name,
         &table_name,
+        &new_table_name,
         request.expected_row_version,
         request.remove_column_ids,
         prepared_additions,
@@ -137,6 +151,7 @@ async fn execute_put(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     table_name: &str,
+    new_table_name: &str,
     expected_row_version: i64,
     remove_column_ids: Vec<i64>,
     prepared_additions: Option<PreparedPutAdditions>,
@@ -219,6 +234,10 @@ async fn execute_put(
             })?;
     }
 
+    if new_table_name != table_name {
+        sql_statements.push(rename_table(tx, &resolved, &table, table_name, new_table_name).await?);
+    }
+
     let row_version =
         sqlx::query_scalar::<_, i64>("SELECT row_revision FROM table_definitions WHERE id = $1")
             .bind(table.id)
@@ -234,6 +253,155 @@ async fn execute_put(
         row_version,
         removed_column_ids: remove_column_ids,
     })
+}
+
+/// Renames both the physical relation and every catalog spelling that is
+/// intentionally name-based. Link identities themselves are IDs, but their
+/// human-readable field types are retained in both normalized and JSON
+/// metadata for copying and inspection.
+async fn rename_table(
+    tx: &mut Transaction<'_, Postgres>,
+    resolved: &crate::catalog::table_resolution::ResolvedTable,
+    table: &StoredTable,
+    old_name: &str,
+    new_name: &str,
+) -> Result<String, Status> {
+    // Serialize against creation and another rename of this visible name. The
+    // namespace is shared with PostTableDefinition's table-scope lock.
+    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
+        .bind(20_260_812_i32)
+        .bind(new_name)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to lock table scope: {error}")))?;
+
+    let conflict = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM table_definitions candidate
+               WHERE candidate.deleted = FALSE
+                 AND candidate.id <> $1
+                 AND candidate.table_name = $2
+                 AND ($3 OR candidate.is_global OR candidate.schema_id = $4)
+           )"#,
+    )
+    .bind(table.id)
+    .bind(new_name)
+    .bind(resolved.is_global)
+    .bind(resolved.schema_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Rename conflict lookup failed: {error}")))?;
+    if conflict {
+        return Err(Status::already_exists(format!(
+            "Table '{new_name}' already exists in a visible table scope"
+        )));
+    }
+
+    // Indexes are schema-scoped, so leaving their old table prefix behind
+    // would prevent creating another table with the released name. Reading
+    // PostgreSQL's catalog also covers generated partial indexes which are
+    // deliberately absent from the user-facing `indexes` JSON.
+    let index_names = sqlx::query_scalar::<_, String>(
+        r#"SELECT indexname FROM pg_indexes
+           WHERE schemaname = $1 AND tablename = $2
+           ORDER BY indexname"#,
+    )
+    .bind(&resolved.schema_name)
+    .bind(old_name)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Physical index lookup failed: {error}")))?;
+
+    let mut rename_index_sql = Vec::new();
+    let old_index_prefix = format!("idx_{old_name}_");
+    for old_index in index_names {
+        let new_index = if old_index == format!("{old_name}_pkey") {
+            format!("{new_name}_pkey")
+        } else if let Some(suffix) = old_index.strip_prefix(&old_index_prefix) {
+            format!("idx_{new_name}_{suffix}")
+        } else {
+            continue;
+        };
+        rename_index_sql.push(format!(
+            r#"ALTER INDEX "{}"."{}" RENAME TO "{}""#,
+            resolved.schema_name, old_index, new_index
+        ));
+    }
+    for statement in &rename_index_sql {
+        sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| crate::error::internal(format!("Index rename failed: {error}")))?;
+    }
+
+    let old_link_type = format!("link({old_name})");
+    let new_link_type = format!("link({new_name})");
+    sqlx::query(
+        r#"UPDATE table_definition_columns column_meta
+           SET field_type = $1
+           FROM table_definition_links link
+           WHERE link.column_id = column_meta.id
+             AND link.linked_table_id = $2"#,
+    )
+    .bind(&new_link_type)
+    .bind(table.id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Link metadata rename failed: {error}")))?;
+    sqlx::query(
+        r#"UPDATE table_definitions source
+           SET columns = rewritten.columns
+           FROM (
+               SELECT definition.id,
+                      jsonb_agg(
+                          CASE WHEN lower(btrim(item.value ->> 'field_type')) = $1
+                               THEN jsonb_set(item.value, '{field_type}', to_jsonb($2::text))
+                               ELSE item.value END
+                          ORDER BY item.ordinality
+                      ) AS columns
+               FROM table_definitions definition
+               CROSS JOIN LATERAL jsonb_array_elements(definition.columns)
+                   WITH ORDINALITY AS item(value, ordinality)
+               WHERE definition.id IN (
+                   SELECT DISTINCT link.source_table_id
+                   FROM table_definition_links link
+                   WHERE link.linked_table_id = $3
+               )
+               GROUP BY definition.id
+           ) rewritten
+           WHERE source.id = rewritten.id"#,
+    )
+    .bind(old_link_type.to_ascii_lowercase())
+    .bind(&new_link_type)
+    .bind(table.id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Stored link rename failed: {error}")))?;
+
+    let alter_table = format!(
+        r#"ALTER TABLE "{}"."{}" RENAME TO "{}""#,
+        resolved.schema_name, old_name, new_name
+    );
+    sqlx::query(sqlx::AssertSqlSafe(alter_table.as_str()))
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Physical table rename failed: {error}"))
+        })?;
+    sqlx::query("UPDATE table_definitions SET table_name = $1 WHERE id = $2")
+        .bind(new_name)
+        .bind(table.id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Table metadata rename failed: {error}"))
+        })?;
+
+    Ok(std::iter::once(alter_table)
+        .chain(rename_index_sql)
+        .collect::<Vec<_>>()
+        .join("\n"))
 }
 
 async fn remove_columns(
