@@ -933,9 +933,20 @@ async fn post_table_data_attempt(
                         )));
                     }
                 };
+                if let Some(mapping) = money_mappings.get(col.as_str()) {
+                    super::computed_value::validate_fixed_decimal(
+                        decimal_val,
+                        &mapping.field_type,
+                    )
+                    .map_err(|reason| {
+                        Status::invalid_argument(format!(
+                            "Value for fixed-scale column '{col}' {reason}"
+                        ))
+                    })?;
+                }
                 let decimal_val = if let Some(mapping) = money_mappings
                     .get(col.as_str())
-                    .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
+                    .filter(|mapping| mapping.field_type.is_named("money"))
                 {
                     let currency = mapping.currency.as_deref().ok_or_else(|| {
                         crate::error::internal(format!(

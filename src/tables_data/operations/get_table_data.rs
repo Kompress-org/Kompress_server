@@ -316,7 +316,7 @@ async fn load_table_read_plan(
     let temporal_types = column_mappings
         .iter()
         .filter_map(|mapping| {
-            TemporalType::parse(&mapping.field_type)
+            TemporalType::parse(&mapping.field_type.to_string())
                 .ok()
                 .map(|temporal_type| (mapping.display_name.clone(), temporal_type))
         })
@@ -437,7 +437,7 @@ async fn load_link_rows_batch(
         let current_value = format!("current_row.\"{physical_name}\"");
         let native_value = mapping.is_some_and(|mapping| {
             plan.temporal_types.contains_key(&mapping.display_name)
-                || mapping.field_type.eq_ignore_ascii_case("money")
+                || mapping.field_type.is_named("money")
         });
         if native_value {
             selected_columns.push(format!("{saved_value} AS \"__saved_{index}\""));
@@ -605,7 +605,7 @@ fn decode_column_value(
     temporal_type: Option<&TemporalType>,
     user_timezone: &str,
 ) -> Result<String, Status> {
-    if mapping.is_some_and(|mapping| mapping.field_type.eq_ignore_ascii_case("money")) {
+    if mapping.is_some_and(|mapping| mapping.field_type.is_named("money")) {
         let currency = mapping
             .and_then(|mapping| mapping.currency.as_deref())
             .ok_or_else(|| {
@@ -716,7 +716,7 @@ async fn load_table_data_payload_with_plan(
                 .find(|mapping| mapping.display_name == *name)
             {
                 if plan.temporal_types.contains_key(&mapping.display_name)
-                    || mapping.field_type.eq_ignore_ascii_case("money")
+                    || mapping.field_type.is_named("money")
                 {
                     format!(
                         "{}\"{}\" AS \"{}\"",

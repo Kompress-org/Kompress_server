@@ -1,9 +1,39 @@
 use tonic::Status;
 
-use crate::catalog::column_mapping::TableColumnMapping;
+use crate::catalog::column_mapping::{FieldType, TableColumnMapping};
 use crate::column_types::money::{
     money_from_decimal, parse_decimal_exact, round_money, stored_rounding,
 };
+
+/// Holds a value to the contract of an explicitly opted-in `decimal(p,s)`
+/// column without relying on PostgreSQL's silent scale coercion.
+pub(super) fn validate_fixed_decimal(
+    value: rust_decimal::Decimal,
+    field_type: &FieldType,
+) -> Result<(), String> {
+    let FieldType::FixedDecimal { precision, scale } = field_type else {
+        return Ok(());
+    };
+
+    let normalized = value.normalize();
+    let fractional_digits = normalized.scale();
+    if fractional_digits > *scale {
+        return Err(format!(
+            "has {} decimal places, but {field_type} allows {scale}; round the value explicitly",
+            fractional_digits
+        ));
+    }
+    let mantissa = normalized.mantissa().unsigned_abs();
+    let significant_digits = if mantissa == 0 { 0 } else { mantissa.ilog10() + 1 };
+    let integer_digits = significant_digits.saturating_sub(fractional_digits);
+    let integer_capacity = precision - scale;
+    if integer_digits > integer_capacity {
+        return Err(format!(
+            "has {integer_digits} digits before the decimal point, but {field_type} allows {integer_capacity}"
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum ComparedValueSource {
@@ -36,7 +66,7 @@ pub(super) fn values_match(
             let computed = parse_decimal_exact(computed)
                 .map_err(|_| invalid_computed(mapping, "decimal", computed))?;
 
-            if mapping.field_type.eq_ignore_ascii_case("money") {
+            if mapping.field_type.is_named("money") {
                 let currency = mapping.currency.as_deref().ok_or_else(|| {
                     crate::error::internal(format!(
                         "MONEY column '{}' is missing its currency",
@@ -49,6 +79,14 @@ pub(super) fn values_match(
                     money_from_decimal(computed, currency).map_err(crate::error::internal)?;
                 Ok(round_money(value, rounding) == round_money(computed, rounding))
             } else {
+                validate_fixed_decimal(value, &mapping.field_type)
+                    .map_err(|reason| invalid_fixed_value(source, mapping, &reason))?;
+                validate_fixed_decimal(computed, &mapping.field_type).map_err(|reason| {
+                    Status::failed_precondition(format!(
+                        "Script for fixed-scale column '{}' produced a value that {reason}",
+                        mapping.display_name
+                    ))
+                })?;
                 Ok(value == computed)
             }
         }
@@ -80,6 +118,21 @@ pub(super) fn values_match(
             Ok(value == computed)
         }
         _ => Ok(value == computed),
+    }
+}
+
+fn invalid_fixed_value(
+    source: ComparedValueSource,
+    mapping: &TableColumnMapping,
+    reason: &str,
+) -> Status {
+    let message = format!(
+        "Value for fixed-scale column '{}' {reason}",
+        mapping.display_name
+    );
+    match source {
+        ComparedValueSource::Request => Status::invalid_argument(message),
+        ComparedValueSource::StoredRow => crate::error::internal(message),
     }
 }
 
@@ -120,7 +173,7 @@ mod tests {
             ordinal: 1,
             physical_name: "1".to_string(),
             display_name: "computed".to_string(),
-            field_type: field_type.to_string(),
+            field_type: FieldType::from_stored(field_type),
             rounding: "none".to_string(),
             currency: None,
             generated_from_physical_column: None,
@@ -151,6 +204,53 @@ mod tests {
             )
             .unwrap()
         );
+    }
+
+    #[test]
+    fn fixed_scale_is_an_explicit_rejection_boundary() {
+        let mapping = mapping("decimal(10,2)");
+
+        assert!(
+            values_match(
+                "3.33",
+                "3.3300",
+                "NUMERIC(10, 2)",
+                &mapping,
+                ComparedValueSource::Request,
+            )
+            .unwrap()
+        );
+
+        let request_error = values_match(
+            "3.333",
+            "3.33",
+            "NUMERIC(10, 2)",
+            &mapping,
+            ComparedValueSource::Request,
+        )
+        .unwrap_err();
+        assert_eq!(request_error.code(), tonic::Code::InvalidArgument);
+        assert!(request_error.message().contains("round the value explicitly"));
+
+        let script_error = values_match(
+            "3.33",
+            "3.333",
+            "NUMERIC(10, 2)",
+            &mapping,
+            ComparedValueSource::Request,
+        )
+        .unwrap_err();
+        assert_eq!(script_error.code(), tonic::Code::FailedPrecondition);
+        assert!(script_error.message().contains("Script for fixed-scale column"));
+
+        assert!(validate_fixed_decimal(
+            rust_decimal::Decimal::MAX,
+            &FieldType::FixedDecimal {
+                precision: 5,
+                scale: 2,
+            },
+        )
+        .is_err());
     }
 
     #[test]
