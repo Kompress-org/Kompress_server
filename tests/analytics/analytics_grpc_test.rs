@@ -371,7 +371,6 @@ async fn analytics_grpc_catalog_query_streaming_and_guards_work_end_to_end() {
 
 #[tokio::test]
 #[parallel(db)]
-#[ignore = "known gap: SELECT INTO currently passes the top-level Query AST check"]
 async fn select_into_is_rejected_as_non_read_only_sql() {
     let mut harness = AnalyticsHarness::start().await;
     let _ = rbac::init_rbac(&harness.pool).await;

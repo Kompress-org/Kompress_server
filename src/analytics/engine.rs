@@ -11,13 +11,14 @@ use datafusion::physical_plan::SendableRecordBatchStream;
 use datafusion::prelude::{SessionConfig, SessionContext, col, lit};
 use datafusion::sql::TableReference;
 use datafusion::sql::parser::{DFParser, Statement};
-use datafusion::sql::sqlparser::ast::Statement as SqlStatement;
+use datafusion::sql::sqlparser::ast::{Query, Select, Statement as SqlStatement, Visit, Visitor};
 use datafusion::sql::sqlparser::dialect::PostgreSqlDialect;
 use datafusion_table_providers::postgres::PostgresTableFactory;
 use datafusion_table_providers::sql::db_connection_pool::postgrespool::PostgresConnectionPool;
 use datafusion_table_providers::util::secrets::to_secret_map;
 use futures::StreamExt;
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -339,16 +340,53 @@ fn validate_read_only_query(sql: &str) -> Result<(), AnalyticsError> {
             "Exactly one analytics query is required".to_string(),
         ));
     }
-    match statements.pop_front() {
-        Some(Statement::Statement(statement))
-            if matches!(statement.as_ref(), SqlStatement::Query(_)) =>
-        {
-            Ok(())
-        }
-        _ => Err(AnalyticsError::PermissionDenied(
-            "Analytics SQL is read-only; only SELECT queries are allowed".to_string(),
-        )),
+    let query = match statements.pop_front() {
+        Some(Statement::Statement(statement)) => match *statement {
+            SqlStatement::Query(query) => query,
+            _ => return Err(read_only_query_error()),
+        },
+        _ => return Err(read_only_query_error()),
+    };
+    if query.visit(&mut ReadOnlyQueryVisitor).is_break() {
+        return Err(read_only_query_error());
     }
+    Ok(())
+}
+
+struct ReadOnlyQueryVisitor;
+
+impl Visitor for ReadOnlyQueryVisitor {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<Self::Break> {
+        if query.locks.is_empty() {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    }
+
+    fn pre_visit_select(&mut self, select: &Select) -> ControlFlow<Self::Break> {
+        if select.into.is_none() {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    }
+
+    fn pre_visit_statement(&mut self, statement: &SqlStatement) -> ControlFlow<Self::Break> {
+        if matches!(statement, SqlStatement::Query(_)) {
+            ControlFlow::Continue(())
+        } else {
+            ControlFlow::Break(())
+        }
+    }
+}
+
+fn read_only_query_error() -> AnalyticsError {
+    AnalyticsError::PermissionDenied(
+        "Analytics SQL is read-only; only SELECT queries are allowed".to_string(),
+    )
 }
 
 fn normalize_max_rows(requested: u32) -> Result<usize, AnalyticsError> {
@@ -394,12 +432,26 @@ mod tests {
         assert!(
             validate_read_only_query("WITH totals AS (SELECT 1 AS n) SELECT n FROM totals").is_ok()
         );
+        assert!(validate_read_only_query("SELECT 1 UNION ALL SELECT 2").is_ok());
+        assert!(validate_read_only_query("VALUES (1), (2)").is_ok());
     }
 
     #[test]
     fn rejects_writes_and_multiple_statements() {
         assert!(validate_read_only_query("INSERT INTO invoices VALUES (1)").is_err());
         assert!(validate_read_only_query("SELECT 1; SELECT 2").is_err());
+    }
+
+    #[test]
+    fn rejects_writes_disguised_as_queries() {
+        assert!(validate_read_only_query("SELECT 1 INTO analytics_probe").is_err());
+        assert!(
+            validate_read_only_query(
+                "WITH changed AS (INSERT INTO invoices VALUES (1) RETURNING *) SELECT * FROM changed"
+            )
+            .is_err()
+        );
+        assert!(validate_read_only_query("SELECT * FROM invoices FOR UPDATE").is_err());
     }
 
     #[test]
