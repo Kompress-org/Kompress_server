@@ -146,7 +146,7 @@ async fn build_search_query(
     let column_sql_types = column_mappings
         .iter()
         .map(|mapping| {
-            map_field_type(&mapping.field_type.to_string())
+            map_field_type(&mapping.field_type)
                 .map(|sql_type| (mapping.display_name.clone(), sql_type))
                 .map_err(|error| error.to_string())
         })
@@ -198,7 +198,7 @@ async fn build_search_query(
         "t.created_at AS __system_created_at".to_string(),
     ];
     for (index, mapping) in column_mappings.iter().enumerate() {
-        if TemporalType::parse(&mapping.field_type.to_string()).is_ok() {
+        if TemporalType::parse(&mapping.field_type).is_ok() {
             result_columns.push(format!(
                 "t.\"{}\" AS __temporal_{}",
                 mapping.physical_name, index
@@ -386,7 +386,7 @@ async fn execute_query(
                         .unwrap_or(serde_json::Value::Null),
                 );
                 for (index, mapping) in column_mappings.iter().enumerate() {
-                    let Ok(temporal_type) = TemporalType::parse(&mapping.field_type.to_string()) else {
+                    let Ok(temporal_type) = TemporalType::parse(&mapping.field_type) else {
                         continue;
                     };
                     if object

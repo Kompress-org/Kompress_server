@@ -5,59 +5,13 @@ use sqlx::{PgExecutor, PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
-/// Logical type metadata for a stored table column.
-///
-/// Parameterised types are decoded at the catalogue boundary so consumers do
-/// not repeatedly interpret their string representation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FieldType {
-    FixedDecimal { precision: u32, scale: u32 },
-    Named(String),
-}
-
-impl FieldType {
-    pub fn from_stored(value: &str) -> Self {
-        let normalized = value.trim().to_ascii_lowercase();
-        if let Some((precision, scale)) = normalized
-            .strip_prefix("decimal(")
-            .and_then(|arguments| arguments.strip_suffix(')'))
-            .and_then(|arguments| arguments.split_once(','))
-            .and_then(|(precision, scale)| {
-                Some((
-                    precision.trim().parse::<u32>().ok()?,
-                    scale.trim().parse::<u32>().ok()?,
-                ))
-            })
-            .filter(|(precision, scale)| *precision >= 1 && scale <= precision)
-        {
-            return Self::FixedDecimal { precision, scale };
-        }
-        Self::Named(normalized)
-    }
-
-    pub fn is_named(&self, expected: &str) -> bool {
-        matches!(self, Self::Named(name) if name.eq_ignore_ascii_case(expected))
-    }
-}
-
-impl std::fmt::Display for FieldType {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::FixedDecimal { precision, scale } => {
-                write!(formatter, "decimal({precision},{scale})")
-            }
-            Self::Named(name) => formatter.write_str(name),
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct TableColumnMapping {
     pub id: i64,
     pub ordinal: i32,
     pub physical_name: String,
     pub display_name: String,
-    pub field_type: FieldType,
+    pub field_type: String,
     pub rounding: String,
     pub currency: Option<String>,
     /// Physical column of whatever generated this one, and the role it plays
@@ -178,7 +132,7 @@ pub async fn load_table_column_mappings(
                 ordinal: row.try_get("ordinal")?,
                 physical_name: row.try_get("physical_name")?,
                 display_name: row.try_get("display_name")?,
-                field_type: FieldType::from_stored(&row.try_get::<String, _>("field_type")?),
+                field_type: row.try_get("field_type")?,
                 rounding: row.try_get("rounding")?,
                 currency: row.try_get("currency")?,
                 generated_from_physical_column: row.try_get("generated_from_physical_column")?,
@@ -338,19 +292,7 @@ pub fn dangling_link_status(
 
 #[cfg(test)]
 mod tests {
-    use super::{CompanionColumns, FieldType, TableColumnMapping, remap_row_json_to_display_names};
-
-    #[test]
-    fn fixed_decimal_metadata_is_structured_at_the_catalog_boundary() {
-        assert_eq!(
-            FieldType::from_stored("DECIMAL(10, 2)"),
-            FieldType::FixedDecimal {
-                precision: 10,
-                scale: 2,
-            }
-        );
-        assert_eq!(FieldType::from_stored("money"), FieldType::Named("money".into()));
-    }
+    use super::{CompanionColumns, TableColumnMapping, remap_row_json_to_display_names};
 
     fn mapping(physical_name: &str, display_name: &str) -> TableColumnMapping {
         TableColumnMapping {
@@ -358,7 +300,7 @@ mod tests {
             ordinal: 1,
             physical_name: physical_name.to_string(),
             display_name: display_name.to_string(),
-            field_type: FieldType::from_stored("text"),
+            field_type: "text".to_string(),
             rounding: "none".to_string(),
             currency: None,
             generated_from_physical_column: None,

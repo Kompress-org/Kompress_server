@@ -45,12 +45,12 @@ async fn create_financial_table(
             },
             // Standard money column
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "price".into(),
-                field_type: "decimal(19, 4)".into(),
+                field_type: "numeric".into(),
                 currency: String::new(),
             },
             // Column for things like exchange rates or precise factors
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "rate".into(),
-                field_type: "decimal(10, 5)".into(),
+                field_type: "numeric".into(),
                 currency: String::new(),
             },
         ],

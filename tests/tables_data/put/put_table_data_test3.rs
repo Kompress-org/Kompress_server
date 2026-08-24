@@ -69,9 +69,9 @@ async fn create_advanced_data_type_table(
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "my_bool".into(), field_type: "boolean".into(), currency: String::new(),},
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "my_timestamp".into(), field_type: "instant".into(), currency: String::new(),},
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "my_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "my_money".into(), field_type: "decimal(19,4)".into(), currency: String::new(),},
+            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "my_money".into(), field_type: "numeric".into(), currency: String::new(),},
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "my_date".into(), field_type: "date".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "my_decimal".into(), field_type: "decimal(10,2)".into(), currency: String::new(),},
+            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "my_decimal".into(), field_type: "numeric".into(), currency: String::new(),},
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "my_real_bigint".into(), field_type: "bigint".into(), currency: String::new(),},
         ],
         indexes: vec![],
@@ -126,7 +126,7 @@ async fn create_foreign_key_test_tables(
             required: true,
         },
         TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "decimal(10,2)".into(), currency: String::new(),},
+            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "numeric".into(), currency: String::new(),},
     ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -253,9 +253,9 @@ async fn create_financial_update_table(
         table_name: table_name.into(),
         columns: vec![
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "product_name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "decimal(19, 4)".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "rate".into(), field_type: "decimal(10, 5)".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "discount".into(), field_type: "decimal(5, 3)".into(), currency: String::new(),},
+            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "rate".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "discount".into(), field_type: "numeric".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -734,9 +734,9 @@ async fn test_update_decimal_rounding_behavior(
 
     // Test values that require rounding based on column precision
     let rounding_test_cases = vec![
-        ("price", "99.123456", dec!(99.1235)), // decimal(19,4) rounds to 4 places
-        ("rate", "0.123456", dec!(0.12346)),   // decimal(10,5) rounds to 5 places
-        ("discount", "12.3456", dec!(12.346)), // decimal(5,3) rounds to 3 places
+        ("price", "99.123456", dec!(99.1235)), // numeric rounds to 4 places
+        ("rate", "0.123456", dec!(0.12346)),   // numeric rounds to 5 places
+        ("discount", "12.3456", dec!(12.346)), // numeric rounds to 3 places
     ];
 
     for (field, input_value, expected_rounded) in rounding_test_cases {
@@ -785,8 +785,8 @@ async fn test_update_decimal_overflow_handling(
 
     // Test values that exceed precision limits
     let overflow_test_cases = vec![
-        ("discount", "1000.123"), // discount is decimal(5,3) - max is 99.999
-        ("rate", "123456.12345"), // rate is decimal(10,5) - too many digits before decimal
+        ("discount", "1000.123"), // discount is numeric - max is 99.999
+        ("rate", "123456.12345"), // rate is numeric - too many digits before decimal
     ];
 
     for (field, overflow_value) in overflow_test_cases {

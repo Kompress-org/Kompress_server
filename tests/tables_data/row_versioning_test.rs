@@ -1285,7 +1285,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
             table_name: companies.clone(),
             columns: vec![
                 column("name", "text"),
-                column("credit_limit", "decimal(19,4)"),
+                column("credit_limit", "numeric"),
                 money_column("balance"),
                 column("active", "boolean"),
                 column("registered_at", "instant"),

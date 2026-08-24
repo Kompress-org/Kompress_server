@@ -17,8 +17,8 @@ grpcurl -plaintext -d '{
   "row_display_column": "name",
   "columns": [
     {"name": "name", "field_type": "text"},
-    {"name": "yearly_goal", "field_type": "decimal(12,2)"},
-    {"name": "task_total", "field_type": "decimal(12,2)"}
+    {"name": "yearly_goal", "field_type": "numeric"},
+    {"name": "task_total", "field_type": "numeric"}
   ],
   "indexes": ["name"]
 }' localhost:50051 komp_ac.table_definition.TableDefinition/PostTableDefinition
@@ -30,7 +30,7 @@ grpcurl -plaintext -d '{
   "links": [{"linked_table_name": "department", "required": true}],
   "columns": [
     {"name": "name", "field_type": "text"},
-    {"name": "budget", "field_type": "decimal(12,2)"}
+    {"name": "budget", "field_type": "numeric"}
   ],
   "indexes": ["name"]
 }' localhost:50051 komp_ac.table_definition.TableDefinition/PostTableDefinition
@@ -42,7 +42,7 @@ grpcurl -plaintext -d '{
   "links": [{"linked_table_name": "project", "required": true}],
   "columns": [
     {"name": "title", "field_type": "text"},
-    {"name": "estimated_cost", "field_type": "decimal(12,2)"},
+    {"name": "estimated_cost", "field_type": "numeric"},
     {"name": "done", "field_type": "boolean"}
   ],
   "indexes": ["title", "done"]

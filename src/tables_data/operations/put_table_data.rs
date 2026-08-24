@@ -930,24 +930,10 @@ async fn put_table_data_attempt(
                         )));
                     }
                 };
-                if let Some(mapping) = column_mappings
-                    .iter()
-                    .find(|mapping| mapping.display_name == col)
-                {
-                    super::computed_value::validate_fixed_decimal(
-                        decimal_val,
-                        &mapping.field_type,
-                    )
-                    .map_err(|reason| {
-                        Status::invalid_argument(format!(
-                            "Value for fixed-scale column '{col}' {reason}"
-                        ))
-                    })?;
-                }
                 let decimal_val = if let Some(mapping) = column_mappings
                     .iter()
                     .find(|mapping| mapping.display_name == col)
-                    .filter(|mapping| mapping.field_type.is_named("money"))
+                    .filter(|mapping| mapping.field_type.eq_ignore_ascii_case("money"))
                 {
                     let currency = mapping.currency.as_deref().ok_or_else(|| {
                         crate::error::internal(format!("MONEY column '{}' is missing its currency", col))

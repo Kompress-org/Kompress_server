@@ -649,33 +649,6 @@ async fn test_table_name_leaves_room_for_its_index_names(#[future] pool: PgPool)
     assert_eq!(index_count, 3);
 }
 
-// 15) Decimal precision overflow must be caught by our parser.
-#[rstest]
-#[tokio::test]
-#[parallel(db)]
-async fn test_decimal_precision_overflow(#[future] pool: PgPool) {
-    let pool = pool.await;
-    let req = PostTableDefinitionRequest {
-        global: false,
-        accounting_currency: "EUR".into(),
-        profile_name: test_profile_name(&pool).await,
-        table_name: "dp_overflow".into(),
-        columns: vec![ColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "amount".into(),
-            field_type: "decimal(9999999999,1)".into(),
-            currency: String::new(),
-        }],
-        row_display_columns: Vec::new(),
-        ..Default::default()
-    };
-    let err = post_table_definition(&pool, req).await.unwrap_err();
-    assert_eq!(err.code(), Code::InvalidArgument);
-    assert!(
-        err.message().to_lowercase().contains("invalid precision"),
-        "{}",
-        err.message()
-    );
-}
-
 // 16) Repeated profile insertion only creates one profile row.
 #[rstest]
 #[tokio::test]

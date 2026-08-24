@@ -50,7 +50,6 @@ fn column_type(spec: &ColumnTypeSpec) -> Result<ColumnType, Status> {
         compound: spec.compound,
         spelling: match spec.spelling {
             TypeSpelling::Bare => ColumnTypeSpelling::Bare,
-            TypeSpelling::Decimal => ColumnTypeSpelling::Decimal,
             TypeSpelling::Link => ColumnTypeSpelling::Link,
         }
         .into(),
@@ -156,27 +155,11 @@ mod tests {
         assert!(!account.requires_currency);
     }
 
-    /// `decimal(p,s)` is parameterised, so the catalog carries the head and says
-    /// so rather than omitting the type — which is what would leave a client
-    /// unable to offer it at all.
+    /// Only link takes an argument; every other type is spelled by its own name.
     #[tokio::test]
-    async fn decimal_is_offered_and_marked_parameterised() {
-        let types = column_types().await;
-        let decimal = find(&types, "decimal");
-
-        assert_eq!(decimal.spelling(), ColumnTypeSpelling::Decimal);
-        assert_eq!(decimal.sql_type, "NUMERIC");
-        assert!(decimal.declarable);
-        assert!(decimal.allows_quantity_ledger);
-    }
-
-    /// Only the two argument-taking types are spelled with arguments; every
-    /// other type is spelled by its own name.
-    #[tokio::test]
-    async fn only_decimal_and_link_take_arguments() {
+    async fn only_link_takes_an_argument() {
         for entry in column_types().await {
             let expected = match entry.name.as_str() {
-                "decimal" => ColumnTypeSpelling::Decimal,
                 "link" => ColumnTypeSpelling::Link,
                 _ => ColumnTypeSpelling::Bare,
             };

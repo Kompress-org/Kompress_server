@@ -509,10 +509,10 @@ pub(crate) async fn validate_related_aggregates(
         if matches!(operation.as_str(), "sum" | "min" | "max")
             && field_type != "int"
             && field_type != "money"
-            && !field_type.starts_with("decimal(")
+            && field_type != "numeric"
         {
             return Err(Status::invalid_argument(format!(
-                "Aggregate '{}' requires an int or decimal column, got '{}' for '{}.{}'",
+                "Aggregate '{}' requires an int or numeric column, got '{}' for '{}.{}'",
                 operation, field_type, table, column
             )));
         }
@@ -1047,14 +1047,14 @@ mod tests {
     fn target_column_uses_its_table_definition_type() {
         let columns = serde_json::json!([{
             "name": "total",
-            "field_type": "decimal(12,2)",
+            "field_type": "numeric",
             "rounding": 0,
             "quantity_ledger": false
         }]);
 
         let column_type = validate_target_column("invoice", "total", &columns).unwrap();
 
-        assert_eq!(column_type, "decimal(12,2)");
+        assert_eq!(column_type, "numeric");
     }
 
     #[test]

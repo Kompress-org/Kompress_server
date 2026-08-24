@@ -1238,7 +1238,7 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
                     quantity_ledger: false,
                     rounding: 0,
                     name: "total".into(),
-                    field_type: "decimal(10,2)".into(),
+                    field_type: "numeric".into(),
                     currency: String::new(),
                 },
                 ColumnDefinition {

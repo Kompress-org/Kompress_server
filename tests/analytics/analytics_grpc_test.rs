@@ -415,7 +415,7 @@ async fn create_runtime_table(pool: &PgPool, profile_name: &str, table_name: &st
             table_name: table_name.to_string(),
             columns: vec![
                 column("customer", "text"),
-                column("invoice_total", "decimal(12,2)"),
+                column("invoice_total", "numeric"),
                 column("issued_on", "date"),
             ],
             indexes: Vec::new(),

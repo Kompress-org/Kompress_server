@@ -6,7 +6,7 @@
 use tonic::Status;
 
 use crate::table_definition::models::{
-    ACCOUNTING_FIELD_TYPE, ACCOUNTING_TRANSFER_FIELD_TYPE, ACCOUNT_FIELD_TYPE, DECIMAL_SQL_TYPE,
+    ACCOUNTING_FIELD_TYPE, ACCOUNTING_TRANSFER_FIELD_TYPE, ACCOUNT_FIELD_TYPE,
     TRANSFER_SOURCE_ACCOUNT_TYPE, TRANSFER_SOURCE_CURRENCY_TYPE, TRANSFER_SOURCE_NUMBER_TYPE,
     TRANSFER_SOURCE_PERIOD_TYPE, TRANSFER_TARGET_ACCOUNT_TYPE, TRANSFER_TARGET_CURRENCY_TYPE,
     LINK_FIELD_TYPE, LINK_SQL_TYPE, TRANSFER_TARGET_NUMBER_TYPE, TRANSFER_TARGET_PERIOD_TYPE,
@@ -18,8 +18,6 @@ use crate::table_definition::models::{
 pub enum TypeSpelling {
     /// The name is the whole spelling: `text`, `gtin_13`.
     Bare,
-    /// The name takes a precision and a scale: `decimal(12,3)`.
-    Decimal,
     /// The name takes another table in the same profile: `link(adresar)`. The
     /// column holds that table's id and the server creates the foreign key.
     Link,
@@ -113,7 +111,6 @@ impl ColumnTypeSpec {
             return Ok(String::new());
         }
         match self.spelling {
-            TypeSpelling::Decimal => Ok(DECIMAL_SQL_TYPE.to_string()),
             TypeSpelling::Link => Ok(LINK_SQL_TYPE.to_string()),
             TypeSpelling::Bare => map_field_type(self.name),
         }
@@ -126,7 +123,7 @@ impl ColumnTypeSpec {
         let normalized = field_type.trim().to_ascii_lowercase();
         match self.spelling {
             TypeSpelling::Bare => normalized == self.name,
-            TypeSpelling::Decimal | TypeSpelling::Link => normalized
+            TypeSpelling::Link => normalized
                 .strip_prefix(self.name)
                 .is_some_and(|arguments| {
                     arguments.starts_with('(') && arguments.ends_with(')')
@@ -146,17 +143,13 @@ pub const COLUMN_TYPE_CATALOG: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::declarable("email_address").projection_atomic(),
     ColumnTypeSpec::declarable("duration").projection_atomic(),
     ColumnTypeSpec::declarable("period").projection_atomic(),
-    ColumnTypeSpec::declarable("numeric").projection_atomic(),
+    ColumnTypeSpec::declarable("numeric").projection_atomic().quantity_ledger(),
     ColumnTypeSpec::declarable("int").projection_atomic().quantity_ledger(),
     ColumnTypeSpec::declarable("bigint").projection_atomic().quantity_ledger(),
     ColumnTypeSpec::declarable("money")
         .projection_atomic()
         .with_currency()
         .quantity_ledger(),
-    ColumnTypeSpec {
-        spelling: TypeSpelling::Decimal,
-        ..ColumnTypeSpec::declarable("decimal").projection_atomic().quantity_ledger()
-    },
     ColumnTypeSpec {
         spelling: TypeSpelling::Link,
         ..ColumnTypeSpec::declarable(LINK_FIELD_TYPE)
@@ -212,7 +205,6 @@ mod tests {
     fn spelled(spec: &ColumnTypeSpec) -> String {
         match spec.spelling {
             TypeSpelling::Bare => spec.name.to_string(),
-            TypeSpelling::Decimal => format!("{}(12,3)", spec.name),
             TypeSpelling::Link => format!("{}(adresar)", spec.name),
         }
     }

@@ -88,8 +88,8 @@ async fn create_comprehensive_data_table(pool: &PgPool, table_name: &str, schema
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "bool_field".into(), field_type: "boolean".into(), currency: String::new(),},
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "int_field".into(), field_type: "int".into(), currency: String::new(),},
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "bigint_field".into(), field_type: "bigint".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "decimal_field".into(), field_type: "decimal(10,2)".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "money_field".into(), field_type: "decimal(19,4)".into(), currency: String::new(),},
+            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "decimal_field".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "money_field".into(), field_type: "numeric".into(), currency: String::new(),},
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "timestamp_field".into(), field_type: "instant".into(), currency: String::new(),},
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "date_field".into(), field_type: "date".into(), currency: String::new(),},
         ],
@@ -139,7 +139,7 @@ async fn insert_test_records_for_retrieval(context: &DataTypeRetrievalContext) -
     sparse_data.insert("text_field".into(), proto_string("Sparse Record"));
     sparse_data.insert("bool_field".into(), proto_null());
     sparse_data.insert("int_field".into(), proto_null());
-    sparse_data.insert("decimal_field".into(), proto_null());  // NULL decimal (empty string is now rejected)
+    sparse_data.insert("decimal_field".into(), proto_null());  // NULL numeric
 
     let sparse_request = PostTableDataRequest {
         profile_name: context.schema_name.clone(),
@@ -214,7 +214,7 @@ async fn create_foreign_key_retrieval_setup(pool: &PgPool, schema_name: &str) ->
             currency: String::new(),
         },
         TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "decimal(10,2)".into(), currency: String::new(),},
+            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "numeric".into(), currency: String::new(),},
     ],
         indexes: vec![],
         row_display_columns: Vec::new(),

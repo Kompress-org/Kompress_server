@@ -45,9 +45,6 @@ pub const PREDEFINED_FIELD_TYPES: &[(&str, &str)] = &[
     ("period", "INTERVAL"),
 ];
 
-/// The type `decimal(p,s)` maps to before its arguments are appended.
-pub(crate) const DECIMAL_SQL_TYPE: &str = "NUMERIC";
-
 /// Field type of a link column, spelled `link(<table>)`. The column holds the
 /// id of a row in that table; the foreign key and its index are the server's
 /// to create.
@@ -159,14 +156,12 @@ pub fn validate_quantity_ledger_column(column: &ColumnDefinition) -> Result<(), 
     }
 
     let field_type = column.field_type.to_ascii_lowercase();
-    if matches!(field_type.as_str(), "int" | "bigint" | "money")
-        || (field_type.starts_with("decimal(") && field_type.ends_with(')'))
-    {
+    if matches!(field_type.as_str(), "int" | "bigint" | "numeric" | "money") {
         return Ok(());
     }
 
     Err(Status::invalid_argument(format!(
-        "Quantity-ledger column '{}' must use INT, BIGINT, DECIMAL, or MONEY",
+        "Quantity-ledger column '{}' must use INT, BIGINT, NUMERIC, or MONEY",
         column.name
     )))
 }
@@ -598,43 +593,6 @@ pub fn expand_generated_columns(
     Ok(expanded)
 }
 
-/// reusable decimal number validation
-pub fn validate_decimal_number_format(num_str: &str, param_name: &str) -> Result<(), Status> {
-    if num_str.is_empty() {
-        return Err(Status::invalid_argument(format!(
-            "{} cannot be empty",
-            param_name
-        )));
-    }
-    if num_str.starts_with('+') || num_str.starts_with('-') {
-        return Err(Status::invalid_argument(format!(
-            "{} cannot have explicit positive/negative signs",
-            param_name
-        )));
-    }
-    if num_str.contains('.') {
-        return Err(Status::invalid_argument(format!(
-            "{} must be a whole number (no decimal point)",
-            param_name
-        )));
-    }
-    if num_str.len() > 1 && num_str.starts_with('0') {
-        let trimmed = num_str.trim_start_matches('0');
-        let suggestion = if trimmed.is_empty() { "0" } else { trimmed };
-        return Err(Status::invalid_argument(format!(
-            "{} cannot have leading zeros (use '{}' instead of '{}')",
-            param_name, suggestion, num_str
-        )));
-    }
-    if !num_str.chars().all(|c| c.is_ascii_digit()) {
-        return Err(Status::invalid_argument(format!(
-            "{} contains invalid characters. Only digits allowed",
-            param_name
-        )));
-    }
-    Ok(())
-}
-
 /// reusable field type mapper
 pub fn map_field_type(field_type: &str) -> Result<String, Status> {
     let lower_field_type = field_type.to_lowercase();
@@ -680,39 +638,6 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
         return Ok(LINK_SQL_TYPE.to_string());
     }
 
-    if lower_field_type.starts_with("decimal(") && lower_field_type.ends_with(')') {
-        let args = lower_field_type
-            .strip_prefix("decimal(")
-            .and_then(|s| s.strip_suffix(')'))
-            .ok_or_else(|| Status::invalid_argument("Invalid decimal format"))?;
-
-        if let Some((p_str, s_str)) = args.split_once(',') {
-            let precision_str = p_str.trim();
-            let scale_str = s_str.trim();
-
-            validate_decimal_number_format(precision_str, "precision")?;
-            validate_decimal_number_format(scale_str, "scale")?;
-
-            let precision = precision_str
-                .parse::<u32>()
-                .map_err(|_| Status::invalid_argument("Invalid precision"))?;
-            let scale = scale_str
-                .parse::<u32>()
-                .map_err(|_| Status::invalid_argument("Invalid scale"))?;
-
-            if precision < 1 {
-                return Err(Status::invalid_argument("Precision must be >= 1"));
-            }
-            if scale > precision {
-                return Err(Status::invalid_argument("Scale cannot be > precision"));
-            }
-            return Ok(format!("{}({}, {})", DECIMAL_SQL_TYPE, precision, scale));
-        } else {
-            return Err(Status::invalid_argument(
-                "Invalid decimal format. Expected decimal(precision, scale)",
-            ));
-        }
-    }
     PREDEFINED_FIELD_TYPES
         .iter()
         .find(|(key, _)| *key == lower_field_type.as_str())
@@ -979,7 +904,7 @@ mod tests {
 
     #[test]
     fn quantity_ledger_columns_require_supported_numeric_types() {
-        for field_type in ["int", "bigint", "decimal(12,3)", "money"] {
+        for field_type in ["int", "bigint", "numeric", "money"] {
             let mut column = column("balance", field_type);
             column.quantity_ledger = true;
             assert!(validate_quantity_ledger_column(&column).is_ok());

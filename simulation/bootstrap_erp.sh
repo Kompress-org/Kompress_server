@@ -79,10 +79,10 @@ post_table <<'JSON'
     {"name":"jurisdiction","field_type":"text"},
     {"name":"transaction_type","field_type":"text"},
     {"name":"vat_category","field_type":"text"},
-    {"name":"rate_percent","field_type":"decimal(8,4)"},
+    {"name":"rate_percent","field_type":"numeric"},
     {"name":"input_account_code","field_type":"text"},
     {"name":"output_account_code","field_type":"text"},
-    {"name":"deductible_percent","field_type":"decimal(8,4)"},
+    {"name":"deductible_percent","field_type":"numeric"},
     {"name":"effective_from","field_type":"date"},
     {"name":"effective_to","field_type":"date"},
     {"name":"legal_reference","field_type":"text"},
@@ -110,7 +110,7 @@ post_table <<'JSON'
     {"name":"expense_account_code","field_type":"text"},
     {"name":"inventory_account_code","field_type":"text"},
     {"name":"cogs_account_code","field_type":"text"},
-    {"name":"reorder_point","field_type":"decimal(19,3)"},
+    {"name":"reorder_point","field_type":"numeric"},
     {"name":"active","field_type":"boolean"},
     {"name":"vat_code","field_type":"text"}
   ],
@@ -144,7 +144,7 @@ post_table <<'JSON'
   ],
   "row_display_columns": ["unit"],
   "columns": [
-    {"name":"quantity_balance","field_type":"decimal(19,3)","quantity_ledger":true},
+    {"name":"quantity_balance","field_type":"numeric","quantity_ledger":true},
     {"name":"unit","field_type":"text"},
     {"name":"average_cost","field_type":"money","currency":"EUR","rounding":1},
     {"name":"inventory_value","field_type":"money","currency":"EUR","rounding":1},
@@ -191,15 +191,15 @@ post_table <<'JSON'
   "columns": [
     {"name":"line_number","field_type":"int"},
     {"name":"description_snapshot","field_type":"text"},
-    {"name":"ordered_quantity","field_type":"decimal(19,3)"},
+    {"name":"ordered_quantity","field_type":"numeric"},
     {"name":"unit_cost_net","field_type":"money","currency":"EUR","rounding":1},
-    {"name":"discount_percent","field_type":"decimal(8,4)"},
-    {"name":"tax_rate_snapshot","field_type":"decimal(8,4)"},
+    {"name":"discount_percent","field_type":"numeric"},
+    {"name":"tax_rate_snapshot","field_type":"numeric"},
     {"name":"line_net","field_type":"money","currency":"EUR","rounding":1},
     {"name":"line_vat","field_type":"money","currency":"EUR","rounding":1},
     {"name":"line_gross","field_type":"money","currency":"EUR","rounding":1},
-    {"name":"received_quantity","field_type":"decimal(19,3)"},
-    {"name":"invoiced_quantity","field_type":"decimal(19,3)"}
+    {"name":"received_quantity","field_type":"numeric"},
+    {"name":"invoiced_quantity","field_type":"numeric"}
   ],
   "indexes": ["line_number", "tax_rate_snapshot"]
 }
@@ -228,7 +228,7 @@ post_table <<'JSON'
     {"name":"other_import_charges","field_type":"money","currency":"EUR","rounding":1},
     {"name":"transport_to_first_destination","field_type":"money","currency":"EUR","rounding":1},
     {"name":"insurance_to_first_destination","field_type":"money","currency":"EUR","rounding":1},
-    {"name":"vat_rate_snapshot","field_type":"decimal(8,4)"},
+    {"name":"vat_rate_snapshot","field_type":"numeric"},
     {"name":"vat_taxable_base","field_type":"money","currency":"EUR","rounding":1},
     {"name":"import_vat_amount","field_type":"money","currency":"EUR","rounding":1},
     {"name":"importer_is_company","field_type":"boolean"},
@@ -271,7 +271,7 @@ post_table <<'JSON'
   ],
   "row_display_columns": ["received_quantity"],
   "columns": [
-    {"name":"received_quantity","field_type":"decimal(19,3)"},
+    {"name":"received_quantity","field_type":"numeric"},
     {"name":"unit_cost_net","field_type":"money","currency":"EUR","rounding":1}
   ],
   "indexes": ["received_quantity"]
@@ -315,15 +315,15 @@ post_table <<'JSON'
   "columns": [
     {"name":"line_number","field_type":"int"},
     {"name":"description_snapshot","field_type":"text"},
-    {"name":"ordered_quantity","field_type":"decimal(19,3)"},
+    {"name":"ordered_quantity","field_type":"numeric"},
     {"name":"unit_price_net","field_type":"money","currency":"EUR","rounding":1},
-    {"name":"discount_percent","field_type":"decimal(8,4)"},
-    {"name":"tax_rate_snapshot","field_type":"decimal(8,4)"},
+    {"name":"discount_percent","field_type":"numeric"},
+    {"name":"tax_rate_snapshot","field_type":"numeric"},
     {"name":"line_net","field_type":"money","currency":"EUR","rounding":1},
     {"name":"line_vat","field_type":"money","currency":"EUR","rounding":1},
     {"name":"line_gross","field_type":"money","currency":"EUR","rounding":1},
-    {"name":"shipped_quantity","field_type":"decimal(19,3)"},
-    {"name":"invoiced_quantity","field_type":"decimal(19,3)"}
+    {"name":"shipped_quantity","field_type":"numeric"},
+    {"name":"invoiced_quantity","field_type":"numeric"}
   ],
   "indexes": ["line_number", "tax_rate_snapshot"]
 }
@@ -362,7 +362,7 @@ post_table <<'JSON'
   ],
   "row_display_columns": ["shipped_quantity"],
   "columns": [
-    {"name":"shipped_quantity","field_type":"decimal(19,3)"},
+    {"name":"shipped_quantity","field_type":"numeric"},
     {"name":"unit_cost_net","field_type":"money","currency":"EUR","rounding":1}
   ],
   "indexes": ["shipped_quantity"]
@@ -409,10 +409,10 @@ post_table <<'JSON'
   "row_display_columns": ["description_snapshot"],
   "columns": [
     {"name":"description_snapshot","field_type":"text"},
-    {"name":"quantity","field_type":"decimal(19,3)"},
+    {"name":"quantity","field_type":"numeric"},
     {"name":"unit_price_net","field_type":"money","currency":"EUR","rounding":1},
-    {"name":"discount_percent","field_type":"decimal(8,4)"},
-    {"name":"tax_rate_snapshot","field_type":"decimal(8,4)"},
+    {"name":"discount_percent","field_type":"numeric"},
+    {"name":"tax_rate_snapshot","field_type":"numeric"},
     {"name":"line_net","field_type":"money","currency":"EUR","rounding":1},
     {"name":"line_vat","field_type":"money","currency":"EUR","rounding":1},
     {"name":"line_gross","field_type":"money","currency":"EUR","rounding":1},
@@ -461,10 +461,10 @@ post_table <<'JSON'
   "row_display_columns": ["description_snapshot"],
   "columns": [
     {"name":"description_snapshot","field_type":"text"},
-    {"name":"quantity","field_type":"decimal(19,3)"},
+    {"name":"quantity","field_type":"numeric"},
     {"name":"unit_cost_net","field_type":"money","currency":"EUR","rounding":1},
-    {"name":"discount_percent","field_type":"decimal(8,4)"},
-    {"name":"tax_rate_snapshot","field_type":"decimal(8,4)"},
+    {"name":"discount_percent","field_type":"numeric"},
+    {"name":"tax_rate_snapshot","field_type":"numeric"},
     {"name":"line_net","field_type":"money","currency":"EUR","rounding":1},
     {"name":"line_vat","field_type":"money","currency":"EUR","rounding":1},
     {"name":"line_gross","field_type":"money","currency":"EUR","rounding":1},

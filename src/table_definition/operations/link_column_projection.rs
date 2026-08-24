@@ -500,7 +500,6 @@ mod tests {
             "int",
             "bigint",
             "numeric",
-            "decimal(12,3)",
             "money",
             "date",
             "time",

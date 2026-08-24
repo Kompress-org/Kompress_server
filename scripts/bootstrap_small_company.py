@@ -81,8 +81,8 @@ TABLES: list[dict[str, Any]] = [
         "columns": [
             column("sku", "TEXT"), column("name", "TEXT"), column("kind", "TEXT"),
             column("unit", "TEXT"), column("purchase_price", "MONEY", rounding=True),
-            column("sale_price", "MONEY", rounding=True), column("tax_rate", "DECIMAL(5,2)"),
-            column("reorder_level", "DECIMAL(12,3)"),
+            column("sale_price", "MONEY", rounding=True), column("tax_rate", "NUMERIC"),
+            column("reorder_level", "NUMERIC"),
         ],
     },
     {
@@ -91,7 +91,7 @@ TABLES: list[dict[str, Any]] = [
         "links": [link("employee")],
         "columns": [
             column("code", "TEXT"), column("company_name", "TEXT"), column("contact_name", "TEXT"),
-            column("status", "TEXT"), column("probability", "DECIMAL(5,2)"),
+            column("status", "TEXT"), column("probability", "NUMERIC"),
             column("expected_value", "MONEY", rounding=True),
             column("weighted_value", "MONEY", rounding=True),
         ],
@@ -113,9 +113,9 @@ TABLES: list[dict[str, Any]] = [
         "row_display_column": "description",
         "links": [link("sales_order"), link("product")],
         "columns": [
-            column("description", "TEXT"), column("quantity", "DECIMAL(12,3)"),
-            column("unit_price", "MONEY", rounding=True), column("discount_rate", "DECIMAL(5,2)"),
-            column("tax_rate", "DECIMAL(5,2)"),
+            column("description", "TEXT"), column("quantity", "NUMERIC"),
+            column("unit_price", "MONEY", rounding=True), column("discount_rate", "NUMERIC"),
+            column("tax_rate", "NUMERIC"),
             column("gross", "MONEY", rounding=True),
             column("discount_amount", "MONEY", rounding=True),
             column("net", "MONEY", rounding=True),
@@ -163,8 +163,8 @@ TABLES: list[dict[str, Any]] = [
         "row_display_column": "description",
         "links": [link("purchase_order"), link("product")],
         "columns": [
-            column("description", "TEXT"), column("quantity", "DECIMAL(12,3)"),
-            column("unit_cost", "MONEY", rounding=True), column("tax_rate", "DECIMAL(5,2)"),
+            column("description", "TEXT"), column("quantity", "NUMERIC"),
+            column("unit_cost", "MONEY", rounding=True), column("tax_rate", "NUMERIC"),
             column("net", "MONEY", rounding=True),
             column("tax", "MONEY", rounding=True),
             column("total", "MONEY", rounding=True),
@@ -198,9 +198,9 @@ TABLES: list[dict[str, Any]] = [
         "links": [link("product"), link("employee")],
         "columns": [
             column("reference", "TEXT"), column("movement_date", "DATE"), column("kind", "TEXT"),
-            column("direction", "DECIMAL(2,0)"), column("quantity", "DECIMAL(12,3)"),
+            column("direction", "NUMERIC"), column("quantity", "NUMERIC"),
             column("unit_cost", "MONEY", rounding=True),
-            column("signed_quantity", "DECIMAL(12,3)"),
+            column("signed_quantity", "NUMERIC"),
             column("value", "MONEY", rounding=True),
         ],
     },
@@ -209,9 +209,9 @@ TABLES: list[dict[str, Any]] = [
         "row_display_column": "label",
         "links": [link("product")],
         "columns": [
-            column("label", "TEXT"), column("incoming_quantity", "DECIMAL(12,3)"),
-            column("outgoing_quantity", "DECIMAL(12,3)"),
-            column("on_hand", "DECIMAL(12,3)"),
+            column("label", "TEXT"), column("incoming_quantity", "NUMERIC"),
+            column("outgoing_quantity", "NUMERIC"),
+            column("on_hand", "NUMERIC"),
             column("inventory_value", "MONEY", rounding=True),
         ],
     },
@@ -231,7 +231,7 @@ TABLES: list[dict[str, Any]] = [
         "links": [link("employee"), link("customer")],
         "columns": [
             column("work_date", "DATE"), column("description", "TEXT"),
-            column("hours", "DECIMAL(8,2)"), column("cost", "MONEY", rounding=True),
+            column("hours", "NUMERIC"), column("cost", "MONEY", rounding=True),
             column("revenue", "MONEY", rounding=True),
             column("margin", "MONEY", rounding=True),
         ],

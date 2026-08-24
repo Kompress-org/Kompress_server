@@ -261,7 +261,7 @@ async fn test_create_table_success(#[future] pool: PgPool) {
                 quantity_ledger: false,
                 rounding: 0,
                 name: "amount".into(),
-                field_type: "decimal(10, 2)".into(),
+                field_type: "numeric".into(),
                 currency: String::new(),
             },
         ],
@@ -315,39 +315,6 @@ async fn test_create_table_success(#[future] pool: PgPool) {
     .await;
 }
 
-#[rstest]
-#[tokio::test]
-#[parallel(db)]
-async fn test_fail_on_invalid_decimal_format(#[future] pool: PgPool) {
-    let pool = pool.await;
-    let invalid_types = vec![
-        "decimal(0,0)",  // precision too small
-        "decimal(5,10)", // scale > precision
-        "decimal(10)",   // missing scale
-        "decimal(a,b)",  // non-numeric
-    ];
-
-    for invalid_type in invalid_types {
-        let request = PostTableDefinitionRequest {
-            global: false,
-            accounting_currency: "EUR".into(),
-            profile_name: test_profile_name(&pool).await,
-            table_name: format!("table_{}", invalid_type),
-            columns: vec![ColumnDefinition { required: false,
-                quantity_ledger: false,
-                rounding: 0,
-                name: "amount".into(),
-                field_type: invalid_type.into(),
-                currency: String::new(),
-            }],
-            row_display_columns: Vec::new(),
-            ..Default::default()
-        };
-
-        let result = post_table_definition(&pool, request).await;
-        assert_eq!(result.unwrap_err().code(), Code::InvalidArgument);
-    }
-}
 
 #[rstest]
 #[tokio::test]
@@ -567,81 +534,6 @@ async fn test_database_error_on_closed_pool(#[future] closed_pool: PgPool) {
 
     // Assert
     assert_eq!(result.unwrap_err().code(), Code::Internal);
-}
-
-// Tests that minimal, uppercase and whitespace‐padded decimal specs
-// are accepted and correctly mapped to NUMERIC(p, s).
-#[rstest]
-#[tokio::test]
-#[parallel(db)]
-async fn test_valid_decimal_variants(#[future] pool: PgPool) {
-    let pool = pool.await;
-    let cases = vec![
-        ("decimal(1,1)", "NUMERIC(1, 1)"),
-        ("decimal(1,0)", "NUMERIC(1, 0)"),
-        ("DECIMAL(5,2)", "NUMERIC(5, 2)"),
-        ("decimal( 5 , 2 )", "NUMERIC(5, 2)"),
-    ];
-    for (i, (typ, expect)) in cases.into_iter().enumerate() {
-        let request = PostTableDefinitionRequest {
-            global: false,
-            accounting_currency: "EUR".into(),
-            profile_name: test_profile_name(&pool).await,
-            table_name: format!("dec_valid_{}", i),
-            columns: vec![ColumnDefinition { required: false,
-                quantity_ledger: false,
-                rounding: 0,
-                name: "amount".into(),
-                field_type: typ.into(),
-                currency: String::new(),
-            }],
-            row_display_columns: Vec::new(),
-            ..Default::default()
-        };
-        let resp = post_table_definition(&pool, request).await.unwrap();
-        assert!(resp.success, "{}", typ);
-        assert!(
-            resp.sql.contains(expect),
-            "expected `{}` to map to {}, got `{}`",
-            typ,
-            expect,
-            resp.sql
-        );
-    }
-}
-
-// Tests that malformed decimal inputs are rejected with InvalidArgument.
-#[rstest]
-#[tokio::test]
-#[parallel(db)]
-async fn test_fail_on_malformed_decimal_inputs(#[future] pool: PgPool) {
-    let pool = pool.await;
-    let bad = vec![
-        "decimal",
-        "decimal()",
-        "decimal(5,)",
-        "decimal(,2)",
-        "decimal(, )",
-    ];
-    for (i, typ) in bad.into_iter().enumerate() {
-        let request = PostTableDefinitionRequest {
-            global: false,
-            accounting_currency: "EUR".into(),
-            profile_name: test_profile_name(&pool).await,
-            table_name: format!("dec_bad_{}", i),
-            columns: vec![ColumnDefinition { required: false,
-                quantity_ledger: false,
-                rounding: 0,
-                name: "amt".into(),
-                field_type: typ.into(),
-                currency: String::new(),
-            }],
-            row_display_columns: Vec::new(),
-            ..Default::default()
-        };
-        let err = post_table_definition(&pool, request).await.unwrap_err();
-        assert_eq!(err.code(), Code::InvalidArgument, "{}", typ);
-    }
 }
 
 // Tests that obviously invalid column identifiers are rejected
@@ -1037,4 +929,3 @@ include!("post_table_definition_test2.rs");
 include!("post_table_definition_test3.rs");
 include!("post_table_definition_test4.rs");
 include!("post_table_definition_test5.rs");
-include!("post_table_definition_test6.rs");

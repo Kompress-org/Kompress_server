@@ -131,11 +131,11 @@ async fn create_advanced_decimal_table(
         table_name: table_name.into(),
         columns: vec![
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "product_name".into(), field_type: "text".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "decimal(19, 4)".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "rate".into(), field_type: "decimal(10, 5)".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "discount".into(), field_type: "decimal(5, 3)".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "ultra_precise".into(), field_type: "decimal(28, 10)".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "percentage".into(), field_type: "decimal(5, 4)".into(), currency: String::new(),},
+            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "price".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "rate".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "discount".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "ultra_precise".into(), field_type: "numeric".into(), currency: String::new(),},
+            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "percentage".into(), field_type: "numeric".into(), currency: String::new(),},
         ],
         indexes: vec![],
         row_display_columns: Vec::new(),
@@ -164,7 +164,7 @@ async fn create_performance_stress_table(
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "int_val2".into(), field_type: "int".into(), currency: String::new(),},
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "bigint_val1".into(), field_type: "bigint".into(), currency: String::new(),},
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "bigint_val2".into(), field_type: "bigint".into(), currency: String::new(),},
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "decimal_val".into(), field_type: "decimal(10, 2)".into(), currency: String::new(),},
+            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "decimal_val".into(), field_type: "numeric".into(), currency: String::new(),},
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "bool_val".into(), field_type: "boolean".into(), currency: String::new(),},
             TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "timestamp_val".into(), field_type: "instant".into(), currency: String::new(),},
         ],
@@ -621,8 +621,8 @@ async fn test_update_ultra_high_precision_decimals(
         ("ultra_precise", "123456789.1234567890", dec!(123456789.1234567890)),
         ("ultra_precise", "-999999999.9999999999", dec!(-999999999.9999999999)),
         ("ultra_precise", "0.0000000001", dec!(0.0000000001)),
-        ("percentage", "0.9999", dec!(0.9999)), // decimal(5,4) - 0.9999 is max
-        ("percentage", "0.0001", dec!(0.0001)), // decimal(5,4) - minimum precision
+        ("percentage", "0.9999", dec!(0.9999)), // numeric - 0.9999 is max
+        ("percentage", "0.0001", dec!(0.0001)), // numeric - minimum precision
     ];
 
     for (field, value_str, expected_decimal) in ultra_precision_tests {
@@ -676,7 +676,7 @@ async fn test_update_decimal_edge_case_rounding(
         ("price", "12345.99995", dec!(12346.0000)), // Should round up at 5
         ("rate", "1.999995", dec!(2.00000)), // Should round up
         ("discount", "0.9995", dec!(1.000)), // Should round up to 1.000
-        ("percentage", "0.99995", dec!(1.0000)), // decimal(5,4) rounds to 1.0000
+        ("percentage", "0.99995", dec!(1.0000)), // numeric rounds to 1.0000
         ("ultra_precise", "1.99999999995", dec!(2.0000000000)), // Ultra precision rounding
     ];
 

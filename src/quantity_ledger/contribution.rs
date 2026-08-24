@@ -341,7 +341,6 @@ async fn resolve_target(
             resolved.target_table, column_alias
         )));
     }
-    validate_effect_amount(column, effect.amount)?;
     let (quantity_type, unit) = quantity_metadata(
         column,
         currency.as_deref(),
@@ -401,10 +400,10 @@ fn quantity_metadata(
         }
         return Ok((QuantityType::Integer, "unit".to_string()));
     }
-    if field_type.starts_with("decimal(") {
+    if field_type == "numeric" {
         if effect_currency.is_some() {
             return Err(Status::failed_precondition(
-                "Money quantity cannot target a decimal column",
+                "Money quantity cannot target a numeric column",
             ));
         }
         return Ok((QuantityType::Decimal, "unit".to_string()));
@@ -423,31 +422,6 @@ fn quantity_metadata(
         "Column '{}' has unsupported quantity type '{}'",
         column.name, column.field_type
     )))
-}
-
-fn validate_effect_amount(column: &ColumnDefinition, amount: Decimal) -> Result<(), Status> {
-    let field_type = column.field_type.to_ascii_lowercase();
-    if !field_type.starts_with("decimal(") {
-        return Ok(());
-    }
-    let scale = field_type
-        .strip_prefix("decimal(")
-        .and_then(|arguments| arguments.strip_suffix(')'))
-        .and_then(|arguments| arguments.split_once(','))
-        .and_then(|(_, scale)| scale.trim().parse::<u32>().ok())
-        .ok_or_else(|| {
-            crate::error::internal(format!(
-                "Stored decimal type '{}' is invalid",
-                column.field_type
-            ))
-        })?;
-    if amount.normalize().scale() > scale {
-        return Err(Status::invalid_argument(format!(
-            "Quantity amount has more than {scale} decimal places for '{}'",
-            column.name
-        )));
-    }
-    Ok(())
 }
 
 async fn lock_target_row(

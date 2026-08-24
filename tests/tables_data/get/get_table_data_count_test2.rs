@@ -453,7 +453,7 @@ async fn test_numeric_column_types_count(#[future] pool: PgPool) {
                 currency: String::new(),
             },
             ColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "decimal_number".to_string(),
-                field_type: "decimal(10,2)".to_string(),
+                field_type: "numeric".to_string(),
                 currency: String::new(),
             },
             ColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "timestamp_col".to_string(),
