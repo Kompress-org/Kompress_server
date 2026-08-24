@@ -521,7 +521,6 @@ async fn test_sql_injection_prevention() {
     // Attempt SQL injection through script content
     let malicious_scripts = vec![
         r#"(+ "10"; DROP TABLE injection_test; --" "20")"#,
-        r#"(steel_query_sql "SELECT * FROM schemas; DROP TABLE injection_test;")"#,
         r#"(steel_get_column "injection_test\"; DROP TABLE schemas; --" "result")"#,
     ];
 

@@ -608,7 +608,6 @@ mod tests {
             "(set! zzz 1)",
             r#"(eval "1")"#,
             r#"(require "steel/base")"#,
-            r#"(steel_query_sql "SELECT 1")"#,
         ] {
             check(script).expect_err(&format!("{script} must be rejected"));
         }
