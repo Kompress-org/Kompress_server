@@ -23,5 +23,6 @@ mod tests {
             CurrencyCode::from_user_input("CZK").unwrap()
         ));
         assert!(source("unknown").is_none());
+        assert_eq!(exchange_rates::source_ids(), ["ecb"]);
     }
 }

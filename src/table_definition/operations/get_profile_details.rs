@@ -93,6 +93,16 @@ pub async fn get_profile_details(
 
     let table_records = visible_records;
     let visible_table_ids = table_records.iter().map(|record| record.id).collect::<Vec<_>>();
+    let mut has_data_by_table = HashMap::with_capacity(table_records.len());
+    for record in &table_records {
+        let has_data = crate::catalog::table_data_state::table_has_rows(
+            db_pool,
+            &record.owner_profile,
+            &record.table_name,
+        )
+        .await?;
+        has_data_by_table.insert(record.id, has_data);
+    }
 
     let script_records = sqlx::query!(
         r#"
@@ -325,6 +335,7 @@ pub async fn get_profile_details(
                 table_kind: rec.table_kind,
                 global: rec.is_global,
                 profile_name: rec.owner_profile,
+                has_data: has_data_by_table.get(&rec.id).copied().unwrap_or(false),
             })
         })
         .collect::<Result<Vec<_>, _>>()?;

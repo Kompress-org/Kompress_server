@@ -172,6 +172,16 @@ pub fn source(source_id: &str) -> Option<&'static dyn DirectRateSource> {
         .and_then(|sources| sources.get(source_id).copied())
 }
 
+/// Stable IDs of the providers installed by the application composition root.
+/// The registry is a BTreeMap, so discovery is deterministic for every client.
+pub fn source_ids() -> Vec<String> {
+    SOURCES
+        .get()
+        .and_then(|sources| sources.read().ok())
+        .map(|sources| sources.keys().map(|id| (*id).to_string()).collect())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

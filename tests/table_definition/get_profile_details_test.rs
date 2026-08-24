@@ -33,7 +33,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".to_string(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -289,6 +289,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
     assert_eq!(table.scripts[0].target_column, "computed");
     assert_eq!(table.scripts[0].description, "Computed value");
     assert!(!table.scripts[0].script.is_empty());
+    assert!(!table.has_data);
 
     let quantity_ledger = response
         .tables
@@ -296,6 +297,29 @@ async fn get_profile_details_returns_tables_and_scripts() {
         .find(|table| table.name == "quantity_ledger")
         .expect("new profiles retain their managed quantity ledger");
     assert_eq!(quantity_ledger.table_kind, "system");
+
+    let insert = format!(r#"INSERT INTO "{profile_name}"."customers" DEFAULT VALUES"#);
+    sqlx::query(sqlx::AssertSqlSafe(insert))
+        .execute(&pool)
+        .await
+        .expect("a row should be inserted into the table");
+    let populated = get_profile_details(
+        &pool,
+        superadmin_request(GetProfileDetailsRequest {
+            profile_name: profile_name.clone(),
+        }),
+    )
+    .await
+    .expect("populated table details should remain readable")
+    .into_inner();
+    assert!(
+        populated
+            .tables
+            .iter()
+            .find(|table| table.name == "customers")
+            .expect("customers table must remain present")
+            .has_data
+    );
 }
 
 #[tokio::test]

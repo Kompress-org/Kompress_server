@@ -1,8 +1,10 @@
+use common::proto::komp_ac::common::Empty;
 use common::proto::komp_ac::exchange_rates::exchange_rate_service_server::ExchangeRateService;
 use common::proto::komp_ac::exchange_rates::{
     AddProfileCurrencySourceRequest, GetProfileExchangeRateSettingsRequest,
-    ListConversionEvidenceRequest, ListConversionEvidenceResponse, PreviewDirectConversionRequest,
-    PreviewDirectConversionResponse, ProfileExchangeRateSettings, ProfileForeignCurrency,
+    ListConversionEvidenceRequest, ListConversionEvidenceResponse, ListRateSourcesResponse,
+    PreviewDirectConversionRequest, PreviewDirectConversionResponse, ProfileExchangeRateSettings,
+    ProfileForeignCurrency, RateSourceProvider,
 };
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
@@ -16,6 +18,19 @@ pub struct ExchangeRateServiceImpl {
 
 #[tonic::async_trait]
 impl ExchangeRateService for ExchangeRateServiceImpl {
+    async fn list_rate_sources(
+        &self,
+        request: Request<Empty>,
+    ) -> Result<Response<ListRateSourcesResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        Ok(Response::new(ListRateSourcesResponse {
+            sources: super::source_ids()
+                .into_iter()
+                .map(|id| RateSourceProvider { id })
+                .collect(),
+        }))
+    }
+
     async fn preview_direct_conversion(
         &self,
         request: Request<PreviewDirectConversionRequest>,

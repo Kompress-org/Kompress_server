@@ -12,6 +12,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Compiled rate-source discovery** — `ExchangeRateService.ListRateSources`
+  returns the stable IDs of the direct-rate providers registered by this
+  server instance, allowing clients to offer only providers that are present.
 - **Atomic empty-table definition updates** — `TableDefinition.PutTableDefinition`
   can remove columns by stable identity and append new columns in one
   transaction while a dynamic table has no physical rows. It uses optimistic
