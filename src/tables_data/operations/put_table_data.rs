@@ -233,6 +233,16 @@ async fn put_table_data_attempt(
     .map_err(|e| crate::error::internal(format!("Table lookup error: {}", e)))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
+    let stored_columns: Vec<ColumnDefinition> =
+        serde_json::from_value(table_def.columns.clone())
+            .map_err(|e| crate::error::internal(format!("Column parsing error: {}", e)))?;
+    crate::catalog::column_mapping::resolve_public_data_keys(
+        &mut request.data,
+        stored_columns
+            .iter()
+            .map(|column| column.name.clone())
+            .chain(std::iter::once("deleted".to_string())),
+    )?;
     if let Some(account_column) =
         crate::accounting::account_column_display_name(db_pool, table_def.id).await?
         && request.data.contains_key(&account_column)
@@ -241,10 +251,6 @@ async fn put_table_data_attempt(
             "An ACCOUNT value cannot be changed after its row has been created",
         ));
     }
-
-    let stored_columns: Vec<ColumnDefinition> =
-        serde_json::from_value(table_def.columns.clone())
-            .map_err(|e| crate::error::internal(format!("Column parsing error: {}", e)))?;
     if let Some(column) = stored_columns
         .iter()
         .find(|column| column.quantity_ledger && request.data.contains_key(&column.name))
@@ -435,12 +441,16 @@ async fn put_table_data_attempt(
                     .and_then(|field_type| TemporalType::parse(field_type).ok())
                     .is_some();
                 if is_money || is_temporal {
-                    format!("\"{}\" AS \"{}\"", physical_name, name)
+                    format!("{} AS {}", quote_identifier(physical_name), quote_identifier(name))
                 } else {
-                    format!("COALESCE(\"{}\"::TEXT, '') AS \"{}\"", physical_name, name)
+                    format!(
+                        "COALESCE({}::TEXT, '') AS {}",
+                        quote_identifier(physical_name), quote_identifier(name)
+                    )
                 }
             } else {
-                format!("COALESCE(\"{0}\"::TEXT, '') AS \"{0}\"", name)
+                let quoted = quote_identifier(name);
+                format!("COALESCE({quoted}::TEXT, '') AS {quoted}")
             }
         })
         .collect::<Vec<_>>()
@@ -1142,4 +1152,8 @@ async fn put_table_data_attempt(
         row_revision,
         journal_id,
     })
+}
+
+fn quote_identifier(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
 }

@@ -219,8 +219,12 @@ fn post_request_hash(
         None => hasher.update([0]),
     }
 
-    let mut fields = request.data.iter().collect::<Vec<_>>();
-    fields.sort_unstable_by(|left, right| left.0.cmp(right.0));
+    let mut fields = request
+        .data
+        .iter()
+        .map(|(name, value)| (common::alias::canonical_alias(name), value))
+        .collect::<Vec<_>>();
+    fields.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     for (name, value) in fields {
         hash_bytes(&mut hasher, name.as_bytes());
         match &value.kind {
@@ -370,6 +374,13 @@ async fn post_table_data_attempt(
     let stored_columns: Vec<ColumnDefinition> =
         serde_json::from_value(table_def.columns.clone())
             .map_err(|e| crate::error::internal(format!("Column parsing error: {}", e)))?;
+    crate::catalog::column_mapping::resolve_public_data_keys(
+        &mut request.data,
+        stored_columns
+            .iter()
+            .map(|column| column.name.clone())
+            .chain(std::iter::once("deleted".to_string())),
+    )?;
     if let Some(column) = stored_columns
         .iter()
         .find(|column| column.quantity_ledger && request.data.contains_key(&column.name))

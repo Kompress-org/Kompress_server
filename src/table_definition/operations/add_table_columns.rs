@@ -16,6 +16,7 @@ use crate::table_definition::managed_table::link_version_column_name;
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, MoneyRounding, TableDefinitionResponse,
 };
+use common::alias::canonical_alias;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashSet;
 use tonic::Status;
@@ -152,7 +153,7 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
         let generated_role = expanded.generated_role;
         let column = expanded.definition;
         let display_name = validate_column_identifier(&column.name, "Column name")?;
-        if !seen_columns.insert(display_name.clone()) {
+        if !seen_columns.insert(canonical_alias(&display_name)) {
             return Err(Status::invalid_argument(format!(
                 "Duplicate column name '{}'",
                 display_name
@@ -278,10 +279,10 @@ pub(crate) async fn execute_add_columns(
 
     let existing_columns = stored_columns
         .iter()
-        .map(|column| column.name.clone())
+        .map(|column| canonical_alias(&column.name))
         .collect::<HashSet<_>>();
     for column in &prepared.columns {
-        if existing_columns.contains(&column.display_name) {
+        if existing_columns.contains(&canonical_alias(&column.display_name)) {
             return Err(Status::already_exists(format!(
                 "Column '{}' already exists in table '{}'",
                 column.display_name, prepared.table_name
@@ -444,16 +445,17 @@ pub(crate) async fn execute_add_columns(
         sqlx::query(
             r#"
             INSERT INTO table_definition_columns (
-                table_definition_id, ordinal, physical_name, display_name, field_type,
+                table_definition_id, ordinal, physical_name, display_name, canonical_display_name, field_type,
                 rounding, currency, generated_from_physical_column, generated_role
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             "#,
         )
         .bind(table_def.id)
         .bind(column.ordinal)
         .bind(&column.physical_name)
         .bind(&column.display_name)
+        .bind(canonical_alias(&column.display_name))
         .bind(&column.field_type)
         .bind(match column.rounding {
             MoneyRounding::None => "none",

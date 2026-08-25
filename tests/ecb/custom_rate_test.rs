@@ -712,9 +712,9 @@ async fn evidence_keeps_the_applied_rate_after_the_row_is_edited() {
     .unwrap();
     sqlx::query(
         r#"INSERT INTO table_definition_columns (
-               table_definition_id, ordinal, physical_name, display_name, field_type, rounding, currency
+               table_definition_id, ordinal, physical_name, display_name, canonical_display_name, field_type, rounding, currency
            )
-           VALUES ($1, 0, 'column_0', 'total_eur', 'money', 'none', 'EUR')"#,
+           VALUES ($1, 0, 'column_0', 'total_eur', 'total_eur', 'money', 'none', 'EUR')"#,
     )
     .bind(table_definition_id)
     .execute(&pool)

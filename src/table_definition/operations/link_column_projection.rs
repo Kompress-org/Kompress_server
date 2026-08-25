@@ -2,6 +2,7 @@ use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
     TableDefinitionResponse,
 };
+use common::alias::canonical_alias;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -50,12 +51,6 @@ fn projection_from_column(column: ColumnDefinition) -> Result<ProjectionDefiniti
             column.name
         ))
     })?;
-    if source_column.contains('.') {
-        return Err(Status::invalid_argument(format!(
-            "Projection column '{}' must name exactly one link and one source column",
-            column.name
-        )));
-    }
     Ok(ProjectionDefinition {
         name: column.name,
         link_column: link_column.to_string(),
@@ -172,17 +167,18 @@ pub(crate) async fn execute_add_table_columns_with_projections(
 async fn resolve_for_new_table(
     tx: &mut Transaction<'_, Postgres>,
     request: &common::proto::komp_ac::table_definition::PostTableDefinitionRequest,
-    projection: ProjectionDefinition,
+    mut projection: ProjectionDefinition,
 ) -> Result<ResolvedProjection, Status> {
     validate_projection_names(&projection)?;
     let link = request
         .columns
         .iter()
-        .find(|column| column.name == projection.link_column)
+        .find(|column| canonical_alias(&column.name) == canonical_alias(&projection.link_column))
         .ok_or_else(|| Status::invalid_argument(format!(
             "Projection '{}' names missing link '{}'",
             projection.name, projection.link_column
         )))?;
+    projection.link_column = link.name.clone();
     let target = link_target(&link.field_type).ok_or_else(|| Status::invalid_argument(format!(
         "Projection '{}' source '{}' is not a LINK column",
         projection.name, projection.link_column
@@ -205,9 +201,15 @@ async fn resolve_for_new_table(
 async fn resolve_for_existing_table(
     tx: &mut Transaction<'_, Postgres>,
     source_table_id: i64,
-    projection: ProjectionDefinition,
+    mut projection: ProjectionDefinition,
 ) -> Result<ResolvedProjection, Status> {
     validate_projection_names(&projection)?;
+    projection.link_column = resolve_stored_display_name(tx, source_table_id, &projection.link_column)
+        .await?
+        .ok_or_else(|| Status::invalid_argument(format!(
+            "Projection '{}' names missing link '{}'",
+            projection.name, projection.link_column
+        )))?;
     let row = sqlx::query(
         r#"SELECT target.id AS target_id, target.table_name, target_schema.name AS schema_name
            FROM table_definition_links link
@@ -274,11 +276,21 @@ async fn resolve_target_column(
 
 async fn resolve_source_column(
     tx: &mut Transaction<'_, Postgres>,
-    projection: ProjectionDefinition,
+    mut projection: ProjectionDefinition,
     target_table_id: i64,
     source_table: String,
     source_schema: String,
 ) -> Result<ResolvedProjection, Status> {
+    projection.source_column = resolve_stored_display_name(
+        tx,
+        target_table_id,
+        &projection.source_column,
+    )
+    .await?
+    .ok_or_else(|| Status::not_found(format!(
+        "Source column '{}.{}' not found",
+        source_table, projection.source_column
+    )))?;
     let stored_columns = sqlx::query_scalar::<_, serde_json::Value>(
         "SELECT columns FROM table_definitions WHERE id = $1",
     )
@@ -356,9 +368,27 @@ async fn resolve_source_column(
 
 fn validate_projection_names(projection: &ProjectionDefinition) -> Result<(), Status> {
     super::post_table_definition::validate_column_identifier(&projection.name, "Projection column")?;
-    super::post_table_definition::validate_column_identifier(&projection.link_column, "Projection link")?;
-    super::post_table_definition::validate_column_identifier(&projection.source_column, "Projection source column")?;
+    super::post_table_definition::validate_column_alias(&projection.link_column)?;
+    super::post_table_definition::validate_column_alias(&projection.source_column)?;
     Ok(())
+}
+
+async fn resolve_stored_display_name(
+    tx: &mut Transaction<'_, Postgres>,
+    table_definition_id: i64,
+    supplied: &str,
+) -> Result<Option<String>, Status> {
+    let names = sqlx::query_scalar::<_, String>(
+        "SELECT display_name FROM table_definition_columns WHERE table_definition_id = $1",
+    )
+    .bind(table_definition_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Column alias lookup failed: {error}")))?;
+    let canonical = canonical_alias(supplied);
+    Ok(names
+        .into_iter()
+        .find(|display_name| canonical_alias(display_name) == canonical))
 }
 
 fn is_atomic_projection_source_type(field_type: &str) -> bool {

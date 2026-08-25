@@ -719,24 +719,27 @@ async fn load_table_data_payload_with_plan(
                     || mapping.field_type.eq_ignore_ascii_case("money")
                 {
                     format!(
-                        "{}\"{}\" AS \"{}\"",
-                        qualifier, mapping.physical_name, mapping.display_name
+                        "{}{} AS {}",
+                        qualifier, quote_identifier(&mapping.physical_name),
+                        quote_identifier(&mapping.display_name)
                     )
                 } else {
                     format!(
-                        "COALESCE({}\"{}\"::TEXT, '') AS \"{}\"",
-                        qualifier, mapping.physical_name, mapping.display_name
+                        "COALESCE({}{}::TEXT, '') AS {}",
+                        qualifier, quote_identifier(&mapping.physical_name),
+                        quote_identifier(&mapping.display_name)
                     )
                 }
             } else {
-                format!("COALESCE({qualifier}\"{0}\"::TEXT, '') AS \"{0}\"", name)
+                let quoted = quote_identifier(name);
+                format!("COALESCE({qualifier}{quoted}::TEXT, '') AS {quoted}")
             }
         })
         .collect::<Vec<_>>();
     for link in &plan.link_columns {
         select_columns.push(format!(
-            "{qualifier}\"{}\" AS \"{}\"",
-            link.version_column.replace('"', "\"\""), link.alias,
+            "{qualifier}{} AS {}",
+            quote_identifier(&link.version_column), quote_identifier(&link.alias),
         ));
     }
     let columns_clause = select_columns.join(", ");
@@ -885,9 +888,13 @@ fn changed_link_fields(
         .collect()
 }
 
+fn quote_identifier(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{restricted_link_version, unavailable_link};
+    use super::{quote_identifier, restricted_link_version, unavailable_link};
     use common::proto::komp_ac::tables_data::{
         GetTableDataResponse, ResolvedTableLinkStatus,
     };
@@ -931,5 +938,13 @@ mod tests {
         assert_eq!(link.status, ResolvedTableLinkStatus::Unavailable as i32);
         assert!(link.saved.is_none());
         assert!(link.newer.is_none());
+    }
+
+    #[test]
+    fn display_aliases_are_quoted_as_sql_identifiers() {
+        assert_eq!(
+            quote_identifier(r#"Total"; DROP TABLE rows; --"#),
+            r#""Total""; DROP TABLE rows; --""#
+        );
     }
 }

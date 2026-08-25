@@ -5,9 +5,9 @@ use crate::catalog::column_mapping::{
     remap_row_json_to_display_names,
 };
 use common::system_column::{is_internal_column, is_system_column};
+use common::alias::canonical_alias;
 use crate::catalog::schema_qualifier::qualify_table_name_for_data;
 use crate::column_types::temporal::{TemporalType, read_temporal_text};
-use crate::table_definition::operations::post_table_definition::validate_identifier_format;
 use crate::table_definition::models::map_field_type;
 use common::proto::komp_ac::search2::{
     ColumnFilter, FilterType, Search2Request, Search2Response, search2_response::Hit,
@@ -178,7 +178,6 @@ async fn build_search_query(
     let where_clause = conditions.join(" AND ");
 
     let order_clause = if let Some(order_by) = &request.order_by {
-        validate_identifier_format(order_by, "Order by column").map_err(|e| e.to_string())?;
         let direction = if request.order_desc.unwrap_or(false) {
             "DESC"
         } else {
@@ -250,12 +249,13 @@ fn build_filter_condition(
     column_sql_types: &std::collections::HashMap<String, String>,
     bind_values: &mut Vec<String>,
 ) -> Result<String, String> {
-    validate_identifier_format(&filter.column_name, "Column name").map_err(|e| e.to_string())?;
     let sql_column_name = resolve_public_column(&filter.column_name, display_to_physical)?;
+    let canonical = canonical_alias(&filter.column_name);
     let sql_type = column_sql_types
-        .get(&filter.column_name)
-        .map(String::as_str)
-        .or_else(|| match filter.column_name.as_str() {
+        .iter()
+        .find(|(display_name, _)| canonical_alias(display_name) == canonical)
+        .map(|(_, sql_type)| sql_type.as_str())
+        .or_else(|| match canonical.as_str() {
             "id" | "row_revision" => Some("BIGINT"),
             "deleted" => Some("BOOLEAN"),
             "created_at" => Some("TIMESTAMPTZ"),
@@ -320,12 +320,16 @@ fn build_filter_condition(
     Ok(condition)
 }
 
-fn resolve_public_column<'a>(
-    public_name: &'a str,
-    display_to_physical: &'a std::collections::HashMap<String, String>,
-) -> Result<&'a str, String> {
-    if let Some(physical_name) = display_to_physical.get(public_name) {
-        return Ok(physical_name);
+fn resolve_public_column(
+    public_name: &str,
+    display_to_physical: &std::collections::HashMap<String, String>,
+) -> Result<String, String> {
+    let canonical = canonical_alias(public_name);
+    if let Some((_, physical_name)) = display_to_physical
+        .iter()
+        .find(|(display_name, _)| canonical_alias(display_name) == canonical)
+    {
+        return Ok(physical_name.clone());
     }
     if display_to_physical
         .values()
@@ -333,8 +337,8 @@ fn resolve_public_column<'a>(
     {
         return Err(format!("Column alias '{}' was not found", public_name));
     }
-    if is_system_column(public_name) && !is_internal_column(public_name) {
-        return Ok(public_name);
+    if is_system_column(&canonical) && !is_internal_column(&canonical) {
+        return Ok(canonical);
     }
     Err(format!("Column alias '{}' was not found", public_name))
 }
@@ -446,7 +450,7 @@ mod tests {
 
     #[test]
     fn resolves_an_alias_to_its_real_column_name() {
-        let mappings = HashMap::from([("customer".to_string(), "1".to_string())]);
+        let mappings = HashMap::from([("CUSTOMER🙂".to_string(), "1".to_string())]);
 
         assert_eq!(resolve_public_column("customer", &mappings).unwrap(), "1");
     }

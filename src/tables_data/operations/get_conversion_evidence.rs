@@ -60,18 +60,26 @@ pub async fn list_conversion_evidence(
     .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?
     .ok_or_else(|| Status::not_found("Table not found"))?;
 
+    let resolved_physical = crate::table_validation::repo::resolve_column_alias(
+        db_pool,
+        table_definition_id,
+        &request.column_name,
+    )
+    .await
+    .map_err(|error| crate::error::internal(format!("Money-column mapping failed: {error}")))?
+    .ok_or_else(|| Status::not_found("Money column not found"))?;
     let physical_column_name = sqlx::query_scalar::<_, String>(
         r#"SELECT physical_name
            FROM table_definition_columns
            WHERE table_definition_id = $1
-             AND display_name = $2
+             AND physical_name = $2
              AND (
                  LOWER(field_type) = 'money'
                  OR ($3 AND physical_name = 'amount')
              )"#,
     )
     .bind(table_definition_id)
-    .bind(&request.column_name)
+    .bind(resolved_physical)
     .bind(is_journal_lines)
     .fetch_optional(db_pool)
     .await

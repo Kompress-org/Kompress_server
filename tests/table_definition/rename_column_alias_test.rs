@@ -80,6 +80,85 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
 
 #[tokio::test]
 #[parallel(db)]
+async fn presentation_preserves_unicode_aliases_and_rejects_equivalent_spellings() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("unicode_alias");
+    let table_id = create_table(&pool, &profile_name, "orders").await;
+    let columns = sqlx::query_as::<_, (i64, String)>(
+        "SELECT id, display_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+    )
+    .bind(table_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+
+    let duplicate = set_column_presentation(
+        &pool,
+        SetColumnPresentationRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            columns: vec![
+                ColumnPresentation {
+                    column_id: columns[0].0,
+                    alias: "Apple".to_string(),
+                },
+                ColumnPresentation {
+                    column_id: columns[1].0,
+                    alias: "APPLE🙂".to_string(),
+                },
+            ],
+            expected_row_version: 1,
+        },
+    )
+    .await
+    .expect_err("equivalent aliases must conflict");
+    assert_eq!(duplicate.code(), Code::AlreadyExists);
+
+    let updated = set_column_presentation(
+        &pool,
+        SetColumnPresentationRequest {
+            profile_name,
+            table_name: "orders".to_string(),
+            columns: vec![
+                ColumnPresentation {
+                    column_id: columns[0].0,
+                    alias: "APPLE🙂".to_string(),
+                },
+                ColumnPresentation {
+                    column_id: columns[1].0,
+                    alias: "State, final.".to_string(),
+                },
+            ],
+            expected_row_version: 1,
+        },
+    )
+    .await
+    .expect("readable Unicode aliases must be accepted");
+
+    assert_eq!(updated.columns[0].alias, "APPLE🙂");
+    assert_eq!(updated.columns[1].alias, "State, final.");
+
+    let canonical_names = sqlx::query_scalar::<_, String>(
+        "SELECT canonical_display_name FROM table_definition_columns WHERE table_definition_id = $1 ORDER BY ordinal",
+    )
+    .bind(table_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(canonical_names, vec!["apple", "state, final."]);
+
+    let database_duplicate = sqlx::query(
+        "UPDATE table_definition_columns SET canonical_display_name = 'apple' WHERE id = $1",
+    )
+    .bind(columns[1].0)
+    .execute(&pool)
+    .await
+    .expect_err("the database must enforce canonical alias uniqueness");
+    assert_eq!(database_duplicate.as_database_error().unwrap().code().as_deref(), Some("23505"));
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn presentation_reorders_and_renames_without_changing_physical_identity() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("presentation");

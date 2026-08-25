@@ -731,16 +731,17 @@ async fn copy_column_mappings(
         sqlx::query(
             r#"
             INSERT INTO table_definition_columns (
-                table_definition_id, ordinal, physical_name, display_name, field_type,
+                table_definition_id, ordinal, physical_name, display_name, canonical_display_name, field_type,
                 rounding, currency, generated_from_physical_column, generated_role
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             "#,
         )
         .bind(target_table_id)
         .bind(column.ordinal)
         .bind(&column.physical_name)
         .bind(&column.display_name)
+        .bind(common::alias::canonical_alias(&column.display_name))
         .bind(&column.field_type)
         .bind(&column.rounding)
         .bind(&column.currency)

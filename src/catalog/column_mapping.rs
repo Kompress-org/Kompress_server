@@ -1,9 +1,45 @@
 use crate::catalog::object_naming::foreign_key_physical_column;
+use common::alias::canonical_alias;
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::system_column::{internal_column_names, is_internal_column, is_system_column};
 use sqlx::{PgExecutor, PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
+
+/// Resolves caller spelling to the exact display aliases stored for a table.
+/// Equivalent keys are rejected when a request supplies more than one of them.
+pub fn resolve_public_data_keys<T>(
+    data: &mut HashMap<String, T>,
+    public_names: impl IntoIterator<Item = String>,
+) -> Result<(), Status> {
+    let mut display_by_canonical = HashMap::new();
+    for display_name in public_names {
+        let canonical = canonical_alias(&display_name);
+        if let Some(existing) = display_by_canonical.insert(canonical, display_name.clone())
+            && existing != display_name
+        {
+            return Err(crate::error::internal(format!(
+                "Stored column aliases '{}' and '{}' have the same lookup key",
+                existing, display_name
+            )));
+        }
+    }
+
+    let original = std::mem::take(data);
+    for (supplied_name, value) in original {
+        let resolved_name = display_by_canonical
+            .get(&canonical_alias(&supplied_name))
+            .cloned()
+            .unwrap_or(supplied_name.clone());
+        if data.insert(resolved_name.clone(), value).is_some() {
+            return Err(Status::invalid_argument(format!(
+                "Columns '{}' and another supplied key both resolve to '{}'",
+                supplied_name, resolved_name
+            )));
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct TableColumnMapping {
@@ -292,7 +328,11 @@ pub fn dangling_link_status(
 
 #[cfg(test)]
 mod tests {
-    use super::{CompanionColumns, TableColumnMapping, remap_row_json_to_display_names};
+    use super::{
+        CompanionColumns, TableColumnMapping, remap_row_json_to_display_names,
+        resolve_public_data_keys,
+    };
+    use std::collections::HashMap;
 
     fn mapping(physical_name: &str, display_name: &str) -> TableColumnMapping {
         TableColumnMapping {
@@ -370,5 +410,23 @@ mod tests {
         .unwrap_err();
 
         assert!(!error.contains("'2'"));
+    }
+
+    #[test]
+    fn public_data_keys_resolve_case_compatibility_and_emoji() {
+        let mut data = HashMap::from([("apple".to_string(), 7)]);
+        resolve_public_data_keys(&mut data, ["APPLE🙂".to_string()]).unwrap();
+
+        assert_eq!(data, HashMap::from([("APPLE🙂".to_string(), 7)]));
+    }
+
+    #[test]
+    fn equivalent_public_data_keys_are_ambiguous() {
+        let mut data = HashMap::from([
+            ("Apple".to_string(), 7),
+            ("APPLE🙂".to_string(), 8),
+        ]);
+
+        assert!(resolve_public_data_keys(&mut data, ["apple".to_string()]).is_err());
     }
 }

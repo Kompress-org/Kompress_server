@@ -3,6 +3,7 @@
 use anyhow::Result;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
+use common::alias::canonical_alias;
 
 pub struct ValidationRuleRow {
     pub data_key: String,
@@ -97,17 +98,21 @@ pub async fn resolve_column_alias(
     table_def_id: i64,
     alias: &str,
 ) -> Result<Option<String>> {
-    Ok(sqlx::query_scalar::<_, String>(
+    let rows = sqlx::query_as::<_, (String, String)>(
         r#"
-        SELECT physical_name
+        SELECT display_name, physical_name
         FROM table_definition_columns
-        WHERE table_definition_id = $1 AND display_name = $2
+        WHERE table_definition_id = $1
         "#,
     )
     .bind(table_def_id)
-    .bind(alias)
-    .fetch_optional(db)
-    .await?)
+    .fetch_all(db)
+    .await?;
+    let canonical = canonical_alias(alias);
+    Ok(rows
+        .into_iter()
+        .find(|(display_name, _)| canonical_alias(display_name) == canonical)
+        .map(|(_, physical_name)| physical_name))
 }
 
 pub async fn is_field_validation_locked(

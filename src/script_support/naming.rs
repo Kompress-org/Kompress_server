@@ -28,6 +28,7 @@ use steel::compiler::passes::VisitorMutUnitRef;
 use steel::parser::ast::{ExprKind, List, Quote};
 use steel::parser::parser::Parser;
 use tonic::Status;
+use common::alias::canonical_alias;
 
 use crate::script_support::database_calls::{ArgumentRole, nested_expressions_start_at, roles_of};
 use crate::script_support::link_resolution::LinkResolver;
@@ -77,7 +78,7 @@ impl ScriptNaming {
             let alias: String = row.try_get("display_name").map_err(read)?;
             let physical: String = row.try_get("physical_name").map_err(read)?;
             let entry = by_table.entry(table).or_default();
-            entry.physical_by_alias.insert(alias.clone(), physical.clone());
+            entry.physical_by_alias.insert(canonical_alias(&alias), physical.clone());
             entry.alias_by_physical.insert(physical, alias);
         }
 
@@ -98,7 +99,7 @@ impl ScriptNaming {
     pub fn column_to_stored(&self, table: &str, alias: &str) -> Result<String, Status> {
         self.by_table
             .get(table)
-            .and_then(|columns| columns.physical_by_alias.get(alias))
+            .and_then(|columns| columns.physical_by_alias.get(&canonical_alias(alias)))
             .cloned()
             .ok_or_else(|| {
                 Status::invalid_argument(format!("'{}' has no column '{}'", table, alias))
@@ -139,10 +140,16 @@ impl ScriptNaming {
         self.rewrite(script, Direction::ToAlias)
     }
 
+    /// Rewrites any equivalent public spelling to the exact display aliases
+    /// currently stored for the referenced columns and links.
+    pub fn to_display(&self, script: &str) -> Result<String, Status> {
+        self.rewrite(script, Direction::ToDisplay)
+    }
+
     /// The table an anchor names, and the anchor rewritten for `direction`.
     fn anchor(&self, name: &str, direction: Direction) -> Result<(String, String), Status> {
         let resolved = match direction {
-            Direction::ToStored => self.links.resolve(name),
+            Direction::ToStored | Direction::ToDisplay => self.links.resolve(name),
             Direction::ToAlias => self.links.resolve_stored(name),
         }
         .map_err(Status::from)?;
@@ -152,7 +159,7 @@ impl ScriptNaming {
             // own table to do it. A table name is the same in both vocabularies.
             (None, _) => resolved.target_table.clone(),
             (Some(link), Direction::ToStored) => link.physical_name.clone(),
-            (Some(link), Direction::ToAlias) => link.display_name.clone(),
+            (Some(link), Direction::ToAlias | Direction::ToDisplay) => link.display_name.clone(),
         };
         Ok((resolved.target_table, rewritten))
     }
@@ -161,6 +168,10 @@ impl ScriptNaming {
         match direction {
             Direction::ToStored => self.column_to_stored(table, name),
             Direction::ToAlias => self.column_to_alias(table, name),
+            Direction::ToDisplay => {
+                let physical = self.column_to_stored(table, name)?;
+                self.column_to_alias(table, &physical)
+            }
         }
     }
 
@@ -280,6 +291,8 @@ enum Direction {
     ToStored,
     /// Real names in, aliases out: on the way to anyone outside.
     ToAlias,
+    /// Equivalent public spelling in, exact current display spelling out.
+    ToDisplay,
 }
 
 /// One source range and what belongs there instead.
@@ -329,7 +342,7 @@ fn splice(source: &str, mut edits: Vec<Edit>) -> String {
         let written = &source[start..end];
         if written.starts_with('"') && written.ends_with('"') && written.len() >= 2 {
             out.push('"');
-            out.push_str(&edit.replacement);
+            out.push_str(&edit.replacement.replace('\\', "\\\\").replace('"', "\\\""));
             out.push('"');
         } else {
             out.push_str(&edit.replacement);
@@ -348,12 +361,12 @@ mod tests {
         let mut by_table = HashMap::new();
         let mut faktura = TableColumns::default();
         for (alias, physical) in [("odberatel", "1"), ("dodavatel", "2"), ("total", "3")] {
-            faktura.physical_by_alias.insert(alias.into(), physical.into());
+            faktura.physical_by_alias.insert(canonical_alias(alias), physical.into());
             faktura.alias_by_physical.insert(physical.into(), alias.into());
         }
         let mut adresar = TableColumns::default();
         for (alias, physical) in [("meno", "1"), ("zlava", "2")] {
-            adresar.physical_by_alias.insert(alias.into(), physical.into());
+            adresar.physical_by_alias.insert(canonical_alias(alias), physical.into());
             adresar.alias_by_physical.insert(physical.into(), alias.into());
         }
         by_table.insert("faktura".to_string(), faktura);
@@ -375,6 +388,19 @@ mod tests {
             .expect("both names resolve");
 
         assert_eq!(stored, r#"(steel_get_column "2" "1")"#);
+    }
+
+    #[test]
+    fn equivalent_script_spelling_becomes_the_exact_display_alias() {
+        let mut naming = naming();
+        let columns = naming.by_table.get_mut("faktura").unwrap();
+        columns.alias_by_physical.insert("3".into(), "TOTAL🙂".into());
+
+        let displayed = naming
+            .to_display(r#"(steel_get_column "faktura" "total")"#)
+            .unwrap();
+
+        assert_eq!(displayed, r#"(steel_get_column "faktura" "TOTAL🙂")"#);
     }
 
     #[test]

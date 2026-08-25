@@ -11,6 +11,7 @@
 //! repeat it.
 
 use sqlx::{Postgres, Row, Transaction};
+use common::alias::canonical_alias;
 use std::collections::HashMap;
 
 /// What a name written in a script turned out to mean.
@@ -143,7 +144,7 @@ impl LinkResolver {
                 .or_default()
                 .push(link.clone());
             by_physical.insert(link.column.physical_name.clone(), link.clone());
-            by_alias.insert(link.column.display_name.clone(), link);
+            by_alias.insert(canonical_alias(&link.column.display_name), link);
         }
 
         Ok(Self {
@@ -167,7 +168,7 @@ impl LinkResolver {
     /// that would make the script's meaning depend on how many links exist
     /// rather than on what the script says.
     pub fn resolve(&self, name_in_script: &str) -> Result<ResolvedLink, LinkResolutionError> {
-        if let Some(link) = self.by_alias.get(name_in_script) {
+        if let Some(link) = self.by_alias.get(&canonical_alias(name_in_script)) {
             return Ok(ResolvedLink {
                 target_table_id: link.target_table_id,
                 target_table: link.target_table.clone(),
@@ -255,7 +256,7 @@ impl LinkResolver {
                 .or_default()
                 .push(link.clone());
             by_physical.insert(link.column.physical_name.clone(), link.clone());
-            by_alias.insert(link.column.display_name.clone(), link);
+            by_alias.insert(canonical_alias(&link.column.display_name), link);
         }
         Self {
             source_table_id: 1,
@@ -269,8 +270,8 @@ impl LinkResolver {
     /// Every alias this table declares, paired with the table it reaches.
     pub fn aliases(&self) -> impl Iterator<Item = (&str, &str)> {
         self.by_alias
-            .iter()
-            .map(|(alias, link)| (alias.as_str(), link.target_table.as_str()))
+            .values()
+            .map(|link| (link.column.display_name.as_str(), link.target_table.as_str()))
     }
 }
 

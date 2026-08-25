@@ -41,13 +41,14 @@ async fn create_test_table(
         let physical_name = (idx + 1).to_string();
         sqlx::query(
             r#"INSERT INTO table_definition_columns
-               (table_definition_id, ordinal, physical_name, display_name, field_type)
-               VALUES ($1, $2, $3, $4, $5)"#,
+               (table_definition_id, ordinal, physical_name, display_name, canonical_display_name, field_type)
+               VALUES ($1, $2, $3, $4, $5, $6)"#,
         )
         .bind(table_id)
         .bind(ordinal)
         .bind(&physical_name)
         .bind(&column.name)
+        .bind(common::alias::canonical_alias(&column.name))
         .bind(&column.field_type)
         .execute(pool)
         .await
@@ -96,13 +97,14 @@ async fn create_table_link(
 
     let column_id: i64 = sqlx::query_scalar(
         r#"INSERT INTO table_definition_columns
-           (table_definition_id, ordinal, physical_name, display_name, field_type)
-           VALUES ($1, $2, $3, $4, 'BIGINT') RETURNING id"#,
+           (table_definition_id, ordinal, physical_name, display_name, canonical_display_name, field_type)
+           VALUES ($1, $2, $3, $4, $5, 'BIGINT') RETURNING id"#,
     )
     .bind(source_table_id)
     .bind(ordinal)
     .bind(ordinal.to_string())
     .bind(alias)
+    .bind(common::alias::canonical_alias(alias))
     .fetch_one(pool)
     .await
     .expect("Failed to insert link column");

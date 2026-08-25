@@ -2,6 +2,7 @@
 
 use common::proto::komp_ac::table_definition::ColumnDefinition;
 use common::proto::komp_ac::table_script::{PostTableScriptRequest, TableScriptResponse};
+use common::alias::canonical_alias;
 use sqlx::{Error as SqlxError, PgPool, Row};
 use steel::parser::parser::Parser as SteelParser;
 use steel_decimal::SteelDecimal;
@@ -24,7 +25,7 @@ use crate::table_script::validation::{
 /// Handles the creation of a new table script with dependency validation.
 pub async fn post_table_script(
     db_pool: &PgPool,
-    request: PostTableScriptRequest,
+    mut request: PostTableScriptRequest,
 ) -> Result<TableScriptResponse, Status> {
     crate::catalog::system_table::reject_system_table_by_id(db_pool, request.table_definition_id)
         .await?;
@@ -32,14 +33,6 @@ pub async fn post_table_script(
     // Basic script validation first
     validate_script_basic_syntax(&request.script)?;
     validate_script_is_read_only(&request.script).map_err(Status::invalid_argument)?;
-    // Every validator below reads the script as Steel parses it, so a comment
-    // or a quoted string is never mistaken for code.
-    let expressions = SteelParser::parse(&request.script)
-        .map_err(|error| Status::invalid_argument(format!("Script parsing failed: {}", error)))?;
-    let steel_decimal = SteelDecimal::new();
-    let parsed_script = steel_decimal.transform(&request.script);
-    validate_script_before_storage(&parsed_script).map_err(Status::invalid_argument)?;
-
     // Start a transaction for ALL operations - critical for atomicity
     let mut tx = db_pool
         .begin()
@@ -63,6 +56,24 @@ pub async fn post_table_script(
     .map_err(|e| crate::error::internal(format!("Failed to fetch table definition: {}", e)))?
     .ok_or_else(|| Status::not_found("Table definition not found"))?;
 
+    let stored_columns = serde_json::from_value::<Vec<ColumnDefinition>>(table_def.columns.clone())
+        .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?;
+    let requested_target = canonical_alias(&request.target_column);
+    request.target_column = stored_columns
+        .iter()
+        .find(|column| canonical_alias(&column.name) == requested_target)
+        .map(|column| column.name.clone())
+        .ok_or_else(|| Status::invalid_argument("Target column does not exist"))?;
+    let naming = ScriptNaming::load(&mut tx, table_def.schema_id, table_def.id).await?;
+    request.script = naming.to_display(&request.script)?;
+    // Every validator below reads the canonical display spelling as Steel
+    // parses it, so equivalent alias input follows exactly the old path.
+    let expressions = SteelParser::parse(&request.script)
+        .map_err(|error| Status::invalid_argument(format!("Script parsing failed: {}", error)))?;
+    let steel_decimal = SteelDecimal::new();
+    let parsed_script = steel_decimal.transform(&request.script);
+    validate_script_before_storage(&parsed_script).map_err(Status::invalid_argument)?;
+
     // Validate the target column and get its type (includes prohibited type check)
     let column_type = validate_target_column(
         &table_def.table_name,
@@ -70,8 +81,7 @@ pub async fn post_table_script(
         &table_def.columns,
     )
     .map_err(Status::invalid_argument)?;
-    let target_column = serde_json::from_value::<Vec<ColumnDefinition>>(table_def.columns.clone())
-        .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?
+    let target_column = stored_columns
         .into_iter()
         .find(|column| column.name == request.target_column)
         .ok_or_else(|| Status::invalid_argument("Target column does not exist"))?;
@@ -179,7 +189,6 @@ pub async fn post_table_script(
     // Validation is done, and every name in the script has been shown to mean
     // something. From here on the script is kept in real column names, so that
     // renaming an alias later is a change to one row and touches nothing else.
-    let naming = ScriptNaming::load(&mut tx, table_def.schema_id, table_def.id).await?;
     let stored_script = naming.to_stored(&parsed_script)?;
     let stored_target_column = naming.own_column_to_stored(&request.target_column)?;
 

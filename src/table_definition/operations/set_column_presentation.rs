@@ -1,7 +1,8 @@
 use crate::table_definition::operations::post_table_definition::{
-    is_reserved_schema, validate_column_identifier, validate_profile_scope,
+    is_reserved_schema, validate_column_alias, validate_profile_scope,
     validate_table_identifier,
 };
+use common::alias::canonical_alias;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, ColumnPresentation, SetColumnPresentationRequest,
     SetColumnPresentationResponse,
@@ -159,8 +160,8 @@ async fn execute_set_column_presentation(
                 column.column_id
             )));
         }
-        let alias = validate_column_identifier(&column.alias, "Column alias")?;
-        if !seen_aliases.insert(alias.clone()) {
+        let alias = validate_column_alias(&column.alias)?;
+        if !seen_aliases.insert(canonical_alias(&alias)) {
             return Err(Status::already_exists(format!(
                 "Column alias '{}' appears more than once",
                 alias
@@ -224,7 +225,8 @@ async fn execute_set_column_presentation(
     // the requested aliases and positions, so swaps are safe.
     sqlx::query(
         r#"UPDATE table_definition_columns
-           SET display_name = '__KOMP_AC_PRESENTATION_' || id::text,
+           SET display_name = CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text,
+               canonical_display_name = CHR(1) || 'KOMP_AC_PRESENTATION_' || id::text,
                ordinal = -ordinal
            WHERE table_definition_id = $1"#,
     )
@@ -239,9 +241,10 @@ async fn execute_set_column_presentation(
         let ordinal = i32::try_from(index + 1)
             .map_err(|_| Status::invalid_argument("Too many columns to order"))?;
         sqlx::query(
-            "UPDATE table_definition_columns SET display_name = $1, ordinal = $2 WHERE id = $3",
+            "UPDATE table_definition_columns SET display_name = $1, canonical_display_name = $2, ordinal = $3 WHERE id = $4",
         )
         .bind(&column.alias)
+        .bind(canonical_alias(&column.alias))
         .bind(ordinal)
         .bind(column.column_id)
         .execute(&mut **tx)

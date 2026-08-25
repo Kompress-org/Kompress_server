@@ -4,11 +4,12 @@ use tonic::Status;
 
 use crate::column_types::temporal::{TemporalKind, TemporalType};
 use crate::table_definition::operations::post_table_definition::{
-    validate_column_identifier, validate_identifier_format,
+    validate_column_alias, validate_identifier_format,
 };
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, GeneratedColumnAlias, MoneyRounding,
 };
+use common::alias::canonical_alias;
 use common::system_column::ACCOUNT_API_COLUMN;
 
 /// Predefined static field mappings
@@ -343,9 +344,9 @@ impl GeneratedAliases {
                     "A generated-column alias must say which generated column it renames",
                 ));
             }
-            // The alias is a column name like any other, and is held to the
-            // same rules -- including that it may not be a system column.
-            let name = validate_column_identifier(&alias.alias, "Column alias")?;
+            // The display spelling is broad Unicode; its canonical lookup key
+            // still may not claim a system column.
+            let name = validate_column_alias(&alias.alias)?;
             if by_generated_name
                 .insert(generated_name.to_string(), name)
                 .is_some()
@@ -415,7 +416,7 @@ pub fn expand_generated_columns(
 ) -> Result<Vec<ExpandedColumn>, Status> {
     let requested_names = columns
         .iter()
-        .map(|column| column.name.clone())
+        .map(|column| canonical_alias(&column.name))
         .collect::<HashSet<_>>();
     let mut generated_names = HashSet::new();
     let mut expanded = Vec::with_capacity(columns.len());
@@ -458,7 +459,9 @@ pub fn expand_generated_columns(
                 // account link, which is the one companion a row must have --
                 // is fixed by the generated name an alias only renamed.
                 let name = aliases.of(generated_name);
-                if requested_names.contains(name) || !generated_names.insert(name.to_string()) {
+                if requested_names.contains(&canonical_alias(name))
+                    || !generated_names.insert(canonical_alias(name))
+                {
                     return Err(Status::invalid_argument(format!(
                         "Column '{}' conflicts with a column generated for ACCOUNTING",
                         name
@@ -534,7 +537,9 @@ pub fn expand_generated_columns(
                         "Generated accounting transfer column '{name}' cannot be renamed"
                     )));
                 }
-                if requested_names.contains(name) || !generated_names.insert(name.to_string()) {
+                if requested_names.contains(&canonical_alias(name))
+                    || !generated_names.insert(canonical_alias(name))
+                {
                     return Err(Status::invalid_argument(format!(
                         "Column '{}' conflicts with a column generated for ACCOUNTING_TRANSFER",
                         name
@@ -566,7 +571,9 @@ pub fn expand_generated_columns(
             // The default name is only a default: what this column is to its
             // parent is the role, which travels with it into storage.
             let name = aliases.of(&generated_name).to_string();
-            if requested_names.contains(name.as_str()) || !generated_names.insert(name.clone()) {
+            if requested_names.contains(&canonical_alias(&name))
+                || !generated_names.insert(canonical_alias(&name))
+            {
                 return Err(Status::invalid_argument(format!(
                     "Column '{}' conflicts with a companion generated for {} column '{}'",
                     name,
@@ -883,11 +890,18 @@ mod tests {
     }
 
     #[test]
-    fn an_alias_is_held_to_the_rules_every_column_name_is() {
-        for bad in ["Md", "1md", "_md", "id", ""] {
+    fn an_alias_is_readable_unicode_but_still_has_safe_boundaries() {
+        for bad in ["id", "ID🙂", "", "🙂", " md", "md\n"] {
             assert!(
                 GeneratedAliases::new(&[alias(ACCOUNTING_DEBIT_COLUMN, bad)]).is_err(),
                 "`{bad}` should not be a legal alias"
+            );
+        }
+
+        for good in ["Md", "1 md", "Číslo (€)", "amount🙂"] {
+            assert!(
+                GeneratedAliases::new(&[alias(ACCOUNTING_DEBIT_COLUMN, good)]).is_ok(),
+                "`{good}` should be a legal alias"
             );
         }
 
