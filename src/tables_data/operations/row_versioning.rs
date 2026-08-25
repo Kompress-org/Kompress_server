@@ -44,7 +44,7 @@ pub async fn archive_table_data(
         .map_err(internal("isolate archive transaction"))?;
     require_data_scope(&mut *tx, &request.profile_name).await?;
     let target = resolve_visible_table(&mut *tx, &request.profile_name, &request.table_name).await?;
-    let qualified_table = qualified(&target.schema_name, &request.table_name);
+    let qualified_table = qualified(&target.schema_name, &target.table_name);
     let snapshot_sql = format!(
         "SELECT to_jsonb(current_row) AS snapshot, row_revision, version FROM {qualified_table} current_row \
          WHERE id = $1 AND deleted = FALSE FOR UPDATE"
@@ -97,7 +97,7 @@ pub async fn archive_table_data(
     enqueue_search_index_job(
         &mut tx,
         &target.schema_name,
-        &request.table_name,
+        &target.table_name,
         request.id,
         SearchIndexOperation::Upsert,
     )

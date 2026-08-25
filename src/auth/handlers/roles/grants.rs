@@ -333,14 +333,14 @@ async fn verify_object_exists(pool: &PgPool, object: &str) -> Result<(), Status>
             FROM table_definitions definition
             JOIN schemas schema ON schema.id = definition.schema_id
             WHERE schema.name = $1
-              AND definition.table_name = $2
+              AND definition.canonical_table_name = $2
               AND definition.deleted = FALSE
               AND definition.root_table_definition_id IS NULL
         )
         "#,
     )
     .bind(profile)
-    .bind(table)
+    .bind(common::alias::canonical_table_name(table))
     .fetch_one(pool)
     .await
     .map_err(database_error)?;

@@ -16,7 +16,7 @@ use crate::table_definition::managed_table::link_version_column_name;
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, MoneyRounding, TableDefinitionResponse,
 };
-use common::alias::canonical_alias;
+use common::alias::{canonical_alias, canonical_table_name};
 use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashSet;
 use tonic::Status;
@@ -238,6 +238,7 @@ pub(crate) async fn execute_add_columns(
     )
     .await?;
     let physical_schema = resolved.schema_name.clone();
+    let stored_table_name = resolved.table_name.clone();
     if resolved.is_global && prepared.columns.iter().any(|column| column.quantity_ledger) {
         return Err(Status::invalid_argument(
             "Global tables cannot use quantity-ledger columns",
@@ -343,14 +344,14 @@ pub(crate) async fn execute_add_columns(
             )));
         }
 
-        if linked_table == prepared.table_name {
+        if canonical_table_name(&linked_table) == canonical_table_name(&stored_table_name) {
             return Err(Status::invalid_argument(format!(
                 "Link '{}' cannot point at the table being created",
                 column.display_name
             )));
         }
 
-        if linked_table == LEDGER_ACCOUNTS_TABLE_NAME {
+        if canonical_table_name(&linked_table) == LEDGER_ACCOUNTS_TABLE_NAME {
             return Err(Status::invalid_argument(
                 "The account relationship is built into ACCOUNTING and cannot be declared as a link",
             ));
@@ -360,14 +361,14 @@ pub(crate) async fn execute_add_columns(
             r#"SELECT definition.id, target_schema.name
                FROM table_definitions definition
                JOIN schemas target_schema ON target_schema.id = definition.schema_id
-               WHERE definition.table_name = $2
+               WHERE definition.canonical_table_name = $2
                  AND definition.deleted = FALSE
                  AND (definition.schema_id = $1 OR (definition.is_global = TRUE AND $3 = FALSE))
                ORDER BY definition.is_global ASC
                LIMIT 1"#,
         )
         .bind(resolved.schema_id)
-        .bind(&linked_table)
+        .bind(canonical_table_name(&linked_table))
         .bind(resolved.is_global)
         .fetch_optional(&mut **tx)
         .await
@@ -400,7 +401,7 @@ pub(crate) async fn execute_add_columns(
         .collect::<std::collections::HashMap<_, _>>();
     let alter_sql = generate_alter_table_sql(
         &physical_schema,
-        &prepared.table_name,
+        &stored_table_name,
         &additions,
         &link_schemas,
     );
@@ -521,16 +522,16 @@ pub(crate) async fn execute_add_columns(
 
         link_index_sql.push(format!(
             r#"CREATE INDEX "{}" ON "{}"."{}" ("{}")"#,
-            foreign_key_index_name(&prepared.table_name, physical_name),
+            foreign_key_index_name(&stored_table_name, physical_name),
             physical_schema,
-            prepared.table_name,
+            stored_table_name,
             physical_name
         ));
     }
 
     let mut index_sql = generate_index_sql(
         &physical_schema,
-        &prepared.table_name,
+        &stored_table_name,
         &prepared.indexes,
         &additions,
     )?;
@@ -546,7 +547,7 @@ pub(crate) async fn execute_add_columns(
     crate::search::enqueue_table_search_reindex(
         tx,
         &physical_schema,
-        &prepared.table_name,
+        &stored_table_name,
     )
     .await
     .map_err(|error| crate::error::internal(format!(

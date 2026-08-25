@@ -217,15 +217,18 @@ pub(crate) async fn validate_math_operations_column_types(
     }
 
     // Get all unique table names referenced in math operations
-    let table_names: HashSet<String> = column_refs.iter().map(|(table, _)| table.clone()).collect();
+    let table_names = column_refs
+        .iter()
+        .map(|(table, _)| common::alias::canonical_table_name(table))
+        .collect::<HashSet<_>>();
 
     // Fetch table definitions for all referenced tables
-    let table_definitions = sqlx::query!(
+    let table_definitions = sqlx::query_as::<_, (String, serde_json::Value)>(
         r#"SELECT table_name, columns FROM table_definitions
-           WHERE schema_id = $1 AND table_name = ANY($2)"#,
-        schema_id,
-        &table_names.into_iter().collect::<Vec<_>>()
+           WHERE schema_id = $1 AND canonical_table_name = ANY($2)"#,
     )
+    .bind(schema_id)
+    .bind(table_names.into_iter().collect::<Vec<_>>())
     .fetch_all(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to fetch table definitions: {}", e)))?;
@@ -235,10 +238,10 @@ pub(crate) async fn validate_math_operations_column_types(
 
     for table_def in table_definitions {
         let columns: Vec<ColumnDefinition> =
-            serde_json::from_value(table_def.columns).map_err(|e| {
+            serde_json::from_value(table_def.1).map_err(|e| {
                 crate::error::internal(format!(
                     "Invalid column data for table '{}': {}",
-                    table_def.table_name, e
+                    table_def.0, e
                 ))
             })?;
 
@@ -246,12 +249,12 @@ pub(crate) async fn validate_math_operations_column_types(
         for col_def in columns {
             column_types.insert(col_def.name.clone(), col_def.field_type.clone());
         }
-        table_column_types.insert(table_def.table_name, column_types);
+        table_column_types.insert(common::alias::canonical_table_name(&table_def.0), column_types);
     }
 
     // Check each column reference in mathematical operations
     for (table_name, column_name) in column_refs {
-        if let Some(table_columns) = table_column_types.get(&table_name) {
+        if let Some(table_columns) = table_column_types.get(&common::alias::canonical_table_name(&table_name)) {
             if let Some(column_type) = table_columns.get(&column_name) {
                 let normalized_type = normalize_data_type(column_type);
 
@@ -402,12 +405,12 @@ pub(crate) async fn validate_script_column_references(
     // Fetch table definitions for all referenced tables
     for table_name in table_names {
         // Query the actual table definition from the database
-        let table_def = sqlx::query!(
+        let table_def = sqlx::query_as::<_, (i64, String, serde_json::Value)>(
             r#"SELECT id, table_name, columns FROM table_definitions
-               WHERE schema_id = $1 AND table_name = $2"#,
-            schema_id,
-            table_name
+               WHERE schema_id = $1 AND canonical_table_name = $2"#,
         )
+        .bind(schema_id)
+        .bind(common::alias::canonical_table_name(&table_name))
         .fetch_optional(db_pool)
         .await
         .map_err(|e| {
@@ -420,7 +423,9 @@ pub(crate) async fn validate_script_column_references(
         if let Some(table_def) = table_def {
             // Check each column reference for this table
             for (ref_table, ref_column) in &references {
-                if ref_table == &table_name {
+                if common::alias::canonical_table_name(ref_table)
+                    == common::alias::canonical_table_name(&table_name)
+                {
                     let projected = sqlx::query_scalar::<_, bool>(
                         r#"SELECT EXISTS (
                                SELECT 1 FROM table_definition_link_projections projection
@@ -430,7 +435,7 @@ pub(crate) async fn validate_script_column_references(
                                  AND output.display_name = $2
                            )"#,
                     )
-                    .bind(table_def.id)
+                    .bind(table_def.0)
                     .bind(ref_column)
                     .fetch_one(db_pool)
                     .await
@@ -445,7 +450,7 @@ pub(crate) async fn validate_script_column_references(
                     }
                     // Validate this specific column reference
                     if let Err(error_msg) =
-                        validate_referenced_column_type(&table_name, ref_column, &table_def.columns)
+                        validate_referenced_column_type(&table_name, ref_column, &table_def.2)
                     {
                         return Err(Status::invalid_argument(error_msg));
                     }
@@ -488,10 +493,10 @@ pub(crate) async fn validate_related_aggregates(
         }
 
         let columns = sqlx::query_scalar::<_, serde_json::Value>(
-            "SELECT columns FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
+            "SELECT columns FROM table_definitions WHERE schema_id = $1 AND canonical_table_name = $2",
         )
         .bind(schema_id)
-        .bind(table)
+        .bind(common::alias::canonical_table_name(table))
         .fetch_optional(db_pool)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to load aggregate column: {}", error)))?

@@ -36,7 +36,9 @@ fn is_valid_identifier(value: &str) -> bool {
     !value.is_empty()
         && value
             .chars()
-            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+        && value.chars().next().is_some_and(|ch| ch.is_ascii_alphanumeric())
+        && value.chars().last().is_some_and(|ch| ch.is_ascii_alphanumeric())
 }
 
 fn validate_table_names(table_names: &[String]) -> Result<(), Status> {
@@ -51,12 +53,12 @@ fn validate_table_names(table_names: &[String]) -> Result<(), Status> {
     for table_name in table_names {
         if !is_valid_identifier(table_name) {
             return Err(Status::invalid_argument(format!(
-                "Invalid table name '{}'. Table names must match ^[a-z0-9_]+$",
+                "Invalid table name '{}'. Use ASCII letters, numbers, underscores, or hyphens, with a letter or number at each end",
                 table_name
             )));
         }
 
-        if !seen.insert(table_name) {
+        if !seen.insert(common::alias::canonical_table_name(table_name)) {
             return Err(Status::invalid_argument(format!(
                 "Duplicate table name '{}' in request",
                 table_name
@@ -72,8 +74,8 @@ pub async fn get_table_structure(
     request: GetTableStructureRequest,
 ) -> Result<GetTableStructureResponse, Status> {
     let profile_name = request.profile_name;
-    let table_names = request.table_names;
-    validate_table_names(&table_names)?;
+    let requested_table_names = request.table_names;
+    validate_table_names(&requested_table_names)?;
     let table_schemas = vec![
         profile_name.clone(),
         crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME.to_string(),
@@ -81,23 +83,29 @@ pub async fn get_table_structure(
 
     let schema_id = crate::catalog::table_resolution::require_data_scope(db_pool, &profile_name).await?;
 
-    let found_table_names = sqlx::query_scalar::<_, String>(
-        r#"SELECT definition.table_name FROM table_definitions definition
+    let requested_canonical_names = requested_table_names
+        .iter()
+        .map(|name| common::alias::canonical_table_name(name))
+        .collect::<Vec<_>>();
+    let found_table_names = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT definition.canonical_table_name, definition.table_name FROM table_definitions definition
            JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
            WHERE (definition.schema_id = $1 OR definition.is_global = TRUE)
-             AND definition.table_name = ANY($2)"#,
+             AND definition.canonical_table_name = ANY($2)"#,
     )
     .bind(schema_id)
-    .bind(&table_names)
+    .bind(&requested_canonical_names)
     .fetch_all(db_pool)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to query table_definitions: {}", e)))?
     .into_iter()
-    .collect::<HashSet<_>>();
+    .collect::<HashMap<_, _>>();
 
-    let missing_tables = table_names
+    let missing_tables = requested_table_names
         .iter()
-        .filter(|table_name| !found_table_names.contains(*table_name))
+        .filter(|table_name| {
+            !found_table_names.contains_key(&common::alias::canonical_table_name(table_name))
+        })
         .cloned()
         .collect::<Vec<_>>();
 
@@ -108,6 +116,10 @@ pub async fn get_table_structure(
             profile_name
         )));
     }
+    let table_names = requested_canonical_names
+        .iter()
+        .map(|name| found_table_names[name].clone())
+        .collect::<Vec<_>>();
 
     let mapping_rows = sqlx::query(
         r#"

@@ -75,6 +75,7 @@ async fn execute_set_column_presentation(
         table_name,
     )
     .await?;
+    let table_name = resolved.table_name.as_str();
 
     let table = sqlx::query_as::<_, PresentationTable>(
         r#"SELECT id, row_revision, columns, indexes, row_display_columns

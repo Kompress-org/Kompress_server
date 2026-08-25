@@ -1,4 +1,5 @@
 use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
+use common::alias::canonical_table_name;
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse,
     GeneratedInvoiceTemplateTable, MoneyRounding, PostTableDefinitionRequest,
@@ -16,7 +17,7 @@ pub async fn create_invoice_template_table(
     db_pool: &PgPool,
     request: CreateInvoiceTemplateTableRequest,
 ) -> Result<CreateInvoiceTemplateTableResponse, Status> {
-    if request.table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+    if canonical_table_name(&request.table_name) == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
         return Err(Status::failed_precondition(
             "custom_exchange_rates must be created with CreateCustomExchangeRatesTable",
         ));
@@ -34,7 +35,7 @@ pub async fn create_invoice_template_table(
                 parent_table_name,
                 request,
             } = table;
-            if table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+            if canonical_table_name(&table_name) == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
                 return Err(Status::failed_precondition(
                     "custom_exchange_rates must be created with CreateCustomExchangeRatesTable",
                 ));

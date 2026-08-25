@@ -182,13 +182,13 @@ pub async fn resolve_table_object(
         FROM table_definitions definition
         JOIN schemas schema ON schema.id = definition.schema_id
         WHERE (schema.name = $1 OR definition.is_global = TRUE)
-          AND definition.table_name = $2 AND definition.deleted = FALSE
+          AND definition.canonical_table_name = $2 AND definition.deleted = FALSE
         ORDER BY definition.is_global ASC
         LIMIT 1
         "#,
     )
     .bind(profile)
-    .bind(table)
+    .bind(common::alias::canonical_table_name(table))
     .fetch_optional(pool)
     .await
     .map_err(|e| crate::error::internal(format!("Failed to resolve table permission object: {e}")))?;

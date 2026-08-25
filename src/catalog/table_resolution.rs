@@ -25,14 +25,14 @@ pub async fn resolve_visible_table(
                   definition.is_global
            FROM table_definitions definition
            JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
-           WHERE definition.table_name = $2
+           WHERE definition.canonical_table_name = $2
              AND definition.deleted = FALSE
              AND (schema_meta.name = $1 OR definition.is_global = TRUE)
            ORDER BY definition.is_global ASC
            LIMIT 1"#,
     )
     .bind(profile_name)
-    .bind(table_name)
+    .bind(common::alias::canonical_table_name(table_name))
     .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Table resolution failed: {error}")))?

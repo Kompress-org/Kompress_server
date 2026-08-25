@@ -385,8 +385,15 @@ async fn test_fail_on_duplicate_table_name(#[future] pool: PgPool) {
     // Create it once
     post_table_definition(&pool, request.clone()).await.unwrap();
 
-    // Act: Try to create it again
-    let result = post_table_definition(&pool, request).await;
+    // Act: Try to create it again with different display casing.
+    let result = post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            table_name: "Reused_Name".into(),
+            ..request
+        },
+    )
+    .await;
 
     // Assert
     let err = result.unwrap_err();

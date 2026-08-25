@@ -24,7 +24,7 @@ use common::proto::komp_ac::table_definition::{
     PostTableDefinitionRequest, TableDefinitionResponse,
 };
 use common::search::JOURNAL_TABLE_NAME;
-use common::alias::{MAX_ALIAS_BYTES, canonical_alias, has_disallowed_alias_characters};
+use common::alias::{MAX_ALIAS_BYTES, canonical_alias, canonical_table_name, has_disallowed_alias_characters};
 use common::system_column::{
     ACCOUNT_API_COLUMN, is_system_column, system_column_name_list, system_column_names,
 };
@@ -138,7 +138,7 @@ pub(crate) fn validate_identifier_format(s: &str, identifier_type: &str) -> Resu
 /// `<linked_table>_id`, and nothing derives a column name from a table name any
 /// more.
 fn is_invalid_table_name(table_name: &str) -> bool {
-    is_system_column(table_name)
+    is_system_column(&common::alias::canonical_table_name(table_name))
 }
 
 pub(crate) fn is_reserved_schema(schema_name: &str) -> bool {
@@ -184,7 +184,7 @@ pub(crate) fn validate_profile_scope(s: &str) -> Result<String, Status> {
 /// physically and by whatever the user called it to everyone else -- so the
 /// suffix collides with nothing. The generated aliases that do end in `_id`
 /// (`source_period_id`, `target_period_id`) are protected by the duplicate
-/// column-name check and by `UNIQUE (table_definition_id, display_name)`.
+/// column-name check and by `UNIQUE (table_definition_id, canonical_display_name)`.
 pub(crate) fn validate_column_identifier(
     column_name: &str,
     identifier_type: &str,
@@ -252,7 +252,37 @@ pub(crate) fn validate_table_identifier(
     table_name: &str,
     identifier_type: &str,
 ) -> Result<String, Status> {
-    let table_name = validate_exact_identifier(table_name, identifier_type)?;
+    if table_name.is_empty() {
+        return Err(Status::invalid_argument(format!("{} cannot be empty", identifier_type)));
+    }
+    if table_name != table_name.trim() {
+        return Err(Status::invalid_argument(format!(
+            "{} cannot have leading or trailing whitespace",
+            identifier_type
+        )));
+    }
+    if !table_name.chars().all(|character| {
+        character.is_ascii_alphanumeric() || matches!(character, '_' | '-')
+    }) {
+        return Err(Status::invalid_argument(format!(
+            "{} contains invalid characters. Only ASCII letters, numbers, underscores, and hyphens are allowed",
+            identifier_type
+        )));
+    }
+    if !table_name
+        .chars()
+        .next()
+        .is_some_and(|character| character.is_ascii_alphanumeric())
+        || !table_name
+            .chars()
+            .last()
+            .is_some_and(|character| character.is_ascii_alphanumeric())
+    {
+        return Err(Status::invalid_argument(format!(
+            "{} must start and end with a letter or number",
+            identifier_type
+        )));
+    }
 
     // A table name is also the prefix of every index name built on the table,
     // so it has to leave room for the longest of them rather than spending the
@@ -264,9 +294,10 @@ pub(crate) fn validate_table_identifier(
         )));
     }
 
+    let canonical = common::alias::canonical_table_name(table_name);
     if identifier_type == "Table name"
         && matches!(
-            table_name.as_str(),
+            canonical.as_str(),
             JOURNAL_TABLE_NAME
                 | JOURNAL_LINES_TABLE_NAME
                 | QUANTITY_LEDGER_TABLE_NAME
@@ -279,7 +310,7 @@ pub(crate) fn validate_table_identifier(
         )));
     }
 
-    if is_invalid_table_name(&table_name) {
+    if is_invalid_table_name(table_name) {
         return Err(Status::invalid_argument(format!(
             "{} cannot be a system column name: {}",
             identifier_type,
@@ -287,7 +318,7 @@ pub(crate) fn validate_table_identifier(
         )));
     }
 
-    Ok(table_name)
+    Ok(table_name.to_string())
 }
 
 pub(crate) fn prepare_table_definition(
@@ -321,7 +352,7 @@ fn prepare_table_definition_with_scope(
     }
 
     let table_name = validate_table_identifier(&request.table_name, "Table name")?;
-    if table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+    if canonical_table_name(&table_name) == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
         if global {
             return Err(Status::invalid_argument(
                 "custom_exchange_rates must belong to one profile",
@@ -473,13 +504,13 @@ fn prepare_table_definition_with_scope(
         map_field_type(&col_def.field_type)?;
 
         if let Some(linked_table_name) = link_target(&col_def.field_type) {
-            if linked_table_name == table_name {
+            if canonical_table_name(&linked_table_name) == canonical_table_name(&table_name) {
                 return Err(Status::invalid_argument(format!(
                     "Link '{}' cannot point at the table being created",
                     col_name
                 )));
             }
-            if linked_table_name == LEDGER_ACCOUNTS_TABLE_NAME && !accounting_account {
+            if canonical_table_name(&linked_table_name) == LEDGER_ACCOUNTS_TABLE_NAME && !accounting_account {
                 return Err(Status::invalid_argument(
                     "The account relationship is built into ACCOUNTING and cannot be declared as a link",
                 ));
@@ -515,7 +546,7 @@ fn prepare_table_definition_with_scope(
         };
         let required = col_def.required
             || col_def.field_type.eq_ignore_ascii_case(ACCOUNT_FIELD_TYPE)
-            || (table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME && col_name != "note")
+            || (canonical_table_name(&table_name) == CUSTOM_EXCHANGE_RATES_TABLE_NAME && col_name != "note")
             || (accounting
                 && (col_name == aliases.of(ACCOUNTING_TAX_POINT_DATE_COLUMN)
                     || col_name == aliases.of(ACCOUNT_API_COLUMN)));
@@ -644,7 +675,7 @@ pub async fn post_table_definition(
     db_pool: &PgPool,
     request: PostTableDefinitionRequest,
 ) -> Result<TableDefinitionResponse, Status> {
-    if request.table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+    if canonical_table_name(&request.table_name) == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
         return Err(Status::failed_precondition(
             "custom_exchange_rates must be created with CreateCustomExchangeRatesTable",
         ));
@@ -708,7 +739,7 @@ pub(crate) async fn execute_table_definition(
 
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
         .bind(TABLE_SCOPE_LOCK_NAMESPACE)
-        .bind(&table_name)
+        .bind(canonical_table_name(&table_name))
         .execute(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock table scope: {error}")))?;
@@ -726,12 +757,12 @@ pub(crate) async fn execute_table_definition(
                SELECT 1
                FROM table_definitions definition
                JOIN schemas schema_meta ON schema_meta.id = definition.schema_id
-               WHERE definition.table_name = $1
+               WHERE definition.canonical_table_name = $1
                  AND definition.deleted = FALSE
                  AND definition.is_global <> $2
            )"#,
     )
-    .bind(&table_name)
+    .bind(canonical_table_name(&table_name))
     .bind(global)
     .fetch_one(&mut **tx)
     .await
@@ -830,14 +861,14 @@ pub(crate) async fn execute_table_definition(
         let linked_table = sqlx::query_scalar::<_, i64>(
             r#"SELECT definition.id
                FROM table_definitions definition
-               WHERE definition.table_name = $2
+               WHERE definition.canonical_table_name = $2
                  AND definition.deleted = FALSE
                  AND (definition.schema_id = $1 OR (definition.is_global = TRUE AND $3 = FALSE))
                ORDER BY definition.is_global ASC
                LIMIT 1"#,
         )
         .bind(schema_id)
-        .bind(&linked_table_name)
+        .bind(canonical_table_name(&linked_table_name))
         .bind(global)
         .fetch_optional(&mut **tx)
         .await
@@ -862,7 +893,7 @@ pub(crate) async fn execute_table_definition(
     };
     let created_table = create_managed_table(tx, &managed_table).await?;
 
-    if managed_table.table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+    if canonical_table_name(&managed_table.table_name) == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
         crate::exchange_rates::constrain_custom_rate_table(
             tx,
             &managed_table.profile_name,

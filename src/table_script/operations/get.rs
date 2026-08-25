@@ -34,7 +34,7 @@ pub async fn get_table_scripts(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to read column names: {error}")))?;
 
-    let scripts = get_scripts_for_table(db_pool, schema_id, &request.table_name)
+    let scripts = get_scripts_for_table(db_pool, schema_id, &resolved.table_name)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to fetch table scripts: {error}")))?;
 

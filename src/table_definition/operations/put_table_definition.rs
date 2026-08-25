@@ -60,12 +60,15 @@ pub async fn put_table_definition(
         ));
     }
     let table_name = validate_table_identifier(&request.table_name, "Table name")?;
-    let new_table_name = if request.new_table_name.is_empty() {
+    let rename_requested = !request.new_table_name.is_empty();
+    let new_table_name = if !rename_requested {
         table_name.clone()
     } else {
         validate_table_identifier(&request.new_table_name, "Table name")?
     };
-    if new_table_name == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+    if common::alias::canonical_table_name(&new_table_name)
+        == crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME
+    {
         return Err(Status::invalid_argument(
             "Table name 'custom_exchange_rates' is reserved",
         ));
@@ -77,7 +80,7 @@ pub async fn put_table_definition(
     }
     if request.remove_column_ids.is_empty()
         && request.add_columns.is_empty()
-        && new_table_name == table_name
+        && !rename_requested
     {
         return Err(Status::invalid_argument(
             "At least one column must be added or removed, or the table must be renamed",
@@ -136,6 +139,7 @@ pub async fn put_table_definition(
         &profile_name,
         &table_name,
         &new_table_name,
+        rename_requested,
         request.expected_row_version,
         request.remove_column_ids,
         prepared_additions,
@@ -152,6 +156,7 @@ async fn execute_put(
     profile_name: &str,
     table_name: &str,
     new_table_name: &str,
+    rename_requested: bool,
     expected_row_version: i64,
     remove_column_ids: Vec<i64>,
     prepared_additions: Option<PreparedPutAdditions>,
@@ -162,6 +167,7 @@ async fn execute_put(
         table_name,
     )
     .await?;
+    let stored_table_name = resolved.table_name.clone();
     let table = sqlx::query_as::<_, StoredTable>(
         r#"SELECT id, row_revision, columns, indexes, row_display_columns, table_kind
            FROM table_definitions
@@ -188,17 +194,17 @@ async fn execute_put(
 
     let lock_sql = format!(
         r#"LOCK TABLE "{}"."{}" IN ACCESS EXCLUSIVE MODE"#,
-        resolved.schema_name, table_name
+        resolved.schema_name, stored_table_name
     );
     sqlx::query(sqlx::AssertSqlSafe(lock_sql))
         .execute(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock table: {error}")))?;
     reject_if_table_has_rows(
-        table_has_rows_in_tx(tx, &resolved.schema_name, table_name).await?,
+        table_has_rows_in_tx(tx, &resolved.schema_name, &stored_table_name).await?,
         "Updating table definitions",
         &resolved.schema_name,
-        table_name,
+        &stored_table_name,
     )?;
 
     let mut sql_statements = Vec::new();
@@ -208,7 +214,7 @@ async fn execute_put(
                 tx,
                 &table,
                 &resolved.schema_name,
-                table_name,
+                &stored_table_name,
                 &remove_column_ids,
             )
             .await?,
@@ -227,15 +233,15 @@ async fn execute_put(
         };
         sql_statements.push(response.sql);
     } else {
-        crate::search::enqueue_table_search_reindex(tx, &resolved.schema_name, table_name)
+        crate::search::enqueue_table_search_reindex(tx, &resolved.schema_name, &stored_table_name)
             .await
             .map_err(|error| {
                 crate::error::internal(format!("Failed to enqueue table search reindex: {error}"))
             })?;
     }
 
-    if new_table_name != table_name {
-        sql_statements.push(rename_table(tx, &resolved, &table, table_name, new_table_name).await?);
+    if rename_requested && new_table_name != stored_table_name {
+        sql_statements.push(rename_table(tx, &resolved, &table, &stored_table_name, new_table_name).await?);
     }
 
     let row_version =
@@ -270,7 +276,7 @@ async fn rename_table(
     // namespace is shared with PostTableDefinition's table-scope lock.
     sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
         .bind(20_260_812_i32)
-        .bind(new_name)
+        .bind(common::alias::canonical_table_name(new_name))
         .execute(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock table scope: {error}")))?;
@@ -281,12 +287,12 @@ async fn rename_table(
                FROM table_definitions candidate
                WHERE candidate.deleted = FALSE
                  AND candidate.id <> $1
-                 AND candidate.table_name = $2
+                 AND candidate.canonical_table_name = $2
                  AND ($3 OR candidate.is_global OR candidate.schema_id = $4)
            )"#,
     )
     .bind(table.id)
-    .bind(new_name)
+    .bind(common::alias::canonical_table_name(new_name))
     .bind(resolved.is_global)
     .bind(resolved.schema_id)
     .fetch_one(&mut **tx)

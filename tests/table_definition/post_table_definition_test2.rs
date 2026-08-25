@@ -97,17 +97,23 @@ async fn test_fail_on_invalid_index_names(#[future] pool: PgPool) {
     }
 }
 
-// 4) More invalid‐table‐name cases: starts-with digit/underscore or sanitizes to empty.
+// 4) Table names may start with a digit, but separators cannot form the boundary.
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
 async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
     let pool = pool.await;
-    let cases = vec![
-        ("1tbl", "invalid table name"),
-        ("_tbl", "invalid table name"),
-    ];
-    for (name, expected_msg) in cases {
+    let valid = PostTableDefinitionRequest {
+        global: false,
+        accounting_currency: "EUR".into(),
+        profile_name: test_profile_name(&pool).await,
+        table_name: "2026-Sales_Q4".into(),
+        row_display_columns: Vec::new(),
+        ..Default::default()
+    };
+    post_table_definition(&pool, valid).await.unwrap();
+
+    for name in ["_tbl", "tbl_", "-tbl", "tbl-"] {
         let req = PostTableDefinitionRequest {
             global: false,
             accounting_currency: "EUR".into(),
@@ -119,20 +125,7 @@ async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
         let result = post_table_definition(&pool, req).await;
         assert!(result.is_err());
         if let Err(status) = result {
-            // FIXED: Check for appropriate error message
-            if name.starts_with('_') {
-                assert!(
-                    status
-                        .message()
-                        .contains("Table name cannot start with underscore")
-                );
-            } else if name.chars().next().unwrap().is_ascii_digit() {
-                assert!(
-                    status
-                        .message()
-                        .contains("Table name cannot start with a number")
-                );
-            }
+            assert!(status.message().contains("must start and end with a letter or number"));
         }
     }
 }

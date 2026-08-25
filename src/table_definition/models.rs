@@ -63,10 +63,12 @@ pub const ACCOUNT_FIELD_TYPE: &str = "account";
 /// Only the spelling is checked here. Whether the table exists is settled where
 /// the profile is known, which is inside the writing transaction.
 pub fn link_target(field_type: &str) -> Option<String> {
-    let lower = field_type.trim().to_ascii_lowercase();
-    let target = lower
-        .strip_prefix("link(")
-        .and_then(|rest| rest.strip_suffix(')'))?;
+    let field_type = field_type.trim();
+    let open = field_type.find('(')?;
+    if !field_type[..open].eq_ignore_ascii_case(LINK_FIELD_TYPE) {
+        return None;
+    }
+    let target = field_type[open + 1..].strip_suffix(')')?;
     Some(target.trim().to_string())
 }
 

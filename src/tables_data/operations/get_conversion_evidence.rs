@@ -49,11 +49,11 @@ pub async fn list_conversion_evidence(
            FROM table_definitions definition
            JOIN schemas schema ON schema.id = definition.schema_id
            WHERE schema.name = $1
-             AND definition.table_name = $2
+             AND definition.canonical_table_name = $2
              AND definition.deleted = FALSE"#,
     )
     .bind(&request.profile_name)
-    .bind(&request.table_name)
+    .bind(common::alias::canonical_table_name(&request.table_name))
     .bind(JOURNAL_LINES_TABLE_NAME)
     .fetch_optional(db_pool)
     .await

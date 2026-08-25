@@ -627,11 +627,11 @@ impl DependencyAnalyzer {
                 dependency.dependency_type,
                 DependencyType::RelatedAggregate { .. }
             ) {
-                let target_table_id = sqlx::query_scalar!(
-                    "SELECT id FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
-                    self.schema_id,
-                    dependency.name_in_script
+                let target = sqlx::query_as::<_, (i64, String)>(
+                    "SELECT id, table_name FROM table_definitions WHERE schema_id = $1 AND canonical_table_name = $2",
                 )
+                .bind(self.schema_id)
+                .bind(common::alias::canonical_table_name(&dependency.name_in_script))
                 .fetch_optional(&mut **tx)
                 .await
                 .map_err(|error| DependencyError::DatabaseError {
@@ -645,8 +645,8 @@ impl DependencyAnalyzer {
                     ),
                 })?;
                 dependency.resolved = Some(ResolvedLink {
-                    target_table_id,
-                    target_table: dependency.name_in_script.clone(),
+                    target_table_id: target.0,
+                    target_table: target.1,
                     link: None,
                 });
                 continue;

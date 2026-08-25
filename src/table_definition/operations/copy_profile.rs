@@ -400,7 +400,7 @@ fn validate_selected_table_names(table_names: Vec<String>) -> Result<Vec<String>
 
     for table_name in table_names {
         let table_name = validate_table_identifier(&table_name, "Table name")?;
-        if !seen.insert(table_name.clone()) {
+        if !seen.insert(common::alias::canonical_table_name(&table_name)) {
             return Err(Status::invalid_argument(format!(
                 "Duplicate table name '{}'",
                 table_name
@@ -423,15 +423,15 @@ fn select_source_tables(
 
     let selected = selected_table_names
         .iter()
-        .map(String::as_str)
+        .map(|name| common::alias::canonical_table_name(name))
         .collect::<HashSet<_>>();
     let available = source_tables
         .iter()
-        .map(|table| table.table_name.as_str())
+        .map(|table| common::alias::canonical_table_name(&table.table_name))
         .collect::<HashSet<_>>();
 
     for table_name in selected_table_names {
-        if !available.contains(table_name.as_str()) {
+        if !available.contains(&common::alias::canonical_table_name(table_name)) {
             return Err(Status::not_found(format!(
                 "Selected table '{}' not found in source profile",
                 table_name
@@ -441,7 +441,7 @@ fn select_source_tables(
 
     Ok(source_tables
         .into_iter()
-        .filter(|table| selected.contains(table.table_name.as_str()))
+        .filter(|table| selected.contains(&common::alias::canonical_table_name(&table.table_name)))
         .collect())
 }
 
@@ -465,7 +465,7 @@ fn select_links(
                 return Ok(link);
             }
             if !selected_table_ids.contains(&link.linked_table_id) {
-                if target_existing_tables.contains_key(&link.linked_table_name) {
+                if target_existing_tables.contains_key(&common::alias::canonical_table_name(&link.linked_table_name)) {
                     warnings.push(format!(
                         "Table '{}' links to existing target table '{}'",
                         link.source_table_name, link.linked_table_name
@@ -597,7 +597,10 @@ async fn load_target_table_ids(
 
     Ok(rows
         .into_iter()
-        .map(|row| (row.get("table_name"), row.get("id")))
+        .map(|row| {
+            let table_name: String = row.get("table_name");
+            (common::alias::canonical_table_name(&table_name), row.get("id"))
+        })
         .collect())
 }
 
@@ -606,7 +609,7 @@ fn ensure_selected_tables_do_not_exist(
     target_existing_tables: &HashMap<String, i64>,
 ) -> Result<(), Status> {
     for table in source_tables {
-        if target_existing_tables.contains_key(&table.table_name) {
+        if target_existing_tables.contains_key(&common::alias::canonical_table_name(&table.table_name)) {
             return Err(Status::already_exists(format!(
                 "Target profile already has table '{}'",
                 table.table_name
@@ -631,7 +634,7 @@ fn linked_target_table_id(
     }
 
     target_existing_tables
-        .get(&link.linked_table_name)
+        .get(&common::alias::canonical_table_name(&link.linked_table_name))
         .copied()
         .ok_or_else(|| {
             crate::error::internal(format!(

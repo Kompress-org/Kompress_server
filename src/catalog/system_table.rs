@@ -10,7 +10,8 @@ const SYSTEM_TABLE_KIND: &str = "system";
 const USER_MAINTAINED_SYSTEM_TABLES: [&str; 1] = [LEDGER_ACCOUNTS_TABLE_NAME];
 
 pub fn is_user_maintained_system_table(table_name: &str) -> bool {
-    USER_MAINTAINED_SYSTEM_TABLES.contains(&table_name)
+    let canonical = common::alias::canonical_table_name(table_name);
+    USER_MAINTAINED_SYSTEM_TABLES.contains(&canonical.as_str())
 }
 
 pub fn validate_user_maintained_system_table_write<'a>(
@@ -18,7 +19,7 @@ pub fn validate_user_maintained_system_table_write<'a>(
     _columns: impl Iterator<Item = &'a str>,
     _inserting: bool,
 ) -> Result<(), Status> {
-    if table_name != LEDGER_ACCOUNTS_TABLE_NAME {
+    if common::alias::canonical_table_name(table_name) != LEDGER_ACCOUNTS_TABLE_NAME {
         return Ok(());
     }
     Err(Status::failed_precondition(
@@ -38,10 +39,10 @@ pub async fn reject_system_table_by_name(
     table_name: &str,
 ) -> Result<(), Status> {
     let table_kind = sqlx::query_scalar::<_, String>(
-        "SELECT table_kind FROM table_definitions WHERE schema_id = $1 AND table_name = $2",
+        "SELECT table_kind FROM table_definitions WHERE schema_id = $1 AND canonical_table_name = $2",
     )
     .bind(schema_id)
-    .bind(table_name)
+    .bind(common::alias::canonical_table_name(table_name))
     .fetch_optional(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Table kind lookup failed: {}", error)))?

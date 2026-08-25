@@ -2,7 +2,7 @@ use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
     TableDefinitionResponse,
 };
-use common::alias::canonical_alias;
+use common::alias::{canonical_alias, canonical_table_name};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 
@@ -253,12 +253,12 @@ async fn resolve_target_column(
         r#"SELECT target.id, target.table_name, target_schema.name AS schema_name
            FROM table_definitions target
            JOIN schemas target_schema ON target_schema.id = target.schema_id
-           WHERE target.table_name = $2 AND target.deleted = FALSE
+           WHERE target.canonical_table_name = $2 AND target.deleted = FALSE
              AND (target.schema_id = $1 OR (target.is_global = TRUE AND $3 = FALSE))
            ORDER BY target.is_global ASC LIMIT 1"#,
     )
     .bind(profile_id)
-    .bind(target_table)
+    .bind(canonical_table_name(target_table))
     .bind(source_is_global)
     .fetch_optional(&mut **tx)
     .await

@@ -216,6 +216,7 @@ async fn put_table_data_attempt(
     .await?;
     let schema_id = resolved.schema_id;
     let storage_schema_name = resolved.schema_name.clone();
+    let table_name = resolved.table_name.clone();
 
     reject_system_table_rows_by_name(db_pool, schema_id, &table_name).await?;
     validate_user_maintained_system_table_write(

@@ -33,6 +33,7 @@ pub async fn delete_table(
     .await?;
     let schema_id = resolved.schema_id;
     let schema_name = resolved.schema_name;
+    let table_name = resolved.table_name;
 
     // Get table definition and validate existence
     let table_def = sqlx::query(

@@ -194,7 +194,7 @@ async fn delete_table_data_attempt(
         enqueue_search_index_job(
             &mut tx,
             &request.profile_name,
-            &request.table_name,
+            &resolved.table_name,
             request.record_id,
             SearchIndexOperation::Delete,
         )

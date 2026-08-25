@@ -15,6 +15,7 @@ CREATE TABLE table_definitions (
     deleted BOOLEAN NOT NULL DEFAULT FALSE,
     row_revision BIGINT NOT NULL DEFAULT 1 CHECK (row_revision > 0),
     table_name TEXT NOT NULL,
+    canonical_table_name TEXT GENERATED ALWAYS AS (lower(table_name)) STORED,
     columns JSONB NOT NULL,
     indexes JSONB NOT NULL,
     table_kind TEXT NOT NULL DEFAULT 'dynamic' CHECK (table_kind IN ('dynamic', 'system')),
@@ -41,4 +42,4 @@ CREATE INDEX idx_table_definitions_root
 
 -- Create composite unique index for schema+table combination
 CREATE UNIQUE INDEX idx_table_definitions_schema_table
-    ON table_definitions (schema_id, table_name);
+    ON table_definitions (schema_id, canonical_table_name);

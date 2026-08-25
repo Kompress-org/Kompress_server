@@ -58,6 +58,7 @@ pub async fn hydrate_script_dependencies(
     .await?;
     let schema_id = resolved.schema_id;
     request.profile_name = resolved.schema_name;
+    request.table_name = resolved.table_name;
 
     let dependency_rows = sqlx::query(
         r#"SELECT target.table_name AS target_table, dependency.dependency_type,

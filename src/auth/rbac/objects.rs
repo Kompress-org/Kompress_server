@@ -107,6 +107,21 @@ fn is_identifier(value: &str) -> bool {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
+fn is_table_name(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-'))
+        && value
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_alphanumeric())
+        && value
+            .chars()
+            .last()
+            .is_some_and(|character| character.is_ascii_alphanumeric())
+}
+
 /// Whether an object string is one an admin is allowed to grant. Structural
 /// areas are excluded on purpose: they exist only in the Rust base policy.
 pub fn is_grantable_object(object: &str) -> bool {
@@ -125,7 +140,7 @@ pub fn is_grantable_object(object: &str) -> bool {
     let Some((profile, table)) = rest.split_once('/') else {
         return false;
     };
-    is_identifier(profile) && (table == "*" || is_identifier(table))
+    is_identifier(profile) && (table == "*" || is_table_name(table))
 }
 
 /// The profile an object refers to, or `None` for the all-profiles wildcards.
