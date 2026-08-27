@@ -132,4 +132,54 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
     .await
     .expect("copied triggers must be inspectable");
     assert!(revision_trigger_exists, "copied table must have its revision trigger");
+
+    let accounting_metadata = sqlx::query(
+        r#"SELECT
+               COUNT(DISTINCT accounting.table_definition_id)::BIGINT AS accounting_definitions,
+               COUNT(DISTINCT profile_account.table_definition_id)::BIGINT AS account_definitions,
+               COUNT(DISTINCT profile_account.account_column_id)::BIGINT AS account_columns
+           FROM schemas profile
+           LEFT JOIN table_definitions definition ON definition.schema_id = profile.id
+           LEFT JOIN table_accounting_definitions accounting
+             ON accounting.table_definition_id = definition.id
+           LEFT JOIN profile_account_definitions profile_account
+             ON profile_account.schema_id = profile.id
+           WHERE profile.name = $1"#,
+    )
+    .bind(&target_profile)
+    .fetch_one(&pool)
+    .await
+    .expect("copied accounting metadata must be inspectable");
+    assert_eq!(
+        accounting_metadata.get::<i64, _>("accounting_definitions"),
+        1,
+        "the copied ACCOUNTING definition must be recreated exactly once"
+    );
+    assert_eq!(
+        accounting_metadata.get::<i64, _>("account_definitions"),
+        1,
+        "the target profile must have exactly one account catalogue binding"
+    );
+    assert_eq!(
+        accounting_metadata.get::<i64, _>("account_columns"),
+        1,
+        "the target profile must have exactly one bound account column"
+    );
+
+    let bound_account_table = sqlx::query_scalar::<_, String>(
+        r#"SELECT definition.table_name
+           FROM profile_account_definitions profile_account
+           JOIN schemas profile ON profile.id = profile_account.schema_id
+           JOIN table_definitions definition
+             ON definition.id = profile_account.table_definition_id
+           JOIN table_definition_columns account_column
+             ON account_column.id = profile_account.account_column_id
+            AND account_column.table_definition_id = definition.id
+           WHERE profile.name = $1"#,
+    )
+    .bind(&target_profile)
+    .fetch_one(&pool)
+    .await
+    .expect("the copied account binding must point at a column in the copied account table");
+    assert_eq!(bound_account_table, "chart_of_accounts");
 }

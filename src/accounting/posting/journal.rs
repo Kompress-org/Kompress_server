@@ -1810,6 +1810,23 @@ mod tests {
     }
 
     #[test]
+    fn journal_text_limits_are_inclusive_and_count_characters() {
+        let ten_unicode_characters = "ž".repeat(MAX_JOURNAL_NAME_LENGTH);
+        assert_eq!(
+            validate_journal_name(&ten_unicode_characters).unwrap(),
+            ten_unicode_characters
+        );
+        assert!(validate_journal_name(&"ž".repeat(MAX_JOURNAL_NAME_LENGTH + 1)).is_err());
+
+        assert!(
+            validate_journal_description(&"ž".repeat(MAX_JOURNAL_DESCRIPTION_LENGTH)).is_ok()
+        );
+        assert!(
+            validate_journal_description(&"ž".repeat(MAX_JOURNAL_DESCRIPTION_LENGTH + 1)).is_err()
+        );
+    }
+
+    #[test]
     fn manual_posting_accepts_multiple_unbalanced_lines() {
         let posting = validate_manual_posting(
             "EUR",

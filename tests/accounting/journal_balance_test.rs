@@ -36,6 +36,8 @@ use server::tables_data::{
     put_table_data,
 };
 use sqlx::{PgPool, Row};
+use std::sync::Arc;
+use tokio::sync::Barrier;
 use tonic::Code;
 use uuid::Uuid;
 
@@ -2118,6 +2120,38 @@ async fn balanced_journal_closes_only_on_request_and_can_reopen() {
         .map(|code| code.into_owned());
     assert_eq!(direct_line_code.as_deref(), Some("55000"));
 
+    for (statement, row_id) in [
+        (
+            format!("DELETE FROM {journal_lines} WHERE id = $1"),
+            closed.lines[0].id,
+        ),
+        (
+            format!(
+                "UPDATE {} SET description = 'tampered' WHERE id = $1",
+                profile_table(&profile_name, "general_ledger")
+            ),
+            created.id,
+        ),
+        (
+            format!(
+                "DELETE FROM {} WHERE id = $1",
+                profile_table(&profile_name, "general_ledger")
+            ),
+            created.id,
+        ),
+    ] {
+        let error = sqlx::query(sqlx::AssertSqlSafe(statement))
+            .bind(row_id)
+            .execute(&pool)
+            .await
+            .expect_err("closed journal history must reject direct mutation and deletion");
+        let code = error
+            .as_database_error()
+            .and_then(|error| error.code())
+            .map(|code| code.into_owned());
+        assert_eq!(code.as_deref(), Some("55000"));
+    }
+
     let reopened = reopen_journal(
         &pool,
         ReopenJournalRequest {
@@ -2712,4 +2746,342 @@ async fn closed_journal_correction_atomically_supersedes_both_lines_and_keeps_ev
     .expect("corrected conversion evidence must exist");
     assert_eq!(evidence.0, "corrected source document");
     assert_eq!(evidence.1, accountant_id);
+
+    let correction_id = sqlx::query_scalar::<_, i64>(
+        r#"SELECT id FROM journal_line_corrections
+           WHERE schema_id = (SELECT id FROM schemas WHERE name = $1)
+           ORDER BY id LIMIT 1"#,
+    )
+    .bind(test_profile_name(&pool).await)
+    .fetch_one(&pool)
+    .await
+    .expect("correction audit record must exist");
+    for statement in [
+        "UPDATE journal_line_corrections SET reason = 'tampered' WHERE id = $1",
+        "DELETE FROM journal_line_corrections WHERE id = $1",
+    ] {
+        let error = sqlx::query(statement)
+            .bind(correction_id)
+            .execute(&pool)
+            .await
+            .expect_err("journal correction audit records must be append-only");
+        let code = error
+            .as_database_error()
+            .and_then(|error| error.code())
+            .map(|code| code.into_owned());
+        assert_eq!(code.as_deref(), Some("55000"));
+    }
+
+    let retained_reason = sqlx::query_scalar::<_, String>(
+        "SELECT reason FROM journal_line_corrections WHERE id = $1",
+    )
+    .bind(correction_id)
+    .fetch_one(&pool)
+    .await
+    .expect("rejected mutations must leave the correction audit record intact");
+    assert_eq!(retained_reason, "Wrong rate copied from source document");
+}
+
+#[tokio::test]
+#[serial]
+async fn concurrent_journal_appends_receive_unique_contiguous_line_numbers() {
+    const APPENDS: usize = 12;
+
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    define_accounts(&pool, &profile_name, "EUR", &["311", "604"]).await;
+    let journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: "concurrent append ordering".to_string(),
+            lines: vec![JournalLineInput {
+                side: JournalSide::Debit.into(),
+                account: "311".to_string(),
+                amount: APPENDS.to_string(),
+                description: "opening debit".to_string(),
+                exchange_rate_selection: None,
+            }],
+            journal_name: "CONAPPEND".to_string(),
+            accounting_date: "2027-01-15".to_string(),
+        },
+    )
+    .await
+    .expect("journal must be created");
+    let journal_id = journal.id;
+    let barrier = Arc::new(Barrier::new(APPENDS));
+    let mut tasks = Vec::with_capacity(APPENDS);
+    for index in 0..APPENDS {
+        let pool = pool.clone();
+        let profile_name = profile_name.clone();
+        let barrier = barrier.clone();
+        tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            post_journal(
+                &pool,
+                PostJournalRequest {
+                    profile_name,
+                    journal_id: Some(journal_id),
+                    currency: String::new(),
+                    description: String::new(),
+                    lines: vec![JournalLineInput {
+                        side: JournalSide::Credit.into(),
+                        account: "604".to_string(),
+                        amount: "1".to_string(),
+                        description: format!("concurrent credit {index}"),
+                        exchange_rate_selection: None,
+                    }],
+                    journal_name: String::new(),
+                    accounting_date: String::new(),
+                },
+            )
+            .await
+        }));
+    }
+    for task in tasks {
+        task.await
+            .expect("append task must not panic")
+            .expect("every serialized append must succeed");
+    }
+
+    let stored = get_journal(
+        &pool,
+        GetJournalRequest {
+            profile_name,
+            journal_id,
+            include_deleted: false,
+        },
+    )
+    .await
+    .expect("concurrently appended journal must load");
+    assert_eq!(stored.total_debit, APPENDS.to_string());
+    assert_eq!(stored.total_credit, APPENDS.to_string());
+    assert_eq!(stored.balance, "0");
+    assert_eq!(stored.lines.len(), APPENDS + 1);
+    assert_eq!(
+        stored
+            .lines
+            .iter()
+            .map(|line| line.line_number)
+            .collect::<Vec<_>>(),
+        (1..=i32::try_from(APPENDS + 1).unwrap()).collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test]
+#[serial]
+async fn concurrent_corrections_of_one_line_have_exactly_one_winner() {
+    const CORRECTORS: usize = 8;
+
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    define_accounts(&pool, &profile_name, "EUR", &["311"]).await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK') RETURNING id"#,
+    )
+    .bind(format!("concurrent-corrector-{}", Uuid::new_v4()))
+    .fetch_one(&pool)
+    .await
+    .expect("correcting accountant must exist");
+    let journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: "correction race".to_string(),
+            lines: vec![JournalLineInput {
+                side: JournalSide::Debit.into(),
+                account: "311".to_string(),
+                amount: "1".to_string(),
+                description: "original".to_string(),
+                exchange_rate_selection: None,
+            }],
+            journal_name: "CORR-RACE".to_string(),
+            accounting_date: "2027-01-15".to_string(),
+        },
+    )
+    .await
+    .expect("journal must be created");
+    let journal_id = journal.id;
+    let original_line_id = journal.lines[0].id;
+    let barrier = Arc::new(Barrier::new(CORRECTORS));
+    let mut tasks = Vec::with_capacity(CORRECTORS);
+    for index in 0..CORRECTORS {
+        let pool = pool.clone();
+        let profile_name = profile_name.clone();
+        let barrier = barrier.clone();
+        tasks.push(tokio::spawn(async move {
+            barrier.wait().await;
+            correct_journal(
+                &pool,
+                CorrectJournalRequest {
+                    profile_name,
+                    journal_id,
+                    corrections: vec![JournalLineCorrection {
+                        journal_line_id: original_line_id,
+                        replacement: Some(JournalLineInput {
+                            side: JournalSide::Debit.into(),
+                            account: "311".to_string(),
+                            amount: (index + 2).to_string(),
+                            description: format!("replacement {index}"),
+                            exchange_rate_selection: None,
+                        }),
+                        currency: "EUR".to_string(),
+                        correction_reason: format!("concurrent correction {index}"),
+                    }],
+                },
+                accountant_id,
+            )
+            .await
+        }));
+    }
+
+    let mut successes = 0;
+    let mut rejected = 0;
+    for task in tasks {
+        match task.await.expect("correction task must not panic") {
+            Ok(_) => successes += 1,
+            Err(error) => {
+                assert_eq!(error.code(), Code::NotFound);
+                rejected += 1;
+            }
+        }
+    }
+    assert_eq!(successes, 1);
+    assert_eq!(rejected, CORRECTORS - 1);
+
+    let audit = get_journal(
+        &pool,
+        GetJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id,
+            include_deleted: true,
+        },
+    )
+    .await
+    .expect("correction audit must load");
+    assert_eq!(audit.lines.len(), 2);
+    assert_eq!(audit.lines.iter().filter(|line| line.deleted).count(), 1);
+    let active = audit
+        .lines
+        .iter()
+        .find(|line| !line.deleted)
+        .expect("one replacement must remain active");
+    assert_eq!(active.supersedes_line_id, original_line_id);
+
+    let repeated = correct_journal(
+        &pool,
+        CorrectJournalRequest {
+            profile_name,
+            journal_id,
+            corrections: vec![JournalLineCorrection {
+                journal_line_id: original_line_id,
+                replacement: Some(JournalLineInput {
+                    side: JournalSide::Debit.into(),
+                    account: "311".to_string(),
+                    amount: "99".to_string(),
+                    description: "must not be inserted".to_string(),
+                    exchange_rate_selection: None,
+                }),
+                currency: "EUR".to_string(),
+                correction_reason: "already superseded".to_string(),
+            }],
+        },
+        accountant_id,
+    )
+    .await
+    .expect_err("an already superseded line must not be corrected again");
+    assert_eq!(repeated.code(), Code::NotFound);
+}
+
+#[tokio::test]
+#[serial]
+async fn search_outbox_insert_failure_rolls_back_the_complete_journal() {
+    let pool = setup_accounting_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    define_accounts(&pool, &profile_name, "EUR", &["311", "604"]).await;
+    sqlx::query(
+        r#"CREATE FUNCTION reject_journal_outbox_for_atomicity_test()
+           RETURNS TRIGGER LANGUAGE plpgsql AS $$
+           BEGIN
+             IF NEW.table_name = 'general_ledger' THEN
+               RAISE EXCEPTION 'injected journal outbox failure';
+             END IF;
+             RETURN NEW;
+           END;
+           $$"#,
+    )
+    .execute(&pool)
+    .await
+    .expect("outbox failure function must be created");
+    sqlx::query(
+        r#"CREATE TRIGGER reject_journal_outbox_for_atomicity_test
+           BEFORE INSERT ON search_index_outbox
+           FOR EACH ROW EXECUTE FUNCTION reject_journal_outbox_for_atomicity_test()"#,
+    )
+    .execute(&pool)
+    .await
+    .expect("outbox failure trigger must be created");
+
+    let failure = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: "must roll back with outbox".to_string(),
+            lines: vec![
+                JournalLineInput {
+                    side: JournalSide::Debit.into(),
+                    account: "311".to_string(),
+                    amount: "100".to_string(),
+                    description: String::new(),
+                    exchange_rate_selection: None,
+                },
+                JournalLineInput {
+                    side: JournalSide::Credit.into(),
+                    account: "604".to_string(),
+                    amount: "100".to_string(),
+                    description: String::new(),
+                    exchange_rate_selection: None,
+                },
+            ],
+            journal_name: "OUTBOXFAIL".to_string(),
+            accounting_date: "2027-01-15".to_string(),
+        },
+    )
+    .await
+    .expect_err("outbox persistence failure must abort journal creation");
+
+    sqlx::query("DROP TRIGGER reject_journal_outbox_for_atomicity_test ON search_index_outbox")
+        .execute(&pool)
+        .await
+        .expect("outbox failure trigger must be removed");
+    sqlx::query("DROP FUNCTION reject_journal_outbox_for_atomicity_test()")
+        .execute(&pool)
+        .await
+        .expect("outbox failure function must be removed");
+
+    assert_eq!(failure.code(), Code::Internal);
+    let journal_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*)::BIGINT FROM "{profile_name}".general_ledger
+           WHERE journal_name = 'OUTBOXFAIL'"#
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("rolled-back journals must be countable");
+    let line_count = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*)::BIGINT FROM "{profile_name}".journal_lines line
+           JOIN "{profile_name}".general_ledger journal ON journal.id = line.journal_entry_id
+           WHERE journal.journal_name = 'OUTBOXFAIL'"#
+    )))
+    .fetch_one(&pool)
+    .await
+    .expect("rolled-back journal lines must be countable");
+    assert_eq!(journal_count, 0);
+    assert_eq!(line_count, 0);
 }

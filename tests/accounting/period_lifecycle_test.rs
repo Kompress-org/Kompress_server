@@ -692,3 +692,210 @@ async fn posting_waits_for_concurrent_period_close_and_observes_closed_state() {
         .expect_err("posting must observe the committed closed period");
     assert_eq!(rejected.code(), Code::FailedPrecondition);
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn posting_waits_for_concurrent_period_reopen_and_observes_open_state() {
+    let (pool, profile_name) = setup_accounting_db().await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK') RETURNING id"#,
+    )
+    .bind(format!("period-reopen-race-{}", Uuid::new_v4()))
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must be created");
+    let period = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .expect("period must configure");
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: period.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("empty period must close");
+    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+        .bind(&profile_name)
+        .fetch_one(&pool)
+        .await
+        .expect("profile schema must exist");
+
+    let mut reopen_tx = pool.begin().await.expect("reopen transaction must start");
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("accounting-period:{schema_id}"))
+        .execute(&mut *reopen_tx)
+        .await
+        .expect("reopen transaction must hold period coordination");
+    let posting_pool = pool.clone();
+    let posting_profile = profile_name.clone();
+    let mut posting = tokio::spawn(async move {
+        post_journal(
+            &posting_pool,
+            PostJournalRequest {
+                profile_name: posting_profile,
+                journal_id: None,
+                currency: "EUR".to_string(),
+                description: "posting released by reopen".to_string(),
+                lines: balanced_lines(),
+                journal_name: "REOPENRACE".to_string(),
+                accounting_date: "2027-01-15".to_string(),
+            },
+        )
+        .await
+    });
+    assert!(
+        timeout(Duration::from_millis(100), &mut posting)
+            .await
+            .is_err(),
+        "posting must wait while period reopen owns the coordination lock"
+    );
+
+    sqlx::query(
+        r#"UPDATE accounting_periods
+           SET status = 'open', closed_at = NULL, closed_by_user_id = NULL,
+               denomination_balances_frozen = FALSE, updated_at = CURRENT_TIMESTAMP
+           WHERE id = $1"#,
+    )
+    .bind(period.id)
+    .execute(&mut *reopen_tx)
+    .await
+    .expect("period must become open before releasing coordination");
+    reopen_tx.commit().await.expect("reopen must commit");
+
+    let posted = timeout(Duration::from_secs(5), posting)
+        .await
+        .expect("posting must resume after reopen")
+        .expect("posting task must complete")
+        .expect("posting must observe the committed open period");
+    assert_eq!(posted.accounting_date, "2027-01-15");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn failed_period_snapshot_rolls_back_every_partial_balance_and_close_marker() {
+    let (pool, profile_name) = setup_accounting_db().await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK') RETURNING id"#,
+    )
+    .bind(format!("atomic-period-close-{}", Uuid::new_v4()))
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must be created");
+    let journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: "snapshot failure fixture".to_string(),
+            lines: balanced_lines(),
+            journal_name: "SNAPFAIL".to_string(),
+            accounting_date: "2027-01-15".to_string(),
+        },
+    )
+    .await
+    .expect("journal must post");
+    close_journal(
+        &pool,
+        CloseJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: journal.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("journal must close");
+    let period = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name,
+            period_start: "2027-01-01".to_string(),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .expect("period must configure");
+
+    sqlx::query("CREATE SEQUENCE period_snapshot_failure_counter")
+        .execute(&pool)
+        .await
+        .expect("failure counter must be created");
+    sqlx::query(
+        r#"CREATE FUNCTION fail_second_period_snapshot_row()
+           RETURNS TRIGGER LANGUAGE plpgsql AS $$
+           BEGIN
+             IF nextval('period_snapshot_failure_counter') >= 2 THEN
+               RAISE EXCEPTION 'injected period snapshot failure';
+             END IF;
+             RETURN NEW;
+           END;
+           $$"#,
+    )
+    .execute(&pool)
+    .await
+    .expect("failure function must be created");
+    sqlx::query(
+        r#"CREATE TRIGGER fail_period_snapshot_for_atomicity_test
+           BEFORE INSERT ON accounting_period_balances
+           FOR EACH ROW EXECUTE FUNCTION fail_second_period_snapshot_row()"#,
+    )
+    .execute(&pool)
+    .await
+    .expect("failure trigger must be created");
+
+    let failure = close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: period.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect_err("injected second-row failure must abort period close");
+
+    sqlx::query("DROP TRIGGER fail_period_snapshot_for_atomicity_test ON accounting_period_balances")
+        .execute(&pool)
+        .await
+        .expect("failure trigger must be removed");
+    sqlx::query("DROP FUNCTION fail_second_period_snapshot_row()")
+        .execute(&pool)
+        .await
+        .expect("failure function must be removed");
+    sqlx::query("DROP SEQUENCE period_snapshot_failure_counter")
+        .execute(&pool)
+        .await
+        .expect("failure counter must be removed");
+
+    assert_eq!(failure.code(), Code::Internal);
+    let state = sqlx::query_as::<_, (String, Option<jiff_sqlx::Timestamp>, i64, i64)>(
+        r#"SELECT period.status, period.closed_at,
+                  (SELECT COUNT(*)::BIGINT FROM accounting_period_balances balance
+                   WHERE balance.period_id = period.id),
+                  (SELECT COUNT(*)::BIGINT FROM accounting_period_denomination_balances balance
+                   WHERE balance.period_id = period.id)
+           FROM accounting_periods period WHERE period.id = $1"#,
+    )
+    .bind(period.id)
+    .fetch_one(&pool)
+    .await
+    .expect("failed period state must remain readable");
+    assert_eq!(state.0, "open");
+    assert!(state.1.is_none());
+    assert_eq!(state.2, 0);
+    assert_eq!(state.3, 0);
+}

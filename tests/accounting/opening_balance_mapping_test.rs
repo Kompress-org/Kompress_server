@@ -1,9 +1,10 @@
 use crate::common::{ensure_account, provision_accounting, setup_isolated_db, test_profile_name};
 use common::proto::komp_ac::accounting::{
-    AccountingPeriodType, CloseAccountingPeriodRequest, CloseJournalRequest,
+    AccountingPeriodType, CloseAccountingPeriodRequest, CloseJournalRequest, CorrectJournalRequest,
     ConfigureAccountingPeriodRequest, EnsureAccountRequest, GenerateAccountingTransferRequest,
-    JournalLineInput, JournalSide, ListOpeningBalanceAccountsRequest, ListPeriodBalancesRequest,
-    MapOpeningBalanceAccountRequest, OpeningBalanceStatus, PostJournalRequest,
+    JournalLineCorrection, JournalLineInput, JournalSide, ListOpeningBalanceAccountsRequest,
+    ListPeriodBalancesRequest, MapOpeningBalanceAccountRequest, OpeningBalanceStatus,
+    PostJournalRequest, ReopenAccountingPeriodRequest, UnmapOpeningBalanceAccountRequest,
 };
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, MoneyRounding, PostTableDefinitionRequest,
@@ -13,8 +14,9 @@ use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 use server::accounting::{
     close_accounting_period, close_journal, configure_accounting_period,
-    generate_accounting_transfer, list_opening_balance_accounts, list_period_balances,
-    map_opening_balance_account, post_journal_for_actor,
+    correct_journal, generate_accounting_transfer, list_opening_balance_accounts,
+    list_period_balances, map_opening_balance_account, post_journal_for_actor,
+    reopen_accounting_period, unmap_opening_balance_account,
 };
 use server::table_definition::post_table_definition;
 use sqlx::{Executor, PgPool};
@@ -176,6 +178,57 @@ async fn post_closed_in_currency(
     )
     .await
     .expect("journal must close");
+}
+
+async fn post_closed_journal(
+    pool: &PgPool,
+    profile_name: &str,
+    journal_name: &str,
+    accounting_date: &str,
+    lines: Vec<JournalLineInput>,
+    accountant_id: Uuid,
+) -> common::proto::komp_ac::accounting::Journal {
+    for account in lines
+        .iter()
+        .map(|line| line.account.as_str())
+        .collect::<std::collections::BTreeSet<_>>()
+    {
+        ensure_account(
+            pool,
+            EnsureAccountRequest {
+                profile_name: profile_name.to_string(),
+                account: account.to_string(),
+                denomination_currency: "EUR".to_string(),
+            },
+        )
+        .await
+        .expect("journal account must exist");
+    }
+    let journal = post_journal_for_actor(
+        pool,
+        PostJournalRequest {
+            profile_name: profile_name.to_string(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: journal_name.to_string(),
+            lines,
+            journal_name: journal_name.to_string(),
+            accounting_date: accounting_date.to_string(),
+        },
+        accountant_id,
+    )
+    .await
+    .expect("journal must post");
+    close_journal(
+        pool,
+        CloseJournalRequest {
+            profile_name: profile_name.to_string(),
+            journal_id: journal.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("journal must close")
 }
 
 async fn import_ecb_rate(pool: &PgPool, rate_date: Date, currency: &str, units_per_eur: Decimal) {
@@ -1246,4 +1299,354 @@ async fn unmapped_source_balances_include_value_posted_directly_to_a_parent() {
         .expect("the frozen parent's direct balance must remain visible");
     assert_eq!(parent.unmapped_balance, "3000");
     assert_eq!(parent.status, i32::from(OpeningBalanceStatus::Final));
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn predecessor_correction_updates_successor_opening_then_freezes_on_close() {
+    let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    provision_profile(&pool, &profile_name, false).await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK') RETURNING id"#,
+    )
+    .bind(format!("predecessor-correction-{}", Uuid::new_v4()))
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must exist");
+    let admin_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ($1, 'admin', 'Europe/Bratislava', 'SK') RETURNING id"#,
+    )
+    .bind(format!("predecessor-map-admin-{}", Uuid::new_v4()))
+    .fetch_one(&pool)
+    .await
+    .expect("mapping administrator must exist");
+
+    let january = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
+            previous_period_id: None,
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .expect("January must configure");
+    let february = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-02-01".to_string(),
+            previous_period_id: Some(january.id),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .expect("February must configure");
+    let journal = post_closed_journal(
+        &pool,
+        &profile_name,
+        "JAN-CORR",
+        "2027-01-15",
+        lines("311", "602", "100"),
+        accountant_id,
+    )
+    .await;
+
+    for account in ["311", "602"] {
+        map_opening_balance_account(
+            &pool,
+            MapOpeningBalanceAccountRequest {
+                target_period_id: february.id,
+                source_account: account.to_string(),
+                target_account: account.to_string(),
+            },
+            admin_id,
+        )
+        .await
+        .expect("successor opening account must map");
+    }
+    let before = list_opening_balance_accounts(
+        &pool,
+        ListOpeningBalanceAccountsRequest {
+            target_period_id: february.id,
+        },
+    )
+    .await
+    .expect("provisional openings must list");
+    assert_eq!(
+        before
+            .mappings
+            .iter()
+            .find(|mapping| mapping.target_account == "311")
+            .expect("receivable mapping must exist")
+            .opening_balance,
+        "100"
+    );
+
+    let replacement = |line: &common::proto::komp_ac::accounting::JournalLine| {
+        JournalLineCorrection {
+            journal_line_id: line.id,
+            replacement: Some(JournalLineInput {
+                side: line.side,
+                account: line.account.clone(),
+                amount: "150".to_string(),
+                description: "corrected predecessor amount".to_string(),
+                exchange_rate_selection: None,
+            }),
+            currency: "EUR".to_string(),
+            correction_reason: "Source document corrected before period close".to_string(),
+        }
+    };
+    correct_journal(
+        &pool,
+        CorrectJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: journal.id,
+            corrections: journal.lines.iter().map(replacement).collect(),
+        },
+        accountant_id,
+    )
+    .await
+    .expect("balanced predecessor journal correction must succeed");
+
+    let corrected = list_opening_balance_accounts(
+        &pool,
+        ListOpeningBalanceAccountsRequest {
+            target_period_id: february.id,
+        },
+    )
+    .await
+    .expect("corrected provisional openings must list");
+    let corrected_receivable = corrected
+        .mappings
+        .iter()
+        .find(|mapping| mapping.target_account == "311")
+        .expect("receivable mapping must remain");
+    assert_eq!(corrected_receivable.opening_balance, "150");
+    assert_eq!(
+        corrected_receivable.status,
+        i32::from(OpeningBalanceStatus::Provisional)
+    );
+
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: january.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("corrected predecessor must close");
+    let frozen = list_opening_balance_accounts(
+        &pool,
+        ListOpeningBalanceAccountsRequest {
+            target_period_id: february.id,
+        },
+    )
+    .await
+    .expect("frozen openings must list");
+    let frozen_receivable = frozen
+        .mappings
+        .iter()
+        .find(|mapping| mapping.target_account == "311")
+        .expect("frozen receivable mapping must remain");
+    assert_eq!(frozen_receivable.opening_balance, "150");
+    assert_eq!(
+        frozen_receivable.status,
+        i32::from(OpeningBalanceStatus::Final)
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn repeated_reopen_remap_and_reclose_rebuilds_without_duplicate_openings() {
+    let pool = setup_isolated_db().await;
+    let profile_name = test_profile_name(&pool).await;
+    provision_profile(&pool, &profile_name, false).await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK') RETURNING id"#,
+    )
+    .bind(format!("reclose-accountant-{}", Uuid::new_v4()))
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must exist");
+    let admin_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ($1, 'admin', 'Europe/Bratislava', 'SK') RETURNING id"#,
+    )
+    .bind(format!("remap-admin-{}", Uuid::new_v4()))
+    .fetch_one(&pool)
+    .await
+    .expect("mapping administrator must exist");
+    for account in ["311", "315", "316", "602"] {
+        ensure_account(
+            &pool,
+            EnsureAccountRequest {
+                profile_name: profile_name.clone(),
+                account: account.to_string(),
+                denomination_currency: "EUR".to_string(),
+            },
+        )
+        .await
+        .expect("remapping account must exist");
+    }
+
+    let january = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
+            previous_period_id: None,
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .expect("January must configure");
+    let february = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-02-01".to_string(),
+            previous_period_id: Some(january.id),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+        },
+    )
+    .await
+    .expect("February must configure");
+    post_closed_journal(
+        &pool,
+        &profile_name,
+        "JAN-REMAP",
+        "2027-01-15",
+        lines("311", "602", "100"),
+        accountant_id,
+    )
+    .await;
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: january.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("January must close");
+    for (source, target) in [("311", "315"), ("602", "602")] {
+        map_opening_balance_account(
+            &pool,
+            MapOpeningBalanceAccountRequest {
+                target_period_id: february.id,
+                source_account: source.to_string(),
+                target_account: target.to_string(),
+            },
+            admin_id,
+        )
+        .await
+        .expect("initial opening mapping must succeed");
+    }
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: february.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("February must close with initial mappings");
+
+    reopen_accounting_period(
+        &pool,
+        ReopenAccountingPeriodRequest {
+            period_id: february.id,
+        },
+    )
+    .await
+    .expect("February must reopen for remapping");
+    assert!(
+        unmap_opening_balance_account(
+            &pool,
+            UnmapOpeningBalanceAccountRequest {
+                target_period_id: february.id,
+                target_account: "315".to_string(),
+            },
+        )
+        .await
+        .expect("old mapping must unmap")
+        .removed
+    );
+    map_opening_balance_account(
+        &pool,
+        MapOpeningBalanceAccountRequest {
+            target_period_id: february.id,
+            source_account: "311".to_string(),
+            target_account: "316".to_string(),
+        },
+        admin_id,
+    )
+    .await
+    .expect("replacement mapping must succeed");
+
+    for _ in 0..2 {
+        close_accounting_period(
+            &pool,
+            CloseAccountingPeriodRequest {
+                period_id: february.id,
+            },
+            accountant_id,
+        )
+        .await
+        .expect("February close must be repeatable");
+        reopen_accounting_period(
+            &pool,
+            ReopenAccountingPeriodRequest {
+                period_id: february.id,
+            },
+        )
+        .await
+        .expect("February reopen must invalidate the generated snapshot");
+    }
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: february.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("final February close must regenerate once");
+
+    let nonzero_openings = sqlx::query_as::<_, (Vec<String>, Decimal)>(
+        r#"SELECT account_segments, opening_balance
+           FROM accounting_period_balances
+           WHERE period_id = $1 AND opening_balance <> 0
+           ORDER BY account_segments"#,
+    )
+    .bind(february.id)
+    .fetch_all(&pool)
+    .await
+    .expect("regenerated opening rows must be readable");
+    assert_eq!(
+        nonzero_openings,
+        vec![
+            (vec!["316".to_string()], Decimal::new(100, 0)),
+            (vec!["602".to_string()], Decimal::new(-100, 0)),
+        ]
+    );
+    let mapping_count = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*)::BIGINT FROM accounting_period_account_mappings WHERE target_period_id = $1",
+    )
+    .bind(february.id)
+    .fetch_one(&pool)
+    .await
+    .expect("opening mappings must be countable");
+    assert_eq!(mapping_count, 2);
 }

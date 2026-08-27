@@ -8,10 +8,13 @@ use common::proto::komp_ac::search2::{
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, PostTableDefinitionRequest,
 };
+use server::search::{SearchIndexOperation, enqueue_search_index_job, synchronize_search_index};
 use server::search::fulltext::grpc::AuthorizedSearchService;
 use server::search::structured::grpc::Search2Service;
 use server::table_definition::post_table_definition;
 use search::SearcherService;
+use rust_decimal::Decimal;
+use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::{Code, Request};
 
@@ -352,4 +355,314 @@ async fn legacy_search_omits_row_and_link_version_columns() {
     assert!(content.get("version").is_none());
     assert!(content.get("1_version").is_none());
     assert!(content.get("adresar").is_some());
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn structured_search_filters_text_numeric_date_and_boolean_without_broad_matches() {
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let profile_name = unique_profile_name();
+    let table_name = "filter_matrix";
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            global: false,
+            accounting_currency: "EUR".to_string(),
+            profile_name: profile_name.clone(),
+            table_name: table_name.to_string(),
+            columns: vec![
+                ColumnDefinition { name: "label".to_string(), field_type: "text".to_string(), ..Default::default() },
+                ColumnDefinition { name: "amount".to_string(), field_type: "numeric".to_string(), ..Default::default() },
+                ColumnDefinition { name: "issued_on".to_string(), field_type: "date".to_string(), ..Default::default() },
+                ColumnDefinition { name: "settled".to_string(), field_type: "boolean".to_string(), ..Default::default() },
+            ],
+            row_display_columns: vec!["label".to_string()],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("filter matrix table must be created");
+    let mappings = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT column_meta.display_name, column_meta.physical_name
+           FROM table_definition_columns column_meta
+           JOIN table_definitions definition
+             ON definition.id = column_meta.table_definition_id
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1 AND definition.table_name = $2"#,
+    )
+    .bind(&profile_name)
+    .bind(table_name)
+    .fetch_all(&pool)
+    .await
+    .expect("filter matrix column mappings must load")
+    .into_iter()
+    .collect::<HashMap<_, _>>();
+    let insert = format!(
+        r#"INSERT INTO "{profile_name}"."{table_name}"
+           ("{}", "{}", "{}", "{}")
+           VALUES ($1, $2, $3::DATE, $4) RETURNING id"#,
+        mappings["label"], mappings["amount"], mappings["issued_on"], mappings["settled"],
+    );
+    let rows = [
+        ("alpha", Decimal::new(1050, 2), "2027-01-10", true),
+        ("alphabet", Decimal::new(2000, 2), "2027-02-15", false),
+        ("beta", Decimal::new(3000, 2), "2027-03-20", true),
+    ];
+    let mut ids = Vec::new();
+    for (label, amount, issued_on, settled) in rows {
+        ids.push(
+            sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(insert.clone()))
+                .bind(label)
+                .bind(amount)
+                .bind(issued_on)
+                .bind(settled)
+                .fetch_one(&pool)
+                .await
+                .expect("filter matrix row must insert"),
+        );
+    }
+    let service = Search2Service { db_pool: pool };
+    let search = |filters: Vec<ColumnFilter>| Search2Request {
+        profile_name: profile_name.clone(),
+        table_name: table_name.to_string(),
+        column_filters: filters,
+        text_query: None,
+        limit: Some(100),
+        order_by: Some("id".to_string()),
+        order_desc: Some(false),
+    };
+    let filter = |column: &str, filter_type: FilterType, value: &str, value2: Option<&str>| {
+        ColumnFilter {
+            column_name: column.to_string(),
+            filter_type: filter_type.into(),
+            value: value.to_string(),
+            value2: value2.map(str::to_string),
+        }
+    };
+    for (filters, expected) in [
+        (
+            vec![filter("label", FilterType::Contains, "alpha", None)],
+            vec![ids[0], ids[1]],
+        ),
+        (
+            vec![filter("amount", FilterType::GreaterThan, "20.00", None)],
+            vec![ids[2]],
+        ),
+        (
+            vec![filter("issued_on", FilterType::Range, "2027-02-01", Some("2027-03-01"))],
+            vec![ids[1]],
+        ),
+        (
+            vec![filter("settled", FilterType::Equals, "true", None)],
+            vec![ids[0], ids[2]],
+        ),
+        (
+            vec![
+                filter("label", FilterType::StartsWith, "alpha", None),
+                filter("settled", FilterType::Equals, "false", None),
+            ],
+            vec![ids[1]],
+        ),
+    ] {
+        let response = service
+            .search_table(superadmin_request(search(filters)))
+            .await
+            .expect("supported structured filter must execute")
+            .into_inner();
+        assert_eq!(
+            response.hits.iter().map(|hit| hit.id).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(response.total_count as usize, response.hits.len());
+    }
+
+    for request in [
+        search(vec![ColumnFilter {
+            column_name: "amount".to_string(),
+            filter_type: 999,
+            value: "10".to_string(),
+            value2: None,
+        }]),
+        search(vec![filter("issued_on", FilterType::Range, "2027-01-01", None)]),
+    ] {
+        let error = service
+            .search_table(superadmin_request(request))
+            .await
+            .expect_err("unsupported filter shape must fail closed");
+        assert_eq!(error.code(), Code::InvalidArgument);
+    }
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn structured_search_never_resolves_an_identically_named_table_in_another_profile() {
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let first_profile = unique_profile_name();
+    let second_profile = unique_profile_name();
+    let table_name = "isolated_search_rows";
+    for profile_name in [&first_profile, &second_profile] {
+        post_table_definition(
+            &pool,
+            PostTableDefinitionRequest {
+                global: false,
+                accounting_currency: "EUR".to_string(),
+                profile_name: profile_name.clone(),
+                table_name: table_name.to_string(),
+                columns: vec![ColumnDefinition {
+                    name: "secret".to_string(),
+                    field_type: "text".to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("isolated search table must be created");
+        let physical = sqlx::query_scalar::<_, String>(
+            r#"SELECT column_meta.physical_name
+               FROM table_definition_columns column_meta
+               JOIN table_definitions definition ON definition.id = column_meta.table_definition_id
+               JOIN schemas profile ON profile.id = definition.schema_id
+               WHERE profile.name = $1 AND definition.table_name = $2
+                 AND column_meta.display_name = 'secret'"#,
+        )
+        .bind(profile_name)
+        .bind(table_name)
+        .fetch_one(&pool)
+        .await
+        .expect("secret column mapping must load");
+        let insert = format!(
+            r#"INSERT INTO "{profile_name}"."{table_name}" ("{physical}") VALUES ($1)"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(insert))
+            .bind(if profile_name == &first_profile { "first-only" } else { "second-only" })
+            .execute(&pool)
+            .await
+            .expect("isolated row must insert");
+    }
+
+    let response = Search2Service { db_pool: pool }
+        .search_table(superadmin_request(Search2Request {
+            profile_name: first_profile,
+            table_name: table_name.to_string(),
+            column_filters: vec![ColumnFilter {
+                column_name: "secret".to_string(),
+                filter_type: FilterType::Contains.into(),
+                value: "second-only".to_string(),
+                value2: None,
+            }],
+            text_query: None,
+            limit: Some(10),
+            order_by: None,
+            order_desc: None,
+        }))
+        .await
+        .expect("profile-scoped search must execute")
+        .into_inner();
+    assert!(response.hits.is_empty());
+    assert_eq!(response.total_count, 0);
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn duplicate_outbox_delivery_and_indexer_restart_leave_one_search_document() {
+    let pool = setup_isolated_db().await;
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let profile_name = unique_profile_name();
+    let table_name = "outbox_replay_rows";
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            global: false,
+            accounting_currency: "EUR".to_string(),
+            profile_name: profile_name.clone(),
+            table_name: table_name.to_string(),
+            columns: vec![ColumnDefinition {
+                name: "body".to_string(),
+                field_type: "text".to_string(),
+                ..Default::default()
+            }],
+            row_display_columns: vec!["body".to_string()],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("outbox replay table must be created");
+    let physical = sqlx::query_scalar::<_, String>(
+        r#"SELECT column_meta.physical_name
+           FROM table_definition_columns column_meta
+           JOIN table_definitions definition ON definition.id = column_meta.table_definition_id
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1 AND definition.table_name = $2
+             AND column_meta.display_name = 'body'"#,
+    )
+    .bind(&profile_name)
+    .bind(table_name)
+    .fetch_one(&pool)
+    .await
+    .expect("body column mapping must load");
+    let insert = format!(
+        r#"INSERT INTO "{profile_name}"."{table_name}" ("{physical}") VALUES ($1) RETURNING id"#
+    );
+    let row_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(insert))
+        .bind("durable replay sentinel")
+        .fetch_one(&pool)
+        .await
+        .expect("search row must insert");
+
+    let mut tx = pool.begin().await.expect("outbox transaction must start");
+    enqueue_search_index_job(
+        &mut tx,
+        &profile_name,
+        table_name,
+        row_id,
+        SearchIndexOperation::Upsert,
+    )
+    .await
+    .expect("first durable index event must enqueue");
+    enqueue_search_index_job(
+        &mut tx,
+        &profile_name,
+        table_name,
+        row_id,
+        SearchIndexOperation::Upsert,
+    )
+    .await
+    .expect("duplicate durable index event must enqueue");
+    tx.commit().await.expect("duplicate events must commit together");
+
+    synchronize_search_index(&pool)
+        .await
+        .expect("first indexer run must consume duplicate delivery");
+    synchronize_search_index(&pool)
+        .await
+        .expect("restart with an empty outbox must be harmless");
+    let remaining_jobs = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*)::BIGINT FROM search_index_outbox WHERE profile_name = $1 AND table_name = $2",
+    )
+    .bind(&profile_name)
+    .bind(table_name)
+    .fetch_one(&pool)
+    .await
+    .expect("outbox must be countable");
+    assert_eq!(remaining_jobs, 0);
+
+    let response = AuthorizedSearchService::new(pool)
+        .search(superadmin_request(SearchRequest {
+            profile_name,
+            table_name: Some(table_name.to_string()),
+            free_query: "durable replay sentinel".to_string(),
+            must: Vec::new(),
+            limit: Some(10),
+            offset: None,
+            order: None,
+            version_scope: 0,
+        }))
+        .await
+        .expect("replayed document must remain searchable")
+        .into_inner();
+    assert_eq!(response.hits.len(), 1);
+    assert_eq!(response.hits[0].id, row_id);
 }

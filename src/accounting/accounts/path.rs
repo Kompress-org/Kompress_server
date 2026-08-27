@@ -105,6 +105,44 @@ mod tests {
     }
 
     #[test]
+    fn deepest_valid_unusual_path_round_trips_without_normalization() {
+        let segments = vec![
+            "Assets".to_string(),
+            "Region.EU".to_string(),
+            "store_15".to_string(),
+            "SK-BA".to_string(),
+            "311+VAT".to_string(),
+            "žltý".to_string(),
+            "A".to_string(),
+            "B".to_string(),
+            "C".to_string(),
+            "D".to_string(),
+            "E".to_string(),
+            "F".to_string(),
+            "G".to_string(),
+            "H".to_string(),
+            "I".to_string(),
+            "J".to_string(),
+        ];
+        let external = segments.join("/");
+
+        let path = AccountPath::parse(&external).expect("sixteen valid segments must parse");
+
+        assert_eq!(path.segments(), segments);
+        assert_eq!(path.as_external(), external);
+    }
+
+    #[test]
+    fn accepts_exact_character_limit_and_rejects_one_more() {
+        let maximum = "ž".repeat(128);
+        let path = AccountPath::parse(&maximum)
+            .expect("the documented character limit is inclusive");
+
+        assert_eq!(path.as_external(), maximum);
+        assert!(AccountPath::parse(&"ž".repeat(129)).is_err());
+    }
+
+    #[test]
     fn rejects_malformed_structured_segments() {
         for segments in [
             Vec::new(),
