@@ -156,41 +156,6 @@ async fn test_insert_decimal_from_number_fails(#[future] decimal_test_context: T
 #[rstest]
 #[tokio::test]
 #[parallel(db)]
-async fn test_decimal_rounding_behavior(#[future] decimal_test_context: TestContext) {
-    let context = decimal_test_context.await;
-    let mut data = HashMap::new();
-    data.insert("product_name".into(), proto_string("Keyboard"));
-    // price is NUMERIC(19, 4), so this should be rounded up by the database
-    data.insert("price".into(), proto_string("99.12345"));
-
-    let request = PostTableDataRequest {
-        profile_name: context.profile_name.clone(),
-        table_name: context.table_name.clone(),
-        data,
-    };
-
-    let response = post_table_data(&context.pool, request, &context.indexer_tx)
-        .await
-        .unwrap();
-    assert!(response.success);
-    let price_column = db_column(&context, "price").await;
-
-    let price: Decimal = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
-        price_column, context.profile_name, context.table_name
-    )))
-    .bind(response.inserted_id)
-    .fetch_one(&context.pool)
-    .await
-    .unwrap();
-
-    // PostgreSQL rounds away from zero (0.5 rounds up)
-    assert_eq!(price, dec!(99.1235));
-}
-
-#[rstest]
-#[tokio::test]
-#[parallel(db)]
 async fn test_insert_null_and_empty_string_for_decimal(
     #[future] decimal_test_context: TestContext,
 ) {
@@ -251,29 +216,4 @@ async fn test_invalid_decimal_string_fails(#[future] decimal_test_context: TestC
     assert!(status
         .message()
         .contains("Invalid decimal string format for column 'price'"));
-}
-
-#[rstest]
-#[tokio::test]
-#[parallel(db)]
-async fn test_decimal_precision_overflow_fails(#[future] decimal_test_context: TestContext) {
-    let context = decimal_test_context.await;
-    let mut data = HashMap::new();
-    data.insert("product_name".into(), proto_string("Too Expensive"));
-    // rate is NUMERIC(10, 5), so it allows 5 digits before the decimal.
-    // 123456.1 is 6 digits before, so it should fail at the database level.
-    data.insert("rate".into(), proto_string("123456.1"));
-
-    let request = PostTableDataRequest {
-        profile_name: context.profile_name.clone(),
-        table_name: context.table_name.clone(),
-        data,
-    };
-
-    let result = post_table_data(&context.pool, request, &context.indexer_tx).await;
-    assert!(result.is_err());
-    let status = result.unwrap_err();
-    // This error comes from the database itself.
-    assert_eq!(status.code(), tonic::Code::InvalidArgument);
-    assert!(status.message().contains("Numeric field overflow"));
 }

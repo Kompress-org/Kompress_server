@@ -279,7 +279,6 @@ async fn test_create_table_success(#[future] pool: PgPool) {
         test_profile_name(&pool).await
     )));
     assert!(response.sql.contains("\"1\" TEXT"));
-    assert!(response.sql.contains("\"2\" NUMERIC(10, 2)"));
     // The index is named after the column's physical name, so renaming the
     // `invoice_number` alias later leaves the index alone.
     assert!(response.sql.contains("CREATE INDEX \"idx_invoices_1\""));

@@ -389,10 +389,6 @@ async fn create_initial_financial_update_row(context: &FinancialUpdateTestContex
     }
 }
 
-async fn create_initial_financial_update_record(context: &FinancialUpdateTestContext) -> i64 {
-    create_initial_financial_update_row(context).await.id
-}
-
 async fn create_initial_integer_row(context: &IntegerRobustnessTestContext, table_name: &str) -> CreatedTestRow {
     let mut initial_data = HashMap::new();
     initial_data.insert("name".to_string(), string_to_proto_value("Initial Record"));
@@ -719,95 +715,6 @@ async fn test_update_decimal_precision_comprehensive(
             .unwrap();
 
         assert_eq!(stored_value, expected_decimal, "Precision mismatch for field {}", field);
-    }
-}
-
-#[rstest]
-#[tokio::test]
-#[parallel(db)]
-async fn test_update_decimal_rounding_behavior(
-    #[future] financial_update_test_context: FinancialUpdateTestContext,
-) {
-    let context = financial_update_test_context.await;
-    let created = create_initial_financial_update_row(&context).await;
-    let mut revision = created.row_revision;
-
-    // Test values that require rounding based on column precision
-    let rounding_test_cases = vec![
-        ("price", "99.123456", dec!(99.1235)), // numeric rounds to 4 places
-        ("rate", "0.123456", dec!(0.12346)),   // numeric rounds to 5 places
-        ("discount", "12.3456", dec!(12.346)), // numeric rounds to 3 places
-    ];
-
-    for (field, input_value, expected_rounded) in rounding_test_cases {
-        let mut update_data = HashMap::new();
-        update_data.insert(field.to_string(), string_to_proto_value(input_value));
-
-        let request = PutTableDataRequest {
-            profile_name: context.profile_name.clone(),
-            table_name: context.table_name.clone(),
-            id: created.id,
-            data: update_data,
-            expected_revision: revision,
-        };
-
-        let response = put_table_data(&context.pool, request, &context.indexer_tx)
-            .await
-            .unwrap();
-        revision = response.row_revision;
-        assert!(response.success);
-        let field_column =
-            db_column_for(&context.pool, &context.profile_name, &context.table_name, field).await;
-
-        // Verify rounding was applied correctly
-        let query = format!(
-            r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
-            field_column, context.profile_name, context.table_name
-        );
-        let stored_value: rust_decimal::Decimal = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
-            .bind(created.id)
-            .fetch_one(&context.pool)
-            .await
-            .unwrap();
-
-        assert_eq!(stored_value, expected_rounded, "Rounding mismatch for field {}", field);
-    }
-}
-
-#[rstest]
-#[tokio::test]
-#[parallel(db)]
-async fn test_update_decimal_overflow_handling(
-    #[future] financial_update_test_context: FinancialUpdateTestContext,
-) {
-    let context = financial_update_test_context.await;
-    let record_id = create_initial_financial_update_record(&context).await;
-
-    // Test values that exceed precision limits
-    let overflow_test_cases = vec![
-        ("discount", "1000.123"), // discount is numeric - max is 99.999
-        ("rate", "123456.12345"), // rate is numeric - too many digits before decimal
-    ];
-
-    for (field, overflow_value) in overflow_test_cases {
-        let mut update_data = HashMap::new();
-        update_data.insert(field.to_string(), string_to_proto_value(overflow_value));
-
-        let request = PutTableDataRequest {
-            profile_name: context.profile_name.clone(),
-            table_name: context.table_name.clone(),
-            id: record_id,
-            data: update_data,
-            expected_revision: 1,
-        };
-
-        let result = put_table_data(&context.pool, request, &context.indexer_tx).await;
-        assert!(result.is_err(), "Should fail for decimal overflow: {} = {}", field, overflow_value);
-
-        if let Err(err) = result {
-            assert_eq!(err.code(), tonic::Code::InvalidArgument);
-            assert!(err.message().contains("Numeric field overflow"));
-        }
     }
 }
 

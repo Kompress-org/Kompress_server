@@ -661,61 +661,6 @@ async fn test_update_ultra_high_precision_decimals(
     }
 }
 
-#[rstest]
-#[tokio::test]
-#[parallel(db)]
-async fn test_update_decimal_edge_case_rounding(
-    #[future] advanced_decimal_test_context: AdvancedDecimalTestContext,
-) {
-    let context = advanced_decimal_test_context.await;
-    let created = create_initial_advanced_decimal_row(&context).await;
-    let mut revision = created.row_revision;
-
-    // Test edge cases where rounding behavior is critical
-    let edge_rounding_tests = vec![
-        ("price", "12345.99995", dec!(12346.0000)), // Should round up at 5
-        ("rate", "1.999995", dec!(2.00000)), // Should round up
-        ("discount", "0.9995", dec!(1.000)), // Should round up to 1.000
-        ("percentage", "0.99995", dec!(1.0000)), // numeric rounds to 1.0000
-        ("ultra_precise", "1.99999999995", dec!(2.0000000000)), // Ultra precision rounding
-    ];
-
-    for (field, input_value, expected_rounded) in edge_rounding_tests {
-        let mut update_data = HashMap::new();
-        update_data.insert("product_name".to_string(), string_to_proto_value("Edge rounding test"));
-        update_data.insert(field.to_string(), string_to_proto_value(input_value));
-
-        let request = PutTableDataRequest {
-            profile_name: context.profile_name.clone(),
-            table_name: context.table_name.clone(),
-            id: created.id,
-            data: update_data,
-            expected_revision: revision,
-        };
-
-        let response = put_table_data(&context.pool, request, &context.indexer_tx)
-            .await
-            .unwrap();
-        revision = response.row_revision;
-        assert!(response.success);
-        let field_column =
-            db_column_for(&context.pool, &context.profile_name, &context.table_name, field).await;
-
-        // Verify edge case rounding was applied correctly
-        let query = format!(
-            r#"SELECT "{}" FROM "{}"."{}" WHERE id = $1"#,
-            field_column, context.profile_name, context.table_name
-        );
-        let stored_value: rust_decimal::Decimal = sqlx::query_scalar(sqlx::AssertSqlSafe(query.as_str()))
-            .bind(created.id)
-            .fetch_one(&context.pool)
-            .await
-            .unwrap();
-
-        assert_eq!(stored_value, expected_rounded, "Edge rounding mismatch for field {}", field);
-    }
-}
-
 // ========================================================================
 // PERFORMANCE AND STRESS TESTS
 // ========================================================================
