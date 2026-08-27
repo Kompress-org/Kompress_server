@@ -274,6 +274,7 @@ async fn execute_copy_profile(
             target_profile_name,
             &table.table_name,
             &columns,
+            target_table_id,
         )
         .await?;
 
@@ -803,6 +804,7 @@ async fn create_physical_table(
     profile_name: &str,
     table_name: &str,
     columns: &[ColumnMapping],
+    table_definition_id: i64,
 ) -> Result<(), Status> {
     let system_ddl = managed_system_ddl(profile_name, table_name);
     let mut sql_columns = system_ddl.leading_columns;
@@ -831,6 +833,19 @@ async fn create_physical_table(
             .execute(&mut **tx)
             .await
             .map_err(|e| crate::error::internal(format!("Failed to set up copied table: {}", e)))?;
+    }
+
+    for statement in crate::table_definition::managed_table::navigation_index_sql(
+        profile_name,
+        table_name,
+        table_definition_id,
+    ) {
+        sqlx::query(sqlx::AssertSqlSafe(statement))
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| {
+                crate::error::internal(format!("Failed to set up copied navigation index: {}", e))
+            })?;
     }
 
     for statement in system_ddl.index_statements {

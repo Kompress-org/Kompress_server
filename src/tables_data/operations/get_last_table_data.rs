@@ -1,7 +1,7 @@
 use crate::catalog::schema_qualifier::qualified_table_name;
 use common::proto::komp_ac::tables_data::{
     GetAdjacentTableDataRequest, GetAdjacentTableDataResponse, GetLastTableDataRequest,
-    GetLastTableDataResponse, RowIdDirection,
+    GetLastTableDataResponse, RowIdDirection, RowNavigation, RowNavigationMode,
 };
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -28,6 +28,8 @@ pub async fn get_last_table_data_for_timezone_with_link_access(
     user_timezone: &str,
     readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetLastTableDataResponse, Status> {
+    let navigation_mode = RowNavigationMode::try_from(request.navigation_mode)
+        .map_err(|_| Status::invalid_argument("Unknown row navigation mode"))?;
     let profile_name = request.profile_name;
     let table_name = request.table_name;
 
@@ -40,31 +42,37 @@ pub async fn get_last_table_data_for_timezone_with_link_access(
     .await?;
     let qualified_table = qualified_table_name(&resolved.schema_name, &resolved.table_name);
 
-    let query = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT id FROM {qualified_table} WHERE deleted = FALSE ORDER BY id DESC LIMIT 1",
-    )))
-    .fetch_optional(db_pool)
-    .await;
+    let (last_id, visible_count) = crate::tables_data::navigation_index::last_id_and_total(
+        db_pool,
+        &qualified_table,
+        resolved.table_definition_id,
+    )
+    .await?;
 
-    let last_id = match query {
-        Ok(result) => result,
-        Err(error) => {
-            if let Some(database_error) = error.as_database_error()
-                && database_error.code() == Some(std::borrow::Cow::Borrowed("42P01"))
-            {
-                return Err(crate::error::internal(format!(
-                    "Table '{table_name}' is defined but does not physically exist in the database as {qualified_table}"
-                )));
-            }
-            return Err(crate::error::internal(format!(
-                "Last-id query failed for table {qualified_table}: {error}"
-            )));
-        }
+    let navigation = match last_id {
+        Some(id) => RowNavigation {
+            mode: navigation_mode as i32,
+            current: u64::try_from(match navigation_mode {
+                RowNavigationMode::Id => id,
+                RowNavigationMode::Position => i64::try_from(visible_count)
+                    .map_err(|_| crate::error::internal("Visible row count is too large"))?,
+            })
+            .map_err(|_| crate::error::internal("Navigation current value is negative"))?,
+            total: match navigation_mode {
+                RowNavigationMode::Id => u64::try_from(id)
+                    .map_err(|_| crate::error::internal("Last visible id is negative"))?,
+                RowNavigationMode::Position => visible_count,
+            },
+        },
+        None => RowNavigation {
+            mode: navigation_mode as i32,
+            current: 1,
+            total: 0,
+        },
     };
-
     let row = match last_id {
-        Some(id) => Some(
-            super::get_table_data::load_table_data_version_with_resolved(
+        Some(id) => {
+            let mut row = super::get_table_data::load_table_data_version_with_resolved(
                 db_pool,
                 profile_name,
                 resolved,
@@ -73,14 +81,17 @@ pub async fn get_last_table_data_for_timezone_with_link_access(
                 user_timezone,
                 readable_link_targets,
             )
-            .await?,
-        ),
+            .await?;
+            row.navigation = Some(navigation.clone());
+            Some(row)
+        }
         None => None,
     };
 
     Ok(GetLastTableDataResponse {
         last_id: last_id.unwrap_or(0),
         row,
+        navigation: Some(navigation),
     })
 }
 
@@ -106,26 +117,43 @@ pub async fn get_adjacent_table_data_for_timezone_with_link_access(
     )
     .await?;
     let qualified_table = qualified_table_name(&resolved.schema_name, &resolved.table_name);
-    let (comparison, order) = match direction {
-        RowIdDirection::Next => (">", "ASC"),
-        RowIdDirection::Previous => ("<", "DESC"),
+    let navigation_mode = RowNavigationMode::try_from(request.navigation_mode)
+        .map_err(|_| Status::invalid_argument("Unknown row navigation mode"))?;
+    let next = direction == RowIdDirection::Next;
+    let (adjacent_id, last_id, visible_count) =
+        crate::tables_data::navigation_index::adjacent_id_and_total(
+            db_pool,
+            &qualified_table,
+            resolved.table_definition_id,
+            request.anchor_id,
+            next,
+        )
+        .await?;
+    let total = match navigation_mode {
+        RowNavigationMode::Id => u64::try_from(last_id.unwrap_or(0))
+            .map_err(|_| crate::error::internal("Last visible row id is negative"))?,
+        RowNavigationMode::Position => visible_count,
     };
-    let adjacent_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
-        "SELECT id FROM {qualified_table} \
-         WHERE deleted = FALSE AND id {comparison} $1 ORDER BY id {order} LIMIT 1",
-    )))
-    .bind(request.anchor_id)
-    .fetch_optional(db_pool)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!(
-            "Adjacent-row query failed for table {qualified_table}: {error}"
-        ))
-    })?;
-
+    let current = match adjacent_id {
+        Some(id) => match navigation_mode {
+            RowNavigationMode::Id => u64::try_from(id)
+                .map_err(|_| crate::error::internal("Adjacent row id is negative"))?,
+            RowNavigationMode::Position if next => request.anchor_position.saturating_add(1),
+            RowNavigationMode::Position => request.anchor_position.saturating_sub(1).max(1),
+        },
+        None if direction == RowIdDirection::Next => total.saturating_add(1).max(1),
+        None if navigation_mode == RowNavigationMode::Id => u64::try_from(request.anchor_id.max(1))
+            .map_err(|_| crate::error::internal("Navigation anchor is negative"))?,
+        None => request.anchor_position.max(1),
+    };
+    let navigation = RowNavigation {
+        mode: navigation_mode as i32,
+        current,
+        total,
+    };
     let row = match adjacent_id {
-        Some(id) => Some(
-            super::get_table_data::load_table_data_version_with_resolved(
+        Some(id) => {
+            let mut row = super::get_table_data::load_table_data_version_with_resolved(
                 db_pool,
                 profile_name,
                 resolved,
@@ -134,11 +162,16 @@ pub async fn get_adjacent_table_data_for_timezone_with_link_access(
                 user_timezone,
                 readable_link_targets,
             )
-            .await?,
-        ),
+            .await?;
+            row.navigation = Some(navigation.clone());
+            Some(row)
+        }
         None => None,
     };
-    Ok(GetAdjacentTableDataResponse { row })
+    Ok(GetAdjacentTableDataResponse {
+        row,
+        navigation: Some(navigation),
+    })
 }
 
 pub async fn get_adjacent_table_data(

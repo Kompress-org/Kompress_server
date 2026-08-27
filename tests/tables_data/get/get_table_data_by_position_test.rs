@@ -3,7 +3,7 @@ use crate::common::{resolve_db_column_name, setup_test_db};
 use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefinitionRequest};
 use common::proto::komp_ac::tables_data::{
     GetAdjacentTableDataRequest, GetLastTableDataRequest, GetTableDataByPositionRequest,
-    RowIdDirection,
+    RowIdDirection, RowNavigationMode,
 };
 use rstest::{fixture, rstest};
 use server::table_definition::post_table_definition;
@@ -126,12 +126,16 @@ async fn test_last_table_data_and_id_navigation_skip_deleted_rows(#[future] pool
         GetLastTableDataRequest {
             profile_name: profile_name.clone(),
             table_name: table_name.clone(),
+            navigation_mode: RowNavigationMode::Id as i32,
         },
     )
     .await
     .unwrap();
 
     assert_eq!(response.last_id, last_visible_id);
+    let navigation = response.navigation.unwrap();
+    assert_eq!(navigation.current, last_visible_id as u64);
+    assert_eq!(navigation.total, last_visible_id as u64);
     assert_eq!(
         response.row.unwrap().data["id"],
         last_visible_id.to_string()
@@ -144,6 +148,8 @@ async fn test_last_table_data_and_id_navigation_skip_deleted_rows(#[future] pool
             table_name: table_name.clone(),
             anchor_id: first_id,
             direction: RowIdDirection::Next as i32,
+            navigation_mode: RowNavigationMode::Id as i32,
+            anchor_position: first_id as u64,
         },
     )
     .await
@@ -152,6 +158,7 @@ async fn test_last_table_data_and_id_navigation_skip_deleted_rows(#[future] pool
         next.row.unwrap().data["id"],
         last_visible_id.to_string()
     );
+    assert_eq!(next.navigation.unwrap().total, last_visible_id as u64);
 
     let previous = get_adjacent_table_data(
         &pool,
@@ -160,6 +167,8 @@ async fn test_last_table_data_and_id_navigation_skip_deleted_rows(#[future] pool
             table_name: table_name.clone(),
             anchor_id: last_visible_id,
             direction: RowIdDirection::Previous as i32,
+            navigation_mode: RowNavigationMode::Id as i32,
+            anchor_position: last_visible_id as u64,
         },
     )
     .await
@@ -173,6 +182,8 @@ async fn test_last_table_data_and_id_navigation_skip_deleted_rows(#[future] pool
             table_name: table_name.clone(),
             anchor_id: last_visible_id,
             direction: RowIdDirection::Next as i32,
+            navigation_mode: RowNavigationMode::Id as i32,
+            anchor_position: last_visible_id as u64,
         },
     )
     .await
@@ -194,6 +205,7 @@ async fn test_last_table_data_returns_no_row_for_empty_table(#[future] pool: PgP
         GetLastTableDataRequest {
             profile_name: profile_name.clone(),
             table_name,
+            navigation_mode: RowNavigationMode::Position as i32,
         },
     )
     .await
@@ -201,6 +213,9 @@ async fn test_last_table_data_returns_no_row_for_empty_table(#[future] pool: PgP
 
     assert_eq!(response.last_id, 0);
     assert!(response.row.is_none());
+    let navigation = response.navigation.unwrap();
+    assert_eq!(navigation.current, 1);
+    assert_eq!(navigation.total, 0);
 
     cleanup_test_environment(&pool, schema_id, &profile_name).await;
 }
@@ -237,18 +252,44 @@ async fn test_retrieves_correct_record_by_position(#[future] pool: PgPool) {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         position: 1,
+        record_id: 0,
+        navigation_mode: RowNavigationMode::Position as i32,
     };
     let response = get_table_data_by_position(&pool, request).await.unwrap();
     assert_eq!(response.data["id"], id1.to_string());
+    let navigation = response.navigation.unwrap();
+    assert_eq!(navigation.current, 1);
+    assert_eq!(navigation.total, 2);
 
     // Test position 2
     let request = GetTableDataByPositionRequest {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         position: 2,
+        record_id: 0,
+        navigation_mode: RowNavigationMode::Position as i32,
     };
     let response = get_table_data_by_position(&pool, request).await.unwrap();
     assert_eq!(response.data["id"], id2.to_string());
+    let navigation = response.navigation.unwrap();
+    assert_eq!(navigation.current, 2);
+    assert_eq!(navigation.total, 2);
+
+    let response = get_table_data_by_position(
+        &pool,
+        GetTableDataByPositionRequest {
+            profile_name: profile_name.clone(),
+            table_name: table_name.clone(),
+            position: 0,
+            record_id: id2,
+            navigation_mode: RowNavigationMode::Position as i32,
+        },
+    )
+    .await
+    .unwrap();
+    let navigation = response.navigation.unwrap();
+    assert_eq!(navigation.current, 2);
+    assert_eq!(navigation.total, 2);
 
     cleanup_test_environment(&pool, schema_id, &profile_name).await;
 }
@@ -304,6 +345,8 @@ async fn test_excludes_deleted_records(#[future] pool: PgPool) {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         position: 1,
+        record_id: 0,
+        navigation_mode: RowNavigationMode::Position as i32,
     };
     let response = get_table_data_by_position(&pool, request).await.unwrap();
     assert_eq!(response.data["id"], id1.to_string());
@@ -312,6 +355,8 @@ async fn test_excludes_deleted_records(#[future] pool: PgPool) {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         position: 2,
+        record_id: 0,
+        navigation_mode: RowNavigationMode::Position as i32,
     };
     let response = get_table_data_by_position(&pool, request).await.unwrap();
     assert_eq!(response.data["id"], id2.to_string());
@@ -332,6 +377,8 @@ async fn test_invalid_position(#[future] pool: PgPool) {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         position: 0,
+        record_id: 0,
+        navigation_mode: RowNavigationMode::Position as i32,
     };
     let result = get_table_data_by_position(&pool, request).await;
     assert!(result.is_err());
@@ -342,6 +389,8 @@ async fn test_invalid_position(#[future] pool: PgPool) {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         position: -1,
+        record_id: 0,
+        navigation_mode: RowNavigationMode::Position as i32,
     };
     let result = get_table_data_by_position(&pool, request).await;
     assert!(result.is_err());
@@ -374,6 +423,8 @@ async fn test_position_out_of_bounds(#[future] pool: PgPool) {
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         position: 2,
+        record_id: 0,
+        navigation_mode: RowNavigationMode::Position as i32,
     };
     let result = get_table_data_by_position(&pool, request).await;
     assert!(result.is_err());
@@ -394,6 +445,8 @@ async fn test_table_not_in_profile(#[future] pool: PgPool) {
         profile_name,
         table_name: "non_existent_table".to_string(),
         position: 1,
+        record_id: 0,
+        navigation_mode: RowNavigationMode::Position as i32,
     };
     let result = get_table_data_by_position(&pool, request).await;
     assert!(result.is_err());
@@ -412,6 +465,8 @@ async fn test_profile_not_found(#[future] pool: PgPool) {
         profile_name: "nonexistent_profile".to_string(),
         table_name: "adresar".to_string(),
         position: 1,
+        record_id: 0,
+        navigation_mode: RowNavigationMode::Position as i32,
     };
     let result = get_table_data_by_position(&pool, request).await;
 
@@ -428,6 +483,8 @@ async fn test_database_error(#[future] closed_pool: PgPool) {
         profile_name: "test".to_string(),
         table_name: "test".to_string(),
         position: 1,
+        record_id: 0,
+        navigation_mode: RowNavigationMode::Position as i32,
     };
     let result = get_table_data_by_position(&closed_pool, request).await;
 

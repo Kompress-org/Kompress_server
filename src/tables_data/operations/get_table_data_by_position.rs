@@ -1,7 +1,7 @@
 // src/tables_data/operations/get_table_data_by_position.rs
 use crate::catalog::schema_qualifier::qualified_table_name;
 use common::proto::komp_ac::tables_data::{
-    GetTableDataByPositionRequest, GetTableDataResponse,
+    GetTableDataByPositionRequest, GetTableDataResponse, RowNavigation, RowNavigationMode,
 };
 use sqlx::PgPool;
 use std::collections::HashSet;
@@ -29,12 +29,22 @@ pub async fn get_table_data_by_position_for_timezone_with_link_access(
     user_timezone: &str,
     readable_link_targets: Option<&HashSet<i64>>,
 ) -> Result<GetTableDataResponse, Status> {
+    let navigation_mode = RowNavigationMode::try_from(request.navigation_mode)
+        .map_err(|_| Status::invalid_argument("Unknown row navigation mode"))?;
+    let requested_position = request.position;
+    let requested_id = request.record_id;
+    if (requested_position > 0) == (requested_id > 0) {
+        return Err(Status::invalid_argument(
+            "Provide exactly one of position or record_id",
+        ));
+    }
+    if requested_position > 0 && navigation_mode != RowNavigationMode::Position {
+        return Err(Status::invalid_argument(
+            "Position lookup requires position navigation mode",
+        ));
+    }
     let profile_name = request.profile_name;
     let table_name = request.table_name;
-
-    if request.position < 1 {
-        return Err(Status::invalid_argument("Position must be at least 1"));
-    }
 
     crate::catalog::table_resolution::require_data_scope(db_pool, &profile_name).await?;
     let resolved = crate::catalog::table_resolution::resolve_visible_table(
@@ -45,36 +55,46 @@ pub async fn get_table_data_by_position_for_timezone_with_link_access(
 
     let qualified_table = qualified_table_name(&resolved.schema_name, &resolved.table_name);
 
-    let id_result = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-        r#"SELECT id FROM {}
-            WHERE deleted = FALSE
-            ORDER BY id ASC
-            OFFSET $1
-            LIMIT 1"#,
-        qualified_table
-    )))
-    .bind(request.position - 1)
-    .fetch_optional(db_pool)
-    .await;
-
-    let id: i64 = match id_result {
-        Ok(Some(id)) => id,
-        Ok(None) => return Err(Status::not_found("Position out of bounds")),
-        Err(e) => {
-            // Handle "relation does not exist" error specifically
-            if let Some(db_err) = e.as_database_error() {
-                if db_err.code() == Some(std::borrow::Cow::Borrowed("42P01")) {
-                    return Err(crate::error::internal(format!(
-                        "Table '{}' is defined but does not physically exist in the database as {}",
-                        table_name, qualified_table
-                    )));
-                }
+    let (id, current, total) = if requested_position > 0 {
+        let position = u64::try_from(requested_position)
+            .map_err(|_| Status::invalid_argument("Position must be at least 1"))?;
+        let (id, total) = crate::tables_data::navigation_index::id_at_position(
+            db_pool,
+            &qualified_table,
+            resolved.table_definition_id,
+            position,
+        )
+        .await?;
+        (id, position, total)
+    } else {
+        match navigation_mode {
+            RowNavigationMode::Id => {
+                let (last_id, _) = crate::tables_data::navigation_index::last_id_and_total(
+                    db_pool,
+                    &qualified_table,
+                    resolved.table_definition_id,
+                )
+                .await?;
+                let total = u64::try_from(last_id.unwrap_or(0))
+                    .map_err(|_| crate::error::internal("Last visible id is negative"))?;
+                let current = u64::try_from(requested_id)
+                    .map_err(|_| Status::invalid_argument("Record id cannot be negative"))?;
+                (requested_id, current, total)
             }
-            return Err(crate::error::internal(format!("Position query failed: {}", e)));
+            RowNavigationMode::Position => {
+                let (current, total) = crate::tables_data::navigation_index::position_of_id(
+                    db_pool,
+                    &qualified_table,
+                    resolved.table_definition_id,
+                    requested_id,
+                )
+                .await?;
+                (requested_id, current, total)
+            }
         }
     };
 
-    super::get_table_data::load_table_data_version_with_resolved(
+    let mut row = super::get_table_data::load_table_data_version_with_resolved(
         db_pool,
         profile_name,
         resolved,
@@ -83,5 +103,11 @@ pub async fn get_table_data_by_position_for_timezone_with_link_access(
         user_timezone,
         readable_link_targets,
     )
-    .await
+    .await?;
+    row.navigation = Some(RowNavigation {
+        mode: navigation_mode as i32,
+        current,
+        total,
+    });
+    Ok(row)
 }

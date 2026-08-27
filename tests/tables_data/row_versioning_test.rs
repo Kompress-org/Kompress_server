@@ -8,7 +8,7 @@ use common::proto::komp_ac::table_definition::{ColumnDefinition, PostTableDefini
 use common::proto::komp_ac::tables_data::{
     ArchiveTableDataRequest, DeleteTableDataRequest, GetTableDataByPositionRequest,
     GetTableDataRequest, GetTableDataVersionRequest, PostTableDataRequest, PutTableDataRequest,
-    TableUpdateImpactRequest,
+    RowNavigationMode, TableUpdateImpactRequest,
 };
 use prost_types::{Value, value::Kind};
 use search::SearcherService;
@@ -1414,16 +1414,19 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     )
     .await
     .unwrap();
-    let by_position = get_table_data_by_position(
+    let mut by_position = get_table_data_by_position(
         &pool,
         GetTableDataByPositionRequest {
             profile_name: profile.clone(),
             table_name: documents.clone(),
             position: 1,
+            record_id: 0,
+            navigation_mode: RowNavigationMode::Position as i32,
         },
     )
     .await
     .unwrap();
+    by_position.navigation = None;
     assert_eq!(by_position, by_id);
 
     let saved_company = get_table_data_version_for_timezone(

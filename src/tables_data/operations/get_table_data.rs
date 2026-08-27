@@ -514,6 +514,7 @@ async fn load_link_rows_batch(
             resolved_links: HashMap::new(),
             row_version: saved_version,
             journal_id: None,
+            navigation: None,
         };
         let current = if !include_full_data || current_deleted || current_version == saved_version {
             None
@@ -541,6 +542,7 @@ async fn load_link_rows_batch(
                 resolved_links: HashMap::new(),
                 row_version: current_version,
                 journal_id: None,
+                navigation: None,
             })
         };
         loaded.insert(
@@ -840,6 +842,7 @@ async fn load_table_data_payload_with_plan(
             resolved_links: HashMap::new(),
             row_version: selected_version,
             journal_id: None,
+            navigation: None,
         },
         links,
     })
@@ -915,6 +918,7 @@ mod tests {
             resolved_links: HashMap::new(),
             row_version: 3,
             journal_id: None,
+            navigation: None,
         };
 
         let restricted = restricted_link_version(2, response);

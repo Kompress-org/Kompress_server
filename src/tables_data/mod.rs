@@ -4,6 +4,7 @@ mod account_binding;
 pub mod grpc;
 pub mod idempotency_cleanup;
 pub(crate) mod import;
+pub(crate) mod navigation_index;
 pub(crate) mod operations;
 mod retry;
 pub(crate) mod status;

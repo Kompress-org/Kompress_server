@@ -113,6 +113,32 @@ pub(crate) fn managed_system_ddl(
     }
 }
 
+pub(crate) fn navigation_index_sql(
+    profile_name: &str,
+    table_name: &str,
+    table_definition_id: i64,
+) -> [String; 2] {
+    let qualified_table = format!(
+        "{}.{}",
+        quote_identifier(profile_name),
+        quote_identifier(table_name)
+    );
+    [
+        format!(
+            "CREATE INDEX {} ON {} (id) WHERE deleted = FALSE",
+            quote_identifier(&format!("idx_nav_visible_{table_definition_id}")),
+            qualified_table
+        ),
+        format!(
+            "CREATE TRIGGER track_table_navigation_visibility \
+             AFTER INSERT OR DELETE OR UPDATE OF deleted ON {} \
+             FOR EACH ROW EXECUTE FUNCTION public.track_table_navigation_visibility('{}')",
+            qualified_table,
+            table_definition_id
+        ),
+    ]
+}
+
 pub(crate) async fn create_managed_table(
     tx: &mut Transaction<'_, Postgres>,
     definition: &ManagedTableDefinition,
@@ -259,6 +285,19 @@ pub(crate) async fn create_managed_table(
             .await
             .map_err(|error| {
                 crate::error::internal(format!("System table setup failed: {error}"))
+            })?;
+    }
+
+    for sql in navigation_index_sql(
+        &definition.profile_name,
+        &definition.table_name,
+        table_definition_id,
+    ) {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Navigation index setup failed: {error}"))
             })?;
     }
 

@@ -1,0 +1,228 @@
+use sqlx::{PgPool, Row};
+use tonic::Status;
+
+pub const NAVIGATION_BLOCK_SIZE: i64 = 65_536;
+
+pub async fn visible_total(
+    db_pool: &PgPool,
+    table_definition_id: i64,
+) -> Result<u64, Status> {
+    let total = sqlx::query_scalar::<_, i64>(
+        r#"SELECT COALESCE(SUM(visible_count), 0)::BIGINT
+           FROM public.table_navigation_blocks
+           WHERE table_definition_id = $1 AND block_number = -1"#,
+    )
+    .bind(table_definition_id)
+    .fetch_one(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Navigation total query failed: {error}")))?;
+    u64::try_from(total)
+        .map_err(|_| crate::error::internal("Navigation total cannot be negative"))
+}
+
+pub async fn last_id_and_total(
+    db_pool: &PgPool,
+    qualified_table: &str,
+    table_definition_id: i64,
+) -> Result<(Option<i64>, u64), Status> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT candidate.id, totals.visible_count
+           FROM (
+               SELECT COALESCE(SUM(visible_count), 0)::BIGINT AS visible_count
+               FROM public.table_navigation_blocks
+               WHERE table_definition_id = $1 AND block_number = -1
+           ) totals
+           LEFT JOIN LATERAL (
+               SELECT id FROM {qualified_table}
+               WHERE deleted = FALSE
+               ORDER BY id DESC LIMIT 1
+           ) candidate ON TRUE"#,
+    )))
+    .bind(table_definition_id)
+    .fetch_one(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Last-row navigation query failed: {error}")))?;
+    let total: i64 = row
+        .try_get("visible_count")
+        .map_err(|error| crate::error::internal(format!("Invalid navigation total: {error}")))?;
+    Ok((
+        row.try_get("id")
+            .map_err(|error| crate::error::internal(format!("Invalid last row id: {error}")))?,
+        u64::try_from(total)
+            .map_err(|_| crate::error::internal("Navigation total cannot be negative"))?,
+    ))
+}
+
+pub async fn adjacent_id_and_total(
+    db_pool: &PgPool,
+    qualified_table: &str,
+    table_definition_id: i64,
+    anchor_id: i64,
+    next: bool,
+) -> Result<(Option<i64>, Option<i64>, u64), Status> {
+    let comparison = if next { ">" } else { "<" };
+    let order = if next { "ASC" } else { "DESC" };
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        r#"SELECT candidate.id, last_row.last_id, totals.visible_count
+           FROM (
+               SELECT COALESCE(SUM(visible_count), 0)::BIGINT AS visible_count
+               FROM public.table_navigation_blocks
+               WHERE table_definition_id = $1 AND block_number = -1
+           ) totals
+           LEFT JOIN LATERAL (
+               SELECT id AS last_id FROM {qualified_table}
+               WHERE deleted = FALSE
+               ORDER BY id DESC LIMIT 1
+           ) last_row ON TRUE
+           LEFT JOIN LATERAL (
+               SELECT id FROM {qualified_table}
+               WHERE deleted = FALSE AND id {comparison} $2
+               ORDER BY id {order} LIMIT 1
+           ) candidate ON TRUE"#,
+    )))
+    .bind(table_definition_id)
+    .bind(anchor_id)
+    .fetch_one(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Adjacent-row navigation query failed: {error}")))?;
+    let total: i64 = row
+        .try_get("visible_count")
+        .map_err(|error| crate::error::internal(format!("Invalid navigation total: {error}")))?;
+    Ok((
+        row.try_get("id")
+            .map_err(|error| crate::error::internal(format!("Invalid adjacent row id: {error}")))?,
+        row.try_get("last_id")
+            .map_err(|error| crate::error::internal(format!("Invalid last row id: {error}")))?,
+        u64::try_from(total)
+            .map_err(|_| crate::error::internal("Navigation total cannot be negative"))?,
+    ))
+}
+
+pub async fn id_at_position(
+    db_pool: &PgPool,
+    qualified_table: &str,
+    table_definition_id: i64,
+    position: u64,
+) -> Result<(i64, u64), Status> {
+    if position == 0 {
+        return Err(Status::invalid_argument("Position must be at least 1"));
+    }
+    let position = i64::try_from(position)
+        .map_err(|_| Status::out_of_range("Position exceeds the supported range"))?;
+    let block = sqlx::query(
+        r#"WITH block_counts AS (
+               SELECT block_number, SUM(visible_count)::BIGINT AS visible_count
+               FROM public.table_navigation_blocks
+               WHERE table_definition_id = $1 AND block_number >= 0
+               GROUP BY block_number
+           ), ranked AS (
+               SELECT block_number, visible_count,
+                      SUM(visible_count) OVER (ORDER BY block_number) AS cumulative_count,
+                      (SELECT COALESCE(SUM(visible_count), 0)::BIGINT
+                       FROM public.table_navigation_blocks
+                       WHERE table_definition_id = $1 AND block_number = -1) AS total_count
+               FROM block_counts
+           )
+           SELECT block_number,
+                  (cumulative_count - visible_count)::BIGINT AS preceding_count,
+                  total_count::BIGINT AS total_count
+           FROM ranked
+           WHERE cumulative_count >= $2
+           ORDER BY block_number
+           LIMIT 1"#,
+    )
+    .bind(table_definition_id)
+    .bind(position)
+    .fetch_optional(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Navigation block lookup failed: {error}")))?
+    .ok_or_else(|| Status::not_found("Position out of bounds"))?;
+    let block_number: i64 = block
+        .try_get("block_number")
+        .map_err(|error| crate::error::internal(format!("Invalid navigation block: {error}")))?;
+    let preceding_count: i64 = block
+        .try_get("preceding_count")
+        .map_err(|error| crate::error::internal(format!("Invalid preceding count: {error}")))?;
+    let total_count: i64 = block
+        .try_get("total_count")
+        .map_err(|error| crate::error::internal(format!("Invalid navigation total: {error}")))?;
+    let local_offset = position - preceding_count - 1;
+    if !(0..NAVIGATION_BLOCK_SIZE).contains(&local_offset) {
+        return Err(crate::error::internal("Navigation block metadata is inconsistent"));
+    }
+    let block_start = block_number
+        .checked_mul(NAVIGATION_BLOCK_SIZE)
+        .ok_or_else(|| Status::out_of_range("Navigation block exceeds the supported id range"))?;
+    let block_end = block_start
+        .checked_add(NAVIGATION_BLOCK_SIZE)
+        .ok_or_else(|| Status::out_of_range("Navigation block exceeds the supported id range"))?;
+    let id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT id FROM {qualified_table}
+           WHERE deleted = FALSE AND id >= $1 AND id < $2
+           ORDER BY id ASC OFFSET $3 LIMIT 1"#,
+    )))
+    .bind(block_start)
+    .bind(block_end)
+    .bind(local_offset)
+    .fetch_optional(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Bounded position lookup failed: {error}")))?
+    .ok_or_else(|| crate::error::internal("Navigation block metadata does not match table rows"))?;
+    Ok((
+        id,
+        u64::try_from(total_count)
+            .map_err(|_| crate::error::internal("Navigation total cannot be negative"))?,
+    ))
+}
+
+pub async fn position_of_id(
+    db_pool: &PgPool,
+    qualified_table: &str,
+    table_definition_id: i64,
+    id: i64,
+) -> Result<(u64, u64), Status> {
+    if id < 0 {
+        return Err(Status::invalid_argument("Record id cannot be negative"));
+    }
+    let block_number = id / NAVIGATION_BLOCK_SIZE;
+    let block_start = block_number * NAVIGATION_BLOCK_SIZE;
+    let counts = sqlx::query(
+        r#"SELECT
+               (SELECT COALESCE(SUM(visible_count), 0)::BIGINT
+                FROM public.table_navigation_blocks
+                WHERE table_definition_id = $1
+                  AND block_number >= 0 AND block_number < $2) AS preceding,
+               (SELECT COALESCE(SUM(visible_count), 0)::BIGINT
+                FROM public.table_navigation_blocks
+                WHERE table_definition_id = $1 AND block_number = -1) AS total"#,
+    )
+    .bind(table_definition_id)
+    .bind(block_number)
+    .fetch_one(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Navigation rank metadata failed: {error}")))?;
+    let preceding: i64 = counts
+        .try_get("preceding")
+        .map_err(|error| crate::error::internal(format!("Invalid preceding count: {error}")))?;
+    let total: i64 = counts
+        .try_get("total")
+        .map_err(|error| crate::error::internal(format!("Invalid navigation total: {error}")))?;
+    let local_rank = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        r#"SELECT COUNT(*)::BIGINT FROM {qualified_table}
+           WHERE deleted = FALSE AND id >= $1 AND id <= $2"#,
+    )))
+    .bind(block_start)
+    .bind(id)
+    .fetch_one(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Bounded navigation rank failed: {error}")))?;
+    if local_rank == 0 {
+        return Err(Status::not_found("Record is not visible"));
+    }
+    Ok((
+        u64::try_from(preceding + local_rank)
+            .map_err(|_| crate::error::internal("Navigation position cannot be negative"))?,
+        u64::try_from(total)
+            .map_err(|_| crate::error::internal("Navigation total cannot be negative"))?,
+    ))
+}
