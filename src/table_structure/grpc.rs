@@ -1,8 +1,9 @@
 // src/table_structure/grpc.rs
-use crate::table_structure::get_table_structure;
+use crate::table_structure::{get_table_import_descriptor, get_table_structure};
 use common::proto::komp_ac::table_structure::table_structure_service_server::TableStructureService;
 use common::proto::komp_ac::table_structure::{
-    GetTableStructureRequest, GetTableStructureResponse,
+    GetTableImportDescriptorRequest, GetTableImportDescriptorResponse, GetTableStructureRequest,
+    GetTableStructureResponse,
 };
 use crate::auth::rbac;
 use sqlx::PgPool;
@@ -53,6 +54,28 @@ impl TableStructureService for TableStructureHandler {
         }
         let req_payload = request.into_inner();
         let response = get_table_structure(&self.db_pool, req_payload).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn get_table_import_descriptor(
+        &self,
+        request: Request<GetTableImportDescriptorRequest>,
+    ) -> Result<Response<GetTableImportDescriptorResponse>, Status> {
+        if let Err(error) = rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await {
+            if error.code() != tonic::Code::PermissionDenied {
+                return Err(error);
+            }
+            let role = rbac::role_of(&self.db_pool, &request).await?;
+            rbac::authorize_table_for_role_any(
+                &self.db_pool,
+                &role,
+                &request.get_ref().profile_name,
+                &request.get_ref().table_name,
+                &[rbac::action::READ, rbac::action::IMPORT],
+            )
+            .await?;
+        }
+        let response = get_table_import_descriptor(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 }

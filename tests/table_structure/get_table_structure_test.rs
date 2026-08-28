@@ -2,9 +2,11 @@ use crate::common::{SingleColumnAliasChange, provision_accounting, set_single_co
 use common::proto::komp_ac::table_definition::{
     ColumnDefinition, PostTableDefinitionRequest,
 };
-use common::proto::komp_ac::table_structure::GetTableStructureRequest;
+use common::proto::komp_ac::table_structure::{
+    GetTableImportDescriptorRequest, GetTableStructureRequest, ImportValueKind,
+};
 use server::table_definition::post_table_definition;
-use server::table_structure::get_table_structure;
+use server::table_structure::{get_table_import_descriptor, get_table_structure};
 use server::accounting::GENERAL_LEDGER_TABLE_NAME;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tonic::Code;
@@ -50,6 +52,126 @@ async fn create_table(
     )
     .await
     .expect("failed to create test table");
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn import_descriptor_is_the_complete_public_write_contract() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name("import_descriptor");
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "customers".to_string(),
+            accounting_currency: "EUR".to_string(),
+            columns: vec![ColumnDefinition {
+                name: "name".to_string(),
+                field_type: "text".to_string(),
+                required: true,
+                ..Default::default()
+            }],
+            row_display_columns: vec!["name".to_string()],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("link target must be created");
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+            columns: vec![
+                ColumnDefinition {
+                    name: "number".to_string(),
+                    field_type: "text".to_string(),
+                    required: true,
+                    ..Default::default()
+                },
+                ColumnDefinition {
+                    name: "customer".to_string(),
+                    field_type: "link(customers)".to_string(),
+                    ..Default::default()
+                },
+                ColumnDefinition {
+                    name: "contact".to_string(),
+                    field_type: "phone".to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("import table must be created");
+
+    let descriptor = get_table_import_descriptor(
+        &pool,
+        GetTableImportDescriptorRequest {
+            profile_name: profile_name.clone(),
+            table_name: "orders".to_string(),
+        },
+    )
+    .await
+    .expect("import descriptor must be available");
+    assert_eq!(descriptor.requested_profile_name, profile_name);
+    assert_eq!(descriptor.storage_profile_name, descriptor.requested_profile_name);
+    assert_eq!(descriptor.table_name, "orders");
+    assert!(descriptor.table_id > 0);
+    assert!(descriptor.table_revision > 0);
+    let field = |name: &str| {
+        descriptor
+            .fields
+            .iter()
+            .find(|field| field.name == name)
+            .unwrap_or_else(|| panic!("missing import field {name}"))
+    };
+
+    let id = field("id");
+    assert!(id.system);
+    assert!(!id.writable);
+    assert!(id.accepted_value_kinds.is_empty());
+
+    let deleted = field("deleted");
+    assert!(deleted.system);
+    assert!(deleted.writable);
+    assert!(deleted.may_omit);
+    assert_eq!(
+        deleted.accepted_value_kinds,
+        vec![ImportValueKind::Null as i32, ImportValueKind::Boolean as i32]
+    );
+
+    let number = field("number");
+    assert!(number.column_id > 0);
+    assert_eq!(number.logical_type, "text");
+    assert!(number.writable);
+    assert!(number.required);
+    assert!(!number.may_omit);
+    assert!(!number.accepts_null);
+    assert_eq!(number.accepted_value_kinds, vec![ImportValueKind::String as i32]);
+
+    let customer = field("customer");
+    assert!(customer.writable);
+    assert!(customer.may_omit);
+    assert_eq!(
+        customer.accepted_value_kinds,
+        vec![
+            ImportValueKind::Null as i32,
+            ImportValueKind::Number as i32,
+            ImportValueKind::IntegerString as i32,
+            ImportValueKind::LinkDisplay as i32,
+        ]
+    );
+    let link = customer.link.as_ref().expect("link metadata must be included");
+    assert_eq!(link.target_profile_name, descriptor.storage_profile_name);
+    assert_eq!(link.target_table_name, "customers");
+    assert_eq!(link.target_row_display_columns, vec!["name"]);
+
+    let generated_phone_country = field("contact_country");
+    assert!(generated_phone_country.generated);
+    assert!(!generated_phone_country.writable);
+    assert_eq!(generated_phone_country.generated_from, "contact");
 }
 
 #[tokio::test]
