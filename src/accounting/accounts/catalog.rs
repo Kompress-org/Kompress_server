@@ -81,17 +81,25 @@ pub(crate) async fn register_account_catalog(
         quote(profile_name),
         quote(LEDGER_ACCOUNTS_TABLE_NAME)
     );
-    let account_ddl = format!(
+    let account_constraints_ddl = format!(
         "ALTER TABLE {account_table} ALTER COLUMN {column} SET NOT NULL, \
-         ADD CONSTRAINT account_catalog_account_unique UNIQUE ({column}), \
          ADD CONSTRAINT account_catalog_ledger_account_fk \
          FOREIGN KEY ({column}) REFERENCES {ledger_table}(id)",
         column = quote(&physical_name),
     );
-    sqlx::query(sqlx::AssertSqlSafe(account_ddl))
+    sqlx::query(sqlx::AssertSqlSafe(account_constraints_ddl))
         .execute(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to constrain ACCOUNT column: {error}")))?;
+    let active_account_unique_ddl = format!(
+        "CREATE UNIQUE INDEX account_catalog_account_unique \
+         ON {account_table} ({column}) WHERE deleted = FALSE",
+        column = quote(&physical_name),
+    );
+    sqlx::query(sqlx::AssertSqlSafe(active_account_unique_ddl))
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to constrain active ACCOUNT rows: {error}")))?;
     Ok(())
 }
 

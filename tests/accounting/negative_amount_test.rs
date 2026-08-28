@@ -36,6 +36,12 @@ fn text_value(value: &str) -> Value {
     }
 }
 
+fn bool_value(value: bool) -> Value {
+    Value {
+        kind: Some(Kind::BoolValue(value)),
+    }
+}
+
 fn import_request<T>(actor_id: Uuid, message: T) -> Request<T> {
     let mut request = Request::new(message);
     request.extensions_mut().insert(server::auth::jwt::Claims {
@@ -116,6 +122,76 @@ async fn duplicate_account_path_returns_already_exists() {
 
     assert_eq!(duplicate.code(), Code::AlreadyExists);
     assert_eq!(duplicate.message(), "Account path '501/100' already exists");
+}
+
+#[tokio::test]
+#[serial]
+async fn deleted_account_paths_may_repeat_but_only_one_can_be_restored() {
+    let (pool, profile_name) = setup_accounting_db(&[]).await;
+    let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
+    let deleted_account = || {
+        std::collections::HashMap::from([
+            ("code".into(), text_value("000")),
+            ("deleted".into(), bool_value(true)),
+        ])
+    };
+
+    let first = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "chart_of_accounts".into(),
+            data: deleted_account(),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("the first deleted legacy account must be accepted");
+    let second = post_table_data(
+        &pool,
+        PostTableDataRequest {
+            profile_name: profile_name.clone(),
+            table_name: "chart_of_accounts".into(),
+            data: deleted_account(),
+        },
+        &indexer_tx,
+    )
+    .await
+    .expect("the repeated deleted legacy account must be accepted");
+
+    let table = format!(r#""{}"."chart_of_accounts""#, profile_name.replace('"', "\"\""));
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {table} SET deleted = FALSE WHERE id = $1"
+    )))
+    .bind(first.inserted_id)
+    .execute(&pool)
+    .await
+    .expect("one deleted account may be restored");
+
+    let conflict = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {table} SET deleted = FALSE WHERE id = $1"
+    )))
+    .bind(second.inserted_id)
+    .execute(&pool)
+    .await
+    .expect_err("PostgreSQL must prevent restoring a second active copy");
+    let database_error = conflict
+        .as_database_error()
+        .expect("restoring the duplicate must be a database constraint failure");
+    assert_eq!(database_error.code().as_deref(), Some("23505"));
+    assert_eq!(
+        database_error.constraint(),
+        Some("account_catalog_account_unique")
+    );
+
+    let states = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
+        "SELECT deleted FROM {table} WHERE id = ANY($1) ORDER BY id"
+    )))
+    .bind(vec![first.inserted_id, second.inserted_id])
+    .fetch_all(&pool)
+    .await
+    .expect("account states must be readable");
+    assert_eq!(states, vec![false, true]);
 }
 
 async fn create_accountant(pool: &PgPool, username: &str) -> Uuid {
