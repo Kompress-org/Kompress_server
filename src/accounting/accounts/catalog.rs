@@ -91,10 +91,12 @@ pub(crate) async fn register_account_catalog(
         .execute(&mut **tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to constrain ACCOUNT column: {error}")))?;
-    let active_account_unique_ddl = format!(
-        "CREATE UNIQUE INDEX account_catalog_account_unique \
-         ON {account_table} ({column}) WHERE deleted = FALSE",
-        column = quote(&physical_name),
+    let active_account_unique_ddl = crate::table_definition::managed_table::active_unique_index_sql(
+        "account_catalog_account_unique",
+        profile_name,
+        table_name,
+        &[&physical_name],
+        None,
     );
     sqlx::query(sqlx::AssertSqlSafe(active_account_unique_ddl))
         .execute(&mut **tx)

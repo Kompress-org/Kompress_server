@@ -21,16 +21,16 @@ pub(crate) async fn constrain_custom_rate_table(
     table_definition_id: i64,
 ) -> Result<(), Status> {
     let columns = physical_columns(&mut **tx, table_definition_id).await?;
-    let table = format!(
-        "{}.{}",
-        quote_identifier(profile_name),
-        quote_identifier(CUSTOM_EXCHANGE_RATES_TABLE_NAME)
-    );
-    let sql = format!(
-        "CREATE UNIQUE INDEX {ACTIVE_RATE_INDEX} ON {table} ({}, {}, {}) WHERE deleted = FALSE",
-        quote_identifier(&columns.rate_date),
-        quote_identifier(&columns.accounting_currency),
-        quote_identifier(&columns.foreign_currency)
+    let sql = crate::table_definition::managed_table::active_unique_index_sql(
+        ACTIVE_RATE_INDEX,
+        profile_name,
+        CUSTOM_EXCHANGE_RATES_TABLE_NAME,
+        &[
+            &columns.rate_date,
+            &columns.accounting_currency,
+            &columns.foreign_currency,
+        ],
+        None,
     );
     sqlx::query(sqlx::AssertSqlSafe(sql))
         .execute(&mut **tx)

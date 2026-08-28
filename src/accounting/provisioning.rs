@@ -6,7 +6,8 @@ use tonic::Status;
 
 use crate::column_types::money::normalize_currency_code;
 use crate::table_definition::managed_table::{
-    ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
+    ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, active_unique_index_sql,
+    create_managed_table,
 };
 
 use super::relations::{GENERAL_LEDGER_TABLE_NAME, JOURNAL_LINES_TABLE_NAME};
@@ -235,7 +236,6 @@ pub async fn provision_journal_system_table(
                    ADD CONSTRAINT journal_lines_source_record_positive CHECK (source_record_id > 0),
                    ADD CONSTRAINT journal_lines_source_revision_positive CHECK (source_row_revision > 0),
                    ADD CONSTRAINT journal_lines_side_valid CHECK (side IN ('debit', 'credit')),
-                   ADD CONSTRAINT journal_lines_number_unique UNIQUE (journal_entry_id, line_number),
                    ADD CONSTRAINT journal_lines_source_complete CHECK (
                        (source_table_definition_id IS NULL
                            AND source_record_id IS NULL
@@ -250,6 +250,16 @@ pub async fn provision_journal_system_table(
     )
     .await?;
     for (sql, action) in [
+        (
+            active_unique_index_sql(
+                "journal_lines_number_unique",
+                profile_name,
+                JOURNAL_LINES_TABLE_NAME,
+                &["journal_entry_id", "line_number"],
+                None,
+            ),
+            "protect active journal line numbers",
+        ),
         (
             format!("CREATE INDEX general_ledger_created_at ON {ledger} (created_at, id)"),
             "index general ledger creation time",
@@ -279,8 +289,12 @@ pub async fn provision_journal_system_table(
             "index journal source records",
         ),
         (
-            format!(
-                "CREATE UNIQUE INDEX journal_lines_active_source_record ON {lines} (source_table_definition_id, source_record_id) WHERE source_table_definition_id IS NOT NULL AND deleted = FALSE"
+            active_unique_index_sql(
+                "journal_lines_active_source_record",
+                profile_name,
+                JOURNAL_LINES_TABLE_NAME,
+                &["source_table_definition_id", "source_record_id"],
+                Some("source_table_definition_id IS NOT NULL"),
             ),
             "protect active source journal lines",
         ),

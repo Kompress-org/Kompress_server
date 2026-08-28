@@ -139,6 +139,38 @@ pub(crate) fn navigation_index_sql(
     ]
 }
 
+/// Builds the database invariant shared by every unique value on a soft-deletable table:
+/// deleted rows retain their data without occupying the active uniqueness namespace.
+pub(crate) fn active_unique_index_sql(
+    index_name: &str,
+    profile_name: &str,
+    table_name: &str,
+    physical_columns: &[&str],
+    additional_predicate: Option<&str>,
+) -> String {
+    let qualified_table = format!(
+        "{}.{}",
+        quote_identifier(profile_name),
+        quote_identifier(table_name)
+    );
+    let columns = physical_columns
+        .iter()
+        .map(|column| quote_identifier(column))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let predicate = match additional_predicate {
+        Some(predicate) => format!("deleted = FALSE AND ({predicate})"),
+        None => "deleted = FALSE".to_string(),
+    };
+    format!(
+        "CREATE UNIQUE INDEX {} ON {} ({}) WHERE {}",
+        quote_identifier(index_name),
+        qualified_table,
+        columns,
+        predicate
+    )
+}
+
 pub(crate) async fn create_managed_table(
     tx: &mut Transaction<'_, Postgres>,
     definition: &ManagedTableDefinition,
@@ -536,6 +568,30 @@ mod tests {
                 r#"CREATE INDEX "idx_period_transfers_1" ON "default"."period_transfers" ("1") WHERE deleted = FALSE"#,
                 r#"CREATE INDEX "idx_period_transfers_7" ON "default"."period_transfers" ("7") WHERE deleted = FALSE"#,
             ]
+        );
+    }
+
+    #[test]
+    fn active_uniqueness_supports_single_and_composite_keys() {
+        assert_eq!(
+            active_unique_index_sql(
+                "customer_number_unique",
+                "tenant",
+                "customers",
+                &["customer_number"],
+                None,
+            ),
+            r#"CREATE UNIQUE INDEX "customer_number_unique" ON "tenant"."customers" ("customer_number") WHERE deleted = FALSE"#
+        );
+        assert_eq!(
+            active_unique_index_sql(
+                "line_position_unique",
+                "tenant",
+                "lines",
+                &["document_id", "position"],
+                Some("document_id IS NOT NULL"),
+            ),
+            r#"CREATE UNIQUE INDEX "line_position_unique" ON "tenant"."lines" ("document_id", "position") WHERE deleted = FALSE AND (document_id IS NOT NULL)"#
         );
     }
 }
