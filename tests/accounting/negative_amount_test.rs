@@ -13,8 +13,9 @@ use common::proto::komp_ac::table_definition::{
 };
 use common::proto::komp_ac::tables_data::tables_data_server::TablesData;
 use common::proto::komp_ac::tables_data::{
-    BeginTableDataImportRequest, CommitTableDataImportRequest, PostTableDataRequest,
-    StageTableDataImportRequest, TableDataImportRow,
+    BeginTableDataImportRequest, CommitTableDataImportRequest, GetTableDataByPositionRequest,
+    GetTableDataCountRequest, PostTableDataRequest, RowNavigationMode, StageTableDataImportRequest,
+    TableDataImportRow,
 };
 use prost_types::Value;
 use prost_types::value::Kind;
@@ -25,7 +26,7 @@ use server::accounting::{
 use server::search::IndexCommand;
 use server::table_definition::post_table_definition;
 use server::tables_data::grpc::TablesDataService;
-use server::tables_data::post_table_data;
+use server::tables_data::{get_table_data_by_position, get_table_data_count, post_table_data};
 use sqlx::{PgPool, Row};
 use tonic::{Code, Request};
 use uuid::Uuid;
@@ -126,52 +127,118 @@ async fn duplicate_account_path_returns_already_exists() {
 
 #[tokio::test]
 #[serial]
-async fn deleted_account_paths_may_repeat_but_only_one_can_be_restored() {
+async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() {
     let (pool, profile_name) = setup_accounting_db(&[]).await;
     let (indexer_tx, _indexer_rx) = tokio::sync::mpsc::channel::<IndexCommand>(8);
-    let deleted_account = || {
-        std::collections::HashMap::from([
+    let _ = server::auth::rbac::init_rbac(&pool).await;
+    let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
+        .fetch_one(&pool)
+        .await
+        .expect("test superadmin must exist");
+    let service = TablesDataService {
+        db_pool: pool.clone(),
+        indexer_tx,
+    };
+    let deleted_account = || TableDataImportRow {
+        data: std::collections::HashMap::from([
             ("code".into(), text_value("000")),
             ("deleted".into(), bool_value(true)),
-        ])
+        ]),
     };
-
-    let first = post_table_data(
-        &pool,
-        PostTableDataRequest {
-            profile_name: profile_name.clone(),
-            table_name: "chart_of_accounts".into(),
-            data: deleted_account(),
-        },
-        &indexer_tx,
-    )
-    .await
-    .expect("the first deleted legacy account must be accepted");
-    let second = post_table_data(
-        &pool,
-        PostTableDataRequest {
-            profile_name: profile_name.clone(),
-            table_name: "chart_of_accounts".into(),
-            data: deleted_account(),
-        },
-        &indexer_tx,
-    )
-    .await
-    .expect("the repeated deleted legacy account must be accepted");
+    let import_id = service
+        .begin_table_data_import(import_request(
+            actor_id,
+            BeginTableDataImportRequest {
+                profile_name: profile_name.clone(),
+            },
+        ))
+        .await
+        .expect("legacy import must begin")
+        .into_inner()
+        .import_id;
+    service
+        .stage_table_data_import(import_request(
+            actor_id,
+            StageTableDataImportRequest {
+                import_id: import_id.clone(),
+                table_name: "chart_of_accounts".into(),
+                rows: vec![deleted_account(), deleted_account()],
+            },
+        ))
+        .await
+        .expect("duplicate deleted accounts must stage");
+    let committed = service
+        .commit_table_data_import(import_request(
+            actor_id,
+            CommitTableDataImportRequest { import_id },
+        ))
+        .await
+        .expect("duplicate deleted accounts must import")
+        .into_inner();
+    assert_eq!(committed.inserted_rows, 2);
 
     let table = format!(r#""{}"."chart_of_accounts""#, profile_name.replace('"', "\"\""));
+    let ids = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(format!(
+        "SELECT id FROM {table} ORDER BY id"
+    )))
+    .fetch_all(&pool)
+    .await
+    .expect("imported account ids must be readable");
+    assert_eq!(ids.len(), 2);
+    let first_id = ids[0];
+    let second_id = ids[1];
+
+    let count = get_table_data_count(
+        &pool,
+        GetTableDataCountRequest {
+            profile_name: profile_name.clone(),
+            table_name: "chart_of_accounts".into(),
+        },
+    )
+    .await
+    .expect("navigation count must be readable");
+    assert_eq!(count.count, 0, "already-deleted imports must not be visible");
+    let no_position = get_table_data_by_position(
+        &pool,
+        GetTableDataByPositionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "chart_of_accounts".into(),
+            position: 1,
+            record_id: 0,
+            navigation_mode: RowNavigationMode::Position as i32,
+        },
+    )
+    .await
+    .expect_err("a table containing only deleted imports has no first position");
+    assert_eq!(no_position.code(), Code::NotFound);
+
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {table} SET deleted = FALSE WHERE id = $1"
     )))
-    .bind(first.inserted_id)
+    .bind(first_id)
     .execute(&pool)
     .await
     .expect("one deleted account may be restored");
 
+    let restored = get_table_data_by_position(
+        &pool,
+        GetTableDataByPositionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "chart_of_accounts".into(),
+            position: 1,
+            record_id: 0,
+            navigation_mode: RowNavigationMode::Position as i32,
+        },
+    )
+    .await
+    .expect("the restored account must occupy the first visible position");
+    assert_eq!(restored.data["id"], first_id.to_string());
+    assert_eq!(restored.navigation.unwrap().total, 1);
+
     let conflict = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE {table} SET deleted = FALSE WHERE id = $1"
     )))
-    .bind(second.inserted_id)
+    .bind(second_id)
     .execute(&pool)
     .await
     .expect_err("PostgreSQL must prevent restoring a second active copy");
@@ -184,14 +251,56 @@ async fn deleted_account_paths_may_repeat_but_only_one_can_be_restored() {
         Some("account_catalog_account_unique")
     );
 
-    let states = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(format!(
-        "SELECT deleted FROM {table} WHERE id = ANY($1) ORDER BY id"
-    )))
-    .bind(vec![first.inserted_id, second.inserted_id])
-    .fetch_all(&pool)
+    let count_after_conflict = get_table_data_count(
+        &pool,
+        GetTableDataCountRequest {
+            profile_name: profile_name.clone(),
+            table_name: "chart_of_accounts".into(),
+        },
+    )
     .await
-    .expect("account states must be readable");
-    assert_eq!(states, vec![false, true]);
+    .expect("navigation count must survive a failed restore");
+    assert_eq!(count_after_conflict.count, 1);
+
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {table} SET deleted = TRUE WHERE id = $1"
+    )))
+    .bind(first_id)
+    .execute(&pool)
+    .await
+    .expect("deleting the active copy must release its unique value");
+    let empty_count = get_table_data_count(
+        &pool,
+        GetTableDataCountRequest {
+            profile_name: profile_name.clone(),
+            table_name: "chart_of_accounts".into(),
+        },
+    )
+    .await
+    .expect("navigation count must reflect the deletion");
+    assert_eq!(empty_count.count, 0);
+
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {table} SET deleted = FALSE WHERE id = $1"
+    )))
+    .bind(second_id)
+    .execute(&pool)
+    .await
+    .expect("the other copy may be restored after the active copy is deleted");
+    let replacement = get_table_data_by_position(
+        &pool,
+        GetTableDataByPositionRequest {
+            profile_name,
+            table_name: "chart_of_accounts".into(),
+            position: 1,
+            record_id: 0,
+            navigation_mode: RowNavigationMode::Position as i32,
+        },
+    )
+    .await
+    .expect("the replacement active copy must occupy the first position");
+    assert_eq!(replacement.data["id"], second_id.to_string());
+    assert_eq!(replacement.navigation.unwrap().total, 1);
 }
 
 async fn create_accountant(pool: &PgPool, username: &str) -> Uuid {

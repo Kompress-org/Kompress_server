@@ -582,6 +582,62 @@ async fn two_active_rates_for_one_day_and_currency_are_refused() {
 }
 
 #[tokio::test]
+async fn composite_unique_rate_key_allows_deleted_duplicates_and_guards_restoration() {
+    let (pool, profile_name) = setup_profile_with_custom_rates().await;
+    let first = enter_custom_rate(
+        &pool,
+        &profile_name,
+        date(FRIDAY),
+        "USD",
+        dec!(1.10),
+        "legacy copy",
+    )
+    .await;
+    delete_custom_rate(&pool, &profile_name, first.inserted_id, first.row_revision).await;
+    let second = enter_custom_rate(
+        &pool,
+        &profile_name,
+        date(FRIDAY),
+        "USD",
+        dec!(1.20),
+        "active copy",
+    )
+    .await;
+    let table = format!(
+        r#""{}"."custom_exchange_rates""#,
+        profile_name.replace('"', "\"\"")
+    );
+
+    let conflict = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {table} SET deleted = FALSE WHERE id = $1"
+    )))
+    .bind(first.inserted_id)
+    .execute(&pool)
+    .await
+    .expect_err("the complete active date/currency key must remain unique");
+    let database_error = conflict
+        .as_database_error()
+        .expect("the conflicting restore must be a database uniqueness failure");
+    assert_eq!(database_error.code().as_deref(), Some("23505"));
+    assert_eq!(database_error.constraint(), Some(ACTIVE_RATE_INDEX));
+
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {table} SET deleted = TRUE WHERE id = $1"
+    )))
+    .bind(second.inserted_id)
+    .execute(&pool)
+    .await
+    .expect("deleting the active composite key must release it");
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "UPDATE {table} SET deleted = FALSE WHERE id = $1"
+    )))
+    .bind(first.inserted_id)
+    .execute(&pool)
+    .await
+    .expect("the deleted composite key may be restored once it is free");
+}
+
+#[tokio::test]
 async fn updating_a_rate_into_an_active_duplicate_is_refused() {
     let (pool, profile_name) = setup_profile_with_custom_rates().await;
     enter_custom_rate(&pool, &profile_name, date(FRIDAY), "USD", dec!(1.10), "").await;
