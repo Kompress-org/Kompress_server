@@ -3,6 +3,7 @@ use crate::accounting::{
     provision_accounts_system_table, provision_journal_system_table, register_account_catalog,
     require_account_catalog,
 };
+use crate::document_data::provision_enabled_invoice_templates_system_table;
 use crate::quantity_ledger::provision_quantity_ledger_system_table;
 use crate::table_definition::operations::post_table_definition::{
     is_reserved_schema, validate_exact_identifier, validate_table_identifier,
@@ -138,6 +139,10 @@ async fn execute_copy_profile(
 
     let (target_schema_id, target_profile_is_new) =
         get_or_create_target_schema(tx, source_schema_id, target_profile_name).await?;
+    if target_profile_is_new {
+        provision_enabled_invoice_templates_system_table(tx, target_schema_id, target_profile_name)
+            .await?;
+    }
 
     let source_tables = select_source_tables(
         load_source_tables(tx, source_schema_id).await?,
@@ -366,6 +371,13 @@ async fn execute_copy_profile(
     }
     clone_accounting_definitions(tx, &table_id_map).await?;
     clone_accounting_transfer_definitions(tx, &table_id_map).await?;
+    copy_enabled_invoice_templates(
+        tx,
+        source_profile_name,
+        target_profile_name,
+        &table_id_map,
+    )
+    .await?;
     let scripts_copied =
         copy_scripts(tx, source_schema_id, target_schema_id, &table_id_map).await?;
 
@@ -374,6 +386,59 @@ async fn execute_copy_profile(
         scripts_copied,
         warnings,
     })
+}
+
+async fn copy_enabled_invoice_templates(
+    tx: &mut Transaction<'_, Postgres>,
+    source_profile_name: &str,
+    target_profile_name: &str,
+    table_id_map: &HashMap<i64, i64>,
+) -> Result<(), Status> {
+    let source_table = format!(
+        "{}.{}",
+        quote_identifier(source_profile_name),
+        quote_identifier(crate::document_data::ENABLED_INVOICE_TEMPLATES_TABLE_NAME),
+    );
+    let target_table = format!(
+        "{}.{}",
+        quote_identifier(target_profile_name),
+        quote_identifier(crate::document_data::ENABLED_INVOICE_TEMPLATES_TABLE_NAME),
+    );
+    let select_sql = format!(
+        "SELECT template_id, template_name, input_table_name, root_table_definition_id \
+         FROM {source_table}"
+    );
+    let enabled = sqlx::query_as::<_, (i64, String, String, i64)>(sqlx::AssertSqlSafe(select_sql))
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to load enabled invoice templates: {error}"))
+        })?;
+    let insert_sql = format!(
+        "INSERT INTO {target_table} \
+         (template_id, template_name, input_table_name, root_table_definition_id) \
+         VALUES ($1, $2, $3, $4)"
+    );
+    for (template_id, template_name, input_table_name, source_root_id) in enabled {
+        let Some(target_root_id) = table_id_map.get(&source_root_id) else {
+            continue;
+        };
+        sqlx::query(sqlx::AssertSqlSafe(insert_sql.clone()))
+            .bind(template_id)
+            .bind(template_name)
+            .bind(input_table_name)
+            .bind(target_root_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to copy enabled invoice template: {error}"))
+            })?;
+    }
+    Ok(())
+}
+
+fn quote_identifier(identifier: &str) -> String {
+    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }
 
 fn success_message(

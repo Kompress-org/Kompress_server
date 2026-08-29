@@ -17,15 +17,28 @@ pub async fn create_invoice_template_table(
     db_pool: &PgPool,
     request: CreateInvoiceTemplateTableRequest,
 ) -> Result<CreateInvoiceTemplateTableResponse, Status> {
-    if canonical_table_name(&request.table_name) == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+    let selected_template_name = request.template_name.trim();
+    if selected_template_name.is_empty() {
+        return Err(Status::invalid_argument("Template name is required"));
+    }
+    let template = load_global_template(db_pool, selected_template_name).await?;
+    if canonical_table_name(&template.input_table_name) == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
         return Err(Status::failed_precondition(
             "custom_exchange_rates must be created with CreateCustomExchangeRatesTable",
         ));
     }
     let profile_name = request.profile_name.clone();
-    let root_table_name = request.table_name.clone();
+    let root_table_name = template.input_table_name.clone();
     let catalog = load_profile_catalog(db_pool, &request.profile_name).await?;
-    let table_requests = table_requests_from_template(request, &catalog)?;
+    let table_requests = table_requests_from_template(
+        InvoiceTemplateDefinition {
+            profile_name: request.profile_name,
+            table_name: template.input_table_name.clone(),
+            typst_source: template.source_code.clone(),
+            row_display_columns: request.row_display_columns,
+        },
+        &catalog,
+    )?;
     let prepared = table_requests
         .into_iter()
         .map(|table| {
@@ -86,6 +99,39 @@ pub async fn create_invoice_template_table(
         return Err(error);
     }
 
+    let root_table_definition_id = sqlx::query_scalar::<_, i64>(
+        r#"SELECT definition.id
+           FROM table_definitions definition
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1 AND definition.table_name = $2"#,
+    )
+    .bind(&profile_name)
+    .bind(&root_table_name)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to resolve enabled template root table: {error}"))
+    })?;
+    let enabled_table = qualified(
+        &profile_name,
+        crate::document_data::ENABLED_INVOICE_TEMPLATES_TABLE_NAME,
+    );
+    let enable_sql = format!(
+        "INSERT INTO {enabled_table} \
+         (template_id, template_name, input_table_name, root_table_definition_id) \
+         VALUES ($1, $2, $3, $4)"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(enable_sql))
+        .bind(template.template_id)
+        .bind(&template.template_name)
+        .bind(&template.input_table_name)
+        .bind(root_table_definition_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to enable invoice template: {error}"))
+        })?;
+
     tx.commit()
         .await
         .map_err(|error| crate::error::internal(format!("Failed to commit transaction: {error}")))?;
@@ -93,6 +139,51 @@ pub async fn create_invoice_template_table(
         success: true,
         tables,
     })
+}
+
+struct GlobalTemplateVersion {
+    template_id: i64,
+    template_name: String,
+    input_table_name: String,
+    source_code: String,
+}
+
+async fn load_global_template(
+    db_pool: &PgPool,
+    template_name: &str,
+) -> Result<GlobalTemplateVersion, Status> {
+    sqlx::query_as::<_, (i64, String, String, String)>(
+        r#"SELECT template.id, template.template_name,
+                  template.input_table_name, version_row.source_code
+           FROM typst_templates template
+           JOIN LATERAL (
+               SELECT id, source_code
+               FROM typst_template_versions
+               WHERE template_id = template.id
+               ORDER BY version DESC
+               LIMIT 1
+           ) version_row ON TRUE
+           WHERE template.canonical_template_name = lower(btrim($1))"#,
+    )
+    .bind(template_name)
+    .fetch_optional(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load Typst template: {error}")))?
+    .map(|row| GlobalTemplateVersion {
+        template_id: row.0,
+        template_name: row.1,
+        input_table_name: row.2,
+        source_code: row.3,
+    })
+    .ok_or_else(|| Status::not_found(format!("Typst template '{template_name}' was not found")))
+}
+
+fn qualified(schema: &str, table: &str) -> String {
+    format!("{}.{}", quote_identifier(schema), quote_identifier(table))
+}
+
+fn quote_identifier(identifier: &str) -> String {
+    format!(r#""{}""#, identifier.replace('"', "\"\""))
 }
 
 async fn link_children_to_root(
@@ -139,6 +230,14 @@ struct GeneratedTableRequest {
 }
 
 #[derive(Debug)]
+struct InvoiceTemplateDefinition {
+    profile_name: String,
+    table_name: String,
+    typst_source: String,
+    row_display_columns: Vec<String>,
+}
+
+#[derive(Debug)]
 struct TableScope {
     collection_path: Option<String>,
     parent_collection_path: Option<String>,
@@ -148,7 +247,7 @@ struct TableScope {
 type ProfileCatalog = HashMap<String, HashSet<String>>;
 
 fn table_requests_from_template(
-    request: CreateInvoiceTemplateTableRequest,
+    request: InvoiceTemplateDefinition,
     catalog: &ProfileCatalog,
 ) -> Result<Vec<GeneratedTableRequest>, Status> {
     let fields = parse_contract(&request.typst_source)?;
@@ -274,7 +373,7 @@ fn child_table_name(root_table_name: &str, collection_path: &str) -> String {
 }
 
 fn table_request_for_scope(
-    request: &CreateInvoiceTemplateTableRequest,
+    request: &InvoiceTemplateDefinition,
     table_name: &str,
     parent_table_name: Option<&str>,
     fields: Vec<String>,
@@ -350,7 +449,7 @@ fn table_request_for_scope(
     })
 }
 
-fn parse_contract(source: &str) -> Result<Vec<String>, Status> {
+pub(crate) fn parse_contract(source: &str) -> Result<Vec<String>, Status> {
     let fields = parse_path_declaration(source)?;
     if fields.is_empty() {
         return Err(Status::invalid_argument(format!(
@@ -661,12 +760,11 @@ fn contract_syntax_error(message: &str, token: Option<Token>) -> Status {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProfileCatalog, table_requests_from_template};
-    use common::proto::komp_ac::table_definition::CreateInvoiceTemplateTableRequest;
+    use super::{InvoiceTemplateDefinition, ProfileCatalog, table_requests_from_template};
     use std::collections::{HashMap, HashSet};
 
-    fn request(typst_source: &str) -> CreateInvoiceTemplateTableRequest {
-        CreateInvoiceTemplateTableRequest {
+    fn request(typst_source: &str) -> InvoiceTemplateDefinition {
+        InvoiceTemplateDefinition {
             profile_name: "sales".to_string(),
             table_name: "retail_invoice".to_string(),
             typst_source: typst_source.to_string(),

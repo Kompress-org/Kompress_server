@@ -2,7 +2,9 @@ use common::proto::komp_ac::document_data::document_data_service_server::Documen
 use common::proto::komp_ac::document_data::{
     Document, GetDocumentRequest, GetDocumentResponse, GetDocumentVersionRequest,
     GetDocumentVersionResponse, GetDocumentsRequest, GetDocumentsResponse,
-    GetTypstTemplateVersionRequest, GetTypstTemplateVersionResponse, SaveDocumentRequest,
+    GetTypstTemplateVersionRequest, GetTypstTemplateVersionResponse,
+    ListEnabledTypstTemplatesRequest, ListTypstTemplatesRequest, ListTypstTemplatesResponse,
+    RegisterTypstTemplateRequest, RegisterTypstTemplateResponse, SaveDocumentRequest,
     SaveDocumentResponse, SourceRecord, TypstTemplateVersion, UpdateDocumentRequest,
     UpdateDocumentResponse,
 };
@@ -13,13 +15,12 @@ use tonic::{Request, Response, Status};
 use crate::auth::jwt::Claims;
 use crate::auth::rbac;
 use crate::document_data::{
-    DocumentDataChangeKind, DocumentDataRunInput, DocumentDataSnapshotInput,
-    DocumentDataSnapshotRow, TypstTemplateVersionInput, TypstTemplateVersionRow, create_run,
+    DocumentDataChangeKind, DocumentDataSnapshotInput, DocumentDataSnapshotRow,
+    GeneratedDocumentInput, TypstTemplateVersionRow, generate_document,
     get_latest_snapshot_for_run, get_snapshot_version_for_run, get_typst_template_version,
-    list_latest_document_archive_snapshots, register_typst_template_version,
-    save_snapshot_version,
+    list_enabled_typst_templates, list_latest_document_archive_snapshots, list_typst_templates,
+    register_typst_template_version, save_snapshot_version, TypstTemplateVersionInput,
 };
-
 
 /// A document is a rendering of table rows, so it inherits their permissions:
 /// a caller may touch a document only if it may read every table the document
@@ -84,6 +85,84 @@ pub struct DocumentDataServiceImpl {
 
 #[tonic::async_trait]
 impl DocumentDataService for DocumentDataServiceImpl {
+    async fn register_typst_template(
+        &self,
+        request: Request<RegisterTypstTemplateRequest>,
+    ) -> Result<Response<RegisterTypstTemplateResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let created_by = request
+            .extensions()
+            .get::<Claims>()
+            .map(|claims| claims.sub);
+        let request = request.into_inner();
+        let version = register_typst_template_version(
+            &self.db_pool,
+            TypstTemplateVersionInput {
+                template_name: request.template_name,
+                input_table_name: request.input_table_name,
+                source_code: request.typst_source,
+                typst_compiler_version: request.typst_compiler_version,
+                created_by,
+            },
+        )
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to register Typst template: {error}"))
+        })?;
+        Ok(Response::new(RegisterTypstTemplateResponse {
+            template_version: Some(template_version_to_proto(version)),
+        }))
+    }
+
+    async fn list_typst_templates(
+        &self,
+        request: Request<ListTypstTemplatesRequest>,
+    ) -> Result<Response<ListTypstTemplatesResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let request = request.into_inner();
+        let limit = if request.limit == 0 {
+            200
+        } else {
+            i64::from(request.limit)
+        };
+        let templates = list_typst_templates(&self.db_pool, &request.search, limit)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to list Typst templates: {error}"))
+            })?
+            .into_iter()
+            .map(template_version_to_proto)
+            .collect();
+        Ok(Response::new(ListTypstTemplatesResponse { templates }))
+    }
+
+    async fn list_enabled_typst_templates(
+        &self,
+        request: Request<ListEnabledTypstTemplatesRequest>,
+    ) -> Result<Response<ListTypstTemplatesResponse>, Status> {
+        let role = rbac::role_of(&self.db_pool, &request).await?;
+        let request = request.into_inner();
+        let enabled = list_enabled_typst_templates(&self.db_pool, &request.profile_name)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to list enabled Typst templates: {error}"))
+            })?;
+        let mut templates = Vec::with_capacity(enabled.len());
+        for template in enabled {
+            if rbac::may_read_table(
+                &self.db_pool,
+                &role,
+                &request.profile_name,
+                &template.input_table_name,
+            )
+            .await?
+            {
+                templates.push(template_version_to_proto(template));
+            }
+        }
+        Ok(Response::new(ListTypstTemplatesResponse { templates }))
+    }
+
     async fn save_document(
         &self,
         request: Request<SaveDocumentRequest>,
@@ -113,40 +192,12 @@ impl DocumentDataService for DocumentDataServiceImpl {
             return Err(Status::invalid_argument("template_name is required"));
         }
         let template_name = template_name.to_string();
-        if request.typst_source.is_empty() {
-            return Err(Status::invalid_argument("typst_source is required"));
-        }
-        if request.typst_compiler_version.trim().is_empty() {
-            return Err(Status::invalid_argument(
-                "typst_compiler_version is required",
-            ));
-        }
-        let template_version = register_typst_template_version(
-            &self.db_pool,
-            TypstTemplateVersionInput {
-                schema_id,
-                template_name,
-                source_code: request.typst_source,
-                typst_compiler_version: request.typst_compiler_version,
-                created_by: changed_by,
-            },
-        )
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to register Typst template version: {error}"))
-        })?;
-        let run = create_run(
-            &self.db_pool,
-            DocumentDataRunInput {
-                schema_id,
-                created_by: changed_by,
-            },
-        )
-        .await
-        .map_err(|error| {
-            crate::error::internal(format!("Failed to create document data run: {error}"))
-        })?;
-
+        let primary_source = request
+            .source_records
+            .first()
+            .cloned()
+            .ok_or_else(|| Status::invalid_argument("At least one source record is required"))?;
+        let profile_name = primary_source.profile_name.clone();
         let source_records = request
             .source_records
             .into_iter()
@@ -160,29 +211,31 @@ impl DocumentDataService for DocumentDataServiceImpl {
             })
             .collect::<Vec<_>>();
 
-        let result = save_snapshot_version(
+        let result = generate_document(
             &self.db_pool,
-            DocumentDataSnapshotInput {
-                document_run_id: run.id,
+            GeneratedDocumentInput {
                 schema_id,
+                profile_name,
+                source_table_definition_id: primary_source.table_def_id,
+                source_table_name: primary_source.table_name,
+                source_record_id: primary_source.record_id,
                 source_records: serde_json::Value::Array(source_records),
-                template_version_id: template_version.id,
+                template_name,
                 data,
-                change_kind: DocumentDataChangeKind::Generated,
-                changed_by,
+                created_by: changed_by,
             },
         )
         .await
         .map_err(|error| {
-            crate::error::internal(format!("Failed to save generated print JSON: {error}"))
+            crate::error::internal(format!("Failed to generate document: {error}"))
         })?;
 
         Ok(Response::new(SaveDocumentResponse {
             document_id: result.snapshot.document_run_id,
             snapshot_id: result.snapshot.id,
             version_number: result.snapshot.version_number,
-            template_version_id: template_version.id,
-            template_version: template_version.version,
+            template_version_id: result.template_version.id,
+            template_version: result.template_version.version,
         }))
     }
 
@@ -437,12 +490,13 @@ fn snapshot_to_document(snapshot: DocumentDataSnapshotRow) -> Document {
 fn template_version_to_proto(version: TypstTemplateVersionRow) -> TypstTemplateVersion {
     TypstTemplateVersion {
         id: version.id,
-        schema_id: version.schema_id,
+        template_id: version.template_id,
         template_name: version.template_name,
         version: version.version,
         source_code: version.source_code,
         source_sha256: version.source_sha256,
         typst_compiler_version: version.typst_compiler_version,
         created_at: version.created_at.to_string(),
+        input_table_name: version.input_table_name,
     }
 }

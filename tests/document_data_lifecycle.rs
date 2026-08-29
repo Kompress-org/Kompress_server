@@ -1,14 +1,19 @@
 #[path = "common/mod.rs"]
 mod test_support;
 
+use common::proto::komp_ac::table_definition::{
+    ColumnDefinition, PostTableDefinitionRequest,
+};
 use serde_json::json;
 use server::document_data::{
     DocumentDataChangeKind, DocumentDataRunInput, DocumentDataSnapshotInput,
-    TypstTemplateVersionInput, create_run, register_typst_template_version,
+    GeneratedDocumentInput, TypstTemplateVersionInput, create_run, generate_document,
+    list_enabled_typst_templates, list_typst_templates, register_typst_template_version,
     save_snapshot_version,
 };
+use server::table_definition::{create_invoice_template_table, post_table_definition};
 
-use crate::test_support::{setup_isolated_db, test_profile_name};
+use crate::test_support::{setup_isolated_db, test_profile_name, unique_profile_name};
 
 #[tokio::test]
 async fn generated_document_pins_immutable_data_source_and_compiler_versions() {
@@ -22,13 +27,13 @@ async fn generated_document_pins_immutable_data_source_and_compiler_versions() {
 
     let first = register_typst_template_version(
         &pool,
-        template_input(schema_id, "#let invoice = 1", "typst 0.13.1"),
+        template_input("#let invoice = 1", "typst 0.13.1"),
     )
     .await
     .unwrap();
     let reused = register_typst_template_version(
         &pool,
-        template_input(schema_id, "#let invoice = 1", "typst 0.13.1"),
+        template_input("#let invoice = 1", "typst 0.13.1"),
     )
     .await
     .unwrap();
@@ -37,7 +42,7 @@ async fn generated_document_pins_immutable_data_source_and_compiler_versions() {
 
     let changed = register_typst_template_version(
         &pool,
-        template_input(schema_id, "#let invoice = 2", "typst 0.13.1"),
+        template_input("#let invoice = 2", "typst 0.13.1"),
     )
     .await
     .unwrap();
@@ -45,7 +50,7 @@ async fn generated_document_pins_immutable_data_source_and_compiler_versions() {
 
     let compiler_changed = register_typst_template_version(
         &pool,
-        template_input(schema_id, "#let invoice = 2", "typst 0.14.0"),
+        template_input("#let invoice = 2", "typst 0.14.0"),
     )
     .await
     .unwrap();
@@ -76,7 +81,7 @@ async fn generated_document_pins_immutable_data_source_and_compiler_versions() {
     .unwrap();
     assert_eq!(saved.snapshot.template_version_id, first.id);
 
-    assert_eq!(first.source_code, "#let invoice = 1");
+    assert!(first.source_code.ends_with("#let invoice = 1"));
     assert_eq!(saved.snapshot.data["number"], "INV-001");
 
     assert!(
@@ -117,15 +122,165 @@ async fn generated_document_pins_immutable_data_source_and_compiler_versions() {
     );
 }
 
-fn template_input(
-    schema_id: i64,
-    source_code: &str,
-    compiler: &str,
-) -> TypstTemplateVersionInput {
+#[tokio::test]
+async fn enabling_a_global_template_installs_tables_and_generation_uses_its_version() {
+    let pool = setup_isolated_db().await;
+    let profile_name = unique_profile_name();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: profile_name.clone(),
+            table_name: "customers".to_string(),
+            columns: vec![ColumnDefinition {
+                name: "name".to_string(),
+                field_type: "TEXT".to_string(),
+                required: true,
+                rounding: 0,
+                quantity_ledger: false,
+                boolean_ledger: 0,
+                currency: String::new(),
+            }],
+            indexes: Vec::new(),
+            global: false,
+            accounting_currency: "EUR".to_string(),
+            rate_source_id: "ecb".to_string(),
+            foreign_currencies: Vec::new(),
+            row_display_columns: vec!["name".to_string()],
+            generated_aliases: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let xaa = register_typst_template_version(
+        &pool,
+        TypstTemplateVersionInput {
+            template_name: "xaa".to_string(),
+            input_table_name: "sales_invoice".to_string(),
+            source_code: r#"#let komp_ac_fields = (
+                "invoice.number",
+                "items[].description",
+            )"#
+            .to_string(),
+            typst_compiler_version: "typst 0.13.1".to_string(),
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    register_typst_template_version(
+        &pool,
+        TypstTemplateVersionInput {
+            template_name: "xbb".to_string(),
+            input_table_name: "credit_note".to_string(),
+            source_code: r#"#let komp_ac_fields = ("credit_note.number",)"#.to_string(),
+            typst_compiler_version: "typst 0.13.1".to_string(),
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    let global_search = list_typst_templates(&pool, "xaa", 20).await.unwrap();
+    assert_eq!(global_search.len(), 1);
+    assert_eq!(global_search[0].template_name, "xaa");
+    create_invoice_template_table(
+        &pool,
+        common::proto::komp_ac::table_definition::CreateInvoiceTemplateTableRequest {
+            profile_name: profile_name.clone(),
+            template_name: "xaa".to_string(),
+            row_display_columns: vec!["number".to_string()],
+        },
+    )
+    .await
+    .unwrap();
+    let xaa_latest = register_typst_template_version(
+        &pool,
+        TypstTemplateVersionInput {
+            template_name: "xaa".to_string(),
+            input_table_name: "sales_invoice".to_string(),
+            source_code: r#"#let komp_ac_fields = (
+                "invoice.number",
+                "items[].description",
+            )
+            #let visual_revision = 2"#
+                .to_string(),
+            typst_compiler_version: "typst 0.13.1".to_string(),
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+    let visible = list_enabled_typst_templates(&pool, &profile_name)
+        .await
+        .unwrap();
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].template_name, "xaa");
+    assert_eq!(visible[0].id, xaa_latest.id);
+
+    let (schema_id, source_table_definition_id) =
+        sqlx::query_as::<_, (i64, i64)>(
+            r#"SELECT profile.id, definition.id
+               FROM schemas profile
+               JOIN table_definitions definition ON definition.schema_id = profile.id
+               WHERE profile.name = $1 AND definition.table_name = 'sales_invoice'"#,
+        )
+        .bind(&profile_name)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let insert_source = format!(
+        r#"INSERT INTO "{profile_name}"."sales_invoice" ("1") VALUES ('INV-001') RETURNING id"#
+    );
+    let source_record_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(insert_source))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    let generated = generate_document(
+        &pool,
+        GeneratedDocumentInput {
+            schema_id,
+            profile_name: profile_name.clone(),
+            source_table_definition_id,
+            source_table_name: "sales_invoice".to_string(),
+            source_record_id,
+            source_records: json!([{
+                "profile_name": profile_name.clone(),
+                "table_name": "sales_invoice",
+                "table_def_id": source_table_definition_id,
+                "record_id": source_record_id
+            }]),
+            template_name: "xaa".to_string(),
+            data: json!({"number": "INV-001"}),
+            created_by: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(generated.template_version.id, xaa_latest.id);
+    let local_enablement = format!(
+        r#"SELECT template_name, template_id, input_table_name, root_table_definition_id
+           FROM "{profile_name}"."enabled_invoice_templates""#
+    );
+    let enabled = sqlx::query_as::<_, (String, i64, String, i64)>(sqlx::AssertSqlSafe(
+        local_enablement,
+    ))
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(enabled.0, "xaa");
+    assert_eq!(enabled.1, xaa.template_id);
+    assert_eq!(enabled.2, "sales_invoice");
+    assert_eq!(enabled.3, source_table_definition_id);
+}
+
+fn template_input(source_code: &str, compiler: &str) -> TypstTemplateVersionInput {
     TypstTemplateVersionInput {
-        schema_id,
         template_name: "invoice.typ".to_string(),
-        source_code: source_code.to_string(),
+        input_table_name: "sales_invoice".to_string(),
+        source_code: format!(
+            "#let komp_ac_fields = (\"invoice.number\",)\n{source_code}"
+        ),
         typst_compiler_version: compiler.to_string(),
         created_by: None,
     }

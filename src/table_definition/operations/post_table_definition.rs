@@ -8,6 +8,7 @@ use crate::accounting::{
 use crate::catalog::object_naming::{MAX_IDENTIFIER_LENGTH, MAX_TABLE_NAME_LENGTH};
 use crate::catalog::table_resolution::GLOBAL_SCHEMA_NAME;
 use crate::column_types::money::normalize_currency_code;
+use crate::document_data::provision_enabled_invoice_templates_system_table;
 use crate::quantity_ledger::{QUANTITY_LEDGER_TABLE_NAME, provision_quantity_ledger_system_table};
 use crate::table_definition::managed_table::{
     ManagedColumnDefinition, ManagedTableDefinition, ManagedTableKind, create_managed_table,
@@ -808,6 +809,7 @@ pub(crate) async fn execute_table_definition(
             })?,
         )
         .await?;
+        provision_enabled_invoice_templates_system_table(tx, schema_id, &profile_name).await?;
     }
     if !global && account_column.is_some() {
         provision_journal_system_table(

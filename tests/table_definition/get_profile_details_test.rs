@@ -95,7 +95,7 @@ async fn creating_an_ordinary_profile_table_does_not_enable_accounting() {
         }),
     )
     .await
-    .expect("ordinary and quantity-ledger tables must be visible in profile details")
+    .expect("ordinary and profile system tables must be visible in profile details")
     .into_inner();
 
     let table_names = response
@@ -103,19 +103,23 @@ async fn creating_an_ordinary_profile_table_does_not_enable_accounting() {
         .iter()
         .map(|table| table.name.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(table_names, vec!["customers", "quantity_ledger"]);
+    assert_eq!(
+        table_names,
+        vec!["customers", "enabled_invoice_templates", "quantity_ledger"]
+    );
     let managed_tables = response
         .tables
         .iter()
         .filter(|table| table.name != "customers")
         .collect::<Vec<_>>();
-    assert_eq!(managed_tables.len(), 1);
-    assert_eq!(managed_tables[0].name, "quantity_ledger");
-    assert_eq!(managed_tables[0].table_kind, "system");
-    assert!(managed_tables[0]
-        .column_behaviors
-        .values()
-        .all(|behavior| behavior.read_only));
+    assert_eq!(managed_tables.len(), 2);
+    assert!(managed_tables.iter().all(|table| {
+        table.table_kind == "system"
+            && table
+                .column_behaviors
+                .values()
+                .all(|behavior| behavior.read_only)
+    }));
 
     let physical_tables = sqlx::query_as::<_, (String, String)>(
         r#"SELECT relation.relname, relation.relkind::TEXT
@@ -123,7 +127,7 @@ async fn creating_an_ordinary_profile_table_does_not_enable_accounting() {
            JOIN pg_namespace namespace ON namespace.oid = relation.relnamespace
            WHERE namespace.nspname = $1
              AND relation.relname IN ('ledger_accounts', 'custom_exchange_rates',
-                 'general_ledger', 'journal_lines', 'quantity_ledger')
+                 'general_ledger', 'journal_lines', 'enabled_invoice_templates', 'quantity_ledger')
            ORDER BY relation.relname"#,
     )
     .bind(&profile_name)
@@ -132,7 +136,10 @@ async fn creating_an_ordinary_profile_table_does_not_enable_accounting() {
     .expect("managed accounting relations must be inspectable");
     assert_eq!(
         physical_tables,
-        vec![("quantity_ledger".to_string(), "r".to_string())]
+        vec![
+            ("enabled_invoice_templates".to_string(), "r".to_string()),
+            ("quantity_ledger".to_string(), "r".to_string()),
+        ]
     );
 }
 
@@ -276,7 +283,7 @@ async fn get_profile_details_returns_tables_and_scripts() {
     .into_inner();
 
     assert_eq!(response.profile_name, profile_name);
-    assert_eq!(response.tables.len(), 2);
+    assert_eq!(response.tables.len(), 3);
 
     let table = response
         .tables

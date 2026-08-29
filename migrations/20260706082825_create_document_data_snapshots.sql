@@ -1,8 +1,16 @@
-CREATE TABLE typst_template_versions (
+CREATE TABLE typst_templates (
     id BIGSERIAL PRIMARY KEY,
-    schema_id BIGINT NOT NULL REFERENCES schemas(id),
     template_name TEXT NOT NULL CHECK (btrim(template_name) <> ''),
     canonical_template_name TEXT GENERATED ALWAYS AS (lower(btrim(template_name))) STORED,
+    input_table_name TEXT NOT NULL CHECK (btrim(input_table_name) <> ''),
+    created_by UUID REFERENCES users(id),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (canonical_template_name)
+);
+
+CREATE TABLE typst_template_versions (
+    id BIGSERIAL PRIMARY KEY,
+    template_id BIGINT NOT NULL REFERENCES typst_templates(id) ON DELETE RESTRICT,
     version INTEGER NOT NULL CHECK (version > 0),
     source_code TEXT NOT NULL CHECK (source_code <> ''),
     source_sha256 TEXT NOT NULL CHECK (source_sha256 ~ '^[0-9a-f]{64}$'),
@@ -65,34 +73,37 @@ CREATE INDEX idx_document_data_snapshots_source_records
 
 CREATE UNIQUE INDEX idx_typst_template_versions_number
     ON typst_template_versions (
-        schema_id,
-        canonical_template_name,
+        template_id,
         version
     );
 
 CREATE INDEX idx_typst_template_versions_latest
     ON typst_template_versions (
-        schema_id,
-        canonical_template_name,
+        template_id,
         version DESC
     );
 
 CREATE INDEX idx_document_data_snapshots_template_version
     ON document_data_snapshots (template_version_id);
 
-CREATE FUNCTION reject_typst_template_version_mutation()
+CREATE FUNCTION reject_typst_template_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 BEGIN
-    RAISE EXCEPTION 'Typst template versions are immutable';
+    RAISE EXCEPTION 'Typst templates and versions are immutable';
 END;
 $$;
 
 CREATE TRIGGER reject_typst_template_version_update
 BEFORE UPDATE OR DELETE ON typst_template_versions
 FOR EACH ROW
-EXECUTE FUNCTION reject_typst_template_version_mutation();
+EXECUTE FUNCTION reject_typst_template_mutation();
+
+CREATE TRIGGER reject_typst_template_update
+BEFORE UPDATE OR DELETE ON typst_templates
+FOR EACH ROW
+EXECUTE FUNCTION reject_typst_template_mutation();
 
 CREATE FUNCTION protect_generated_document_payload()
 RETURNS TRIGGER
@@ -133,3 +144,54 @@ CREATE TRIGGER protect_generated_document_payload
 BEFORE UPDATE ON document_data_snapshots
 FOR EACH ROW
 EXECUTE FUNCTION protect_generated_document_payload();
+
+CREATE FUNCTION protect_enabled_invoice_template()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    expected_schema_id BIGINT := TG_ARGV[0]::BIGINT;
+    stored_template_name TEXT;
+    stored_input_table_name TEXT;
+    root_schema_id BIGINT;
+    root_table_name TEXT;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        RAISE EXCEPTION 'Enabled invoice templates cannot be deleted directly';
+    END IF;
+    SELECT template_name, input_table_name
+    INTO stored_template_name, stored_input_table_name
+    FROM typst_templates
+    WHERE id = NEW.template_id;
+    SELECT schema_id, table_name INTO root_schema_id, root_table_name
+    FROM table_definitions
+    WHERE id = NEW.root_table_definition_id;
+    IF stored_template_name IS DISTINCT FROM NEW.template_name
+       OR stored_input_table_name IS DISTINCT FROM NEW.input_table_name
+       OR root_schema_id IS DISTINCT FROM expected_schema_id
+       OR root_table_name IS DISTINCT FROM NEW.input_table_name THEN
+        RAISE EXCEPTION 'Enabled invoice template references are inconsistent';
+    END IF;
+    IF TG_OP = 'INSERT' THEN
+        RETURN NEW;
+    END IF;
+    IF ROW(
+        NEW.template_id,
+        NEW.template_name,
+        NEW.input_table_name,
+        NEW.root_table_definition_id,
+        NEW.deleted,
+        NEW.created_at
+    ) IS DISTINCT FROM ROW(
+        OLD.template_id,
+        OLD.template_name,
+        OLD.input_table_name,
+        OLD.root_table_definition_id,
+        OLD.deleted,
+        OLD.created_at
+    ) THEN
+        RAISE EXCEPTION 'Enabled invoice template references are immutable';
+    END IF;
+    RETURN NEW;
+END;
+$$;

@@ -268,6 +268,13 @@ pub async fn create_test_profile(pool: &PgPool) -> String {
         )))
         .await
         .expect("Failed to create isolated test profile schema");
+    server::document_data::provision_enabled_invoice_templates_system_table(
+        &mut transaction,
+        schema_id,
+        &profile_name,
+    )
+    .await
+    .expect("Failed to provision enabled invoice templates for test profile");
     transaction
         .commit()
         .await
