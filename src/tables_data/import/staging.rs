@@ -67,6 +67,7 @@ pub(crate) async fn stage(
     import_id: Uuid,
     actor_id: Uuid,
     table_name: &str,
+    expected_table_revision: i64,
     rows: Vec<TableDataImportRow>,
 ) -> Result<(i64, i64), Status> {
     if rows.is_empty() {
@@ -79,14 +80,19 @@ pub(crate) async fn stage(
             "Import chunk supports at most {MAX_STAGE_ROWS} rows"
         )));
     }
+    if expected_table_revision <= 0 {
+        return Err(Status::invalid_argument(
+            "Expected import-contract revision must be positive",
+        ));
+    }
 
     let staged_rows = i64::try_from(rows.len())
         .map_err(|_| Status::invalid_argument("Import chunk is too large"))?;
     let mut transaction = pool.begin().await.map_err(|error| {
         crate::error::internal(format!("Failed to start staging transaction: {error}"))
     })?;
-    let status = sqlx::query_scalar::<_, String>(
-        r#"SELECT status FROM table_data_imports
+    let session = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT status, profile_name FROM table_data_imports
            WHERE id = $1 AND actor_id = $2 FOR UPDATE"#,
     )
     .bind(import_id)
@@ -94,8 +100,66 @@ pub(crate) async fn stage(
     .fetch_optional(&mut *transaction)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to lock import session: {error}")))?;
-    if status.as_deref() != Some("staging") {
+    let Some((status, profile_name)) = session else {
         return Err(Status::not_found("Import session not found"));
+    };
+    if status != "staging" {
+        return Err(Status::not_found("Import session not found"));
+    }
+
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        &mut *transaction,
+        &profile_name,
+        table_name,
+    )
+    .await?;
+    let current_revision = sqlx::query_scalar::<_, i64>(
+        "SELECT import_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR SHARE",
+    )
+    .bind(resolved.table_definition_id)
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to lock import table definition: {error}")))?
+    .ok_or_else(|| Status::failed_precondition("Import table definition changed; prepare the import again"))?;
+    if expected_table_revision != current_revision {
+        return Err(revision_changed(
+            &resolved.table_name,
+            expected_table_revision,
+            current_revision,
+        ));
+    }
+
+    let staged_definition = sqlx::query_as::<_, (i64, i64)>(
+        r#"SELECT table_definition_id, import_revision
+           FROM table_data_import_staged_tables
+           WHERE import_id = $1 AND table_name = $2 FOR UPDATE"#,
+    )
+    .bind(import_id)
+    .bind(&resolved.table_name)
+    .fetch_optional(&mut *transaction)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load staged table definition: {error}")))?;
+    if let Some((table_definition_id, table_revision)) = staged_definition {
+        if table_definition_id != resolved.table_definition_id || table_revision != current_revision {
+            return Err(revision_changed(
+                &resolved.table_name,
+                table_revision,
+                current_revision,
+            ));
+        }
+    } else {
+        sqlx::query(
+            r#"INSERT INTO table_data_import_staged_tables
+               (import_id, table_name, table_definition_id, import_revision)
+               VALUES ($1, $2, $3, $4)"#,
+        )
+        .bind(import_id)
+        .bind(&resolved.table_name)
+        .bind(resolved.table_definition_id)
+        .bind(current_revision)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to snapshot import table definition: {error}")))?;
     }
 
     let mut insert = QueryBuilder::<Postgres>::new(
@@ -104,7 +168,7 @@ pub(crate) async fn stage(
     insert.push_values(rows, |mut values, row| {
         values
             .push_bind(import_id)
-            .push_bind(table_name)
+            .push_bind(&resolved.table_name)
             .push_bind(row.encode_to_vec());
     });
     insert
@@ -151,8 +215,8 @@ pub(crate) async fn staged_tables_for_actor(
         return Ok((profile_name, Vec::new(), inserted_rows));
     }
     let tables = sqlx::query_scalar::<_, String>(
-        r#"SELECT DISTINCT staged.table_name
-           FROM table_data_import_staged_rows staged
+        r#"SELECT staged.table_name
+           FROM table_data_import_staged_tables staged
            JOIN table_data_imports import ON import.id = staged.import_id
            WHERE import.id = $1 AND import.actor_id = $2
            ORDER BY staged.table_name"#,
@@ -163,6 +227,16 @@ pub(crate) async fn staged_tables_for_actor(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load staged tables: {error}")))?;
     Ok((profile_name, tables, None))
+}
+
+pub(crate) fn revision_changed(
+    table_name: &str,
+    expected_revision: i64,
+    current_revision: i64,
+) -> Status {
+    Status::failed_precondition(format!(
+        "Table '{table_name}' import contract changed after preparation (expected revision {expected_revision}, current revision {current_revision}); prepare the import again"
+    ))
 }
 
 pub(crate) async fn abort(pool: &PgPool, import_id: Uuid, actor_id: Uuid) -> Result<bool, Status> {

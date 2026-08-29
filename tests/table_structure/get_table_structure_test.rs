@@ -137,9 +137,10 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
     assert!(deleted.system);
     assert!(deleted.writable);
     assert!(deleted.may_omit);
+    assert!(!deleted.accepts_null);
     assert_eq!(
         deleted.accepted_value_kinds,
-        vec![ImportValueKind::Null as i32, ImportValueKind::Boolean as i32]
+        vec![ImportValueKind::Boolean as i32]
     );
 
     let number = field("number");

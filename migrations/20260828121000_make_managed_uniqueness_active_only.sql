@@ -7,7 +7,7 @@ BEGIN
                physical_table.relname AS table_name,
                unique_constraint.conname AS constraint_name,
                unique_constraint.condeferrable AS deferrable,
-               unique_constraint.connullsnotdistinct AS nulls_not_distinct,
+               constraint_index.indnullsnotdistinct AS nulls_not_distinct,
                string_agg(format('%I', column_definition.attname), ', ' ORDER BY key.ordinality)
                    AS key_columns
         FROM table_definitions definition
@@ -19,6 +19,8 @@ BEGIN
         JOIN pg_constraint unique_constraint
           ON unique_constraint.conrelid = physical_table.oid
          AND unique_constraint.contype = 'u'
+        JOIN pg_index constraint_index
+          ON constraint_index.indexrelid = unique_constraint.conindid
         CROSS JOIN LATERAL unnest(unique_constraint.conkey)
             WITH ORDINALITY AS key(attnum, ordinality)
         JOIN pg_attribute column_definition
@@ -38,7 +40,7 @@ BEGIN
                  physical_table.relname,
                  unique_constraint.conname,
                  unique_constraint.condeferrable,
-                 unique_constraint.connullsnotdistinct
+                 constraint_index.indnullsnotdistinct
     LOOP
         IF uniqueness.deferrable THEN
             RAISE EXCEPTION

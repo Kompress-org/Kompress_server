@@ -23,6 +23,13 @@ pub async fn get_table_import_descriptor(
     )
     .await?;
     let table_name = resolved.table_name.clone();
+    let (table_revision, columns_json) = sqlx::query_as::<_, (i64, serde_json::Value)>(
+        "SELECT import_revision, columns FROM table_definitions WHERE id = $1",
+    )
+    .bind(resolved.table_definition_id)
+    .fetch_one(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Import table metadata lookup failed: {error}")))?;
     let mut structures = super::query::get_table_structure(
         db_pool,
         GetTableStructureRequest {
@@ -36,13 +43,6 @@ pub async fn get_table_import_descriptor(
         .remove(&table_name)
         .ok_or_else(|| crate::error::internal("Import table structure is missing"))?;
 
-    let (table_revision, columns_json) = sqlx::query_as::<_, (i64, serde_json::Value)>(
-        "SELECT row_revision, columns FROM table_definitions WHERE id = $1",
-    )
-    .bind(resolved.table_definition_id)
-    .fetch_one(db_pool)
-    .await
-    .map_err(|error| crate::error::internal(format!("Import table metadata lookup failed: {error}")))?;
     let stored_columns: Vec<ColumnDefinition> = serde_json::from_value(columns_json)
         .map_err(|error| crate::error::internal(format!("Import column metadata is invalid: {error}")))?;
     let mappings = load_table_column_mappings(
@@ -92,7 +92,7 @@ pub async fn get_table_import_descriptor(
                 && !system
                 && (required_by_name.get(column.name.as_str()).copied().unwrap_or(false)
                     || script_targets.contains(&column.name));
-            let accepts_null = writable && !required;
+            let accepts_null = writable && !required && column.name != "deleted";
             let accepted_value_kinds = accepted_value_kinds(
                 writable,
                 accepts_null,
@@ -107,7 +107,7 @@ pub async fn get_table_import_descriptor(
                 storage_type: column.data_type,
                 writable,
                 required,
-                may_omit: writable && !required,
+                may_omit: writable && (!required || column.name == "deleted"),
                 accepts_null,
                 system,
                 generated: column.generated,
@@ -117,6 +117,20 @@ pub async fn get_table_import_descriptor(
             }
         })
         .collect();
+
+    let current_revision = sqlx::query_scalar::<_, i64>(
+        "SELECT import_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE",
+    )
+    .bind(resolved.table_definition_id)
+    .fetch_optional(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Import table revision verification failed: {error}")))?
+    .ok_or_else(|| Status::failed_precondition("Table changed while its import descriptor was being prepared; request it again"))?;
+    if current_revision != table_revision {
+        return Err(Status::aborted(
+            "Table changed while its import descriptor was being prepared; request it again",
+        ));
+    }
 
     Ok(GetTableImportDescriptorResponse {
         requested_profile_name,

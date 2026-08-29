@@ -87,6 +87,55 @@ async fn commit_attempt(
         });
     }
 
+    let staged_definitions = sqlx::query(
+        r#"SELECT table_name, table_definition_id, import_revision
+           FROM table_data_import_staged_tables
+           WHERE import_id = $1 ORDER BY table_name"#,
+    )
+    .bind(import_id)
+    .fetch_all(&mut *transaction)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load staged table definitions: {error}")))?;
+    let mut staged_table_names = HashSet::with_capacity(staged_definitions.len());
+    for staged_definition in staged_definitions {
+        let table_name: String = staged_definition
+            .try_get("table_name")
+            .map_err(|error| crate::error::internal(format!("Invalid staged table definition: {error}")))?;
+        let expected_table_id: i64 = staged_definition
+            .try_get("table_definition_id")
+            .map_err(|error| crate::error::internal(format!("Invalid staged table id: {error}")))?;
+        let expected_revision: i64 = staged_definition
+            .try_get("import_revision")
+            .map_err(|error| crate::error::internal(format!("Invalid staged table revision: {error}")))?;
+        let resolved = crate::catalog::table_resolution::resolve_visible_table(
+            &mut *transaction,
+            &profile_name,
+            &table_name,
+        )
+        .await
+        .map_err(|_| Status::failed_precondition(format!(
+            "Table '{table_name}' changed after import preparation; prepare the import again"
+        )))?;
+        let current_revision = sqlx::query_scalar::<_, i64>(
+            "SELECT import_revision FROM table_definitions WHERE id = $1 AND deleted = FALSE FOR SHARE",
+        )
+        .bind(resolved.table_definition_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to lock import table definition: {error}")))?
+        .ok_or_else(|| Status::failed_precondition(format!(
+            "Table '{table_name}' changed after import preparation; prepare the import again"
+        )))?;
+        if resolved.table_definition_id != expected_table_id || current_revision != expected_revision {
+            return Err(super::staging::revision_changed(
+                &table_name,
+                expected_revision,
+                current_revision,
+            ));
+        }
+        staged_table_names.insert(table_name);
+    }
+
     let staged = sqlx::query(
         r#"SELECT table_name, row_payload
            FROM table_data_import_staged_rows
@@ -121,6 +170,11 @@ async fn commit_attempt(
                 "Import changed while it was being authorized; retry the import",
             ));
         }
+        if !staged_table_names.contains(&table_name) {
+            return Err(Status::failed_precondition(
+                "Import table definition snapshot is missing; prepare the import again",
+            ));
+        }
         let decoded = TableDataImportRow::decode(payload.as_slice()).map_err(|error| {
             crate::error::internal(format!("Stored import row could not be decoded: {error}"))
         })?;
@@ -146,6 +200,11 @@ async fn commit_attempt(
         .execute(&mut *transaction)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to clear staged rows: {error}")))?;
+    sqlx::query("DELETE FROM table_data_import_staged_tables WHERE import_id = $1")
+        .bind(import_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to clear staged table definitions: {error}")))?;
     sqlx::query(
         r#"UPDATE table_data_imports
            SET status = 'committed', inserted_rows = $2, updated_at = CURRENT_TIMESTAMP

@@ -48,6 +48,44 @@ fn text(value: &str) -> Value {
     }
 }
 
+async fn import_contract_revision(
+    pool: &sqlx::PgPool,
+    profile_name: &str,
+    table_name: &str,
+) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        r#"SELECT definition.import_revision
+           FROM table_definitions definition
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1 AND definition.table_name = $2"#,
+    )
+    .bind(profile_name)
+    .bind(table_name)
+    .fetch_one(pool)
+    .await
+    .expect("import contract revision must exist")
+}
+
+async fn bump_table_definition_revision(
+    pool: &sqlx::PgPool,
+    profile_name: &str,
+    table_name: &str,
+) {
+    sqlx::query(
+        r#"UPDATE table_definitions definition
+           SET row_display_columns = row_display_columns
+           FROM schemas profile
+           WHERE profile.id = definition.schema_id
+             AND profile.name = $1
+             AND definition.table_name = $2"#,
+    )
+    .bind(profile_name)
+    .bind(table_name)
+    .execute(pool)
+    .await
+    .expect("test must change the table definition revision");
+}
+
 /// A parent whose rows are displayed under `parent_display_columns`, and a
 /// child that links to it.
 async fn linked_tables(
@@ -343,6 +381,8 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
         TableDataImportRow { data }
     };
 
+    let expected_table_revision =
+        import_contract_revision(&context.pool, &context.profile_name, CHILD_TABLE).await;
     let import_id = service
         .begin_table_data_import(import_request(
             actor_id,
@@ -361,6 +401,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
                 import_id: import_id.clone(),
                 table_name: CHILD_TABLE.to_string(),
                 rows: vec![row("valid", "aaa"), row("invalid", "missing")],
+                expected_table_revision,
             },
         ))
         .await
@@ -409,6 +450,7 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
                 import_id: import_id.clone(),
                 table_name: CHILD_TABLE.to_string(),
                 rows: vec![row("first", "aaa"), row("second", "aaa")],
+                expected_table_revision,
             },
         ))
         .await
@@ -446,4 +488,127 @@ async fn staged_import_failure_rolls_back_and_success_consumes_the_session() {
             .into_inner()
             .success
     );
+}
+
+#[tokio::test]
+#[parallel(db)]
+async fn import_refuses_a_changed_table_definition_at_stage_and_commit() {
+    let context = tables_displayed_by_name().await;
+    let _ = server::auth::rbac::init_rbac(&context.pool).await;
+    insert_parent(&context, &[("name", "aaa")]).await;
+    let actor_id: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE role = 'superadmin'")
+        .fetch_one(&context.pool)
+        .await
+        .expect("test superadmin must exist");
+    let (indexer_tx, _indexer_rx) = mpsc::channel(16);
+    let service = TablesDataService {
+        db_pool: context.pool.clone(),
+        indexer_tx,
+    };
+    let row = || TableDataImportRow {
+        data: HashMap::from([
+            ("label".to_string(), text("one")),
+            (LINK_ALIAS.to_string(), text("aaa")),
+        ]),
+    };
+
+    let stale_revision = import_contract_revision(
+        &context.pool,
+        &context.profile_name,
+        CHILD_TABLE,
+    )
+    .await;
+    bump_table_definition_revision(&context.pool, &context.profile_name, CHILD_TABLE).await;
+    let import_id = service
+        .begin_table_data_import(import_request(
+            actor_id,
+            BeginTableDataImportRequest {
+                profile_name: context.profile_name.clone(),
+            },
+        ))
+        .await
+        .expect("import session must begin")
+        .into_inner()
+        .import_id;
+    let missing_revision = service
+        .stage_table_data_import(import_request(
+            actor_id,
+            StageTableDataImportRequest {
+                import_id: import_id.clone(),
+                table_name: CHILD_TABLE.to_string(),
+                rows: vec![row()],
+                expected_table_revision: 0,
+            },
+        ))
+        .await
+        .expect_err("staging must require an import-contract revision");
+    assert_eq!(missing_revision.code(), tonic::Code::InvalidArgument);
+    let stale = service
+        .stage_table_data_import(import_request(
+            actor_id,
+            StageTableDataImportRequest {
+                import_id: import_id.clone(),
+                table_name: CHILD_TABLE.to_string(),
+                rows: vec![row()],
+                expected_table_revision: stale_revision,
+            },
+        ))
+        .await
+        .expect_err("staging must reject a stale descriptor revision");
+    assert_eq!(stale.code(), tonic::Code::FailedPrecondition);
+    service
+        .abort_table_data_import(import_request(
+            actor_id,
+            AbortTableDataImportRequest { import_id },
+        ))
+        .await
+        .expect("stale import must remain abortable");
+
+    let current_revision = import_contract_revision(
+        &context.pool,
+        &context.profile_name,
+        CHILD_TABLE,
+    )
+    .await;
+    let import_id = service
+        .begin_table_data_import(import_request(
+            actor_id,
+            BeginTableDataImportRequest {
+                profile_name: context.profile_name.clone(),
+            },
+        ))
+        .await
+        .expect("replacement import session must begin")
+        .into_inner()
+        .import_id;
+    service
+        .stage_table_data_import(import_request(
+            actor_id,
+            StageTableDataImportRequest {
+                import_id: import_id.clone(),
+                table_name: CHILD_TABLE.to_string(),
+                rows: vec![row()],
+                expected_table_revision: current_revision,
+            },
+        ))
+        .await
+        .expect("current descriptor revision must stage");
+    bump_table_definition_revision(&context.pool, &context.profile_name, CHILD_TABLE).await;
+    let changed = service
+        .commit_table_data_import(import_request(
+            actor_id,
+            CommitTableDataImportRequest { import_id },
+        ))
+        .await
+        .expect_err("commit must reject a definition changed after staging");
+    assert_eq!(changed.code(), tonic::Code::FailedPrecondition);
+
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT COUNT(*)::BIGINT FROM \"{}\".\"{}\"",
+        context.profile_name, CHILD_TABLE
+    )))
+    .fetch_one(&context.pool)
+    .await
+    .expect("child rows must be countable");
+    assert_eq!(count, 0);
 }

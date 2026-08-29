@@ -60,6 +60,20 @@ fn import_request<T>(actor_id: Uuid, message: T) -> Request<T> {
     request
 }
 
+async fn import_contract_revision(pool: &PgPool, profile_name: &str, table_name: &str) -> i64 {
+    sqlx::query_scalar(
+        r#"SELECT definition.import_revision
+           FROM table_definitions definition
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1 AND definition.table_name = $2"#,
+    )
+    .bind(profile_name)
+    .bind(table_name)
+    .fetch_one(pool)
+    .await
+    .expect("import contract revision must exist")
+}
+
 /// The account catalogue is a dynamic table, so defining one provisions the
 /// profile's books and the accounts themselves are rows in it.
 async fn setup_accounting_db(accounts: &[&str]) -> (PgPool, String) {
@@ -145,6 +159,8 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
             ("deleted".into(), bool_value(true)),
         ]),
     };
+    let expected_table_revision =
+        import_contract_revision(&pool, &profile_name, "chart_of_accounts").await;
     let import_id = service
         .begin_table_data_import(import_request(
             actor_id,
@@ -153,7 +169,7 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
             },
         ))
         .await
-        .expect("legacy import must begin")
+        .expect("import must begin")
         .into_inner()
         .import_id;
     service
@@ -163,6 +179,7 @@ async fn imported_deleted_duplicates_restore_safely_and_keep_navigation_exact() 
                 import_id: import_id.clone(),
                 table_name: "chart_of_accounts".into(),
                 rows: vec![deleted_account(), deleted_account()],
+                expected_table_revision,
             },
         ))
         .await
@@ -747,6 +764,8 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
         db_pool: pool.clone(),
         indexer_tx,
     };
+    let expected_table_revision =
+        import_contract_revision(&pool, &profile_name, "atomic_journal_rows").await;
     let import_id = service
         .begin_table_data_import(import_request(
             actor_id,
@@ -765,6 +784,7 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
                 import_id: import_id.clone(),
                 table_name: "atomic_journal_rows".to_string(),
                 rows: vec![row("ATOMIC01", "10.00", "0"), row("ATOMIC02", "0", "0")],
+                expected_table_revision,
             },
         ))
         .await

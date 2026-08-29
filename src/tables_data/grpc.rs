@@ -310,6 +310,7 @@ impl TablesData for TablesDataService {
             import_id,
             actor_id,
             &request.table_name,
+            request.expected_table_revision,
             request.rows,
         )
         .await?;
