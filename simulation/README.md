@@ -1,52 +1,44 @@
-# ERP simulation
+# Compact ERP simulation
 
-## Run it
+This fixture creates three user tables in the `slovakia_demo` profile:
 
-Start the Komp AC server, then from the server directory run:
+- `accounts` — an `account` column plus a label and category;
+- `accounting` — an `accounting` column plus a document type and note;
+- `transactions` — ordinary date, text, money, and status fields.
+
+Run it with the server running on `localhost:50051`:
 
 ```bash
 bash simulation/run_simulation.sh
 ```
 
-This performs, in order:
-
-1. runtime table-definition and Steel-script registration;
-2. Slovak company, VAT, contacts, warehouse, and starter data import;
-3. ten named products, five suppliers, six customers, China import declarations, and
-   five months of varied purchase, receipt, sales, and shipment data.
-
-The profile is `slovakia_demo`. The helper automatically creates/logs in these demo
-accounts using only their usernames and stores fresh JWT Bearer tokens:
+The loader creates 1,000 base rows in each table, then adds a marked 30-line
+`J-LONG-30` journal to `accounting` (1,030 accounting rows total). It commits the
+account catalogue first so accounting references resolve, then imports the
+accounting and ordinary rows together in one atomic table-data import. The base
+accounting rows are paired into 500 balanced journals; the long journal has 15
+debits and 15 matching credits.
+Set `ERP_ROW_COUNT` to another positive even number up to 10,000 when needed:
 
 ```bash
-admin   -> admin role
-filipko -> accountant role
+ERP_ROW_COUNT=2000 bash simulation/run_simulation.sh
 ```
 
-The loader is resumable. If it stops halfway, run the same command again; existing
-table definitions and Steel scripts are left untouched, while stable idempotency keys
-reuse completed writes and continue with the remaining work. A clean reset is still
-required if the database contains data created by an older version of these scripts, or
-if you intentionally want a completely empty demo.
+`ERP_PROFILE`, `ERP_AUTH_SERVER`, and `ERP_TOKEN_DIR` can also be overridden. The
+loader skips a completed import, resumes after a completed account phase, and
+rejects other partial states; use a fresh profile when changing the requested row count.
 
-## Useful commands
+The scripts require `grpcurl` and `jq`. The authentication helper uses the
+passwordless built-in `admin` account (or `superadmin` for older local databases),
+creates or logs in `filipko` with the demo password `accountant`, assigns the
+`accountant` role, and grants it access to the profile data.
+Set `ERP_DEMO_PASSWORD` to change that password.
+
+Useful checks:
 
 ```bash
-bash -n simulation/run_simulation.sh
 bash -n simulation/bootstrap_erp.sh
 bash -n simulation/seed_demo_data.sh
 bash -n simulation/simulate_activity.sh
+bash -n simulation/run_simulation.sh
 ```
-
-Use `analytics_graph_queries.md` in the web UI analytics screen. It contains only
-read-only PostgreSQL `SELECT` queries and the graph type for each query.
-
-## Configuration
-
-```bash
-ERP_AUTH_SERVER=localhost:50051
-ERP_TOKEN_DIR=/tmp/komp_ac-erp-tokens
-```
-
-The scripts assume `localhost:50051`, profile `slovakia_demo`, and EUR unless these
-values are changed in the scripts.

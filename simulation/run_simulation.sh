@@ -5,21 +5,22 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/erp_auth.sh"
 authenticate_erp_users
 ADMIN_BEARER="$(cat "$ERP_TOKEN_DIR/admin.bearer")"
+PROFILE="${ERP_PROFILE:-slovakia_demo}"
 
 if grpcurl -plaintext \
   -H "authorization: $ADMIN_BEARER" \
-  -d '{}' "$ERP_AUTH_SERVER" komp_ac.table_definition.TableDefinition/GetProfileTree \
-  | jq -e '.profiles[]? | select(.name == "slovakia_demo")' >/dev/null; then
-  printf 'Existing ERP tables and Steel scripts found; leaving them unchanged.\n'
+  -d "{\"profile_name\":\"$PROFILE\"}" "$ERP_AUTH_SERVER" komp_ac.table_definition.TableDefinition/GetProfileDetails \
+  | jq -e \
+      '[.tables[]?.name] as $tables |
+       (["accounts", "accounting", "transactions"] | all(.[]; . as $table | $tables | index($table) != null))' \
+      >/dev/null; then
+  printf 'Existing compact ERP tables found; leaving definitions unchanged.\n'
 else
-  printf 'Bootstrapping runtime ERP tables and Steel scripts...\n'
+  printf 'Bootstrapping compact ERP tables...\n'
   bash "$SCRIPT_DIR/bootstrap_erp.sh"
 fi
 
-printf 'Loading Slovak master and starter data...\n'
+printf 'Loading bulk demo data...\n'
 bash "$SCRIPT_DIR/seed_demo_data.sh"
 
-printf 'Creating five months of operational activity...\n'
-bash "$SCRIPT_DIR/simulate_activity.sh"
-
-printf 'ERP simulation completed for profile slovakia_demo.\n'
+printf 'ERP simulation completed for profile %s.\n' "$PROFILE"
