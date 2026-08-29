@@ -92,7 +92,8 @@ pub async fn get_table_import_descriptor(
                 && !system
                 && (required_by_name.get(column.name.as_str()).copied().unwrap_or(false)
                     || script_targets.contains(&column.name));
-            let accepts_null = writable && !required && column.name != "deleted";
+            let deleted = column.name == "deleted";
+            let accepts_null = writable && !required && !deleted;
             let accepted_value_kinds = accepted_value_kinds(
                 writable,
                 accepts_null,
@@ -107,7 +108,7 @@ pub async fn get_table_import_descriptor(
                 storage_type: column.data_type,
                 writable,
                 required,
-                may_omit: writable && (!required || column.name == "deleted"),
+                may_omit: writable && (!required || deleted),
                 accepts_null,
                 system,
                 generated: column.generated,
