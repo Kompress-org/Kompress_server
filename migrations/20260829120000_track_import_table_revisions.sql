@@ -6,57 +6,7 @@ CREATE TABLE table_data_import_staged_tables (
     PRIMARY KEY (import_id, table_name)
 );
 
-ALTER TABLE table_definitions
-ADD COLUMN import_revision BIGINT NOT NULL DEFAULT 1
-    CHECK (import_revision > 0);
-
-CREATE OR REPLACE FUNCTION public.bump_table_definition_revisions()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-AS $$
-BEGIN
-    IF NEW.import_revision IS DISTINCT FROM OLD.import_revision
-       AND ROW(
-           NEW.deleted,
-           NEW.table_name,
-           NEW.columns,
-           NEW.indexes,
-           NEW.table_kind,
-           NEW.is_global,
-           NEW.row_display_columns,
-           NEW.created_at,
-           NEW.schema_id,
-           NEW.root_table_definition_id
-       ) IS NOT DISTINCT FROM ROW(
-           OLD.deleted,
-           OLD.table_name,
-           OLD.columns,
-           OLD.indexes,
-           OLD.table_kind,
-           OLD.is_global,
-           OLD.row_display_columns,
-           OLD.created_at,
-           OLD.schema_id,
-           OLD.root_table_definition_id
-       ) THEN
-        NEW.row_revision := OLD.row_revision;
-        NEW.import_revision := OLD.import_revision + 1;
-    ELSE
-        NEW.row_revision := OLD.row_revision + 1;
-        NEW.import_revision := OLD.import_revision + 1;
-    END IF;
-    RETURN NEW;
-END;
-$$;
-
-DROP TRIGGER bump_table_definition_row_revision ON table_definitions;
-
-CREATE TRIGGER bump_table_definition_row_revision
-BEFORE UPDATE ON table_definitions
-FOR EACH ROW
-EXECUTE FUNCTION public.bump_table_definition_revisions();
-
-CREATE OR REPLACE FUNCTION public.bump_import_table_revision_from_script()
+CREATE FUNCTION public.bump_import_table_revision_from_script()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
@@ -77,7 +27,7 @@ AFTER INSERT OR UPDATE OR DELETE ON table_scripts
 FOR EACH ROW
 EXECUTE FUNCTION public.bump_import_table_revision_from_script();
 
-CREATE OR REPLACE FUNCTION public.bump_import_table_revision_from_validation()
+CREATE FUNCTION public.bump_import_table_revision_from_validation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
@@ -98,7 +48,7 @@ AFTER INSERT OR UPDATE OR DELETE ON table_validation_rules
 FOR EACH ROW
 EXECUTE FUNCTION public.bump_import_table_revision_from_validation();
 
-CREATE OR REPLACE FUNCTION public.bump_import_table_revision_from_column()
+CREATE FUNCTION public.bump_import_table_revision_from_column()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
@@ -119,7 +69,7 @@ AFTER INSERT OR UPDATE OR DELETE ON table_definition_columns
 FOR EACH ROW
 EXECUTE FUNCTION public.bump_import_table_revision_from_column();
 
-CREATE OR REPLACE FUNCTION public.bump_import_table_revision_from_link()
+CREATE FUNCTION public.bump_import_table_revision_from_link()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
@@ -140,7 +90,7 @@ AFTER INSERT OR UPDATE OR DELETE ON table_definition_links
 FOR EACH ROW
 EXECUTE FUNCTION public.bump_import_table_revision_from_link();
 
-CREATE OR REPLACE FUNCTION public.bump_link_sources_after_target_presentation_change()
+CREATE FUNCTION public.bump_link_sources_after_target_presentation_change()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$

@@ -1,6 +1,6 @@
 -- Main table definitions
 
-CREATE OR REPLACE FUNCTION public.bump_row_revision()
+CREATE FUNCTION public.bump_row_revision()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
@@ -10,10 +10,50 @@ BEGIN
 END;
 $$;
 
+CREATE FUNCTION public.bump_table_definition_revisions()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF NEW.import_revision IS DISTINCT FROM OLD.import_revision
+       AND ROW(
+           NEW.deleted,
+           NEW.table_name,
+           NEW.columns,
+           NEW.indexes,
+           NEW.table_kind,
+           NEW.is_global,
+           NEW.row_display_columns,
+           NEW.created_at,
+           NEW.schema_id,
+           NEW.root_table_definition_id
+       ) IS NOT DISTINCT FROM ROW(
+           OLD.deleted,
+           OLD.table_name,
+           OLD.columns,
+           OLD.indexes,
+           OLD.table_kind,
+           OLD.is_global,
+           OLD.row_display_columns,
+           OLD.created_at,
+           OLD.schema_id,
+           OLD.root_table_definition_id
+       ) THEN
+        NEW.row_revision := OLD.row_revision;
+        NEW.import_revision := OLD.import_revision + 1;
+    ELSE
+        NEW.row_revision := OLD.row_revision + 1;
+        NEW.import_revision := OLD.import_revision + 1;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
 CREATE TABLE table_definitions (
     id BIGSERIAL PRIMARY KEY,
     deleted BOOLEAN NOT NULL DEFAULT FALSE,
     row_revision BIGINT NOT NULL DEFAULT 1 CHECK (row_revision > 0),
+    import_revision BIGINT NOT NULL DEFAULT 1 CHECK (import_revision > 0),
     table_name TEXT NOT NULL,
     canonical_table_name TEXT GENERATED ALWAYS AS (lower(table_name)) STORED,
     columns JSONB NOT NULL,
@@ -34,7 +74,7 @@ CREATE TABLE table_definitions (
 CREATE TRIGGER bump_table_definition_row_revision
 BEFORE UPDATE ON table_definitions
 FOR EACH ROW
-EXECUTE FUNCTION public.bump_row_revision();
+EXECUTE FUNCTION public.bump_table_definition_revisions();
 
 CREATE INDEX idx_table_definitions_root
     ON table_definitions (root_table_definition_id)

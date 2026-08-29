@@ -14,7 +14,7 @@ CREATE TABLE table_navigation_blocks (
 CREATE INDEX idx_table_navigation_blocks_lookup
     ON table_navigation_blocks (table_definition_id, block_number);
 
-CREATE OR REPLACE FUNCTION public.track_table_navigation_visibility()
+CREATE FUNCTION public.track_table_navigation_visibility()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 SECURITY DEFINER
