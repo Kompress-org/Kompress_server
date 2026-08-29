@@ -655,13 +655,13 @@ async fn insert_transfer_rows(
                     script.target_column
                 ))
             })?;
-            let (mut output, effects) = result.into_strings_and_quantity_effects();
+            let (mut output, effects, boolean_effects) = result.into_strings_and_ledger_effects();
             let output = output
                 .pop()
                 .ok_or_else(|| crate::error::internal("Accounting transfer script returned no value"))?;
             apply_transfer_script_output(row, &script.target_column, &output)?;
             values.insert(script.target_column.clone(), output);
-            quantity_effects.push((script.id, effects));
+            quantity_effects.push((script.id, effects, boolean_effects));
         }
 
         let source_account = serde_json::to_string(&row.account_segments).map_err(|error| {
@@ -694,7 +694,7 @@ async fn insert_transfer_rows(
             .map_err(|error| {
                 crate::error::internal(format!("Failed to materialize accounting transfer: {error}"))
             })?;
-        for (script_id, effects) in quantity_effects {
+        for (script_id, effects, boolean_effects) in quantity_effects {
             crate::quantity_ledger::reconcile_script_quantity_effects(
                 tx,
                 &definition.profile_name,
@@ -703,6 +703,7 @@ async fn insert_transfer_rows(
                 script_id,
                 &values,
                 &effects,
+                &boolean_effects,
             )
             .await?;
         }

@@ -36,6 +36,7 @@ struct PreparedColumn {
     rounding: MoneyRounding,
     currency: Option<String>,
     quantity_ledger: bool,
+    boolean_ledger_operator: i32,
     required: bool,
     /// Display name of the column this was generated from, and what it is to
     /// that column. Resolved to a physical column when the rows are written.
@@ -52,6 +53,7 @@ struct SqlColumnAddition {
     rounding: MoneyRounding,
     currency: Option<String>,
     quantity_ledger: bool,
+    boolean_ledger_operator: i32,
     generated_from: Option<String>,
     generated_role: Option<&'static str>,
     required: bool,
@@ -193,6 +195,7 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
             rounding,
             currency,
             quantity_ledger: column.quantity_ledger,
+            boolean_ledger_operator: column.boolean_ledger_operator,
             required: column.required,
             generated_from,
             generated_role,
@@ -321,6 +324,7 @@ pub(crate) async fn execute_add_columns(
                 rounding: column.rounding,
                 currency: column.currency,
                 quantity_ledger: column.quantity_ledger,
+                boolean_ledger_operator: column.boolean_ledger_operator,
                 required: column.required,
                 generated_from: column.generated_from,
                 generated_role: column.generated_role,
@@ -386,6 +390,7 @@ pub(crate) async fn execute_add_columns(
             quantity_ledger: column.quantity_ledger,
             currency: column.currency.clone().unwrap_or_default(),
             required: column.required,
+            boolean_ledger_operator: column.boolean_ledger_operator,
         });
     }
     stored_indexes.extend(prepared.indexes.iter().cloned());
@@ -586,7 +591,11 @@ fn generate_alter_table_sql(
                 );
             }
             let ledger_clause = if column.quantity_ledger {
-                " NOT NULL DEFAULT 0"
+                if column.field_type.eq_ignore_ascii_case("boolean") {
+                    " NOT NULL DEFAULT FALSE"
+                } else {
+                    " NOT NULL DEFAULT 0"
+                }
             } else {
                 ""
             };

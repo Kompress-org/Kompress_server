@@ -664,9 +664,9 @@ async fn put_table_data_attempt(
             ))
         })?;
 
-        let (mut script_output_vec, quantity_effects) =
-            script_result.into_strings_and_quantity_effects();
-        quantity_effects_by_script.push((script_id, quantity_effects));
+        let (mut script_output_vec, quantity_effects, boolean_effects) =
+            script_result.into_strings_and_ledger_effects();
+        quantity_effects_by_script.push((script_id, quantity_effects, boolean_effects));
 
         let script_output = script_output_vec
             .pop()
@@ -1059,7 +1059,7 @@ async fn put_table_data_attempt(
         }
     };
 
-    for (script_id, effects) in quantity_effects_by_script {
+    for (script_id, effects, boolean_effects) in quantity_effects_by_script {
         crate::quantity_ledger::reconcile_script_quantity_effects(
             &mut tx,
             &profile_name,
@@ -1068,6 +1068,7 @@ async fn put_table_data_attempt(
             script_id,
             &final_context_data,
             &effects,
+            &boolean_effects,
         )
         .await?;
     }

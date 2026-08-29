@@ -36,6 +36,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
                 ColumnDefinition {
                     required: false,
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     rounding: 0,
                     name: "amount".to_string(),
                     field_type: "text".to_string(),
@@ -44,6 +45,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
                 ColumnDefinition {
                     required: false,
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     rounding: 0,
                     name: "status".to_string(),
                     field_type: "text".to_string(),

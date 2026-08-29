@@ -41,6 +41,7 @@ async fn a_read_only_role_can_get_and_hydrate_table_scripts() {
                 ColumnDefinition {
                     required: false,
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     rounding: 0,
                     name: "amount".to_string(),
                     field_type: "NUMERIC(10, 2)".to_string(),
@@ -49,6 +50,7 @@ async fn a_read_only_role_can_get_and_hydrate_table_scripts() {
                 ColumnDefinition {
                     required: false,
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     rounding: 0,
                     name: "total".to_string(),
                     field_type: "NUMERIC(10, 2)".to_string(),

@@ -33,6 +33,7 @@ const REGISTERED_FUNCTIONS: &[&str] = &[
     "has-var?",
     "quantity-add",
     "quantity-subtract",
+    "boolean-contribute",
     "money?",
     "money-new",
     "money-add",

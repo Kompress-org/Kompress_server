@@ -54,7 +54,7 @@ pub fn roles_of(function: &str) -> Option<DatabaseCall> {
         },
         // (quantity-add <link> <column of what the link reaches> <amount>)
         // The amount is an expression and may hold further calls.
-        "quantity-add" | "quantity-subtract" => DatabaseCall {
+        "quantity-add" | "quantity-subtract" | "boolean-contribute" => DatabaseCall {
             argument_count: 4,
             named_columns: vec![
                 (1, ArgumentRole::LinkAnchor),
@@ -82,7 +82,7 @@ pub fn roles_of(function: &str) -> Option<DatabaseCall> {
 /// Where a call's own arguments stop being names and start being expressions
 /// that may hold further calls.
 pub fn nested_expressions_start_at(function: &str) -> Option<usize> {
-    matches!(function, "quantity-add" | "quantity-subtract").then_some(3)
+    matches!(function, "quantity-add" | "quantity-subtract" | "boolean-contribute").then_some(3)
 }
 
 #[cfg(test)]

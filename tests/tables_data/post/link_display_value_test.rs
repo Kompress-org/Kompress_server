@@ -38,6 +38,7 @@ fn column(name: &str, field_type: &str) -> ColumnDefinition {
         field_type: field_type.to_string(),
         rounding: 0,
         quantity_ledger: false,
+        boolean_ledger_operator: 0,
         currency: String::new(),
     }
 }

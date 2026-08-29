@@ -360,6 +360,7 @@ async fn resolve_source_column(
             // profile keeps its accounting books in another currency.
             rounding: rounding.into(),
             quantity_ledger: false,
+            boolean_ledger_operator: 0,
             currency: currency.unwrap_or_default(),
             required: false,
         },

@@ -79,6 +79,7 @@ fn generated_columns(spec: &ColumnTypeSpec) -> Result<Vec<GeneratedColumn>, Stat
         field_type: spec.name.to_string(),
         rounding: MoneyRounding::None.into(),
         quantity_ledger: false,
+        boolean_ledger_operator: 0,
         currency: String::new(),
         required: false,
     };

@@ -154,17 +154,40 @@ pub fn is_accounting_transfer_source_type(field_type: &str) -> bool {
 }
 
 pub fn validate_quantity_ledger_column(column: &ColumnDefinition) -> Result<(), Status> {
+    use common::proto::komp_ac::table_definition::BooleanLedgerOperator;
+
     if !column.quantity_ledger {
+        if column.boolean_ledger_operator != BooleanLedgerOperator::Unspecified as i32 {
+            return Err(Status::invalid_argument(format!(
+                "Column '{}' selects a Boolean ledger operator without enabling its ledger",
+                column.name
+            )));
+        }
         return Ok(());
     }
 
     let field_type = column.field_type.to_ascii_lowercase();
     if matches!(field_type.as_str(), "int" | "bigint" | "numeric" | "money") {
+        if column.boolean_ledger_operator != BooleanLedgerOperator::Unspecified as i32 {
+            return Err(Status::invalid_argument(format!(
+                "Numeric quantity-ledger column '{}' cannot use a Boolean operator",
+                column.name
+            )));
+        }
+        return Ok(());
+    }
+
+    if field_type == "boolean"
+        && matches!(
+            BooleanLedgerOperator::try_from(column.boolean_ledger_operator),
+            Ok(BooleanLedgerOperator::Any | BooleanLedgerOperator::All)
+        )
+    {
         return Ok(());
     }
 
     Err(Status::invalid_argument(format!(
-        "Quantity-ledger column '{}' must use INT, BIGINT, NUMERIC, or MONEY",
+        "Quantity-ledger column '{}' must use INT, BIGINT, NUMERIC, MONEY, or BOOLEAN with ANY/ALL",
         column.name
     )))
 }
@@ -477,6 +500,7 @@ pub fn expand_generated_columns(
                     field_type: companion_type.to_string(),
                     rounding,
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     currency: if companion_type == "money" {
                         column.currency.clone()
                     } else {
@@ -552,6 +576,7 @@ pub fn expand_generated_columns(
                     field_type: companion_type.to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     currency: String::new(),
                     required: false,
                 }));
@@ -589,6 +614,7 @@ pub fn expand_generated_columns(
                     field_type: companion_type.to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     currency: String::new(),
                     required: false,
                 },
@@ -672,6 +698,7 @@ mod tests {
             field_type: field_type.to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
+            boolean_ledger_operator: 0,
             currency: String::new(),
         required: false,
         }

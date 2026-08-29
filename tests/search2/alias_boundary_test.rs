@@ -47,6 +47,7 @@ async fn search2_accepts_aliases_and_rejects_real_column_names() {
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition { required: false,
                 quantity_ledger: false,
+                boolean_ledger_operator: 0,
                 rounding: 0,
                 name: "customer_name".to_string(),
                 field_type: "text".to_string(),
@@ -142,6 +143,7 @@ async fn search2_casts_public_link_filters_to_the_physical_bigint_type() {
             vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
+                boolean_ledger_operator: 0,
                 rounding: 0,
                 name: "adresar".to_string(),
                 field_type: "link(adresar)".to_string(),
@@ -226,6 +228,7 @@ async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() 
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition { required: false,
                 quantity_ledger: false,
+                boolean_ledger_operator: 0,
                 rounding: 0,
                 name: "customer_name".to_string(),
                 field_type: "text".to_string(),
@@ -291,6 +294,7 @@ async fn legacy_search_omits_row_and_link_version_columns() {
             vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
+                boolean_ledger_operator: 0,
                 rounding: 0,
                 name: "name".to_string(),
                 field_type: "text".to_string(),
@@ -302,6 +306,7 @@ async fn legacy_search_omits_row_and_link_version_columns() {
             vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
+                boolean_ledger_operator: 0,
                 rounding: 0,
                 name: "adresar".to_string(),
                 field_type: "link(adresar)".to_string(),

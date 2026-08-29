@@ -369,7 +369,7 @@ impl DatabaseDependencyExtractor {
                 };
                 Dependency::new(table, DependencyType::ColumnAccess { column })
             }
-            "quantity-add" | "quantity-subtract" => {
+            "quantity-add" | "quantity-subtract" | "boolean-contribute" => {
                 let table = match Self::literal_argument(list, 1, function) {
                     Ok(value) => value,
                     Err(error) => return self.set_error(error),
@@ -381,11 +381,12 @@ impl DatabaseDependencyExtractor {
                 Dependency::new(
                     table,
                     DependencyType::QuantityEffect {
-                        operation: if function == "quantity-add" {
-                            "add".to_string()
-                        } else {
-                            "sub".to_string()
-                        },
+                        operation: match function.as_str() {
+                            "quantity-add" => "add",
+                            "quantity-subtract" => "sub",
+                            _ => "boolean",
+                        }
+                        .to_string(),
                         column,
                     },
                 )

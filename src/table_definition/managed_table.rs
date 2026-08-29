@@ -397,7 +397,11 @@ async fn generate_table_sql(
                 ));
             }
             let ledger_clause = if column.quantity_ledger {
-                " NOT NULL DEFAULT 0"
+                if column.field_type.eq_ignore_ascii_case("boolean") {
+                    " NOT NULL DEFAULT FALSE"
+                } else {
+                    " NOT NULL DEFAULT 0"
+                }
             } else {
                 ""
             };

@@ -136,7 +136,7 @@ impl ColumnTypeSpec {
 pub const COLUMN_TYPE_CATALOG: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::declarable("text").projection_atomic(),
     ColumnTypeSpec::declarable(ACCOUNT_FIELD_TYPE).creation_only(),
-    ColumnTypeSpec::declarable("boolean").projection_atomic(),
+    ColumnTypeSpec::declarable("boolean").projection_atomic().quantity_ledger(),
     ColumnTypeSpec::declarable("phone"),
     ColumnTypeSpec::declarable("iban"),
     ColumnTypeSpec::declarable("credit_card").projection_atomic(),
@@ -197,6 +197,7 @@ mod tests {
             field_type: field_type.to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
+            boolean_ledger_operator: 0,
             currency: String::new(),
             required: false,
         }

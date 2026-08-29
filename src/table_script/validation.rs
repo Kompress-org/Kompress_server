@@ -735,6 +735,7 @@ fn infer_call_type(
         "quantity-add" | "quantity-subtract" => {
             return infer_money_expression_type(&list.args[3], column_types);
         }
+        "boolean-contribute" => return Ok(ScriptValueType::Boolean),
         _ => {}
     }
 
@@ -855,8 +856,8 @@ pub(crate) async fn validate_quantity_effect_targets(
 ) -> Result<(), Status> {
     for dependency in dependencies {
         let DependencyType::QuantityEffect {
+            operation,
             column: target_column,
-            ..
         } = &dependency.dependency_type
         else {
             continue;
@@ -900,6 +901,15 @@ pub(crate) async fn validate_quantity_effect_targets(
             return Err(Status::invalid_argument(format!(
                 "Quantity operation target '{}.{}' is not quantity-ledger backed",
                 target_table, target_column
+            )));
+        }
+        let boolean_effect = operation == "boolean";
+        if boolean_effect != column.field_type.eq_ignore_ascii_case("boolean") {
+            return Err(Status::invalid_argument(format!(
+                "{} operation cannot target '{}.{}'",
+                if boolean_effect { "Boolean ledger" } else { "Numeric quantity" },
+                target_table,
+                target_column
             )));
         }
     }

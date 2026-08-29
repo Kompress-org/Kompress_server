@@ -697,9 +697,9 @@ async fn post_table_data_attempt(
         script_engine_ms += script_engine_started.elapsed().as_millis();
         script_execution_ms += elapsed_ms;
 
-        let (mut script_output, quantity_effects) =
-            script_result.into_strings_and_quantity_effects();
-        quantity_effects_by_script.push((script_id, quantity_effects));
+        let (mut script_output, quantity_effects, boolean_effects) =
+            script_result.into_strings_and_ledger_effects();
+        quantity_effects_by_script.push((script_id, quantity_effects, boolean_effects));
 
         let expected_value = script_output
             .pop()
@@ -1081,7 +1081,7 @@ async fn post_table_data_attempt(
     };
 
     let quantity_reconciliation_started = Instant::now();
-    for (script_id, effects) in quantity_effects_by_script {
+    for (script_id, effects, boolean_effects) in quantity_effects_by_script {
         crate::quantity_ledger::reconcile_script_quantity_effects(
             &mut *tx,
             &profile_name,
@@ -1090,6 +1090,7 @@ async fn post_table_data_attempt(
             script_id,
             &string_data_for_scripts,
             &effects,
+            &boolean_effects,
         )
         .await?;
     }

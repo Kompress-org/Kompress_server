@@ -123,6 +123,13 @@ pub(crate) fn register(engine: &mut Engine) {
             Ok(amount)
         },
     );
+    engine.register_fn(
+        "boolean-contribute",
+        |table: String, column: String, value: bool| -> Result<SteelVal, String> {
+            current_context()?.record_boolean_effect(table, column, value)?;
+            Ok(SteelVal::BoolV(value))
+        },
+    );
 
     engine.register_fn("has-var?", |name: String| -> bool {
         current_context()
@@ -150,6 +157,7 @@ pub struct SteelContext {
     present_variables: HashSet<String>,
     target_money_currency: Option<String>,
     quantity_effects: Arc<Mutex<Vec<QuantityEffect>>>,
+    boolean_effects: Arc<Mutex<Vec<BooleanLedgerEffect>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -165,6 +173,13 @@ pub struct QuantityEffect {
     pub target_column: String,
     pub amount: Decimal,
     pub money_currency: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BooleanLedgerEffect {
+    pub target_table: String,
+    pub target_column: String,
+    pub value: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -197,6 +212,7 @@ impl SteelContext {
             present_variables,
             target_money_currency,
             quantity_effects: Arc::new(Mutex::new(Vec::new())),
+            boolean_effects: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -250,6 +266,30 @@ impl SteelContext {
             .lock()
             .map(|effects| effects.clone())
             .map_err(|_| "Quantity ledger effect state is unavailable".to_string())
+    }
+
+    pub fn record_boolean_effect(
+        &self,
+        target_table: String,
+        target_column: String,
+        value: bool,
+    ) -> Result<(), String> {
+        self.boolean_effects
+            .lock()
+            .map_err(|_| "Boolean ledger effect state is unavailable".to_string())?
+            .push(BooleanLedgerEffect {
+                target_table,
+                target_column,
+                value,
+            });
+        Ok(())
+    }
+
+    pub fn boolean_effects(&self) -> Result<Vec<BooleanLedgerEffect>, String> {
+        self.boolean_effects
+            .lock()
+            .map(|effects| effects.clone())
+            .map_err(|_| "Boolean ledger effect state is unavailable".to_string())
     }
 
     pub fn steel_get_column(&self, table: &str, column: &str) -> Result<SteelVal, SteelVal> {

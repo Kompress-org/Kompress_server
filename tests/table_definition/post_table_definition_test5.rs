@@ -181,6 +181,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
             field_type: "link(customers_146053)".into(),
             rounding: 0,
             quantity_ledger: false,
+            boolean_ledger_operator: 0,
             currency: String::new(),
         },
         ColumnDefinition { required: false,
@@ -188,6 +189,7 @@ async fn test_fk_column_name_uniqueness_collision(#[future] pool: PgPool) {
             field_type: "link(suppliers_146053)".into(),
             rounding: 0,
             quantity_ledger: false,
+            boolean_ledger_operator: 0,
             currency: String::new(),
         },
     ],
@@ -241,6 +243,7 @@ async fn test_cross_schema_references_prevented(#[future] pool: PgPool) {
             field_type: "link(users)".into(),
             rounding: 0,
             quantity_ledger: false,
+            boolean_ledger_operator: 0,
             currency: String::new(),
         },
     ],
@@ -321,6 +324,7 @@ async fn test_table_creation_with_many_foreign_keys(#[future] pool: PgPool) {
             field_type: format!("link(target_table_{})", i),
             rounding: 0,
             quantity_ledger: false,
+            boolean_ledger_operator: 0,
             currency: String::new(),
         })
         .collect();

@@ -46,6 +46,7 @@ fn text_value(value: &str) -> Value {
 fn text_column(name: &str) -> ColumnDefinition {
     ColumnDefinition { required: false,
         quantity_ledger: false,
+        boolean_ledger_operator: 0,
         name: name.to_string(),
         field_type: "text".to_string(),
         rounding: MoneyRounding::None.into(),
@@ -62,6 +63,7 @@ fn indexer_channel() -> mpsc::Sender<IndexCommand> {
 fn int_column(name: &str) -> ColumnDefinition {
     ColumnDefinition { required: false,
         quantity_ledger: false,
+        boolean_ledger_operator: 0,
         name: name.to_string(),
         field_type: "int".to_string(),
         rounding: MoneyRounding::None.into(),
@@ -130,6 +132,7 @@ async fn invoice_and_lines(pool: &PgPool) {
                     field_type: "link(invoice)".into(),
                     rounding: 0,
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     currency: String::new(),
                 },
                 int_column("amount"),

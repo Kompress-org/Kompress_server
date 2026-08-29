@@ -42,6 +42,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
                 ColumnDefinition {
                     required: false,
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     rounding: 0,
                     name: "amount".to_string(),
                     field_type: "text".to_string(),
@@ -50,6 +51,7 @@ async fn create_table(pool: &PgPool, profile_name: &str, table_name: &str) -> i6
                 ColumnDefinition {
                     required: false,
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     rounding: 0,
                     name: "status".to_string(),
                     field_type: "text".to_string(),
@@ -312,6 +314,7 @@ async fn accounting_transfer_connectors_remain_non_renameable() {
             columns: vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
+                boolean_ledger_operator: 0,
                 rounding: 0,
                 name: "accounting_transfer".to_string(),
                 field_type: "accounting_transfer".to_string(),
@@ -357,6 +360,7 @@ async fn accounting_account_link_alias_is_renameable() {
             columns: vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
+                boolean_ledger_operator: 0,
                 rounding: 0,
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),
@@ -558,6 +562,7 @@ async fn validation_storage_keeps_the_real_column_name_across_alias_rename() {
             columns: vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
+                boolean_ledger_operator: 0,
                 rounding: 0,
                 name: "reference".to_string(),
                 field_type: "text".to_string(),
@@ -873,6 +878,7 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
                 ColumnDefinition {
                     required: false,
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     rounding: 0,
                     name: "dodavatel".to_string(),
                     field_type: "link(adresar)".to_string(),
@@ -881,6 +887,7 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
                 ColumnDefinition {
                     required: false,
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     rounding: 0,
                     name: "odberatel".to_string(),
                     field_type: "link(adresar)".to_string(),
@@ -984,6 +991,7 @@ async fn a_link_added_to_an_existing_table_creates_its_foreign_key() {
             columns: vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
+                boolean_ledger_operator: 0,
                 rounding: 0,
                 name: "dodavatel".to_string(),
                 field_type: "link(adresar)".to_string(),
@@ -1072,6 +1080,7 @@ async fn a_column_alias_may_end_in_id() {
             columns: vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
+                boolean_ledger_operator: 0,
                 rounding: 0,
                 name: "external_id".to_string(),
                 field_type: "text".to_string(),
@@ -1117,6 +1126,7 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
                 ColumnDefinition {
                     required: false,
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     rounding: 0,
                     name: "odberatel".to_string(),
                     field_type: "link(adresar)".to_string(),
@@ -1125,6 +1135,7 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
                 ColumnDefinition {
                     required: false,
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     rounding: 0,
                     name: "cislo".to_string(),
                     field_type: "text".to_string(),
@@ -1206,6 +1217,7 @@ async fn a_table_name_may_end_in_id() {
             columns: vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
+                boolean_ledger_operator: 0,
                 rounding: 0,
                 name: "zdroj".to_string(),
                 field_type: "link(external_id)".to_string(),
@@ -1240,6 +1252,7 @@ async fn a_late_link_is_validated_before_the_table_is_altered() {
         columns: vec![ColumnDefinition {
             required: false,
             quantity_ledger: false,
+            boolean_ledger_operator: 0,
             rounding: 0,
             name: name.to_string(),
             field_type: field_type.to_string(),
@@ -1315,6 +1328,7 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
                 ColumnDefinition {
                     required: false,
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     rounding: 0,
                     name: "total".into(),
                     field_type: "numeric".into(),
@@ -1323,6 +1337,7 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
                 ColumnDefinition {
                     required: false,
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     rounding: 0,
                     name: "dodavatel".into(),
                     field_type: "link(adresar)".into(),
@@ -1331,6 +1346,7 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
                 ColumnDefinition {
                     required: false,
                     quantity_ledger: false,
+                    boolean_ledger_operator: 0,
                     rounding: 0,
                     name: "odberatel".into(),
                     field_type: "link(adresar)".into(),
