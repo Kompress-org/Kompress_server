@@ -628,7 +628,7 @@ async fn insert_transfer_rows(
 
     for row in rows {
         let mut values = transfer_row_values(source.id, row)?;
-        let mut quantity_effects = Vec::new();
+        let mut ledger_effects = Vec::new();
         for script in scripts
             .iter()
             .filter(|script| is_transfer_target_column(&script.target_column))
@@ -655,13 +655,13 @@ async fn insert_transfer_rows(
                     script.target_column
                 ))
             })?;
-            let (mut output, effects, boolean_effects) = result.into_strings_and_ledger_effects();
+            let (mut output, effects) = result.into_strings_and_ledger_effects();
             let output = output
                 .pop()
                 .ok_or_else(|| crate::error::internal("Accounting transfer script returned no value"))?;
             apply_transfer_script_output(row, &script.target_column, &output)?;
             values.insert(script.target_column.clone(), output);
-            quantity_effects.push((script.id, effects, boolean_effects));
+            ledger_effects.push((script.id, effects));
         }
 
         let source_account = serde_json::to_string(&row.account_segments).map_err(|error| {
@@ -694,7 +694,7 @@ async fn insert_transfer_rows(
             .map_err(|error| {
                 crate::error::internal(format!("Failed to materialize accounting transfer: {error}"))
             })?;
-        for (script_id, effects, boolean_effects) in quantity_effects {
+        for (script_id, effects) in ledger_effects {
             crate::quantity_ledger::reconcile_script_quantity_effects(
                 tx,
                 &definition.profile_name,
@@ -702,8 +702,17 @@ async fn insert_transfer_rows(
                 inserted_id,
                 script_id,
                 &values,
-                &effects,
-                &boolean_effects,
+                &effects.quantity,
+            )
+            .await?;
+            crate::boolean_ledger::reconcile_script_effects(
+                tx,
+                &definition.profile_name,
+                definition.table_definition_id,
+                inserted_id,
+                script_id,
+                &values,
+                &effects.boolean,
             )
             .await?;
         }

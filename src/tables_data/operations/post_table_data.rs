@@ -628,7 +628,7 @@ async fn post_table_data_attempt(
     .map_err(|e| crate::error::internal(format!("Failed to fetch scripts: {}", e)))?;
     let script_fetch_ms = phase_start.elapsed().as_millis();
 
-    let mut quantity_effects_by_script = Vec::new();
+    let mut ledger_effects_by_script = Vec::new();
     let mut script_execution_ms = 0;
     let mut script_context_ms = 0;
     let mut script_engine_ms = 0;
@@ -697,9 +697,8 @@ async fn post_table_data_attempt(
         script_engine_ms += script_engine_started.elapsed().as_millis();
         script_execution_ms += elapsed_ms;
 
-        let (mut script_output, quantity_effects, boolean_effects) =
-            script_result.into_strings_and_ledger_effects();
-        quantity_effects_by_script.push((script_id, quantity_effects, boolean_effects));
+        let (mut script_output, effects) = script_result.into_strings_and_ledger_effects();
+        ledger_effects_by_script.push((script_id, effects));
 
         let expected_value = script_output
             .pop()
@@ -1081,7 +1080,7 @@ async fn post_table_data_attempt(
     };
 
     let quantity_reconciliation_started = Instant::now();
-    for (script_id, effects, boolean_effects) in quantity_effects_by_script {
+    for (script_id, effects) in ledger_effects_by_script {
         crate::quantity_ledger::reconcile_script_quantity_effects(
             &mut *tx,
             &profile_name,
@@ -1089,8 +1088,17 @@ async fn post_table_data_attempt(
             inserted_id,
             script_id,
             &string_data_for_scripts,
-            &effects,
-            &boolean_effects,
+            &effects.quantity,
+        )
+        .await?;
+        crate::boolean_ledger::reconcile_script_effects(
+            &mut *tx,
+            &profile_name,
+            table_def.id,
+            inserted_id,
+            script_id,
+            &string_data_for_scripts,
+            &effects.boolean,
         )
         .await?;
     }

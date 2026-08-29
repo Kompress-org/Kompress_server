@@ -614,7 +614,7 @@ async fn put_table_data_attempt(
     }
 
     // Execute and validate scripts for computed columns
-    let mut quantity_effects_by_script = Vec::new();
+    let mut ledger_effects_by_script = Vec::new();
     for script_record in scripts {
         let script_id = script_record.id;
         let target_column = script_record.target_column;
@@ -664,9 +664,8 @@ async fn put_table_data_attempt(
             ))
         })?;
 
-        let (mut script_output_vec, quantity_effects, boolean_effects) =
-            script_result.into_strings_and_ledger_effects();
-        quantity_effects_by_script.push((script_id, quantity_effects, boolean_effects));
+        let (mut script_output_vec, effects) = script_result.into_strings_and_ledger_effects();
+        ledger_effects_by_script.push((script_id, effects));
 
         let script_output = script_output_vec
             .pop()
@@ -1059,7 +1058,7 @@ async fn put_table_data_attempt(
         }
     };
 
-    for (script_id, effects, boolean_effects) in quantity_effects_by_script {
+    for (script_id, effects) in ledger_effects_by_script {
         crate::quantity_ledger::reconcile_script_quantity_effects(
             &mut tx,
             &profile_name,
@@ -1067,8 +1066,17 @@ async fn put_table_data_attempt(
             updated_id,
             script_id,
             &final_context_data,
-            &effects,
-            &boolean_effects,
+            &effects.quantity,
+        )
+        .await?;
+        crate::boolean_ledger::reconcile_script_effects(
+            &mut tx,
+            &profile_name,
+            table_def.id,
+            updated_id,
+            script_id,
+            &final_context_data,
+            &effects.boolean,
         )
         .await?;
     }

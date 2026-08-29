@@ -9,7 +9,7 @@ use steel_decimal::set_execution_precision;
 use thiserror::Error;
 use tracing::{error, warn};
 
-use super::builtins::functions::{BooleanLedgerEffect, ContextGuard, QuantityEffect, SteelContext};
+use super::builtins::functions::{ContextGuard, ScriptLedgerEffects, SteelContext};
 use super::builtins::money::ScriptMoney;
 pub(crate) use super::runtime::ScriptEngineCacheSet;
 use super::runtime::{RuntimeError, get_fresh_engine};
@@ -24,22 +24,15 @@ pub enum Value {
     Strings(Vec<String>),
     StringsWithLedgerEffects {
         values: Vec<String>,
-        quantity_effects: Vec<QuantityEffect>,
-        boolean_effects: Vec<BooleanLedgerEffect>,
+        effects: ScriptLedgerEffects,
     },
 }
 
 impl Value {
-    pub fn into_strings_and_ledger_effects(
-        self,
-    ) -> (Vec<String>, Vec<QuantityEffect>, Vec<BooleanLedgerEffect>) {
+    pub fn into_strings_and_ledger_effects(self) -> (Vec<String>, ScriptLedgerEffects) {
         match self {
-            Self::Strings(values) => (values, Vec::new(), Vec::new()),
-            Self::StringsWithLedgerEffects {
-                values,
-                quantity_effects,
-                boolean_effects,
-            } => (values, quantity_effects, boolean_effects),
+            Self::Strings(values) => (values, ScriptLedgerEffects::default()),
+            Self::StringsWithLedgerEffects { values, effects } => (values, effects),
         }
     }
 }
@@ -133,18 +126,14 @@ async fn execute_validated_script_returning_engine(
                 ExecutionError::RuntimeError(error_value.to_string())
             })
             .and_then(|results| {
-                let quantity_effects = context
-                    .quantity_effects()
-                    .map_err(ExecutionError::RuntimeError)?;
-                let boolean_effects = context
-                    .boolean_effects()
+                let ledger_effects = context
+                    .ledger_effects()
                     .map_err(ExecutionError::RuntimeError)?;
                 match target_type.as_str() {
                     "STRINGS" => process_string_results(
                         results,
                         target_money_currency.as_deref(),
-                        quantity_effects,
-                        boolean_effects,
+                        ledger_effects,
                     ),
                     _ => Err(ExecutionError::UnsupportedType(target_type)),
                 }
@@ -272,8 +261,7 @@ pub(crate) async fn execute_script_with_engine_cache(
 fn process_string_results(
     results: Vec<SteelVal>,
     target_money_currency: Option<&str>,
-    quantity_effects: Vec<QuantityEffect>,
-    boolean_effects: Vec<BooleanLedgerEffect>,
+    ledger_effects: ScriptLedgerEffects,
 ) -> Result<Value, ExecutionError> {
     let mut strings = Vec::new();
 
@@ -315,13 +303,12 @@ fn process_string_results(
         strings.push(result_str);
     }
 
-    if quantity_effects.is_empty() && boolean_effects.is_empty() {
+    if ledger_effects.is_empty() {
         Ok(Value::Strings(strings))
     } else {
         Ok(Value::StringsWithLedgerEffects {
             values: strings,
-            quantity_effects,
-            boolean_effects,
+            effects: ledger_effects,
         })
     }
 }
@@ -562,10 +549,9 @@ mod tests {
                 execute_script_with_reused_engine(script.to_string(), "STRINGS", context(expected))
                     .await
                     .expect("reused engine should execute");
-            let (values, effects, boolean_effects) = result.into_strings_and_ledger_effects();
+            let (values, effects) = result.into_strings_and_ledger_effects();
             assert_eq!(values, vec![expected.to_string()]);
             assert!(effects.is_empty());
-            assert!(boolean_effects.is_empty());
         }
     }
 
@@ -639,15 +625,18 @@ mod tests {
         )
         .await
         .unwrap();
-        let (values, effects, boolean_effects) = result.into_strings_and_ledger_effects();
+        let (values, effects) = result.into_strings_and_ledger_effects();
 
         assert_eq!(values, vec!["5"]);
-        assert_eq!(effects.len(), 1);
-        assert_eq!(effects[0].operation, QuantityEffectOperation::Subtract);
-        assert_eq!(effects[0].target_table, "product");
-        assert_eq!(effects[0].target_column, "stock");
-        assert_eq!(effects[0].amount, Decimal::from(5));
-        assert!(boolean_effects.is_empty());
+        assert_eq!(effects.quantity.len(), 1);
+        assert_eq!(
+            effects.quantity[0].operation,
+            QuantityEffectOperation::Subtract
+        );
+        assert_eq!(effects.quantity[0].target_table, "product");
+        assert_eq!(effects.quantity[0].target_column, "stock");
+        assert_eq!(effects.quantity[0].amount, Decimal::from(5));
+        assert!(effects.boolean.is_empty());
     }
 
     #[tokio::test]

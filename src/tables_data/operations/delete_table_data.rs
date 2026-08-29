@@ -142,6 +142,13 @@ async fn delete_table_data_attempt(
         request.record_id,
     )
     .await?;
+    crate::boolean_ledger::reverse_row_effects(
+        &mut tx,
+        &request.profile_name,
+        resolved.table_definition_id,
+        request.record_id,
+    )
+    .await?;
 
     crate::accounting::remove_account_row(
         &mut tx,

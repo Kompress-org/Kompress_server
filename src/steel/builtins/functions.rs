@@ -156,8 +156,7 @@ pub struct SteelContext {
     aggregate_values: HashMap<(String, String, String, String), ScriptValue>,
     present_variables: HashSet<String>,
     target_money_currency: Option<String>,
-    quantity_effects: Arc<Mutex<Vec<QuantityEffect>>>,
-    boolean_effects: Arc<Mutex<Vec<BooleanLedgerEffect>>>,
+    ledger_effects: Arc<Mutex<ScriptLedgerEffects>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,6 +179,18 @@ pub struct BooleanLedgerEffect {
     pub target_table: String,
     pub target_column: String,
     pub value: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScriptLedgerEffects {
+    pub quantity: Vec<QuantityEffect>,
+    pub boolean: Vec<BooleanLedgerEffect>,
+}
+
+impl ScriptLedgerEffects {
+    pub fn is_empty(&self) -> bool {
+        self.quantity.is_empty() && self.boolean.is_empty()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -211,8 +222,7 @@ impl SteelContext {
             aggregate_values,
             present_variables,
             target_money_currency,
-            quantity_effects: Arc::new(Mutex::new(Vec::new())),
-            boolean_effects: Arc::new(Mutex::new(Vec::new())),
+            ledger_effects: Arc::new(Mutex::new(ScriptLedgerEffects::default())),
         }
     }
 
@@ -248,9 +258,10 @@ impl SteelContext {
         if amount <= Decimal::ZERO {
             return Err("Quantity ledger amount must be greater than zero".to_string());
         }
-        self.quantity_effects
+        self.ledger_effects
             .lock()
-            .map_err(|_| "Quantity ledger effect state is unavailable".to_string())?
+            .map_err(|_| "Script ledger effect state is unavailable".to_string())?
+            .quantity
             .push(QuantityEffect {
                 operation,
                 target_table,
@@ -261,22 +272,16 @@ impl SteelContext {
         Ok(())
     }
 
-    pub fn quantity_effects(&self) -> Result<Vec<QuantityEffect>, String> {
-        self.quantity_effects
-            .lock()
-            .map(|effects| effects.clone())
-            .map_err(|_| "Quantity ledger effect state is unavailable".to_string())
-    }
-
     pub fn record_boolean_effect(
         &self,
         target_table: String,
         target_column: String,
         value: bool,
     ) -> Result<(), String> {
-        self.boolean_effects
+        self.ledger_effects
             .lock()
-            .map_err(|_| "Boolean ledger effect state is unavailable".to_string())?
+            .map_err(|_| "Script ledger effect state is unavailable".to_string())?
+            .boolean
             .push(BooleanLedgerEffect {
                 target_table,
                 target_column,
@@ -285,11 +290,11 @@ impl SteelContext {
         Ok(())
     }
 
-    pub fn boolean_effects(&self) -> Result<Vec<BooleanLedgerEffect>, String> {
-        self.boolean_effects
+    pub fn ledger_effects(&self) -> Result<ScriptLedgerEffects, String> {
+        self.ledger_effects
             .lock()
             .map(|effects| effects.clone())
-            .map_err(|_| "Boolean ledger effect state is unavailable".to_string())
+            .map_err(|_| "Script ledger effect state is unavailable".to_string())
     }
 
     pub fn steel_get_column(&self, table: &str, column: &str) -> Result<SteelVal, SteelVal> {
@@ -412,6 +417,6 @@ mod tests {
             .expect_err("native floating-point quantities must never reach the ledger");
 
         assert!(error.contains("Floating-point quantity ledger amount"));
-        assert!(context.quantity_effects().unwrap().is_empty());
+        assert!(context.ledger_effects().unwrap().quantity.is_empty());
     }
 }
