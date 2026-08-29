@@ -42,7 +42,7 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
         columns: vec![ColumnDefinition {
             required: false,
             quantity_ledger: false,
-            boolean_ledger_operator: 0,
+            boolean_ledger: 0,
             rounding: 0,
             name: "firma".to_string(),
             field_type: "text".to_string(),

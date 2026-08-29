@@ -7,7 +7,7 @@ use tonic::Status;
 
 use crate::script_support::link_resolution::LinkResolver;
 use crate::search::{SearchIndexOperation, enqueue_search_index_job};
-use crate::steel::builtins::functions::{QuantityEffect, QuantityEffectOperation};
+use crate::steel::builtins::functions::{QuantityLedgerEffect, QuantityLedgerOperation};
 
 use super::ledger::post_quantity_entry_in_transaction;
 use super::{PostQuantityEntry, QuantityChange, QuantityType};
@@ -32,14 +32,14 @@ struct ResolvedTarget {
     unit: String,
 }
 
-pub async fn reconcile_script_quantity_effects(
+pub async fn reconcile_script_effects(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     source_table_definition_id: i64,
     source_row_id: i64,
     script_id: i64,
     row_data: &HashMap<String, String>,
-    effects: &[QuantityEffect],
+    effects: &[QuantityLedgerEffect],
 ) -> Result<(), Status> {
     let existing_rows = sqlx::query(
         r#"SELECT effect_index, target_table_definition_id, target_row_id,
@@ -80,8 +80,8 @@ pub async fn reconcile_script_quantity_effects(
         )
         .await?;
         let signed_amount = match effect.operation {
-            QuantityEffectOperation::Add => effect.amount,
-            QuantityEffectOperation::Subtract => negate(effect.amount)?,
+            QuantityLedgerOperation::Add => effect.amount,
+            QuantityLedgerOperation::Subtract => negate(effect.amount)?,
         };
 
         if let Some(previous) = existing.remove(&effect_index) {
@@ -187,7 +187,7 @@ pub async fn reconcile_script_quantity_effects(
     Ok(())
 }
 
-pub async fn reverse_row_quantity_effects(
+pub async fn reverse_row_effects(
     tx: &mut Transaction<'_, Postgres>,
     profile_name: &str,
     source_table_definition_id: i64,
@@ -250,7 +250,7 @@ async fn resolve_target(
     profile_name: &str,
     source_table_definition_id: i64,
     row_data: &HashMap<String, String>,
-    effect: &QuantityEffect,
+    effect: &QuantityLedgerEffect,
 ) -> Result<ResolvedTarget, Status> {
     // A quantity effect arrives straight from the running script, which is the
     // stored one, so both its arguments are real column names rather than the

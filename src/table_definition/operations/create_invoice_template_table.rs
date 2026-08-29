@@ -290,7 +290,7 @@ fn table_request_for_scope(
         field_type: format!("link({linked_table})"),
         rounding: MoneyRounding::None.into(),
         quantity_ledger: false,
-        boolean_ledger_operator: 0,
+        boolean_ledger: 0,
         currency: String::new(),
         required,
     };
@@ -324,7 +324,7 @@ fn table_request_for_scope(
             field_type: "text".to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
-            boolean_ledger_operator: 0,
+            boolean_ledger: 0,
             currency: String::new(),
             required: false,
         });

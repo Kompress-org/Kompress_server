@@ -306,13 +306,16 @@ async fn resolve_target_metadata(
         .iter()
         .find(|column| column.name == display_name)
         .ok_or_else(|| Status::failed_precondition("Boolean ledger column no longer exists"))?;
-    if !column.quantity_ledger || !column.field_type.eq_ignore_ascii_case("boolean") {
+    if column.quantity_ledger
+        || !column.field_type.eq_ignore_ascii_case("boolean")
+        || !crate::table_definition::models::has_boolean_ledger(column)
+    {
         return Err(Status::failed_precondition(format!(
             "Column '{}.{}' is not Boolean-ledger backed",
             table_name, display_name
         )));
     }
-    let operator = BooleanLedgerOperator::try_from(column.boolean_ledger_operator)
+    let operator = BooleanLedgerOperator::try_from(column.boolean_ledger)
         .map_err(|_| Status::failed_precondition("Boolean ledger operator is invalid"))?;
     if !matches!(
         operator,

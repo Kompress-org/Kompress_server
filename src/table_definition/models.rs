@@ -7,7 +7,7 @@ use crate::table_definition::operations::post_table_definition::{
     validate_column_alias, validate_identifier_format,
 };
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, GeneratedColumnAlias, MoneyRounding,
+    BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias, MoneyRounding,
 };
 use common::alias::canonical_alias;
 use common::system_column::ACCOUNT_API_COLUMN;
@@ -153,43 +153,51 @@ pub fn is_accounting_transfer_source_type(field_type: &str) -> bool {
         .starts_with("accounting_transfer_source_")
 }
 
-pub fn validate_quantity_ledger_column(column: &ColumnDefinition) -> Result<(), Status> {
-    use common::proto::komp_ac::table_definition::BooleanLedgerOperator;
-
-    if !column.quantity_ledger {
-        if column.boolean_ledger_operator != BooleanLedgerOperator::Unspecified as i32 {
-            return Err(Status::invalid_argument(format!(
-                "Column '{}' selects a Boolean ledger operator without enabling its ledger",
-                column.name
-            )));
-        }
-        return Ok(());
-    }
-
+pub fn validate_ledger_configuration(column: &ColumnDefinition) -> Result<(), Status> {
     let field_type = column.field_type.to_ascii_lowercase();
-    if matches!(field_type.as_str(), "int" | "bigint" | "numeric" | "money") {
-        if column.boolean_ledger_operator != BooleanLedgerOperator::Unspecified as i32 {
-            return Err(Status::invalid_argument(format!(
-                "Numeric quantity-ledger column '{}' cannot use a Boolean operator",
-                column.name
-            )));
-        }
-        return Ok(());
-    }
+    let boolean_ledger = BooleanLedgerOperator::try_from(column.boolean_ledger).map_err(|_| {
+        Status::invalid_argument(format!(
+            "Column '{}' has an invalid Boolean ledger setting",
+            column.name
+        ))
+    })?;
+    let has_boolean_ledger = matches!(
+        boolean_ledger,
+        BooleanLedgerOperator::Any | BooleanLedgerOperator::All
+    );
 
-    if field_type == "boolean"
-        && matches!(
-            BooleanLedgerOperator::try_from(column.boolean_ledger_operator),
-            Ok(BooleanLedgerOperator::Any | BooleanLedgerOperator::All)
-        )
+    if column.quantity_ledger && has_boolean_ledger {
+        return Err(Status::invalid_argument(format!(
+            "Column '{}' cannot use quantity and Boolean ledgers together",
+            column.name
+        )));
+    }
+    if column.quantity_ledger
+        && !matches!(field_type.as_str(), "int" | "bigint" | "numeric" | "money")
     {
-        return Ok(());
+        return Err(Status::invalid_argument(format!(
+            "Quantity-ledger column '{}' must use INT, BIGINT, NUMERIC, or MONEY",
+            column.name
+        )));
     }
+    if has_boolean_ledger && field_type != "boolean" {
+        return Err(Status::invalid_argument(format!(
+            "Boolean-ledger column '{}' must use BOOLEAN",
+            column.name
+        )));
+    }
+    Ok(())
+}
 
-    Err(Status::invalid_argument(format!(
-        "Quantity-ledger column '{}' must use INT, BIGINT, NUMERIC, MONEY, or BOOLEAN with ANY/ALL",
-        column.name
-    )))
+pub fn has_boolean_ledger(column: &ColumnDefinition) -> bool {
+    matches!(
+        BooleanLedgerOperator::try_from(column.boolean_ledger),
+        Ok(BooleanLedgerOperator::Any | BooleanLedgerOperator::All)
+    )
+}
+
+pub fn is_ledger_backed(column: &ColumnDefinition) -> bool {
+    column.quantity_ledger || has_boolean_ledger(column)
 }
 
 pub fn is_generated_phone_field_type(field_type: &str) -> bool {
@@ -500,7 +508,7 @@ pub fn expand_generated_columns(
                     field_type: companion_type.to_string(),
                     rounding,
                     quantity_ledger: false,
-                    boolean_ledger_operator: 0,
+                    boolean_ledger: 0,
                     currency: if companion_type == "money" {
                         column.currency.clone()
                     } else {
@@ -576,7 +584,7 @@ pub fn expand_generated_columns(
                     field_type: companion_type.to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
-                    boolean_ledger_operator: 0,
+                    boolean_ledger: 0,
                     currency: String::new(),
                     required: false,
                 }));
@@ -614,7 +622,7 @@ pub fn expand_generated_columns(
                     field_type: companion_type.to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
-                    boolean_ledger_operator: 0,
+                    boolean_ledger: 0,
                     currency: String::new(),
                     required: false,
                 },
@@ -686,10 +694,10 @@ mod tests {
         ACCOUNT_API_COLUMN, ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN,
         ACCOUNTING_TRANSFER_COLUMNS, ExpandedColumn, GeneratedAliases,
         TRANSFER_SOURCE_PERIOD_COLUMN, column_semantics, companion_role, expand_generated_columns,
-        map_field_type, validate_quantity_ledger_column,
+        map_field_type, validate_ledger_configuration,
     };
     use common::proto::komp_ac::table_definition::{
-        ColumnDefinition, GeneratedColumnAlias, MoneyRounding,
+        BooleanLedgerOperator, ColumnDefinition, GeneratedColumnAlias, MoneyRounding,
     };
 
     fn column(name: &str, field_type: &str) -> ColumnDefinition {
@@ -698,7 +706,7 @@ mod tests {
             field_type: field_type.to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
-            boolean_ledger_operator: 0,
+            boolean_ledger: 0,
             currency: String::new(),
         required: false,
         }
@@ -950,12 +958,31 @@ mod tests {
         for field_type in ["int", "bigint", "numeric", "money"] {
             let mut column = column("balance", field_type);
             column.quantity_ledger = true;
-            assert!(validate_quantity_ledger_column(&column).is_ok());
+            assert!(validate_ledger_configuration(&column).is_ok());
         }
 
         let mut column = column("balance", "text");
         column.quantity_ledger = true;
-        assert!(validate_quantity_ledger_column(&column).is_err());
+        assert!(validate_ledger_configuration(&column).is_err());
+    }
+
+    #[test]
+    fn boolean_ledger_is_enabled_independently_from_quantity_ledger() {
+        for operator in [BooleanLedgerOperator::Any, BooleanLedgerOperator::All] {
+            let mut column = column("approved", "boolean");
+            column.boolean_ledger = operator.into();
+            assert!(validate_ledger_configuration(&column).is_ok());
+            assert!(!column.quantity_ledger);
+        }
+
+        let mut numeric = column("balance", "numeric");
+        numeric.boolean_ledger = BooleanLedgerOperator::Any.into();
+        assert!(validate_ledger_configuration(&numeric).is_err());
+
+        let mut both = column("approved", "boolean");
+        both.quantity_ledger = true;
+        both.boolean_ledger = BooleanLedgerOperator::Any.into();
+        assert!(validate_ledger_configuration(&both).is_err());
     }
 
     #[test]

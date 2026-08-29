@@ -429,7 +429,7 @@ async fn create_runtime_table(pool: &PgPool, profile_name: &str, table_name: &st
 fn column(name: &str, field_type: &str) -> ColumnDefinition {
     ColumnDefinition { required: false,
         quantity_ledger: false,
-        boolean_ledger_operator: 0,
+        boolean_ledger: 0,
         name: name.to_string(),
         field_type: field_type.to_string(),
         rounding: 0,

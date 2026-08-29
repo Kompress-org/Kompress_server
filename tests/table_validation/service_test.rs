@@ -49,7 +49,7 @@ async fn setup_validation_table() -> ValidationTestContext {
             columns: vec![
                 ColumnDefinition { required: false,
                     quantity_ledger: false,
-                    boolean_ledger_operator: 0,
+                    boolean_ledger: 0,
                     rounding: 0,
                     name: "code".into(),
                     field_type: "text".into(),
@@ -57,7 +57,7 @@ async fn setup_validation_table() -> ValidationTestContext {
                 },
                 ColumnDefinition { required: false,
                     quantity_ledger: false,
-                    boolean_ledger_operator: 0,
+                    boolean_ledger: 0,
                     rounding: 0,
                     name: "status".into(),
                     field_type: "text".into(),

@@ -9,7 +9,7 @@ use crate::table_definition::operations::post_table_definition::{
 use crate::table_definition::models::{
     ACCOUNT_FIELD_TYPE,
     GeneratedAliases, expand_generated_columns, link_target, map_field_type,
-    validate_quantity_ledger_column,
+    validate_ledger_configuration,
 };
 use crate::table_validation::config::{empty_field_validation, serialize_field_validation};
 use crate::table_definition::managed_table::link_version_column_name;
@@ -36,7 +36,7 @@ struct PreparedColumn {
     rounding: MoneyRounding,
     currency: Option<String>,
     quantity_ledger: bool,
-    boolean_ledger_operator: i32,
+    boolean_ledger: i32,
     required: bool,
     /// Display name of the column this was generated from, and what it is to
     /// that column. Resolved to a physical column when the rows are written.
@@ -53,7 +53,7 @@ struct SqlColumnAddition {
     rounding: MoneyRounding,
     currency: Option<String>,
     quantity_ledger: bool,
-    boolean_ledger_operator: i32,
+    boolean_ledger: i32,
     generated_from: Option<String>,
     generated_role: Option<&'static str>,
     required: bool,
@@ -135,7 +135,7 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
         ));
     }
     for column in &request.columns {
-        validate_quantity_ledger_column(column)?;
+        validate_ledger_configuration(column)?;
     }
 
     let requested_column_names = request
@@ -195,7 +195,7 @@ pub(crate) fn prepare_add_columns(request: AddTableColumnsRequest) -> Result<Pre
             rounding,
             currency,
             quantity_ledger: column.quantity_ledger,
-            boolean_ledger_operator: column.boolean_ledger_operator,
+            boolean_ledger: column.boolean_ledger,
             required: column.required,
             generated_from,
             generated_role,
@@ -242,9 +242,14 @@ pub(crate) async fn execute_add_columns(
     .await?;
     let physical_schema = resolved.schema_name.clone();
     let stored_table_name = resolved.table_name.clone();
-    if resolved.is_global && prepared.columns.iter().any(|column| column.quantity_ledger) {
+    if resolved.is_global
+        && prepared
+            .columns
+            .iter()
+            .any(|column| column.quantity_ledger || column.boolean_ledger != 0)
+    {
         return Err(Status::invalid_argument(
-            "Global tables cannot use quantity-ledger columns",
+            "Global tables cannot use ledger-backed columns",
         ));
     }
     if prepared.columns.iter().any(|column| column.quantity_ledger) {
@@ -324,7 +329,7 @@ pub(crate) async fn execute_add_columns(
                 rounding: column.rounding,
                 currency: column.currency,
                 quantity_ledger: column.quantity_ledger,
-                boolean_ledger_operator: column.boolean_ledger_operator,
+                boolean_ledger: column.boolean_ledger,
                 required: column.required,
                 generated_from: column.generated_from,
                 generated_role: column.generated_role,
@@ -390,7 +395,7 @@ pub(crate) async fn execute_add_columns(
             quantity_ledger: column.quantity_ledger,
             currency: column.currency.clone().unwrap_or_default(),
             required: column.required,
-            boolean_ledger_operator: column.boolean_ledger_operator,
+            boolean_ledger: column.boolean_ledger,
         });
     }
     stored_indexes.extend(prepared.indexes.iter().cloned());
@@ -591,11 +596,9 @@ fn generate_alter_table_sql(
                 );
             }
             let ledger_clause = if column.quantity_ledger {
-                if column.field_type.eq_ignore_ascii_case("boolean") {
-                    " NOT NULL DEFAULT FALSE"
-                } else {
-                    " NOT NULL DEFAULT 0"
-                }
+                " NOT NULL DEFAULT 0"
+            } else if column.boolean_ledger != 0 {
+                " NOT NULL DEFAULT FALSE"
             } else {
                 ""
             };

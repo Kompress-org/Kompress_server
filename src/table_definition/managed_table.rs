@@ -35,6 +35,7 @@ pub(crate) struct ManagedColumnDefinition {
     pub(crate) currency: Option<String>,
     pub(crate) required: bool,
     pub(crate) quantity_ledger: bool,
+    pub(crate) boolean_ledger: i32,
     /// Where a generated column came from: the display name of the column that
     /// generated it, and what it is to that column.
     ///
@@ -397,11 +398,9 @@ async fn generate_table_sql(
                 ));
             }
             let ledger_clause = if column.quantity_ledger {
-                if column.field_type.eq_ignore_ascii_case("boolean") {
-                    " NOT NULL DEFAULT FALSE"
-                } else {
-                    " NOT NULL DEFAULT 0"
-                }
+                " NOT NULL DEFAULT 0"
+            } else if column.boolean_ledger != 0 {
+                " NOT NULL DEFAULT FALSE"
             } else {
                 ""
             };

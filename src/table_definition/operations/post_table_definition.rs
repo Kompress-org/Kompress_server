@@ -17,7 +17,7 @@ use crate::table_definition::models::{
     ACCOUNTING_TAX_POINT_DATE_COLUMN, ACCOUNTING_TRANSFER_COLUMNS, ACCOUNTING_TRANSFER_FIELD_TYPE,
     GeneratedAliases, expand_generated_columns, has_account_column, has_accounting_column,
     has_accounting_transfer_column, is_accounting_transfer_generated_type, link_target,
-    map_field_type, validate_quantity_ledger_column,
+    is_ledger_backed, map_field_type, validate_ledger_configuration,
 };
 use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
 use common::proto::komp_ac::table_definition::{
@@ -368,10 +368,10 @@ fn prepare_table_definition_with_scope(
         && (account
             || accounting
             || accounting_transfer
-            || request.columns.iter().any(|column| column.quantity_ledger))
+            || request.columns.iter().any(is_ledger_backed))
     {
         return Err(Status::invalid_argument(
-            "Global tables cannot use account, accounting, or quantity-ledger columns",
+            "Global tables cannot use account, accounting, or ledger-backed columns",
         ));
     }
     if account && (accounting || accounting_transfer) {
@@ -447,7 +447,7 @@ fn prepare_table_definition_with_scope(
         ));
     }
     for column in &request.columns {
-        validate_quantity_ledger_column(column)?;
+        validate_ledger_configuration(column)?;
     }
     let mut requested_column_names = request
         .columns
@@ -567,6 +567,7 @@ fn prepare_table_definition_with_scope(
             currency,
             required,
             quantity_ledger: col_def.quantity_ledger,
+            boolean_ledger: col_def.boolean_ledger,
         });
         stored_columns.push(ColumnDefinition {
             name: col_name,
@@ -575,7 +576,7 @@ fn prepare_table_definition_with_scope(
             quantity_ledger: col_def.quantity_ledger,
             currency: col_def.currency,
             required,
-            boolean_ledger_operator: col_def.boolean_ledger_operator,
+            boolean_ledger: col_def.boolean_ledger,
         });
     }
 
@@ -1024,7 +1025,7 @@ mod tests {
                 field_type: "money".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
             }],
@@ -1040,7 +1041,7 @@ mod tests {
                 field_type: "money".into(),
                 rounding: MoneyRounding::HalfUp.into(),
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
             }],
@@ -1066,7 +1067,7 @@ mod tests {
                 field_type: "link(customer)".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 currency: String::new(),
                 required: true,
             }],
@@ -1088,7 +1089,7 @@ mod tests {
                 field_type: ACCOUNT_FIELD_TYPE.into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
             }],
@@ -1264,7 +1265,7 @@ mod tests {
                 field_type: "TEXT".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
             }],
@@ -1322,7 +1323,7 @@ mod tests {
                 field_type: "accounting".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
             }],
@@ -1387,7 +1388,7 @@ mod tests {
                 field_type: "accounting".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
             }],
@@ -1418,7 +1419,7 @@ mod tests {
                 field_type: "accounting".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 currency: "EUR".to_string(),
                 required: false,
             }],
@@ -1461,7 +1462,7 @@ mod tests {
                 field_type: "accounting_transfer".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
             }],
@@ -1494,7 +1495,7 @@ mod tests {
                     field_type: definition_name.into(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
-                    boolean_ledger_operator: 0,
+                    boolean_ledger: 0,
                     currency: currency.into(),
                     required: false,
                 }],
@@ -1522,7 +1523,7 @@ mod tests {
                     field_type: "accounting".into(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
-                    boolean_ledger_operator: 0,
+                    boolean_ledger: 0,
                     currency: "EUR".to_string(),
                     required: false,
                 },
@@ -1531,7 +1532,7 @@ mod tests {
                     field_type: "link(ledger_accounts)".into(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
-                    boolean_ledger_operator: 0,
+                    boolean_ledger: 0,
                     currency: String::new(),
                     required: false,
                 },
@@ -1557,7 +1558,7 @@ mod tests {
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
             }],
@@ -1580,7 +1581,7 @@ mod tests {
                     field_type: "text".into(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
-                    boolean_ledger_operator: 0,
+                    boolean_ledger: 0,
                     currency: String::new(),
                     required: false,
                 },
@@ -1589,7 +1590,7 @@ mod tests {
                     field_type: "text".into(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: false,
-                    boolean_ledger_operator: 0,
+                    boolean_ledger: 0,
                     currency: String::new(),
                     required: false,
                 },
@@ -1613,7 +1614,7 @@ mod tests {
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
             }],
@@ -1635,7 +1636,7 @@ mod tests {
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
             }],
@@ -1660,7 +1661,7 @@ mod tests {
                 field_type: "bigint".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
             }],
@@ -1696,7 +1697,7 @@ mod tests {
                 field_type: "text".into(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 currency: String::new(),
                 required: false,
             }],
@@ -1716,7 +1717,7 @@ mod tests {
             field_type: format!("link({linked_table})"),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
-            boolean_ledger_operator: 0,
+            boolean_ledger: 0,
             currency: String::new(),
             required: false,
         }

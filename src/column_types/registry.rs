@@ -38,6 +38,7 @@ pub struct ColumnTypeSpec {
     pub requires_currency: bool,
     pub creation_only: bool,
     pub allows_quantity_ledger: bool,
+    pub allows_boolean_ledger: bool,
     /// Groups several types a client offers behind one choice; empty when the
     /// type stands on its own.
     pub group: &'static str,
@@ -54,6 +55,7 @@ impl ColumnTypeSpec {
             requires_currency: false,
             creation_only: false,
             allows_quantity_ledger: false,
+            allows_boolean_ledger: false,
             group: "",
         }
     }
@@ -72,6 +74,13 @@ impl ColumnTypeSpec {
     const fn quantity_ledger(self) -> Self {
         Self {
             allows_quantity_ledger: true,
+            ..self
+        }
+    }
+
+    const fn boolean_ledger(self) -> Self {
+        Self {
+            allows_boolean_ledger: true,
             ..self
         }
     }
@@ -136,7 +145,9 @@ impl ColumnTypeSpec {
 pub const COLUMN_TYPE_CATALOG: &[ColumnTypeSpec] = &[
     ColumnTypeSpec::declarable("text").projection_atomic(),
     ColumnTypeSpec::declarable(ACCOUNT_FIELD_TYPE).creation_only(),
-    ColumnTypeSpec::declarable("boolean").projection_atomic().quantity_ledger(),
+    ColumnTypeSpec::declarable("boolean")
+        .projection_atomic()
+        .boolean_ledger(),
     ColumnTypeSpec::declarable("phone"),
     ColumnTypeSpec::declarable("iban"),
     ColumnTypeSpec::declarable("credit_card").projection_atomic(),
@@ -187,9 +198,11 @@ mod tests {
     use super::{COLUMN_TYPE_CATALOG, ColumnTypeSpec, TypeSpelling};
     use crate::table_definition::models::{
         GeneratedAliases, PREDEFINED_FIELD_TYPES, expand_generated_columns,
-        validate_quantity_ledger_column,
+        validate_ledger_configuration,
     };
-    use common::proto::komp_ac::table_definition::{ColumnDefinition, MoneyRounding};
+    use common::proto::komp_ac::table_definition::{
+        BooleanLedgerOperator, ColumnDefinition, MoneyRounding,
+    };
 
     fn column(name: &str, field_type: &str) -> ColumnDefinition {
         ColumnDefinition {
@@ -197,7 +210,7 @@ mod tests {
             field_type: field_type.to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
-            boolean_ledger_operator: 0,
+            boolean_ledger: 0,
             currency: String::new(),
             required: false,
         }
@@ -249,9 +262,23 @@ mod tests {
             let mut candidate = column("balance", &spelled(spec));
             candidate.quantity_ledger = true;
             assert_eq!(
-                validate_quantity_ledger_column(&candidate).is_ok(),
+                validate_ledger_configuration(&candidate).is_ok(),
                 spec.allows_quantity_ledger,
                 "`{}` allows a quantity ledger exactly when the validator does",
+                spec.name
+            );
+        }
+    }
+
+    #[test]
+    fn allows_boolean_ledger_agrees_with_its_validator() {
+        for spec in COLUMN_TYPE_CATALOG {
+            let mut candidate = column("enabled", &spelled(spec));
+            candidate.boolean_ledger = BooleanLedgerOperator::Any.into();
+            assert_eq!(
+                validate_ledger_configuration(&candidate).is_ok(),
+                spec.allows_boolean_ledger,
+                "`{}` allows a Boolean ledger exactly when the validator does",
                 spec.name
             );
         }

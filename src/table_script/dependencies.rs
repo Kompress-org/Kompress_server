@@ -133,7 +133,7 @@ mod tests {
             dependency.name_in_script == "product"
                 && matches!(
                     &dependency.dependency_type,
-                    DependencyType::QuantityEffect { operation, column }
+                    DependencyType::LedgerEffect { operation, column }
                         if operation == "add" && column == "stock"
                 )
         }));
@@ -149,7 +149,7 @@ mod tests {
             .find(|dependency| {
                 matches!(
                     &dependency.dependency_type,
-                    DependencyType::QuantityEffect { .. }
+                    DependencyType::LedgerEffect { .. }
                 )
             })
             .unwrap();
@@ -157,7 +157,7 @@ mod tests {
             serde_json::to_value(quantity_dependency.dependency_type.to_context("product")).unwrap();
         assert!(matches!(
             serde_json::from_value::<super::ScriptDependencyContext>(stored).unwrap(),
-            super::ScriptDependencyContext::QuantityEffect { .. }
+            super::ScriptDependencyContext::LedgerEffect { .. }
         ));
     }
 }
@@ -202,7 +202,7 @@ pub enum DependencyType {
     ColumnAccess {
         column: String,
     },
-    QuantityEffect {
+    LedgerEffect {
         operation: String,
         column: String,
     },
@@ -219,7 +219,7 @@ impl DependencyType {
     pub fn as_str(&self) -> &'static str {
         match self {
             DependencyType::ColumnAccess { .. } => "column_access",
-            DependencyType::QuantityEffect { .. } => "quantity_effect",
+            DependencyType::LedgerEffect { .. } => "quantity_effect",
             DependencyType::RelatedAggregate { .. } => "related_aggregate",
         }
     }
@@ -237,11 +237,11 @@ pub enum ScriptDependencyContext {
         via_table: String,
         path: Vec<RelationshipHop>,
     },
-    QuantityEffect {
+    LedgerEffect {
         operation: String,
         column: String,
         /// The link alias the effect was written against, stored for the same
-        /// reason as on `ColumnAccess`: a quantity operation takes the same
+        /// reason as on `ColumnAccess`: a ledger effect takes the same
         /// first argument and it cannot be reconstructed from the table.
         name_in_script: String,
     },
@@ -263,8 +263,8 @@ impl DependencyType {
                 column: column.clone(),
                 name_in_script: name_in_script.to_string(),
             },
-            DependencyType::QuantityEffect { operation, column } => {
-                ScriptDependencyContext::QuantityEffect {
+            DependencyType::LedgerEffect { operation, column } => {
+                ScriptDependencyContext::LedgerEffect {
                     operation: operation.clone(),
                     column: column.clone(),
                     name_in_script: name_in_script.to_string(),
@@ -380,8 +380,8 @@ impl DatabaseDependencyExtractor {
                 };
                 Dependency::new(
                     table,
-                    DependencyType::QuantityEffect {
-                        operation: match function.as_str() {
+                    DependencyType::LedgerEffect {
+                        operation: match function {
                             "quantity-add" => "add",
                             "quantity-subtract" => "sub",
                             _ => "boolean",

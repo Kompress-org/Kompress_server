@@ -151,7 +151,7 @@ async fn create_accounting_table(pool: &PgPool, profile_name: &str, table_name: 
             columns: vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),
                 rounding: MoneyRounding::None.into(),
@@ -696,7 +696,7 @@ async fn foreign_account_posting_projects_accounting_and_denomination_balances()
             columns: vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),
                 rounding: MoneyRounding::None.into(),
@@ -866,7 +866,7 @@ async fn automatic_accounting_posting_accepts_audited_manual_rate_selection() {
             columns: vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),
                 rounding: MoneyRounding::None.into(),
@@ -965,7 +965,7 @@ async fn source_update_cannot_implicitly_reopen_a_closed_journal() {
             columns: vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),
                 rounding: MoneyRounding::None.into(),
@@ -1108,7 +1108,7 @@ async fn account_catalog_provisions_books_before_accounting_uses_them() {
             columns: vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 name: "accounting".into(),
                 field_type: "accounting".into(),
                 rounding: MoneyRounding::None.into(),

@@ -34,7 +34,7 @@ use crate::column_types::temporal::{
 };
 use crate::steel::execution;
 use crate::table_definition::models::{
-    is_accounting_transfer_source_type, map_field_type,
+    is_accounting_transfer_source_type, is_ledger_backed, map_field_type,
 };
 use crate::table_validation::runtime::{load_runtime_validations, validate_put_input};
 use tokio::sync::mpsc;
@@ -254,7 +254,7 @@ async fn put_table_data_attempt(
     }
     if let Some(column) = stored_columns
         .iter()
-        .find(|column| column.quantity_ledger && request.data.contains_key(&column.name))
+        .find(|column| is_ledger_backed(column) && request.data.contains_key(&column.name))
     {
         return Err(Status::invalid_argument(format!(
             "Quantity-ledger column '{}' is read-only",
@@ -1059,7 +1059,7 @@ async fn put_table_data_attempt(
     };
 
     for (script_id, effects) in ledger_effects_by_script {
-        crate::quantity_ledger::reconcile_script_quantity_effects(
+        crate::quantity_ledger::reconcile_script_effects(
             &mut tx,
             &profile_name,
             table_def.id,

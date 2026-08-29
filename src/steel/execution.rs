@@ -15,7 +15,7 @@ pub(crate) use super::runtime::ScriptEngineCacheSet;
 use super::runtime::{RuntimeError, get_fresh_engine};
 
 #[cfg(test)]
-use super::builtins::functions::{QuantityEffectOperation, current_context};
+use super::builtins::functions::{QuantityLedgerOperation, current_context};
 #[cfg(test)]
 use super::runtime::ScriptEngineCache;
 
@@ -372,7 +372,11 @@ mod tests {
     #[test]
     fn native_float_results_are_rejected() {
         let error =
-            process_string_results(vec![SteelVal::NumV(0.1_f64 + 0.2_f64)], None, Vec::new())
+            process_string_results(
+                vec![SteelVal::NumV(0.1_f64 + 0.2_f64)],
+                None,
+                ScriptLedgerEffects::default(),
+            )
                 .expect_err("native floating-point results must never reach storage");
 
         assert!(matches!(error, ExecutionError::TypeConversionError(_)));
@@ -389,7 +393,7 @@ mod tests {
             .expect("money math should execute");
 
         let Value::Strings(values) =
-            process_string_results(results, Some("EUR"), Vec::new()).unwrap()
+            process_string_results(results, Some("EUR"), ScriptLedgerEffects::default()).unwrap()
         else {
             panic!("expected string values without quantity effects");
         };
@@ -631,7 +635,7 @@ mod tests {
         assert_eq!(effects.quantity.len(), 1);
         assert_eq!(
             effects.quantity[0].operation,
-            QuantityEffectOperation::Subtract
+            QuantityLedgerOperation::Subtract
         );
         assert_eq!(effects.quantity[0].target_table, "product");
         assert_eq!(effects.quantity[0].target_column, "stock");

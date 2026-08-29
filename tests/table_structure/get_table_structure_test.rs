@@ -41,7 +41,7 @@ async fn create_table(
             table_name: table_name.to_string(),
             columns: vec![ColumnDefinition { required: false,
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 rounding: 0,
                 name: column_name.to_string(),
                 field_type: field_type.to_string(),
@@ -195,7 +195,7 @@ async fn accounting_account_link_keeps_its_behavior_after_alias_rename() {
             columns: vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 rounding: 0,
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),

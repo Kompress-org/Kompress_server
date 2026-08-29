@@ -65,7 +65,7 @@ pub async fn get_table_scripts(
                     String::new(),
                     naming.anchor_to_alias(&name_in_script)?,
                 ),
-                Some(ScriptDependencyContext::QuantityEffect {
+                Some(ScriptDependencyContext::LedgerEffect {
                     operation,
                     column,
                     name_in_script,

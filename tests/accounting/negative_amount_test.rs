@@ -607,7 +607,7 @@ async fn accounting_table_rows_post_negative_amounts_on_the_column_they_were_ent
             columns: vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),
                 rounding: MoneyRounding::None.into(),
@@ -735,7 +735,7 @@ async fn a_failed_import_rolls_back_source_rows_journals_and_ledger_lines() {
             columns: vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 name: "accounting".to_string(),
                 field_type: "accounting".to_string(),
                 rounding: MoneyRounding::None.into(),

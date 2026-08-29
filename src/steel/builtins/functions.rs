@@ -103,7 +103,7 @@ pub(crate) fn register(engine: &mut Engine) {
         "quantity-add",
         |table: String, column: String, amount: SteelVal| -> Result<SteelVal, String> {
             current_context()?.record_quantity_effect(
-                QuantityEffectOperation::Add,
+                QuantityLedgerOperation::Add,
                 table,
                 column,
                 &amount,
@@ -115,7 +115,7 @@ pub(crate) fn register(engine: &mut Engine) {
         "quantity-subtract",
         |table: String, column: String, amount: SteelVal| -> Result<SteelVal, String> {
             current_context()?.record_quantity_effect(
-                QuantityEffectOperation::Subtract,
+                QuantityLedgerOperation::Subtract,
                 table,
                 column,
                 &amount,
@@ -160,14 +160,14 @@ pub struct SteelContext {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QuantityEffectOperation {
+pub enum QuantityLedgerOperation {
     Add,
     Subtract,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct QuantityEffect {
-    pub operation: QuantityEffectOperation,
+pub struct QuantityLedgerEffect {
+    pub operation: QuantityLedgerOperation,
     pub target_table: String,
     pub target_column: String,
     pub amount: Decimal,
@@ -183,7 +183,7 @@ pub struct BooleanLedgerEffect {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScriptLedgerEffects {
-    pub quantity: Vec<QuantityEffect>,
+    pub quantity: Vec<QuantityLedgerEffect>,
     pub boolean: Vec<BooleanLedgerEffect>,
 }
 
@@ -228,7 +228,7 @@ impl SteelContext {
 
     pub fn record_quantity_effect(
         &self,
-        operation: QuantityEffectOperation,
+        operation: QuantityLedgerOperation,
         target_table: String,
         target_column: String,
         value: &SteelVal,
@@ -262,7 +262,7 @@ impl SteelContext {
             .lock()
             .map_err(|_| "Script ledger effect state is unavailable".to_string())?
             .quantity
-            .push(QuantityEffect {
+            .push(QuantityLedgerEffect {
                 operation,
                 target_table,
                 target_column,
@@ -409,7 +409,7 @@ mod tests {
         let context = SteelContext::default();
         let error = context
             .record_quantity_effect(
-                QuantityEffectOperation::Add,
+                QuantityLedgerOperation::Add,
                 "products".to_string(),
                 "stock".to_string(),
                 &SteelVal::NumV(0.1_f64 + 0.2_f64),

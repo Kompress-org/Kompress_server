@@ -1102,7 +1102,7 @@ async fn accounting_transfer_table_materializes_and_carries_both_balance_dimensi
                 field_type: "accounting_transfer".to_string(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 currency: String::new(),
             }],
             profile_name: target_profile.clone(),

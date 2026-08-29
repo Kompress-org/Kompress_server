@@ -29,7 +29,7 @@ async fn create_text_script_table(pool: &PgPool) {
                 ColumnDefinition {
                     required: false,
                     quantity_ledger: false,
-                    boolean_ledger_operator: 0,
+                    boolean_ledger: 0,
                     rounding: 0,
                     name: "source".to_string(),
                     field_type: "TEXT".to_string(),
@@ -38,7 +38,7 @@ async fn create_text_script_table(pool: &PgPool) {
                 ColumnDefinition {
                     required: false,
                     quantity_ledger: false,
-                    boolean_ledger_operator: 0,
+                    boolean_ledger: 0,
                     rounding: 0,
                     name: "computed".to_string(),
                     field_type: "TEXT".to_string(),
@@ -90,7 +90,7 @@ async fn create_money_script_table(pool: &PgPool) {
             columns: vec![ColumnDefinition {
                 required: false,
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 rounding: MoneyRounding::HalfUp.into(),
                 name: "computed".to_string(),
                 field_type: "money".to_string(),

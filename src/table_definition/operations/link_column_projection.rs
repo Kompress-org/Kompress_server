@@ -6,7 +6,7 @@ use common::alias::{canonical_alias, canonical_table_name};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use tonic::Status;
 
-use crate::table_definition::models::{link_target, map_field_type};
+use crate::table_definition::models::{is_ledger_backed, link_target, map_field_type};
 
 use super::add_table_columns::{execute_add_columns, prepare_add_columns};
 use super::post_table_definition::{execute_table_definition, prepare_table_definition};
@@ -303,10 +303,10 @@ async fn resolve_source_column(
     if stored_columns
         .iter()
         .find(|column| column.name == projection.source_column)
-        .is_some_and(|column| column.quantity_ledger)
+        .is_some_and(is_ledger_backed)
     {
         return Err(Status::invalid_argument(format!(
-            "Quantity-ledger column '{}.{}' cannot be used as a linked projection source",
+            "Ledger-backed column '{}.{}' cannot be used as a linked projection source",
             source_table, projection.source_column
         )));
     }
@@ -360,7 +360,7 @@ async fn resolve_source_column(
             // profile keeps its accounting books in another currency.
             rounding: rounding.into(),
             quantity_ledger: false,
-            boolean_ledger_operator: 0,
+            boolean_ledger: 0,
             currency: currency.unwrap_or_default(),
             required: false,
         },

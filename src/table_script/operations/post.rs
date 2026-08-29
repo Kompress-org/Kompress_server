@@ -17,7 +17,7 @@ use crate::table_definition::models::is_accounting_transfer_source_type;
 use crate::table_script::dependencies::DependencyAnalyzer;
 use crate::table_script::validation::{
     validate_math_operations_column_types, validate_money_expression,
-    validate_no_target_column_self_reference, validate_quantity_effect_targets,
+    validate_no_target_column_self_reference, validate_ledger_effect_targets,
     validate_related_aggregates, validate_script_basic_syntax,
     validate_script_column_references, validate_target_column,
 };
@@ -161,7 +161,7 @@ pub async fn post_table_script(
         &resolver,
         &request.target_column,
     )?;
-    validate_quantity_effect_targets(&mut tx, &resolver, &validation_dependencies).await?;
+    validate_ledger_effect_targets(&mut tx, &resolver, &validation_dependencies).await?;
 
     // REORDER: Math validation FIRST so we get specific error messages for math operations
     validate_math_operations_column_types(db_pool, table_def.schema_id, &resolver, &expressions)

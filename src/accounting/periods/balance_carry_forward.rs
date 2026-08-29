@@ -695,7 +695,7 @@ async fn insert_transfer_rows(
                 crate::error::internal(format!("Failed to materialize accounting transfer: {error}"))
             })?;
         for (script_id, effects) in ledger_effects {
-            crate::quantity_ledger::reconcile_script_quantity_effects(
+            crate::quantity_ledger::reconcile_script_effects(
                 tx,
                 &definition.profile_name,
                 definition.table_definition_id,

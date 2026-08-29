@@ -154,6 +154,7 @@ pub async fn get_table_structure(
     let mut column_ids_by_table = HashMap::<String, HashMap<String, i64>>::new();
     let mut column_order_by_table = HashMap::<String, HashMap<String, i32>>::new();
     let mut quantity_ledger_by_table = HashMap::<String, HashMap<String, bool>>::new();
+    let mut ledger_backed_by_table = HashMap::<String, HashMap<String, bool>>::new();
     let mut logical_types_by_table = HashMap::<String, HashMap<String, String>>::new();
     let mut behavior_by_table = HashMap::new();
     let mut system_tables = HashSet::new();
@@ -182,6 +183,18 @@ pub async fn get_table_structure(
             stored_columns
                 .iter()
                 .map(|column| (column.name.clone(), column.quantity_ledger))
+                .collect(),
+        );
+        ledger_backed_by_table.insert(
+            table_name.clone(),
+            stored_columns
+                .iter()
+                .map(|column| {
+                    (
+                        column.name.clone(),
+                        crate::table_definition::models::is_ledger_backed(column),
+                    )
+                })
                 .collect(),
         );
         logical_types_by_table.insert(
@@ -373,9 +386,14 @@ pub async fn get_table_structure(
             .and_then(|columns| columns.get(&display_name))
             .copied()
             .unwrap_or(false);
+        let ledger_backed = ledger_backed_by_table
+            .get(&table_name)
+            .and_then(|columns| columns.get(&display_name))
+            .copied()
+            .unwrap_or(false);
         let read_only = system_tables.contains(&table_name)
             || (table_name == LEDGER_ACCOUNTS_TABLE_NAME && display_name != "account")
-            || quantity_ledger
+            || ledger_backed
             || behavior.is_some_and(|behavior| behavior.read_only);
         let data_type = client_data_type(
             &db_col.formatted_data_type,

@@ -25,7 +25,7 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
                 field_type: "accounting".to_string(),
                 rounding: MoneyRounding::None.into(),
                 quantity_ledger: false,
-                boolean_ledger_operator: 0,
+                boolean_ledger: 0,
                 currency: "EUR".to_string(),
             }],
             row_display_columns: vec!["name".to_string()],

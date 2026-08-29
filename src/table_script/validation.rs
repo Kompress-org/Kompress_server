@@ -10,6 +10,7 @@ use crate::column_types::money::require_iso_currency_code;
 use crate::script_support::database_calls::roles_of;
 use crate::script_support::link_resolution::LinkResolver;
 use crate::table_script::dependencies::{Dependency, DependencyType};
+use crate::table_definition::models::{has_boolean_ledger, is_ledger_backed};
 
 const SYSTEM_COLUMNS: &[&str] = &["id", "deleted", "created_at", "row_revision"];
 
@@ -309,9 +310,9 @@ pub(crate) fn validate_target_column(
         )
     })?;
     let column_type = column.field_type.clone();
-    if column.quantity_ledger {
+    if is_ledger_backed(column) {
         return Err(format!(
-            "Quantity-ledger column '{}' cannot have a Steel script",
+            "Ledger-backed column '{}' cannot have a Steel script",
             target
         ));
     }
@@ -849,13 +850,13 @@ fn infer_call_type(
     }
 }
 
-pub(crate) async fn validate_quantity_effect_targets(
+pub(crate) async fn validate_ledger_effect_targets(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     resolver: &LinkResolver,
     dependencies: &[Dependency],
 ) -> Result<(), Status> {
     for dependency in dependencies {
-        let DependencyType::QuantityEffect {
+        let DependencyType::LedgerEffect {
             operation,
             column: target_column,
         } = &dependency.dependency_type
@@ -863,12 +864,12 @@ pub(crate) async fn validate_quantity_effect_targets(
             continue;
         };
         let name_in_script = &dependency.name_in_script;
-        // A quantity effect always crosses a link: it writes a balance onto
-        // another table's row, so the name has to resolve to one.
+        // A ledger effect always crosses a link: it projects onto another
+        // table's row, so the name has to resolve to one.
         let resolved = resolver.resolve(name_in_script).map_err(Status::from)?;
         if resolved.link.is_none() {
             return Err(Status::invalid_argument(format!(
-                "Quantity operation target '{name_in_script}' must be a link, not this table itself"
+                "Ledger effect target '{name_in_script}' must be a link, not this table itself"
             )));
         }
         let target_table = resolved.target_table;
@@ -880,12 +881,12 @@ pub(crate) async fn validate_quantity_effect_targets(
         .await
         .map_err(|error| {
             crate::error::internal(format!(
-                "Failed to validate quantity ledger target: {error}"
+                "Failed to validate ledger effect target: {error}"
             ))
         })?;
         let columns: Vec<ColumnDefinition> = serde_json::from_value(columns).map_err(|error| {
             crate::error::internal(format!(
-                "Failed to parse quantity ledger target metadata: {error}"
+                "Failed to parse ledger effect target metadata: {error}"
             ))
         })?;
         let column = columns
@@ -893,21 +894,26 @@ pub(crate) async fn validate_quantity_effect_targets(
             .find(|column| column.name == target_column.as_str())
             .ok_or_else(|| {
                 Status::invalid_argument(format!(
-                    "Quantity operation target column '{}.{}' does not exist",
+                    "Ledger effect target column '{}.{}' does not exist",
                     target_table, target_column
                 ))
             })?;
-        if !column.quantity_ledger {
-            return Err(Status::invalid_argument(format!(
-                "Quantity operation target '{}.{}' is not quantity-ledger backed",
-                target_table, target_column
-            )));
-        }
         let boolean_effect = operation == "boolean";
-        if boolean_effect != column.field_type.eq_ignore_ascii_case("boolean") {
+        let valid_target = if boolean_effect {
+            has_boolean_ledger(column)
+                && !column.quantity_ledger
+                && column.field_type.eq_ignore_ascii_case("boolean")
+        } else {
+            column.quantity_ledger && !has_boolean_ledger(column)
+        };
+        if !valid_target {
             return Err(Status::invalid_argument(format!(
-                "{} operation cannot target '{}.{}'",
-                if boolean_effect { "Boolean ledger" } else { "Numeric quantity" },
+                "{} effect cannot target '{}.{}'",
+                if boolean_effect {
+                    "Boolean ledger"
+                } else {
+                    "Quantity ledger"
+                },
                 target_table,
                 target_column
             )));

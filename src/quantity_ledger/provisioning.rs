@@ -108,7 +108,7 @@ fn managed_quantity_ledger_table(
             field_type: (*field_type).to_string(),
             rounding: MoneyRounding::None.into(),
             quantity_ledger: false,
-            boolean_ledger_operator: 0,
+            boolean_ledger: 0,
             currency: String::new(),
             required: false,
         })
@@ -127,6 +127,7 @@ fn managed_quantity_ledger_table(
                 currency: None,
                 required: false,
                 quantity_ledger: false,
+                boolean_ledger: 0,
                             // A system table's columns are declared, not generated.
                 generated_from_display_name: None,
                 generated_role: None,
