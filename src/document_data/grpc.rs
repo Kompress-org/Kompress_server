@@ -29,22 +29,10 @@ use crate::document_data::{
 async fn authorize_document_sources(
     db_pool: &PgPool,
     role: &str,
-    schema_id: Option<i64>,
     sources: &[(String, String)],
 ) -> Result<bool, Status> {
     if sources.is_empty() {
-        // No source records and no profile leaves nothing to check against, so
-        // the document stays out of reach rather than open to everyone.
-        let Some(schema_id) = schema_id else {
-            return Ok(false);
-        };
-        let profile = sqlx::query_scalar::<_, String>("SELECT name FROM schemas WHERE id = $1")
-            .bind(schema_id)
-            .fetch_optional(db_pool)
-            .await
-            .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))?
-            .ok_or_else(|| Status::not_found("Profile not found"))?;
-        return rbac::may_read_any_in_profile(role, &profile);
+        return Ok(false);
     }
 
     for (profile, table) in sources {
@@ -68,24 +56,24 @@ fn document_source_pairs(document: &Document) -> Vec<(String, String)> {
 
 async fn resolve_document_schema_id(
     db_pool: &PgPool,
-    requested_schema_id: Option<i64>,
     records: &[SourceRecord],
-) -> Result<Option<i64>, Status> {
-    if requested_schema_id.is_some() {
-        return Ok(requested_schema_id);
-    }
+) -> Result<i64, Status> {
     let Some(profile_name) = records.first().map(|record| record.profile_name.as_str()) else {
-        return Ok(None);
+        return Err(Status::invalid_argument(
+            "At least one source record is required",
+        ));
     };
     if records
         .iter()
         .any(|record| record.profile_name != profile_name)
     {
-        return Ok(None);
+        return Err(Status::invalid_argument(
+            "All source records must belong to the same profile",
+        ));
     }
     sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
         .bind(profile_name)
-        .fetch_optional(db_pool)
+        .fetch_one(db_pool)
         .await
         .map_err(|error| crate::error::internal(format!("Profile lookup failed: {error}")))
 }
@@ -107,16 +95,10 @@ impl DocumentDataService for DocumentDataServiceImpl {
             .get::<Claims>()
             .map(|claims| claims.sub);
         let request = request.into_inner();
-        let schema_id = resolve_document_schema_id(
-            &self.db_pool,
-            request.schema_id,
-            &request.source_records,
-        )
-        .await?;
+        let schema_id = resolve_document_schema_id(&self.db_pool, &request.source_records).await?;
         if !authorize_document_sources(
             &self.db_pool,
             &role,
-            schema_id,
             &source_pairs(&request.source_records),
         )
         .await?
@@ -229,7 +211,6 @@ impl DocumentDataService for DocumentDataServiceImpl {
         if !authorize_document_sources(
             &self.db_pool,
             &role,
-            latest.schema_id,
             &document_source_pairs(&latest_document),
         )
         .await?
@@ -272,7 +253,6 @@ impl DocumentDataService for DocumentDataServiceImpl {
     ) -> Result<Response<GetDocumentsResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let request = request.into_inner();
-        let schema_id = request.schema_id;
         let limit = if request.limit == 0 {
             200
         } else {
@@ -297,7 +277,6 @@ impl DocumentDataService for DocumentDataServiceImpl {
             if authorize_document_sources(
                 &self.db_pool,
                 &role,
-                schema_id,
                 &document_source_pairs(&document),
             )
             .await?
@@ -369,7 +348,6 @@ impl DocumentDataService for DocumentDataServiceImpl {
         let visible = authorize_document_sources(
             &self.db_pool,
             &role,
-            document.schema_id,
             &document_source_pairs(&snapshot_to_document(document)),
         )
         .await?;
@@ -410,7 +388,6 @@ impl DocumentDataServiceImpl {
         if authorize_document_sources(
             &self.db_pool,
             role,
-            document.schema_id,
             &document_source_pairs(&document),
         )
         .await?

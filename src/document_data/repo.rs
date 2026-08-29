@@ -50,14 +50,14 @@ macro_rules! snapshot_select_sql {
 
 #[derive(Debug, Clone)]
 pub struct DocumentDataRunInput {
-    pub schema_id: Option<i64>,
+    pub schema_id: i64,
     pub created_by: Option<Uuid>,
 }
 
 #[derive(Debug, Clone)]
 pub struct DocumentDataRunRow {
     pub id: i64,
-    pub schema_id: Option<i64>,
+    pub schema_id: i64,
     pub created_by: Option<Uuid>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -66,7 +66,7 @@ pub struct DocumentDataRunRow {
 #[derive(Debug, Clone)]
 pub struct DocumentDataSnapshotInput {
     pub document_run_id: i64,
-    pub schema_id: Option<i64>,
+    pub schema_id: i64,
     pub source_records: Value,
     pub template_version_id: i64,
     pub data: Value,
@@ -94,7 +94,7 @@ impl DocumentDataChangeKind {
 pub struct DocumentDataSnapshotRow {
     pub id: i64,
     pub document_run_id: i64,
-    pub schema_id: Option<i64>,
+    pub schema_id: i64,
     pub source_records: Value,
     pub template_version_id: i64,
     pub data: Value,
@@ -122,7 +122,7 @@ pub struct SnapshotSaveResult {
 
 #[derive(Debug, Clone)]
 pub struct TypstTemplateVersionInput {
-    pub schema_id: Option<i64>,
+    pub schema_id: i64,
     pub template_name: String,
     pub source_code: String,
     pub source_sha256: String,
@@ -133,7 +133,7 @@ pub struct TypstTemplateVersionInput {
 #[derive(Debug, Clone)]
 pub struct TypstTemplateVersionRow {
     pub id: i64,
-    pub schema_id: Option<i64>,
+    pub schema_id: i64,
     pub template_name: String,
     pub version: i32,
     pub source_code: String,
@@ -150,7 +150,7 @@ pub async fn register_typst_template_version(
     let mut tx = db.begin().await?;
     sqlx::query(
         r#"SELECT pg_advisory_xact_lock(
-               hashtextextended(COALESCE($1::TEXT, '<global>') || ':' || lower(btrim($2)), 0)
+               hashtextextended($1::TEXT || ':' || lower(btrim($2)), 0)
            )"#,
     )
     .bind(input.schema_id)
@@ -163,7 +163,7 @@ pub async fn register_typst_template_version(
         SELECT id, schema_id, template_name, version, source_code, source_sha256,
                typst_compiler_version, created_by, created_at
         FROM typst_template_versions
-        WHERE schema_id IS NOT DISTINCT FROM $1
+        WHERE schema_id = $1
           AND canonical_template_name = lower(btrim($2))
         ORDER BY version DESC
         LIMIT 1
