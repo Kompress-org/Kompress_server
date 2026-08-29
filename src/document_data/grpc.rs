@@ -7,7 +7,6 @@ use common::proto::komp_ac::document_data::{
     UpdateDocumentResponse,
 };
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use tonic::{Request, Response, Status};
 
@@ -127,7 +126,6 @@ impl DocumentDataService for DocumentDataServiceImpl {
             TypstTemplateVersionInput {
                 schema_id,
                 template_name,
-                source_sha256: sha256_hex(request.typst_source.as_bytes()),
                 source_code: request.typst_source,
                 typst_compiler_version: request.typst_compiler_version,
                 created_by: changed_by,
@@ -137,8 +135,6 @@ impl DocumentDataService for DocumentDataServiceImpl {
         .map_err(|error| {
             crate::error::internal(format!("Failed to register Typst template version: {error}"))
         })?;
-        let data_sha256 = sha256_json(&data)?;
-
         let run = create_run(
             &self.db_pool,
             DocumentDataRunInput {
@@ -172,7 +168,6 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 source_records: serde_json::Value::Array(source_records),
                 template_version_id: template_version.id,
                 data,
-                data_sha256,
                 change_kind: DocumentDataChangeKind::Generated,
                 changed_by,
             },
@@ -221,8 +216,6 @@ impl DocumentDataService for DocumentDataServiceImpl {
         }
         let data = serde_json::from_str(&request.data_json)
             .map_err(|error| Status::invalid_argument(format!("Invalid print JSON: {error}")))?;
-        let data_sha256 = sha256_json(&data)?;
-
         let result = save_snapshot_version(
             &self.db_pool,
             DocumentDataSnapshotInput {
@@ -231,7 +224,6 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 source_records: latest.source_records,
                 template_version_id: latest.template_version_id,
                 data,
-                data_sha256,
                 change_kind: DocumentDataChangeKind::UserAdjustment,
                 changed_by,
             },
@@ -453,14 +445,4 @@ fn template_version_to_proto(version: TypstTemplateVersionRow) -> TypstTemplateV
         typst_compiler_version: version.typst_compiler_version,
         created_at: version.created_at.to_string(),
     }
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
-}
-
-fn sha256_json(data: &serde_json::Value) -> Result<String, Status> {
-    serde_json::to_vec(data)
-        .map(|bytes| sha256_hex(&bytes))
-        .map_err(|error| crate::error::internal(format!("Failed to hash document JSON: {error}")))
 }

@@ -22,13 +22,13 @@ async fn generated_document_pins_immutable_data_source_and_compiler_versions() {
 
     let first = register_typst_template_version(
         &pool,
-        template_input(schema_id, "#let invoice = 1", 'a', "typst 0.13.1"),
+        template_input(schema_id, "#let invoice = 1", "typst 0.13.1"),
     )
     .await
     .unwrap();
     let reused = register_typst_template_version(
         &pool,
-        template_input(schema_id, "#let invoice = 1", 'a', "typst 0.13.1"),
+        template_input(schema_id, "#let invoice = 1", "typst 0.13.1"),
     )
     .await
     .unwrap();
@@ -37,7 +37,7 @@ async fn generated_document_pins_immutable_data_source_and_compiler_versions() {
 
     let changed = register_typst_template_version(
         &pool,
-        template_input(schema_id, "#let invoice = 2", 'b', "typst 0.13.1"),
+        template_input(schema_id, "#let invoice = 2", "typst 0.13.1"),
     )
     .await
     .unwrap();
@@ -45,7 +45,7 @@ async fn generated_document_pins_immutable_data_source_and_compiler_versions() {
 
     let compiler_changed = register_typst_template_version(
         &pool,
-        template_input(schema_id, "#let invoice = 2", 'b', "typst 0.14.0"),
+        template_input(schema_id, "#let invoice = 2", "typst 0.14.0"),
     )
     .await
     .unwrap();
@@ -68,7 +68,6 @@ async fn generated_document_pins_immutable_data_source_and_compiler_versions() {
             source_records: json!([{"table_def_id": 10, "record_id": 55}]),
             template_version_id: first.id,
             data: json!({"number": "INV-001", "total": "42.00"}),
-            data_sha256: "c".repeat(64),
             change_kind: DocumentDataChangeKind::Generated,
             changed_by: None,
         },
@@ -79,19 +78,36 @@ async fn generated_document_pins_immutable_data_source_and_compiler_versions() {
 
     assert_eq!(first.source_code, "#let invoice = 1");
     assert_eq!(saved.snapshot.data["number"], "INV-001");
+
+    assert!(
+        sqlx::query(
+            "UPDATE document_data_snapshots SET data = '{\"number\":\"changed\"}'::jsonb WHERE id = $1",
+        )
+        .bind(saved.snapshot.id)
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+    assert!(
+        sqlx::query(
+            "UPDATE typst_template_versions SET source_code = '#let changed = true' WHERE id = $1",
+        )
+        .bind(first.id)
+        .execute(&pool)
+        .await
+        .is_err()
+    );
 }
 
 fn template_input(
     schema_id: i64,
     source_code: &str,
-    hash_character: char,
     compiler: &str,
 ) -> TypstTemplateVersionInput {
     TypstTemplateVersionInput {
         schema_id,
         template_name: "invoice.typ".to_string(),
         source_code: source_code.to_string(),
-        source_sha256: hash_character.to_string().repeat(64),
         typst_compiler_version: compiler.to_string(),
         created_by: None,
     }

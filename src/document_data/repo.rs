@@ -1,6 +1,7 @@
-use anyhow::Result;
+use anyhow::{Result, bail};
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
@@ -70,7 +71,6 @@ pub struct DocumentDataSnapshotInput {
     pub source_records: Value,
     pub template_version_id: i64,
     pub data: Value,
-    pub data_sha256: String,
     pub change_kind: DocumentDataChangeKind,
     pub changed_by: Option<Uuid>,
 }
@@ -125,7 +125,6 @@ pub struct TypstTemplateVersionInput {
     pub schema_id: i64,
     pub template_name: String,
     pub source_code: String,
-    pub source_sha256: String,
     pub typst_compiler_version: String,
     pub created_by: Option<Uuid>,
 }
@@ -147,6 +146,19 @@ pub async fn register_typst_template_version(
     db: &PgPool,
     input: TypstTemplateVersionInput,
 ) -> Result<TypstTemplateVersionRow> {
+    let template_name = input.template_name.trim();
+    if template_name.is_empty() {
+        bail!("template_name is required");
+    }
+    if input.source_code.is_empty() {
+        bail!("Typst source is required");
+    }
+    let typst_compiler_version = input.typst_compiler_version.trim();
+    if typst_compiler_version.is_empty() {
+        bail!("Typst compiler version is required");
+    }
+    let source_sha256 = sha256_bytes(input.source_code.as_bytes());
+
     let mut tx = db.begin().await?;
     sqlx::query(
         r#"SELECT pg_advisory_xact_lock(
@@ -154,7 +166,7 @@ pub async fn register_typst_template_version(
            )"#,
     )
     .bind(input.schema_id)
-    .bind(&input.template_name)
+    .bind(template_name)
     .execute(&mut *tx)
     .await?;
 
@@ -170,14 +182,14 @@ pub async fn register_typst_template_version(
         "#,
     )
     .bind(input.schema_id)
-    .bind(&input.template_name)
+    .bind(template_name)
     .fetch_optional(&mut *tx)
     .await?;
 
     if let Some(row) = latest.as_ref()
-        && row.get::<String, _>("source_sha256") == input.source_sha256
+        && row.get::<String, _>("source_sha256") == source_sha256
         && row.get::<String, _>("source_code") == input.source_code
-        && row.get::<String, _>("typst_compiler_version") == input.typst_compiler_version
+        && row.get::<String, _>("typst_compiler_version") == typst_compiler_version
     {
         let result = row_to_template_version(latest.expect("latest row exists"));
         tx.commit().await?;
@@ -200,11 +212,11 @@ pub async fn register_typst_template_version(
         "#,
     )
     .bind(input.schema_id)
-    .bind(input.template_name)
+    .bind(template_name)
     .bind(next_version)
     .bind(input.source_code)
-    .bind(input.source_sha256)
-    .bind(input.typst_compiler_version)
+    .bind(source_sha256)
+    .bind(typst_compiler_version)
     .bind(input.created_by)
     .fetch_one(&mut *tx)
     .await?;
@@ -259,6 +271,10 @@ pub async fn save_snapshot_version_with_window(
     input: DocumentDataSnapshotInput,
     window_minutes: i64,
 ) -> Result<SnapshotSaveResult> {
+    if !matches!(&input.source_records, Value::Array(records) if !records.is_empty()) {
+        bail!("At least one source record is required");
+    }
+    let data_sha256 = sha256_json(&input.data)?;
     let mut tx = db.begin().await?;
 
     let latest = sqlx::query(
@@ -288,6 +304,10 @@ pub async fn save_snapshot_version_with_window(
     .bind(input.document_run_id)
     .fetch_optional(&mut *tx)
     .await?;
+
+    if input.change_kind == DocumentDataChangeKind::Generated && latest.is_some() {
+        bail!("A generated document run cannot be generated again");
+    }
 
     let can_update_latest = latest
         .as_ref()
@@ -324,7 +344,7 @@ pub async fn save_snapshot_version_with_window(
         .bind(input.schema_id)
         .bind(input.source_records)
         .bind(input.data)
-        .bind(input.data_sha256)
+        .bind(data_sha256)
         .bind(input.change_kind.as_str())
         .bind(input.changed_by)
         .fetch_one(&mut *tx)
@@ -358,7 +378,7 @@ pub async fn save_snapshot_version_with_window(
         .bind(input.source_records)
         .bind(input.template_version_id)
         .bind(input.data)
-        .bind(input.data_sha256)
+        .bind(data_sha256)
         .bind(input.change_kind.as_str())
         .bind(input.changed_by)
         .bind(next_version)
@@ -577,4 +597,12 @@ fn row_to_template_version(row: sqlx::postgres::PgRow) -> TypstTemplateVersionRo
         created_by: row.get("created_by"),
         created_at: row.get::<jiff_sqlx::Timestamp, _>("created_at").to_jiff(),
     }
+}
+
+fn sha256_bytes(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn sha256_json(data: &Value) -> Result<String> {
+    Ok(sha256_bytes(&serde_json::to_vec(data)?))
 }
