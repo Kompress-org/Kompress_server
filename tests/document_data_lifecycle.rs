@@ -90,6 +90,24 @@ async fn generated_document_pins_immutable_data_source_and_compiler_versions() {
     );
     assert!(
         sqlx::query(
+            "UPDATE document_data_snapshots SET version_number = version_number + 1 WHERE id = $1",
+        )
+        .bind(saved.snapshot.id)
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+    assert!(
+        sqlx::query(
+            "UPDATE document_data_snapshots SET created_at = created_at + INTERVAL '1 second' WHERE id = $1",
+        )
+        .bind(saved.snapshot.id)
+        .execute(&pool)
+        .await
+        .is_err()
+    );
+    assert!(
+        sqlx::query(
             "UPDATE typst_template_versions SET source_code = '#let changed = true' WHERE id = $1",
         )
         .bind(first.id)

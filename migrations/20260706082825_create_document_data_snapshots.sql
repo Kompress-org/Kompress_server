@@ -80,7 +80,7 @@ CREATE INDEX idx_typst_template_versions_latest
 CREATE INDEX idx_document_data_snapshots_template_version
     ON document_data_snapshots (template_version_id);
 
-CREATE FUNCTION public.reject_typst_template_version_mutation()
+CREATE FUNCTION reject_typst_template_version_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
@@ -92,28 +92,36 @@ $$;
 CREATE TRIGGER reject_typst_template_version_update
 BEFORE UPDATE OR DELETE ON typst_template_versions
 FOR EACH ROW
-EXECUTE FUNCTION public.reject_typst_template_version_mutation();
+EXECUTE FUNCTION reject_typst_template_version_mutation();
 
-CREATE FUNCTION public.protect_generated_document_payload()
+CREATE FUNCTION protect_generated_document_payload()
 RETURNS TRIGGER
 LANGUAGE plpgsql
 AS $$
 BEGIN
     IF OLD.change_kind = 'generated'
        AND ROW(
+           NEW.document_run_id,
            NEW.schema_id,
            NEW.source_records,
            NEW.data,
            NEW.data_sha256,
            NEW.template_version_id,
-           NEW.change_kind
+           NEW.change_kind,
+           NEW.version_number,
+           NEW.created_by,
+           NEW.created_at
        ) IS DISTINCT FROM ROW(
+           OLD.document_run_id,
            OLD.schema_id,
            OLD.source_records,
            OLD.data,
            OLD.data_sha256,
            OLD.template_version_id,
-           OLD.change_kind
+           OLD.change_kind,
+           OLD.version_number,
+           OLD.created_by,
+           OLD.created_at
        ) THEN
         RAISE EXCEPTION 'Generated document payloads are immutable';
     END IF;
@@ -124,4 +132,4 @@ $$;
 CREATE TRIGGER protect_generated_document_payload
 BEFORE UPDATE ON document_data_snapshots
 FOR EACH ROW
-EXECUTE FUNCTION public.protect_generated_document_payload();
+EXECUTE FUNCTION protect_generated_document_payload();
