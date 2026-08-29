@@ -14,10 +14,9 @@ macro_rules! snapshot_select_sql {
               document_run_id,
               schema_id,
               source_records,
-              template_name,
-              template_kind,
-              template_path,
+              template_version_id,
               data,
+              data_sha256,
               change_kind,
               created_by,
               updated_by,
@@ -34,10 +33,9 @@ macro_rules! snapshot_select_sql {
               document_run_id,
               schema_id,
               source_records,
-              template_name,
-              template_kind,
-              template_path,
+              template_version_id,
               data,
+              data_sha256,
               change_kind,
               created_by,
               updated_by,
@@ -70,10 +68,9 @@ pub struct DocumentDataSnapshotInput {
     pub document_run_id: i64,
     pub schema_id: Option<i64>,
     pub source_records: Value,
-    pub template_name: Option<String>,
-    pub template_kind: Option<String>,
-    pub template_path: Option<String>,
+    pub template_version_id: i64,
     pub data: Value,
+    pub data_sha256: String,
     pub change_kind: DocumentDataChangeKind,
     pub changed_by: Option<Uuid>,
 }
@@ -99,10 +96,9 @@ pub struct DocumentDataSnapshotRow {
     pub document_run_id: i64,
     pub schema_id: Option<i64>,
     pub source_records: Value,
-    pub template_name: Option<String>,
-    pub template_kind: Option<String>,
-    pub template_path: Option<String>,
+    pub template_version_id: i64,
     pub data: Value,
+    pub data_sha256: String,
     pub change_kind: String,
     pub created_by: Option<Uuid>,
     pub updated_by: Option<Uuid>,
@@ -122,6 +118,117 @@ pub enum SnapshotSaveAction {
 pub struct SnapshotSaveResult {
     pub action: SnapshotSaveAction,
     pub snapshot: DocumentDataSnapshotRow,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypstTemplateVersionInput {
+    pub schema_id: Option<i64>,
+    pub template_name: String,
+    pub source_code: String,
+    pub source_sha256: String,
+    pub typst_compiler_version: String,
+    pub created_by: Option<Uuid>,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypstTemplateVersionRow {
+    pub id: i64,
+    pub schema_id: Option<i64>,
+    pub template_name: String,
+    pub version: i32,
+    pub source_code: String,
+    pub source_sha256: String,
+    pub typst_compiler_version: String,
+    pub created_by: Option<Uuid>,
+    pub created_at: Timestamp,
+}
+
+pub async fn register_typst_template_version(
+    db: &PgPool,
+    input: TypstTemplateVersionInput,
+) -> Result<TypstTemplateVersionRow> {
+    let mut tx = db.begin().await?;
+    sqlx::query(
+        r#"SELECT pg_advisory_xact_lock(
+               hashtextextended(COALESCE($1::TEXT, '<global>') || ':' || lower(btrim($2)), 0)
+           )"#,
+    )
+    .bind(input.schema_id)
+    .bind(&input.template_name)
+    .execute(&mut *tx)
+    .await?;
+
+    let latest = sqlx::query(
+        r#"
+        SELECT id, schema_id, template_name, version, source_code, source_sha256,
+               typst_compiler_version, created_by, created_at
+        FROM typst_template_versions
+        WHERE schema_id IS NOT DISTINCT FROM $1
+          AND canonical_template_name = lower(btrim($2))
+        ORDER BY version DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(input.schema_id)
+    .bind(&input.template_name)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    if let Some(row) = latest.as_ref()
+        && row.get::<String, _>("source_sha256") == input.source_sha256
+        && row.get::<String, _>("source_code") == input.source_code
+        && row.get::<String, _>("typst_compiler_version") == input.typst_compiler_version
+    {
+        let result = row_to_template_version(latest.expect("latest row exists"));
+        tx.commit().await?;
+        return Ok(result);
+    }
+
+    let next_version = latest
+        .as_ref()
+        .map(|row| row.get::<i32, _>("version") + 1)
+        .unwrap_or(1);
+    let row = sqlx::query(
+        r#"
+        INSERT INTO typst_template_versions (
+            schema_id, template_name, version, source_code, source_sha256,
+            typst_compiler_version, created_by
+        )
+        VALUES ($1, btrim($2), $3, $4, $5, btrim($6), $7)
+        RETURNING id, schema_id, template_name, version, source_code, source_sha256,
+                  typst_compiler_version, created_by, created_at
+        "#,
+    )
+    .bind(input.schema_id)
+    .bind(input.template_name)
+    .bind(next_version)
+    .bind(input.source_code)
+    .bind(input.source_sha256)
+    .bind(input.typst_compiler_version)
+    .bind(input.created_by)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+    Ok(row_to_template_version(row))
+}
+
+pub async fn get_typst_template_version(
+    db: &PgPool,
+    id: i64,
+) -> Result<Option<TypstTemplateVersionRow>> {
+    let row = sqlx::query(
+        r#"
+        SELECT id, schema_id, template_name, version, source_code, source_sha256,
+               typst_compiler_version, created_by, created_at
+        FROM typst_template_versions
+        WHERE id = $1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(row_to_template_version))
 }
 
 pub async fn create_run(db: &PgPool, input: DocumentDataRunInput) -> Result<DocumentDataRunRow> {
@@ -161,10 +268,9 @@ pub async fn save_snapshot_version_with_window(
             document_run_id,
             schema_id,
             source_records,
-            template_name,
-            template_kind,
-            template_path,
+            template_version_id,
             data,
+            data_sha256,
             change_kind,
             created_by,
             updated_by,
@@ -205,12 +311,10 @@ pub async fn save_snapshot_version_with_window(
             SET
                 schema_id = $2,
                 source_records = $3,
-                template_name = $4,
-                template_kind = $5,
-                template_path = $6,
-                data = $7,
-                change_kind = $8,
-                updated_by = $9,
+                data = $4,
+                data_sha256 = $5,
+                change_kind = $6,
+                updated_by = $7,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = $1
             RETURNING
@@ -219,10 +323,8 @@ pub async fn save_snapshot_version_with_window(
         .bind(latest_id)
         .bind(input.schema_id)
         .bind(input.source_records)
-        .bind(input.template_name)
-        .bind(input.template_kind)
-        .bind(input.template_path)
         .bind(input.data)
+        .bind(input.data_sha256)
         .bind(input.change_kind.as_str())
         .bind(input.changed_by)
         .fetch_one(&mut *tx)
@@ -239,26 +341,24 @@ pub async fn save_snapshot_version_with_window(
                 document_run_id,
                 schema_id,
                 source_records,
-                template_name,
-                template_kind,
-                template_path,
+                template_version_id,
                 data,
+                data_sha256,
                 change_kind,
                 created_by,
                 updated_by,
                 version_number
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9)
             RETURNING
             "#
         ))
         .bind(input.document_run_id)
         .bind(input.schema_id)
         .bind(input.source_records)
-        .bind(input.template_name)
-        .bind(input.template_kind)
-        .bind(input.template_path)
+        .bind(input.template_version_id)
         .bind(input.data)
+        .bind(input.data_sha256)
         .bind(input.change_kind.as_str())
         .bind(input.changed_by)
         .bind(next_version)
@@ -414,7 +514,12 @@ pub async fn list_latest_document_archive_snapshots(
                 ) AS latest_rank
             FROM document_data_snapshots
             WHERE ($1::BIGINT IS NULL OR schema_id = $1)
-              AND ($2::TEXT IS NULL OR template_name = $2)
+              AND ($2::TEXT IS NULL OR EXISTS (
+                  SELECT 1
+                  FROM typst_template_versions template
+                  WHERE template.id = document_data_snapshots.template_version_id
+                    AND template.canonical_template_name = lower(btrim($2))
+              ))
         ) latest
         WHERE latest_rank = 1
         ORDER BY updated_at DESC, id DESC
@@ -445,10 +550,9 @@ fn row_to_snapshot(row: sqlx::postgres::PgRow) -> DocumentDataSnapshotRow {
         document_run_id: row.get("document_run_id"),
         schema_id: row.get("schema_id"),
         source_records: row.get("source_records"),
-        template_name: row.get("template_name"),
-        template_kind: row.get("template_kind"),
-        template_path: row.get("template_path"),
+        template_version_id: row.get("template_version_id"),
         data: row.get("data"),
+        data_sha256: row.get("data_sha256"),
         change_kind: row.get("change_kind"),
         created_by: row.get("created_by"),
         updated_by: row.get("updated_by"),
@@ -458,5 +562,19 @@ fn row_to_snapshot(row: sqlx::postgres::PgRow) -> DocumentDataSnapshotRow {
         sealed_at: row
             .get::<Option<jiff_sqlx::Timestamp>, _>("sealed_at")
             .map(|timestamp| timestamp.to_jiff()),
+    }
+}
+
+fn row_to_template_version(row: sqlx::postgres::PgRow) -> TypstTemplateVersionRow {
+    TypstTemplateVersionRow {
+        id: row.get("id"),
+        schema_id: row.get("schema_id"),
+        template_name: row.get("template_name"),
+        version: row.get("version"),
+        source_code: row.get("source_code"),
+        source_sha256: row.get("source_sha256"),
+        typst_compiler_version: row.get("typst_compiler_version"),
+        created_by: row.get("created_by"),
+        created_at: row.get::<jiff_sqlx::Timestamp, _>("created_at").to_jiff(),
     }
 }
