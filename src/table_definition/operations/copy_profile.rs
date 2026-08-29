@@ -405,10 +405,10 @@ async fn copy_enabled_invoice_templates(
         quote_identifier(crate::document_data::ENABLED_INVOICE_TEMPLATES_TABLE_NAME),
     );
     let select_sql = format!(
-        "SELECT template_id, template_name, input_table_name, root_table_definition_id \
+        "SELECT template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id \
          FROM {source_table}"
     );
-    let enabled = sqlx::query_as::<_, (i64, String, String, i64)>(sqlx::AssertSqlSafe(select_sql))
+    let enabled = sqlx::query_as::<_, (i64, i64, String, String, i64)>(sqlx::AssertSqlSafe(select_sql))
         .fetch_all(&mut **tx)
         .await
         .map_err(|error| {
@@ -416,15 +416,16 @@ async fn copy_enabled_invoice_templates(
         })?;
     let insert_sql = format!(
         "INSERT INTO {target_table} \
-         (template_id, template_name, input_table_name, root_table_definition_id) \
-         VALUES ($1, $2, $3, $4)"
+         (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id) \
+         VALUES ($1, $2, $3, $4, $5)"
     );
-    for (template_id, template_name, input_table_name, source_root_id) in enabled {
+    for (template_id, version_id, template_name, input_table_name, source_root_id) in enabled {
         let Some(target_root_id) = table_id_map.get(&source_root_id) else {
             continue;
         };
         sqlx::query(sqlx::AssertSqlSafe(insert_sql.clone()))
             .bind(template_id)
+            .bind(version_id)
             .bind(template_name)
             .bind(input_table_name)
             .bind(target_root_id)

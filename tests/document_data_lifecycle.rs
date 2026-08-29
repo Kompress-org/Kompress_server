@@ -156,17 +156,14 @@ async fn enabling_a_global_template_installs_tables_and_generation_uses_its_vers
         TypstTemplateVersionInput {
             template_name: "xaa".to_string(),
             input_table_name: "sales_invoice".to_string(),
-            source_code: r#"#let komp_ac_fields = (
-                "invoice.number",
-                "items[].description",
-            )"#
-            .to_string(),
+            source_code: r#"#let komp_ac_fields = ("invoice.pieces",)"#.to_string(),
             typst_compiler_version: "typst 0.13.1".to_string(),
             created_by: None,
         },
     )
     .await
     .unwrap();
+    assert_eq!(xaa.version, 1);
     register_typst_template_version(
         &pool,
         TypstTemplateVersionInput {
@@ -187,7 +184,7 @@ async fn enabling_a_global_template_installs_tables_and_generation_uses_its_vers
         common::proto::komp_ac::table_definition::CreateInvoiceTemplateTableRequest {
             profile_name: profile_name.clone(),
             template_name: "xaa".to_string(),
-            row_display_columns: vec!["number".to_string()],
+            row_display_columns: vec!["pieces".to_string()],
         },
     )
     .await
@@ -199,9 +196,8 @@ async fn enabling_a_global_template_installs_tables_and_generation_uses_its_vers
             input_table_name: "sales_invoice".to_string(),
             source_code: r#"#let komp_ac_fields = (
                 "invoice.number",
-                "items[].description",
-            )
-            #let visual_revision = 2"#
+                "invoice.discount",
+            )"#
                 .to_string(),
             typst_compiler_version: "typst 0.13.1".to_string(),
             created_by: None,
@@ -215,6 +211,71 @@ async fn enabling_a_global_template_installs_tables_and_generation_uses_its_vers
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].template_name, "xaa");
     assert_eq!(visible[0].id, xaa_latest.id);
+    let existing_columns = sqlx::query_scalar::<_, String>(
+        r#"SELECT column_mapping.display_name
+           FROM table_definition_columns column_mapping
+           JOIN table_definitions definition
+             ON definition.id = column_mapping.table_definition_id
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1 AND definition.table_name = 'sales_invoice'
+           ORDER BY column_mapping.ordinal"#,
+    )
+    .bind(&profile_name)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(existing_columns, ["pieces", "number", "discount"]);
+
+    let new_profile_name = unique_profile_name();
+    post_table_definition(
+        &pool,
+        PostTableDefinitionRequest {
+            profile_name: new_profile_name.clone(),
+            table_name: "customers".to_string(),
+            columns: vec![ColumnDefinition {
+                name: "name".to_string(),
+                field_type: "TEXT".to_string(),
+                required: true,
+                rounding: 0,
+                quantity_ledger: false,
+                boolean_ledger: 0,
+                currency: String::new(),
+            }],
+            indexes: Vec::new(),
+            global: false,
+            accounting_currency: "EUR".to_string(),
+            rate_source_id: "ecb".to_string(),
+            foreign_currencies: Vec::new(),
+            row_display_columns: vec!["name".to_string()],
+            generated_aliases: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    create_invoice_template_table(
+        &pool,
+        common::proto::komp_ac::table_definition::CreateInvoiceTemplateTableRequest {
+            profile_name: new_profile_name.clone(),
+            template_name: "xaa".to_string(),
+            row_display_columns: vec!["number".to_string()],
+        },
+    )
+    .await
+    .unwrap();
+    let new_columns = sqlx::query_scalar::<_, String>(
+        r#"SELECT column_mapping.display_name
+           FROM table_definition_columns column_mapping
+           JOIN table_definitions definition
+             ON definition.id = column_mapping.table_definition_id
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1 AND definition.table_name = 'sales_invoice'
+           ORDER BY column_mapping.ordinal"#,
+    )
+    .bind(&new_profile_name)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(new_columns, ["number", "discount"]);
 
     let (schema_id, source_table_definition_id) =
         sqlx::query_as::<_, (i64, i64)>(
@@ -259,7 +320,7 @@ async fn enabling_a_global_template_installs_tables_and_generation_uses_its_vers
 
     assert_eq!(generated.template_version.id, xaa_latest.id);
     let local_enablement = format!(
-        r#"SELECT template_name, template_id, input_table_name, root_table_definition_id
+        r#"SELECT template_name, applied_template_version_id, input_table_name, root_table_definition_id
            FROM "{profile_name}"."enabled_invoice_templates""#
     );
     let enabled = sqlx::query_as::<_, (String, i64, String, i64)>(sqlx::AssertSqlSafe(
@@ -269,7 +330,7 @@ async fn enabling_a_global_template_installs_tables_and_generation_uses_its_vers
     .await
     .unwrap();
     assert_eq!(enabled.0, "xaa");
-    assert_eq!(enabled.1, xaa.template_id);
+    assert_eq!(enabled.1, xaa_latest.id);
     assert_eq!(enabled.2, "sales_invoice");
     assert_eq!(enabled.3, source_table_definition_id);
 }

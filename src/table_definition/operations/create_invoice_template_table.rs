@@ -1,8 +1,9 @@
 use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
 use common::alias::canonical_table_name;
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse,
-    GeneratedInvoiceTemplateTable, MoneyRounding, PostTableDefinitionRequest,
+    AddTableColumnsRequest, ColumnDefinition, CreateInvoiceTemplateTableRequest,
+    CreateInvoiceTemplateTableResponse, GeneratedInvoiceTemplateTable, MoneyRounding,
+    PostTableDefinitionRequest,
 };
 use regex::Regex;
 use sqlx::PgPool;
@@ -10,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
 use super::post_table_definition::{execute_table_definition, prepare_table_definition};
+use super::add_table_columns::{execute_add_columns, prepare_add_columns};
 
 const CONTRACT_NAME: &str = "komp_ac_fields";
 
@@ -21,7 +23,16 @@ pub async fn create_invoice_template_table(
     if selected_template_name.is_empty() {
         return Err(Status::invalid_argument("Template name is required"));
     }
-    let template = load_global_template(db_pool, selected_template_name).await?;
+    let mut tx = db_pool
+        .begin()
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(lower(btrim($1)), 0))")
+        .bind(selected_template_name)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to lock Typst template: {error}")))?;
+    let template = load_global_template(&mut tx, selected_template_name).await?;
     if canonical_table_name(&template.input_table_name) == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
         return Err(Status::failed_precondition(
             "custom_exchange_rates must be created with CreateCustomExchangeRatesTable",
@@ -29,7 +40,7 @@ pub async fn create_invoice_template_table(
     }
     let profile_name = request.profile_name.clone();
     let root_table_name = template.input_table_name.clone();
-    let catalog = load_profile_catalog(db_pool, &request.profile_name).await?;
+    let catalog = load_profile_catalog_in_tx(&mut tx, &request.profile_name).await?;
     let table_requests = table_requests_from_template(
         InvoiceTemplateDefinition {
             profile_name: request.profile_name,
@@ -57,10 +68,6 @@ pub async fn create_invoice_template_table(
             Ok((table_name, collection_path, parent_table_name, definition))
         })
         .collect::<Result<Vec<_>, Status>>()?;
-    let mut tx = db_pool
-        .begin()
-        .await
-        .map_err(|error| crate::error::internal(format!("Failed to start transaction: {error}")))?;
     let mut tables = Vec::with_capacity(prepared.len());
     for (table_name, collection_path, parent_table_name, definition) in prepared {
         let result = match execute_table_definition(&mut tx, definition).await {
@@ -118,11 +125,12 @@ pub async fn create_invoice_template_table(
     );
     let enable_sql = format!(
         "INSERT INTO {enabled_table} \
-         (template_id, template_name, input_table_name, root_table_definition_id) \
-         VALUES ($1, $2, $3, $4)"
+         (template_id, applied_template_version_id, template_name, input_table_name, root_table_definition_id) \
+         VALUES ($1, $2, $3, $4, $5)"
     );
     sqlx::query(sqlx::AssertSqlSafe(enable_sql))
         .bind(template.template_id)
+        .bind(template.version_id)
         .bind(&template.template_name)
         .bind(&template.input_table_name)
         .bind(root_table_definition_id)
@@ -143,17 +151,18 @@ pub async fn create_invoice_template_table(
 
 struct GlobalTemplateVersion {
     template_id: i64,
+    version_id: i64,
     template_name: String,
     input_table_name: String,
     source_code: String,
 }
 
 async fn load_global_template(
-    db_pool: &PgPool,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     template_name: &str,
 ) -> Result<GlobalTemplateVersion, Status> {
-    sqlx::query_as::<_, (i64, String, String, String)>(
-        r#"SELECT template.id, template.template_name,
+    sqlx::query_as::<_, (i64, i64, String, String, String)>(
+        r#"SELECT template.id, version_row.id, template.template_name,
                   template.input_table_name, version_row.source_code
            FROM typst_templates template
            JOIN LATERAL (
@@ -166,14 +175,15 @@ async fn load_global_template(
            WHERE template.canonical_template_name = lower(btrim($1))"#,
     )
     .bind(template_name)
-    .fetch_optional(db_pool)
+    .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load Typst template: {error}")))?
     .map(|row| GlobalTemplateVersion {
         template_id: row.0,
-        template_name: row.1,
-        input_table_name: row.2,
-        source_code: row.3,
+        version_id: row.1,
+        template_name: row.2,
+        input_table_name: row.3,
+        source_code: row.4,
     })
     .ok_or_else(|| Status::not_found(format!("Typst template '{template_name}' was not found")))
 }
@@ -468,6 +478,193 @@ pub(crate) fn parse_contract(source: &str) -> Result<Vec<String>, Status> {
     Ok(fields)
 }
 
+/// Applies a newly published template version to every profile that enabled the
+/// template. Missing columns are appended through the same operation as the
+/// admin API; removed fields remain stored, and new collection scopes create
+/// their required child tables.
+pub(crate) async fn rollout_template_version(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    template_id: i64,
+    version_id: i64,
+    input_table_name: &str,
+    typst_source: &str,
+) -> Result<(), Status> {
+    let profiles = sqlx::query_scalar::<_, String>(
+        r#"SELECT profile.name
+           FROM table_definitions definition
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE definition.table_kind = 'system'
+             AND definition.table_name = 'enabled_invoice_templates'
+             AND definition.deleted = FALSE
+           ORDER BY profile.id"#,
+    )
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to find template-enabled profiles: {error}"))
+    })?;
+
+    for profile_name in profiles {
+        let enabled_table = qualified(
+            &profile_name,
+            crate::document_data::ENABLED_INVOICE_TEMPLATES_TABLE_NAME,
+        );
+        let enabled_sql = format!(
+            "SELECT EXISTS (SELECT 1 FROM {enabled_table} WHERE template_id = $1)"
+        );
+        let enabled = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(enabled_sql))
+            .bind(template_id)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!(
+                    "Failed to inspect template enablement for profile '{profile_name}': {error}"
+                ))
+            })?;
+        if !enabled {
+            continue;
+        }
+
+        let catalog = load_profile_catalog_in_tx(tx, &profile_name).await?;
+        let requests = table_requests_from_template(
+            InvoiceTemplateDefinition {
+                profile_name: profile_name.clone(),
+                table_name: input_table_name.to_string(),
+                typst_source: typst_source.to_string(),
+                row_display_columns: Vec::new(),
+            },
+            &catalog,
+        )?;
+        let mut child_table_names = Vec::new();
+        for generated in requests {
+            if generated.collection_path.is_some() {
+                child_table_names.push(generated.table_name.clone());
+            }
+            let existing_columns = load_table_columns_in_tx(tx, &profile_name, &generated.table_name)
+                .await?;
+            match existing_columns {
+                Some(existing_columns) => {
+                    let existing = existing_columns
+                        .iter()
+                        .map(|column| common::alias::canonical_alias(&column.name))
+                        .collect::<HashSet<_>>();
+                    let missing = generated
+                        .request
+                        .columns
+                        .into_iter()
+                        .filter(|column| {
+                            !existing.contains(&common::alias::canonical_alias(&column.name))
+                        })
+                        .collect::<Vec<_>>();
+                    if !missing.is_empty() {
+                        let prepared = prepare_add_columns(AddTableColumnsRequest {
+                            profile_name: profile_name.clone(),
+                            table_name: generated.table_name,
+                            columns: missing,
+                            indexes: Vec::new(),
+                            generated_aliases: Vec::new(),
+                        })?;
+                        execute_add_columns(tx, prepared).await?;
+                    }
+                }
+                None => {
+                    let prepared = prepare_table_definition(generated.request)?;
+                    execute_table_definition(tx, prepared).await?;
+                }
+            }
+        }
+        if !child_table_names.is_empty() {
+            link_children_to_root(tx, &profile_name, input_table_name, &child_table_names).await?;
+        }
+        let update_sql = format!(
+            "UPDATE {enabled_table} SET applied_template_version_id = $2 WHERE template_id = $1"
+        );
+        let updated = sqlx::query(sqlx::AssertSqlSafe(update_sql))
+            .bind(template_id)
+            .bind(version_id)
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!(
+                    "Failed to advance template version for profile '{profile_name}': {error}"
+                ))
+            })?
+            .rows_affected();
+        if updated != 1 {
+            return Err(crate::error::internal(format!(
+                "Template version rollout did not update profile '{profile_name}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn load_table_columns_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    profile_name: &str,
+    table_name: &str,
+) -> Result<Option<Vec<ColumnDefinition>>, Status> {
+    let columns = sqlx::query_scalar::<_, serde_json::Value>(
+        r#"SELECT definition.columns
+           FROM table_definitions definition
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1
+             AND definition.canonical_table_name = lower($2)
+             AND definition.deleted = FALSE"#,
+    )
+    .bind(profile_name)
+    .bind(table_name)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load table columns: {error}")))?;
+    columns
+        .map(|columns| {
+            serde_json::from_value(columns).map_err(|error| {
+                crate::error::internal(format!("Failed to parse table columns: {error}"))
+            })
+        })
+        .transpose()
+}
+
+async fn load_profile_catalog_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    profile_name: &str,
+) -> Result<ProfileCatalog, Status> {
+    use sqlx::Row;
+
+    let rows = sqlx::query(
+        r#"SELECT definition.table_name, definition.columns
+           FROM table_definitions definition
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE profile.name = $1 AND definition.deleted = FALSE"#,
+    )
+    .bind(profile_name)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load profile catalog: {error}")))?;
+    let mut catalog = ProfileCatalog::new();
+    for row in rows {
+        let table_name: String = row
+            .try_get("table_name")
+            .map_err(|error| crate::error::internal(format!("Failed to read table name: {error}")))?;
+        let columns: serde_json::Value = row
+            .try_get("columns")
+            .map_err(|error| crate::error::internal(format!("Failed to read columns: {error}")))?;
+        let columns = serde_json::from_value::<Vec<ColumnDefinition>>(columns)
+            .map_err(|error| crate::error::internal(format!("Failed to parse columns: {error}")))?;
+        let mut column_names = columns
+            .into_iter()
+            .map(|column| column.name)
+            .collect::<HashSet<_>>();
+        column_names.insert("id".to_string());
+        catalog.insert(
+            table_name,
+            column_names,
+        );
+    }
+    Ok(catalog)
+}
+
 fn parse_path_declaration(source: &str) -> Result<Vec<String>, Status> {
     let declaration = Regex::new(r"#let\s+komp_ac_fields\s*=")
         .map_err(|error| crate::error::internal(format!("Failed to build contract parser: {error}")))?;
@@ -504,55 +701,6 @@ fn reference_table_for_path(path: &str, catalog: &ProfileCatalog) -> Option<Stri
         .get(table)
         .is_some_and(|columns| columns.contains(column))
         .then(|| table.to_string())
-}
-
-async fn load_profile_catalog(
-    db_pool: &PgPool,
-    profile_name: &str,
-) -> Result<ProfileCatalog, Status> {
-    use sqlx::Row;
-
-    let rows = sqlx::query(
-        r#"SELECT definition.table_name, definition.columns
-           FROM table_definitions definition
-           JOIN schemas profile ON profile.id = definition.schema_id
-           WHERE profile.name = $1 AND definition.deleted = FALSE"#,
-    )
-    .bind(profile_name)
-    .fetch_all(db_pool)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!(
-            "Failed to load table definitions for invoice registration: {error}"
-        ))
-    })?;
-
-    let mut catalog = ProfileCatalog::new();
-    for row in rows {
-        let table_name = row
-            .try_get::<String, _>("table_name")
-            .map_err(|error| crate::error::internal(format!("Failed to read table name: {error}")))?;
-        let columns_json = row
-            .try_get::<serde_json::Value, _>("columns")
-            .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to read columns for table '{table_name}': {error}"
-                ))
-            })?;
-        let columns =
-            serde_json::from_value::<Vec<ColumnDefinition>>(columns_json).map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to parse columns for table '{table_name}': {error}"
-                ))
-            })?;
-        let mut names = columns
-            .into_iter()
-            .map(|column| column.name)
-            .collect::<HashSet<_>>();
-        names.insert("id".to_string());
-        catalog.insert(table_name, names);
-    }
-    Ok(catalog)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

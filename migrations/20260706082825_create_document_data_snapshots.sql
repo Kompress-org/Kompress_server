@@ -153,6 +153,7 @@ DECLARE
     expected_schema_id BIGINT := TG_ARGV[0]::BIGINT;
     stored_template_name TEXT;
     stored_input_table_name TEXT;
+    applied_version_template_id BIGINT;
     root_schema_id BIGINT;
     root_table_name TEXT;
 BEGIN
@@ -163,11 +164,15 @@ BEGIN
     INTO stored_template_name, stored_input_table_name
     FROM typst_templates
     WHERE id = NEW.template_id;
+    SELECT template_id INTO applied_version_template_id
+    FROM typst_template_versions
+    WHERE id = NEW.applied_template_version_id;
     SELECT schema_id, table_name INTO root_schema_id, root_table_name
     FROM table_definitions
     WHERE id = NEW.root_table_definition_id;
     IF stored_template_name IS DISTINCT FROM NEW.template_name
        OR stored_input_table_name IS DISTINCT FROM NEW.input_table_name
+       OR applied_version_template_id IS DISTINCT FROM NEW.template_id
        OR root_schema_id IS DISTINCT FROM expected_schema_id
        OR root_table_name IS DISTINCT FROM NEW.input_table_name THEN
         RAISE EXCEPTION 'Enabled invoice template references are inconsistent';

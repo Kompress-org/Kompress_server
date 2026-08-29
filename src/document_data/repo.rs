@@ -189,7 +189,7 @@ async fn register_typst_template_version_in_tx(
             "Input table name",
         )
         .map_err(|error| anyhow::anyhow!(error.message().to_string()))?;
-    let data_contract = crate::table_definition::operations::create_invoice_template_table::parse_contract(
+    crate::table_definition::operations::create_invoice_template_table::parse_contract(
         &input.source_code,
     )
     .map_err(|error| anyhow::anyhow!(error.message().to_string()))?;
@@ -261,21 +261,6 @@ async fn register_typst_template_version_in_tx(
         let result = row_to_template_version(latest.expect("latest row exists"));
         return Ok(result);
     }
-    if let Some(row) = latest.as_ref() {
-        let previous_source: String = row.get("source_code");
-        let previous_contract =
-            crate::table_definition::operations::create_invoice_template_table::parse_contract(
-                &previous_source,
-            )
-            .map_err(|error| anyhow::anyhow!(error.message().to_string()))?;
-        if previous_contract != data_contract {
-            bail!(
-                "Template '{}' cannot change its input-table contract; publish a new template name",
-                template.1
-            );
-        }
-    }
-
     let next_version = latest
         .as_ref()
         .map(|row| row.get::<i32, _>("version") + 1)
@@ -292,13 +277,23 @@ async fn register_typst_template_version_in_tx(
     )
     .bind(template.0)
     .bind(next_version)
-    .bind(input.source_code)
+    .bind(&input.source_code)
     .bind(source_sha256)
     .bind(typst_compiler_version)
     .bind(input.created_by)
     .fetch_one(&mut **tx)
     .await?;
-    get_typst_template_version_in_tx(tx, row.get("id"))
+    let version_id: i64 = row.get("id");
+    crate::table_definition::operations::create_invoice_template_table::rollout_template_version(
+        tx,
+        template.0,
+        version_id,
+        &template.2,
+        &input.source_code,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!(error.message().to_string()))?;
+    get_typst_template_version_in_tx(tx, version_id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("Inserted Typst template version was not found"))
 }
@@ -323,7 +318,7 @@ pub async fn generate_document(
         super::ENABLED_INVOICE_TEMPLATES_TABLE_NAME,
     );
     let enabled_sql = format!(
-        "SELECT template_id, root_table_definition_id \
+        "SELECT applied_template_version_id, root_table_definition_id \
          FROM {enabled_templates} \
          WHERE lower(btrim(template_name)) = lower(btrim($1))"
     );
@@ -368,9 +363,9 @@ pub async fn generate_document(
         bail!("The primary source record does not exist");
     }
 
-    let template_version = get_latest_typst_template_version_in_tx(&mut tx, enabled.0)
+    let template_version = get_typst_template_version_in_tx(&mut tx, enabled.0)
         .await?
-        .ok_or_else(|| anyhow::anyhow!("Enabled Typst template has no version"))?;
+        .ok_or_else(|| anyhow::anyhow!("Profile's applied Typst template version was not found"))?;
 
     let document_run_id = sqlx::query_scalar::<_, i64>(
         r#"INSERT INTO document_data_runs (schema_id, created_by)
@@ -472,13 +467,8 @@ pub async fn list_enabled_typst_templates(
                   version_row.created_by, version_row.created_at
            FROM {enabled} enabled
            JOIN typst_templates template ON template.id = enabled.template_id
-           JOIN LATERAL (
-               SELECT *
-               FROM typst_template_versions candidate
-               WHERE candidate.template_id = template.id
-               ORDER BY candidate.version DESC
-               LIMIT 1
-           ) version_row ON TRUE
+           JOIN typst_template_versions version_row
+             ON version_row.id = enabled.applied_template_version_id
            ORDER BY template.template_name"#,
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql)).fetch_all(db).await?;
@@ -499,27 +489,6 @@ async fn get_typst_template_version_in_tx(
            WHERE version_row.id = $1"#,
     )
     .bind(id)
-    .fetch_optional(&mut **tx)
-    .await?;
-    Ok(row.map(row_to_template_version))
-}
-
-async fn get_latest_typst_template_version_in_tx(
-    tx: &mut Transaction<'_, Postgres>,
-    template_id: i64,
-) -> Result<Option<TypstTemplateVersionRow>> {
-    let row = sqlx::query(
-        r#"SELECT version_row.id, version_row.template_id, template.template_name,
-                  template.input_table_name, version_row.version, version_row.source_code,
-                  version_row.source_sha256, version_row.typst_compiler_version,
-                  version_row.created_by, version_row.created_at
-           FROM typst_template_versions version_row
-           JOIN typst_templates template ON template.id = version_row.template_id
-           WHERE version_row.template_id = $1
-           ORDER BY version_row.version DESC
-           LIMIT 1"#,
-    )
-    .bind(template_id)
     .fetch_optional(&mut **tx)
     .await?;
     Ok(row.map(row_to_template_version))

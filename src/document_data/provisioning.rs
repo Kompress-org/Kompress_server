@@ -8,8 +8,9 @@ use crate::table_definition::managed_table::{
 
 pub const ENABLED_INVOICE_TEMPLATES_TABLE_NAME: &str = "enabled_invoice_templates";
 
-const ENABLED_TEMPLATE_COLUMNS: [(&str, &str); 4] = [
+const ENABLED_TEMPLATE_COLUMNS: [(&str, &str); 5] = [
     ("template_id", "BIGINT"),
+    ("applied_template_version_id", "BIGINT"),
     ("template_name", "TEXT"),
     ("input_table_name", "TEXT"),
     ("root_table_definition_id", "BIGINT"),
@@ -53,6 +54,7 @@ pub async fn provision_enabled_invoice_templates_system_table(
         format!(
             r#"ALTER TABLE {table}
                    ALTER COLUMN template_id SET NOT NULL,
+                   ALTER COLUMN applied_template_version_id SET NOT NULL,
                    ALTER COLUMN template_name SET NOT NULL,
                    ALTER COLUMN input_table_name SET NOT NULL,
                    ALTER COLUMN root_table_definition_id SET NOT NULL,
@@ -60,6 +62,10 @@ pub async fn provision_enabled_invoice_templates_system_table(
                    ADD CONSTRAINT enabled_invoice_templates_template_fk
                        FOREIGN KEY (template_id)
                        REFERENCES {control_schema}.typst_templates(id)
+                       ON DELETE RESTRICT,
+                   ADD CONSTRAINT enabled_invoice_templates_applied_version_fk
+                       FOREIGN KEY (applied_template_version_id)
+                       REFERENCES {control_schema}.typst_template_versions(id)
                        ON DELETE RESTRICT,
                    ADD CONSTRAINT enabled_invoice_templates_root_table_fk
                        FOREIGN KEY (root_table_definition_id)
