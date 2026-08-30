@@ -3,7 +3,6 @@ set -euo pipefail
 
 ERP_AUTH_SERVER="${ERP_AUTH_SERVER:-localhost:50051}"
 ERP_TOKEN_DIR="${ERP_TOKEN_DIR:-${TMPDIR:-/tmp}/komp_ac-erp-tokens}"
-ERP_DEMO_PASSWORD="${ERP_DEMO_PASSWORD:-accountant}"
 
 authenticate_erp_users() {
   umask 077
@@ -14,15 +13,24 @@ authenticate_erp_users() {
   if ! login_and_store "admin" "admin.bearer" "" 2>/dev/null; then
     login_and_store "superadmin" "admin.bearer" ""
   fi
+  # The fixture loader needs bulk-import authority. Keep that token separate
+  # from the admin token used for definitions and role administration.
+  login_and_store "superadmin" "importer.bearer" ""
   ensure_accountant
 }
 
 grant_erp_data_permissions() {
   local profile="${ERP_PROFILE:-slovakia_demo}"
-  local object="data:${profile}/*"
+  local permission
+  local object
   local action
 
-  for action in read import; do
+  for permission in \
+    "data:${profile}/* read" \
+    "data:${profile}/* import" \
+    "journal:${profile} read"; do
+    object="${permission% *}"
+    action="${permission##* }"
     if grpcurl -plaintext \
       -H "authorization: $(cat "$ERP_TOKEN_DIR/admin.bearer")" \
       -d '{"role":"accountant"}' "$ERP_AUTH_SERVER" \
@@ -44,9 +52,6 @@ grant_erp_data_permissions() {
           -d @ "$ERP_AUTH_SERVER" komp_ac.auth.AuthService/GrantPermission \
           >/dev/null
   done
-
-  # Keep the token used by the loader aligned with the current RBAC policy.
-  login_and_store "filipko" "accountant.bearer" "$ERP_DEMO_PASSWORD"
 }
 
 ensure_accountant() {
@@ -59,26 +64,8 @@ ensure_accountant() {
     | jq -er '.users[]? | select(.username == "filipko") | .role' 2>/dev/null || true)"
 
   if [[ -z "$role" ]]; then
-    grpcurl -plaintext -d @ "$ERP_AUTH_SERVER" komp_ac.auth.AuthService/Register <<JSON >/dev/null
-{
-  "username":"filipko",
-  "email":"filipko@example.invalid",
-  "password":"$ERP_DEMO_PASSWORD",
-  "password_confirmation":"$ERP_DEMO_PASSWORD",
-  "timezone":"Europe/Bratislava",
-  "phone_country":"SK"
-}
-JSON
-    role="guest"
-  else
-    # A prior interrupted run may have left the demo user with another password.
-    if ! login_and_store "filipko" "accountant.bearer" "$ERP_DEMO_PASSWORD"; then
-      grpcurl -plaintext \
-        -H "authorization: $admin_bearer" \
-        -d "{\"username\":\"filipko\",\"new_password\":\"$ERP_DEMO_PASSWORD\",\"new_password_confirmation\":\"$ERP_DEMO_PASSWORD\"}" \
-        "$ERP_AUTH_SERVER" komp_ac.auth.AuthService/ResetUserPassword \
-        >/dev/null
-    fi
+    printf "User 'filipko' must already exist; the simulation does not create users or set passwords.\n" >&2
+    return 1
   fi
 
   if [[ "$role" != "accountant" ]]; then
@@ -88,14 +75,12 @@ JSON
       "$ERP_AUTH_SERVER" komp_ac.auth.AuthService/AssignUserRole \
       >/dev/null
   fi
-
-  login_and_store "filipko" "accountant.bearer" "$ERP_DEMO_PASSWORD"
 }
 
 login_and_store() {
   local username="$1"
   local token_file="$2"
-  local password="${3-$ERP_DEMO_PASSWORD}"
+  local password="${3-}"
   local response
   if ! response="$(grpcurl -plaintext -d @ "$ERP_AUTH_SERVER" komp_ac.auth.AuthService/Login <<JSON
 {"identifier":"$username","password":"$password"}

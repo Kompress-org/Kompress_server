@@ -14,7 +14,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/erp_auth.sh"
 authenticate_erp_users
 grant_erp_data_permissions
-ACCOUNTANT_BEARER="$(cat "$ERP_TOKEN_DIR/accountant.bearer")"
+IMPORTER_BEARER="$(cat "$ERP_TOKEN_DIR/importer.bearer")"
 
 if ! [[ "$ROW_COUNT" =~ ^[1-9][0-9]*$ ]]; then
   printf 'ERP_ROW_COUNT must be a positive integer.\n' >&2
@@ -32,7 +32,7 @@ fi
 count_rows() {
   local table_name="$1"
   grpcurl -plaintext -emit-defaults \
-    -H "authorization: $ACCOUNTANT_BEARER" \
+    -H "authorization: $IMPORTER_BEARER" \
     -d "{\"profile_name\":\"$PROFILE\",\"table_name\":\"$table_name\"}" \
     "$SERVER" komp_ac.tables_data.TablesData/GetTableDataCount \
     | jq -er '.count'
@@ -120,7 +120,7 @@ long_journal_rows="$(jq -cn --argjson n "$LONG_JOURNAL_ROWS" '
 
 begin_import() {
   import_id="$(grpcurl -plaintext \
-    -H "authorization: $ACCOUNTANT_BEARER" \
+    -H "authorization: $IMPORTER_BEARER" \
     -d "{\"profile_name\":\"$PROFILE\"}" \
     "$SERVER" komp_ac.tables_data.TablesData/BeginTableDataImport \
     | jq -er '.importId')"
@@ -131,7 +131,7 @@ stage_table() {
   local rows="$2"
   local revision
   revision="$(grpcurl -plaintext \
-    -H "authorization: $ACCOUNTANT_BEARER" \
+    -H "authorization: $IMPORTER_BEARER" \
     -d "{\"profile_name\":\"$PROFILE\",\"table_name\":\"$table_name\"}" \
     "$SERVER" komp_ac.table_structure.TableStructureService/GetTableImportDescriptor \
     | jq -er '.tableRevision')"
@@ -143,14 +143,14 @@ stage_table() {
         --argjson revision "$revision" \
         '{import_id:$import_id, table_name:$table_name, expected_table_revision:$revision, rows:input}' \
     | grpcurl -plaintext \
-        -H "authorization: $ACCOUNTANT_BEARER" \
+        -H "authorization: $IMPORTER_BEARER" \
         -d @ "$SERVER" komp_ac.tables_data.TablesData/StageTableDataImport \
         >/dev/null
 }
 
 commit_import() {
   grpcurl -plaintext \
-    -H "authorization: $ACCOUNTANT_BEARER" \
+    -H "authorization: $IMPORTER_BEARER" \
     -d "{\"import_id\":\"$import_id\"}" \
     "$SERVER" komp_ac.tables_data.TablesData/CommitTableDataImport \
     | jq -er '.insertedRows'

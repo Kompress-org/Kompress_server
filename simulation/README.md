@@ -30,9 +30,10 @@ rejects other partial states; use a fresh profile when changing the requested ro
 
 The scripts require `grpcurl` and `jq`. The authentication helper uses the
 passwordless built-in `admin` account (or `superadmin` for older local databases),
-creates or logs in `filipko` with the demo password `accountant`, assigns the
-`accountant` role, and grants it access to the profile data.
-Set `ERP_DEMO_PASSWORD` to change that password.
+expects `filipko` to already exist, assigns it the `accountant` role, and grants
+that role read/import access to the profile data plus read access to its journal.
+It never creates, resets, or changes `filipko`'s password. The passwordless
+`superadmin` token is used only for the fixture's bulk import.
 
 Useful checks:
 

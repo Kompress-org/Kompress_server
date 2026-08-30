@@ -213,7 +213,7 @@ pub async fn get_profile_details(
                 crate::error::internal(format!("Failed to load generated column provenance: {error}"))
             })?;
     let column_id_rows = sqlx::query(
-        r#"SELECT table_definition_id, id, display_name
+        r#"SELECT table_definition_id, id, display_name, hidden_from_forms
            FROM table_definition_columns
            WHERE table_definition_id = ANY($1)"#,
     )
@@ -221,7 +221,7 @@ pub async fn get_profile_details(
     .fetch_all(db_pool)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load column identities: {error}")))?;
-    let mut column_ids_by_table = HashMap::<i64, HashMap<String, i64>>::new();
+    let mut column_behaviors_by_table = HashMap::<i64, HashMap<String, (i64, bool)>>::new();
     for row in column_id_rows {
         let table_id: i64 = row.try_get("table_definition_id")
             .map_err(|error| crate::error::internal(format!("Invalid column table: {error}")))?;
@@ -229,7 +229,12 @@ pub async fn get_profile_details(
             .map_err(|error| crate::error::internal(format!("Invalid column id: {error}")))?;
         let display_name: String = row.try_get("display_name")
             .map_err(|error| crate::error::internal(format!("Invalid column alias: {error}")))?;
-        column_ids_by_table.entry(table_id).or_default().insert(display_name, column_id);
+        let hidden_from_forms: bool = row.try_get("hidden_from_forms")
+            .map_err(|error| crate::error::internal(format!("Invalid column visibility: {error}")))?;
+        column_behaviors_by_table.entry(table_id).or_default().insert(
+            display_name,
+            (column_id, hidden_from_forms),
+        );
     }
     let mut accounting_columns_by_table = HashMap::<i64, Vec<String>>::new();
     for column in accounting_column_rows {
@@ -252,7 +257,7 @@ pub async fn get_profile_details(
                     ))
                 })?;
             let generated_from = generated_from_by_table.get(&rec.id);
-            let column_ids = column_ids_by_table.get(&rec.id);
+            let stored_behaviors = column_behaviors_by_table.get(&rec.id);
             let mut column_semantics_by_name = columns
                 .iter()
                 .map(|column| {
@@ -299,10 +304,10 @@ pub async fn get_profile_details(
             let column_behaviors = column_semantics_by_name
                 .into_iter()
                 .map(|(column_name, semantics)| {
-                    let column_id = column_ids
-                        .and_then(|ids| ids.get(&column_name))
+                    let (column_id, hidden_from_forms) = stored_behaviors
+                        .and_then(|behaviors| behaviors.get(&column_name))
                         .copied()
-                        .filter(|column_id| *column_id > 0)
+                        .filter(|(column_id, _)| *column_id > 0)
                         .ok_or_else(|| {
                             crate::error::internal(format!(
                                 "Column identity for '{}.{}' is missing",
@@ -317,6 +322,7 @@ pub async fn get_profile_details(
                             generated_from: semantics.generated_from,
                             renameable: semantics.renameable,
                             column_id,
+                            hidden_from_forms,
                         },
                     ))
                 })
