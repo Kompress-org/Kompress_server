@@ -17,7 +17,28 @@ post_table() {
     -d @ "$SERVER" komp_ac.table_definition.TableDefinition/PostTableDefinition
 }
 
-post_table <<JSON
+table_exists() {
+  local table_name="$1"
+  grpcurl -plaintext \
+    -H "authorization: $ADMIN_BEARER" \
+    -d "{\"profile_name\":\"$PROFILE\"}" \
+    "$SERVER" komp_ac.table_definition.TableDefinition/GetProfileDetails \
+    2>/dev/null \
+    | jq -e --arg table_name "$table_name" \
+        'any(.tables[]?.name == $table_name)' \
+        >/dev/null
+}
+
+create_table() {
+  local table_name="$1"
+  if table_exists "$table_name"; then
+    printf "Table '%s' already exists; leaving its definition unchanged.\n" "$table_name"
+    return 0
+  fi
+  post_table
+}
+
+create_table accounts <<JSON
 {
   "table_name":"accounts",
   "profile_name":"$PROFILE",
@@ -33,7 +54,7 @@ post_table <<JSON
 }
 JSON
 
-post_table <<JSON
+create_table accounting <<JSON
 {
   "table_name":"accounting",
   "profile_name":"$PROFILE",
@@ -47,7 +68,7 @@ post_table <<JSON
 }
 JSON
 
-post_table <<JSON
+create_table transactions <<JSON
 {
   "table_name":"transactions",
   "profile_name":"$PROFILE",
@@ -63,4 +84,4 @@ post_table <<JSON
 }
 JSON
 
-printf 'Created compact ERP tables: accounts, accounting, transactions (%s).\n' "$PROFILE"
+printf 'Compact ERP tables ready: accounts, accounting, transactions (%s).\n' "$PROFILE"

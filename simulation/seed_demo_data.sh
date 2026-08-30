@@ -15,6 +15,22 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 authenticate_erp_users
 grant_erp_data_permissions
 IMPORTER_BEARER="$(cat "$ERP_TOKEN_DIR/importer.bearer")"
+import_id=""
+
+abort_import() {
+  local active_import_id="${import_id:-}"
+  if [[ -z "$active_import_id" ]]; then
+    return 0
+  fi
+  import_id=""
+  grpcurl -plaintext -max-time 5 \
+    -H "authorization: $IMPORTER_BEARER" \
+    -d "{\"import_id\":\"$active_import_id\"}" \
+    "$SERVER" komp_ac.tables_data.TablesData/AbortTableDataImport \
+    >/dev/null 2>&1 || true
+}
+
+trap abort_import EXIT
 
 if ! [[ "$ROW_COUNT" =~ ^[1-9][0-9]*$ ]]; then
   printf 'ERP_ROW_COUNT must be a positive integer.\n' >&2
@@ -164,6 +180,7 @@ if (( accounts_count == 0 )); then
     printf 'Account import committed %s rows; expected %s.\n' "$inserted_rows" "$ROW_COUNT" >&2
     exit 1
   fi
+  import_id=""
 fi
 
 if (( accounting_count == 0 && transactions_count == 0 )); then
@@ -177,6 +194,7 @@ if (( accounting_count == 0 && transactions_count == 0 )); then
     printf 'Accounting import committed %s rows; expected %s.\n' "$inserted_rows" "$expected_rows" >&2
     exit 1
   fi
+  import_id=""
 elif (( accounting_count == ROW_COUNT && transactions_count == ROW_COUNT )); then
   begin_import
   stage_table accounting "$long_journal_rows"
@@ -185,6 +203,7 @@ elif (( accounting_count == ROW_COUNT && transactions_count == ROW_COUNT )); the
     printf 'Long-journal import committed %s rows; expected %s.\n' "$inserted_rows" "$LONG_JOURNAL_ROWS" >&2
     exit 1
   fi
+  import_id=""
 fi
 
 printf 'Imported %s base rows per table plus a %s-line J-LONG-30 journal.\n' "$ROW_COUNT" "$LONG_JOURNAL_ROWS"

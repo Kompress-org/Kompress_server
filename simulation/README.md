@@ -27,6 +27,13 @@ ERP_ROW_COUNT=2000 bash simulation/run_simulation.sh
 `ERP_PROFILE`, `ERP_AUTH_SERVER`, and `ERP_TOKEN_DIR` can also be overridden. The
 loader skips a completed import, resumes after a completed account phase, and
 rejects other partial states; use a fresh profile when changing the requested row count.
+Table bootstrapping is also idempotent: a rerun keeps existing definitions and
+creates only tables that are missing.
+It uses the same gRPC staging API as the import page. If the process or server
+disconnects while an import is staged, the next run starts a fresh import for the
+same profile and importer, which discards the abandoned staging session before
+retrying. Normal script failures also make a best-effort `AbortTableDataImport`
+call.
 
 The scripts require `grpcurl` and `jq`. The authentication helper uses the
 passwordless built-in `admin` account (or `superadmin` for older local databases),
