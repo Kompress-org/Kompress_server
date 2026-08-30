@@ -3,6 +3,7 @@ use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction};
+use std::collections::HashSet;
 use uuid::Uuid;
 
 pub const DEFAULT_VERSION_WINDOW_MINUTES: i64 = 10;
@@ -152,6 +153,7 @@ pub struct GeneratedDocumentInput {
     pub source_record_id: i64,
     pub source_records: Value,
     pub template_name: String,
+    pub expected_template_version_id: i64,
     pub data: Value,
     pub created_by: Option<Uuid>,
 }
@@ -333,6 +335,16 @@ pub async fn generate_document(
                 input.profile_name
             )
         })?;
+    if input.expected_template_version_id <= 0 {
+        bail!("An expected invoice template version ID is required");
+    }
+    if enabled.0 != input.expected_template_version_id {
+        bail!(
+            "The enabled invoice template changed after it was loaded (expected version ID {}, current version ID {}). Reload the invoice before generating it",
+            input.expected_template_version_id,
+            enabled.0
+        );
+    }
     let stored_source_table = sqlx::query_scalar::<_, String>(
         r#"SELECT definition.table_name
            FROM table_definitions definition
@@ -351,17 +363,13 @@ pub async fn generate_document(
     let stored_source_table = stored_source_table.ok_or_else(|| {
         anyhow::anyhow!("The primary source table does not belong to the document profile")
     })?;
-    let source_table = super::provisioning::qualified(&input.profile_name, &stored_source_table);
-    let source_exists_sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM {source_table} WHERE id = $1 AND deleted = FALSE)"
-    );
-    let source_exists = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(source_exists_sql))
-        .bind(input.source_record_id)
-        .fetch_one(&mut *tx)
-        .await?;
-    if !source_exists {
-        bail!("The primary source record does not exist");
-    }
+    validate_document_source_records(
+        &mut tx,
+        input.schema_id,
+        &input.profile_name,
+        &input.source_records,
+    )
+    .await?;
 
     let template_version = get_typst_template_version_in_tx(&mut tx, enabled.0)
         .await?
@@ -400,6 +408,61 @@ pub async fn generate_document(
         template_version,
         snapshot,
     })
+}
+
+async fn validate_document_source_records(
+    tx: &mut Transaction<'_, Postgres>,
+    schema_id: i64,
+    profile_name: &str,
+    source_records: &Value,
+) -> Result<()> {
+    let records = source_records.as_array().ok_or_else(|| anyhow::anyhow!("Document source records must be an array"))?;
+    let mut sources = records
+        .iter()
+        .map(|record| {
+            let stored_profile = record.get("profile_name").and_then(Value::as_str).unwrap_or_default();
+            let requested_table = record.get("table_name").and_then(Value::as_str).unwrap_or_default();
+            let table_definition_id = record.get("table_def_id").and_then(Value::as_i64).unwrap_or_default();
+            let record_id = record.get("record_id").and_then(Value::as_i64).unwrap_or_default();
+            if stored_profile != profile_name || requested_table.trim().is_empty() || table_definition_id <= 0 || record_id <= 0 {
+                bail!("Every invoice source must have a valid profile, table, table definition ID, and record ID");
+            }
+            Ok((table_definition_id, record_id, requested_table.to_string()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    sources.sort_by(|left, right| (left.0, left.1).cmp(&(right.0, right.1)));
+    let mut seen = HashSet::new();
+    for (table_definition_id, record_id, requested_table) in sources {
+        if !seen.insert((table_definition_id, record_id)) {
+            bail!("Invoice source records must not contain duplicates");
+        }
+        let stored_table = sqlx::query_scalar::<_, String>(
+            r#"SELECT table_name
+               FROM table_definitions
+               WHERE id = $1
+                 AND schema_id = $2
+                 AND canonical_table_name = lower(btrim($3))
+                 AND deleted = FALSE
+               FOR SHARE"#,
+        )
+        .bind(table_definition_id)
+        .bind(schema_id)
+        .bind(&requested_table)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("Invoice source table '{profile_name}.{requested_table}' does not exist"))?;
+        let qualified_table = super::provisioning::qualified(profile_name, &stored_table);
+        let lock_sql = format!("SELECT id FROM {qualified_table} WHERE id = $1 AND deleted = FALSE FOR SHARE");
+        if sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(lock_sql))
+            .bind(record_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .is_none()
+        {
+            bail!("Invoice source record '{profile_name}.{stored_table}' #{record_id} does not exist");
+        }
+    }
+    Ok(())
 }
 
 pub async fn get_typst_template_version(
@@ -770,6 +833,8 @@ pub async fn list_latest_document_archive_snapshots(
     db: &PgPool,
     schema_id: Option<i64>,
     template_name: Option<String>,
+    source_profile_name: Option<String>,
+    source_table_name: Option<String>,
     limit: i64,
 ) -> Result<Vec<DocumentDataSnapshotRow>> {
     let rows = sqlx::query(snapshot_select_sql!(
@@ -792,13 +857,21 @@ pub async fn list_latest_document_archive_snapshots(
                   WHERE version_row.id = document_data_snapshots.template_version_id
                     AND template.canonical_template_name = lower(btrim($2))
               ))
+              AND ($3::TEXT IS NULL OR source_records @> jsonb_build_array(
+                  jsonb_build_object('profile_name', $3)
+              ))
+              AND ($4::TEXT IS NULL OR source_records @> jsonb_build_array(
+                  jsonb_build_object('table_name', $4)
+              ))
         ) latest
         WHERE latest_rank = 1
         ORDER BY updated_at DESC, id DESC
-        LIMIT $3"#
+        LIMIT $5"#
     ))
     .bind(schema_id)
     .bind(template_name)
+    .bind(source_profile_name)
+    .bind(source_table_name)
     .bind(limit.max(1))
     .fetch_all(db)
     .await?;

@@ -185,8 +185,11 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 "Role may not read every table this document is built from",
             ));
         }
-        let data = serde_json::from_str(&request.data_json)
+        let data: serde_json::Value = serde_json::from_str(&request.data_json)
             .map_err(|error| Status::invalid_argument(format!("Invalid print JSON: {error}")))?;
+        if !data.is_object() {
+            return Err(Status::invalid_argument("Invoice data must be a JSON object"));
+        }
         let template_name = request.template_name.trim();
         if template_name.is_empty() {
             return Err(Status::invalid_argument("template_name is required"));
@@ -221,6 +224,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 source_record_id: primary_source.record_id,
                 source_records: serde_json::Value::Array(source_records),
                 template_name,
+                expected_template_version_id: request.expected_template_version_id,
                 data,
                 created_by: changed_by,
             },
@@ -267,8 +271,11 @@ impl DocumentDataService for DocumentDataServiceImpl {
                 "Role may not read every table this document is built from",
             ));
         }
-        let data = serde_json::from_str(&request.data_json)
+        let data: serde_json::Value = serde_json::from_str(&request.data_json)
             .map_err(|error| Status::invalid_argument(format!("Invalid print JSON: {error}")))?;
+        if !data.is_object() {
+            return Err(Status::invalid_argument("Invoice data must be a JSON object"));
+        }
         let result = save_snapshot_version(
             &self.db_pool,
             DocumentDataSnapshotInput {
@@ -307,6 +314,8 @@ impl DocumentDataService for DocumentDataServiceImpl {
             &self.db_pool,
             request.schema_id,
             request.template_name,
+            request.source_profile_name,
+            request.source_table_name,
             limit,
         )
         .await

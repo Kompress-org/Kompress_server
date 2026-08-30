@@ -8,8 +8,8 @@ use serde_json::json;
 use server::document_data::{
     DocumentDataChangeKind, DocumentDataRunInput, DocumentDataSnapshotInput,
     GeneratedDocumentInput, TypstTemplateVersionInput, create_run, generate_document,
-    list_enabled_typst_templates, list_typst_templates, register_typst_template_version,
-    save_snapshot_version,
+    list_enabled_typst_templates, list_latest_document_archive_snapshots, list_typst_templates,
+    register_typst_template_version, save_snapshot_version,
 };
 use server::table_definition::{
     add_table_columns, create_invoice_template_table, post_table_definition,
@@ -331,29 +331,54 @@ async fn enabling_a_global_template_installs_tables_and_generation_uses_its_vers
         .await
         .unwrap();
 
-    let generated = generate_document(
+    let generation = GeneratedDocumentInput {
+        schema_id,
+        profile_name: profile_name.clone(),
+        source_table_definition_id,
+        source_table_name: "sales_invoice".to_string(),
+        source_record_id,
+        source_records: json!([{
+            "profile_name": profile_name.clone(),
+            "table_name": "sales_invoice",
+            "table_def_id": source_table_definition_id,
+            "record_id": source_record_id
+        }]),
+        template_name: "xaa".to_string(),
+        expected_template_version_id: xaa_latest.id,
+        data: json!({"number": "INV-001"}),
+        created_by: None,
+    };
+    let mut stale_generation = generation.clone();
+    stale_generation.expected_template_version_id = xaa.id;
+    let stale_error = generate_document(&pool, stale_generation).await.unwrap_err();
+    assert!(stale_error.to_string().contains("enabled invoice template changed"));
+
+    let generated = generate_document(&pool, generation).await.unwrap();
+
+    assert_eq!(generated.template_version.id, xaa_latest.id);
+    let scoped_archive = list_latest_document_archive_snapshots(
         &pool,
-        GeneratedDocumentInput {
-            schema_id,
-            profile_name: profile_name.clone(),
-            source_table_definition_id,
-            source_table_name: "sales_invoice".to_string(),
-            source_record_id,
-            source_records: json!([{
-                "profile_name": profile_name.clone(),
-                "table_name": "sales_invoice",
-                "table_def_id": source_table_definition_id,
-                "record_id": source_record_id
-            }]),
-            template_name: "xaa".to_string(),
-            data: json!({"number": "INV-001"}),
-            created_by: None,
-        },
+        None,
+        None,
+        Some(profile_name.clone()),
+        Some("sales_invoice".to_string()),
+        10,
     )
     .await
     .unwrap();
-
-    assert_eq!(generated.template_version.id, xaa_latest.id);
+    assert_eq!(scoped_archive.len(), 1);
+    assert_eq!(scoped_archive[0].document_run_id, generated.snapshot.document_run_id);
+    let unrelated_archive = list_latest_document_archive_snapshots(
+        &pool,
+        None,
+        None,
+        Some(profile_name.clone()),
+        Some("customers".to_string()),
+        10,
+    )
+    .await
+    .unwrap();
+    assert!(unrelated_archive.is_empty());
     let local_enablement = format!(
         r#"SELECT template_name, applied_template_version_id, input_table_name, root_table_definition_id
            FROM "{profile_name}"."enabled_invoice_templates""#
