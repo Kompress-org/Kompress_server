@@ -110,7 +110,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
             crate::error::internal(format!("Failed to register Typst template: {error}"))
         })?;
         Ok(Response::new(RegisterTypstTemplateResponse {
-            template_version: Some(template_version_to_proto(version)),
+            template_version: Some(template_version_to_proto(version)?),
         }))
     }
 
@@ -132,7 +132,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
             })?
             .into_iter()
             .map(template_version_to_proto)
-            .collect();
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Response::new(ListTypstTemplatesResponse { templates }))
     }
 
@@ -157,7 +157,7 @@ impl DocumentDataService for DocumentDataServiceImpl {
             )
             .await?
             {
-                templates.push(template_version_to_proto(template));
+                templates.push(template_version_to_proto(template)?);
             }
         }
         Ok(Response::new(ListTypstTemplatesResponse { templates }))
@@ -419,7 +419,9 @@ impl DocumentDataService for DocumentDataServiceImpl {
             crate::error::internal(format!("Failed to get Typst template version: {error}"))
         })?;
 
-        let template_version = template_version.map(template_version_to_proto);
+        let template_version = template_version
+            .map(template_version_to_proto)
+            .transpose()?;
 
         Ok(Response::new(GetTypstTemplateVersionResponse {
             template_version,
@@ -496,8 +498,14 @@ fn snapshot_to_document(snapshot: DocumentDataSnapshotRow) -> Document {
     }
 }
 
-fn template_version_to_proto(version: TypstTemplateVersionRow) -> TypstTemplateVersion {
-    TypstTemplateVersion {
+fn template_version_to_proto(
+    version: TypstTemplateVersionRow,
+) -> Result<TypstTemplateVersion, Status> {
+    let field_paths =
+        crate::table_definition::operations::create_invoice_template_table::parse_contract(
+            &version.source_code,
+        )?;
+    Ok(TypstTemplateVersion {
         id: version.id,
         template_id: version.template_id,
         template_name: version.template_name,
@@ -507,5 +515,39 @@ fn template_version_to_proto(version: TypstTemplateVersionRow) -> TypstTemplateV
         typst_compiler_version: version.typst_compiler_version,
         created_at: version.created_at.to_string(),
         input_table_name: version.input_table_name,
+        field_paths,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::template_version_to_proto;
+    use crate::document_data::TypstTemplateVersionRow;
+
+    #[test]
+    fn typst_template_proto_contains_the_parsed_field_contract() {
+        let version = TypstTemplateVersionRow {
+            id: 17,
+            template_id: 9,
+            template_name: "invoice".to_string(),
+            input_table_name: "invoice".to_string(),
+            version: 3,
+            source_code: r#"#let komp_ac_fields = (
+                "invoice.number",
+                "items[].description",
+            )"#
+            .to_string(),
+            source_sha256: "sha256".to_string(),
+            typst_compiler_version: "typst 0.13.1".to_string(),
+            created_by: None,
+            created_at: jiff::Timestamp::now(),
+        };
+
+        let proto = template_version_to_proto(version).unwrap();
+
+        assert_eq!(
+            proto.field_paths,
+            vec!["invoice.number", "items[].description"]
+        );
     }
 }
