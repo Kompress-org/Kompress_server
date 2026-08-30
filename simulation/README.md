@@ -30,10 +30,10 @@ rejects other partial states; use a fresh profile when changing the requested ro
 
 The scripts require `grpcurl` and `jq`. The authentication helper uses the
 passwordless built-in `admin` account (or `superadmin` for older local databases),
-expects `filipko` to already exist, assigns it the `accountant` role, and grants
-that role read/import access to the profile data plus read access to its journal.
-It never creates, resets, or changes `filipko`'s password. The passwordless
-`superadmin` token is used only for the fixture's bulk import.
+creates `filipko` with an empty password when needed, assigns it the `accountant`
+role, and grants that role read/import access to the profile data plus read access
+to its journal. Existing `filipko` credentials are never reset or changed. The
+passwordless `superadmin` token is used only for the fixture's bulk import.
 
 Useful checks:
 

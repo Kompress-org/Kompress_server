@@ -64,8 +64,17 @@ ensure_accountant() {
     | jq -er '.users[]? | select(.username == "filipko") | .role' 2>/dev/null || true)"
 
   if [[ -z "$role" ]]; then
-    printf "User 'filipko' must already exist; the simulation does not create users or set passwords.\n" >&2
-    return 1
+    grpcurl -plaintext -d @ "$ERP_AUTH_SERVER" komp_ac.auth.AuthService/Register <<JSON >/dev/null
+{
+  "username":"filipko",
+  "email":"filipko@example.invalid",
+  "password":"",
+  "password_confirmation":"",
+  "timezone":"Europe/Bratislava",
+  "phone_country":"SK"
+}
+JSON
+    role="guest"
   fi
 
   if [[ "$role" != "accountant" ]]; then
