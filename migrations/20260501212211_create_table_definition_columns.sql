@@ -9,6 +9,7 @@ CREATE TABLE table_definition_columns (
     rounding TEXT NOT NULL DEFAULT 'none',
     currency TEXT,
     hidden_from_forms BOOLEAN NOT NULL DEFAULT FALSE,
+    invoice_template_managed BOOLEAN NOT NULL DEFAULT FALSE,
     generated_from_physical_column TEXT,
     generated_role TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,

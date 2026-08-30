@@ -1,5 +1,5 @@
 use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
-use common::alias::canonical_table_name;
+use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{
     AddTableColumnsRequest, ColumnDefinition, CreateInvoiceTemplateTableRequest,
     CreateInvoiceTemplateTableResponse, GeneratedInvoiceTemplateTable, MoneyRounding,
@@ -64,12 +64,17 @@ pub async fn create_invoice_template_table(
                     "custom_exchange_rates must be created with CreateCustomExchangeRatesTable",
                 ));
             }
+            let template_columns = request
+                .columns
+                .iter()
+                .map(|column| column.name.clone())
+                .collect::<Vec<_>>();
             let definition = prepare_table_definition(request)?;
-            Ok((table_name, collection_path, parent_table_name, definition))
+            Ok((table_name, collection_path, parent_table_name, template_columns, definition))
         })
         .collect::<Result<Vec<_>, Status>>()?;
     let mut tables = Vec::with_capacity(prepared.len());
-    for (table_name, collection_path, parent_table_name, definition) in prepared {
+    for (table_name, collection_path, parent_table_name, template_columns, definition) in prepared {
         let result = match execute_table_definition(&mut tx, definition).await {
             Ok(result) => result,
             Err(error) => {
@@ -77,6 +82,8 @@ pub async fn create_invoice_template_table(
                 return Err(error);
             }
         };
+        mark_invoice_template_columns(&mut tx, &profile_name, &table_name, &template_columns)
+            .await?;
         tables.push(GeneratedInvoiceTemplateTable {
             table_name,
             collection_path: collection_path.unwrap_or_default(),
@@ -190,6 +197,119 @@ async fn load_global_template(
 
 fn qualified(schema: &str, table: &str) -> String {
     format!("{}.{}", quote_identifier(schema), quote_identifier(table))
+}
+
+async fn mark_invoice_template_columns(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    profile_name: &str,
+    table_name: &str,
+    column_names: &[String],
+) -> Result<(), Status> {
+    if column_names.is_empty() {
+        return Ok(());
+    }
+    let canonical_names = column_names
+        .iter()
+        .map(|name| canonical_alias(name))
+        .collect::<Vec<_>>();
+    let updated = sqlx::query(
+        r#"UPDATE table_definition_columns column_mapping
+           SET invoice_template_managed = TRUE
+           FROM table_definitions definition
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE column_mapping.table_definition_id = definition.id
+             AND profile.name = $1
+             AND definition.canonical_table_name = lower($2)
+             AND column_mapping.canonical_display_name = ANY($3)"#,
+    )
+    .bind(profile_name)
+    .bind(table_name)
+    .bind(&canonical_names)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to mark invoice-template columns: {error}"))
+    })?
+    .rows_affected();
+    if updated as usize != canonical_names.len() {
+        return Err(crate::error::internal(format!(
+            "Invoice template generated {} columns for '{}.{}' but marked {updated}",
+            canonical_names.len(), profile_name, table_name
+        )));
+    }
+    Ok(())
+}
+
+async fn reconcile_invoice_template_columns(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    profile_name: &str,
+    table_name: &str,
+    desired_columns: &[String],
+) -> Result<(), Status> {
+    let canonical_names = desired_columns
+        .iter()
+        .map(|name| canonical_alias(name))
+        .collect::<Vec<_>>();
+    let changed = sqlx::query(
+        r#"UPDATE table_definition_columns column_mapping
+           SET hidden_from_forms = NOT (column_mapping.canonical_display_name = ANY($3))
+           FROM table_definitions definition
+           JOIN schemas profile ON profile.id = definition.schema_id
+           WHERE column_mapping.table_definition_id = definition.id
+             AND profile.name = $1
+             AND definition.canonical_table_name = lower($2)
+             AND column_mapping.invoice_template_managed = TRUE
+             AND column_mapping.hidden_from_forms IS DISTINCT FROM
+                 NOT (column_mapping.canonical_display_name = ANY($3))"#,
+    )
+    .bind(profile_name)
+    .bind(table_name)
+    .bind(&canonical_names)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to reconcile invoice-template columns: {error}"))
+    })?
+    .rows_affected();
+    if changed > 0 {
+        sqlx::query("UPDATE table_definitions SET columns = columns WHERE id = (\
+            SELECT definition.id FROM table_definitions definition \
+            JOIN schemas profile ON profile.id = definition.schema_id \
+            WHERE profile.name = $1 AND definition.canonical_table_name = lower($2))")
+            .bind(profile_name)
+            .bind(table_name)
+            .execute(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!("Failed to revise invoice-template table: {error}"))
+            })?;
+    }
+    Ok(())
+}
+
+async fn load_invoice_template_family_tables(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    profile_name: &str,
+    root_table_name: &str,
+) -> Result<Vec<String>, Status> {
+    sqlx::query_scalar::<_, String>(
+        r#"SELECT member.table_name
+           FROM table_definitions root
+           JOIN schemas profile ON profile.id = root.schema_id
+           JOIN table_definitions member
+             ON member.id = root.id OR member.root_table_definition_id = root.id
+           WHERE profile.name = $1
+             AND root.canonical_table_name = lower($2)
+             AND root.deleted = FALSE
+             AND member.deleted = FALSE"#,
+    )
+    .bind(profile_name)
+    .bind(root_table_name)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|error| {
+        crate::error::internal(format!("Failed to load invoice-template table family: {error}"))
+    })
 }
 
 fn quote_identifier(identifier: &str) -> String {
@@ -480,8 +600,9 @@ pub(crate) fn parse_contract(source: &str) -> Result<Vec<String>, Status> {
 
 /// Applies a newly published template version to every profile that enabled the
 /// template. Missing columns are appended through the same operation as the
-/// admin API; removed fields remain stored, and new collection scopes create
-/// their required child tables.
+/// admin API; removed template-owned fields remain stored but are hidden from
+/// forms, reintroduced fields become visible again, and new collection scopes
+/// create their required child tables.
 pub(crate) async fn rollout_template_version(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     template_id: i64,
@@ -536,11 +657,20 @@ pub(crate) async fn rollout_template_version(
             &catalog,
         )?;
         let mut child_table_names = Vec::new();
+        let mut generated_table_names = HashSet::new();
         for generated in requests {
+            let table_name = generated.table_name;
+            generated_table_names.insert(canonical_table_name(&table_name));
             if generated.collection_path.is_some() {
-                child_table_names.push(generated.table_name.clone());
+                child_table_names.push(table_name.clone());
             }
-            let existing_columns = load_table_columns_in_tx(tx, &profile_name, &generated.table_name)
+            let desired_columns = generated
+                .request
+                .columns
+                .iter()
+                .map(|column| column.name.clone())
+                .collect::<Vec<_>>();
+            let existing_columns = load_table_columns_in_tx(tx, &profile_name, &table_name)
                 .await?;
             match existing_columns {
                 Some(existing_columns) => {
@@ -557,24 +687,56 @@ pub(crate) async fn rollout_template_version(
                         })
                         .collect::<Vec<_>>();
                     if !missing.is_empty() {
+                        let missing_names = missing
+                            .iter()
+                            .map(|column| column.name.clone())
+                            .collect::<Vec<_>>();
                         let prepared = prepare_add_columns(AddTableColumnsRequest {
                             profile_name: profile_name.clone(),
-                            table_name: generated.table_name,
+                            table_name: table_name.clone(),
                             columns: missing,
                             indexes: Vec::new(),
                             generated_aliases: Vec::new(),
                         })?;
                         execute_add_columns(tx, prepared).await?;
+                        mark_invoice_template_columns(
+                            tx,
+                            &profile_name,
+                            &table_name,
+                            &missing_names,
+                        )
+                        .await?;
                     }
                 }
                 None => {
                     let prepared = prepare_table_definition(generated.request)?;
                     execute_table_definition(tx, prepared).await?;
+                    mark_invoice_template_columns(
+                        tx,
+                        &profile_name,
+                        &table_name,
+                        &desired_columns,
+                    )
+                    .await?;
                 }
             }
+            reconcile_invoice_template_columns(
+                tx,
+                &profile_name,
+                &table_name,
+                &desired_columns,
+            )
+            .await?;
         }
         if !child_table_names.is_empty() {
             link_children_to_root(tx, &profile_name, input_table_name, &child_table_names).await?;
+        }
+        for family_table in
+            load_invoice_template_family_tables(tx, &profile_name, input_table_name).await?
+        {
+            if !generated_table_names.contains(&canonical_table_name(&family_table)) {
+                reconcile_invoice_template_columns(tx, &profile_name, &family_table, &[]).await?;
+            }
         }
         let update_sql = format!(
             "UPDATE {enabled_table} SET applied_template_version_id = $2 WHERE template_id = $1"

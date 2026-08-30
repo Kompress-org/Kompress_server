@@ -48,6 +48,7 @@ struct ColumnMapping {
     generated_from_physical_column: Option<String>,
     generated_role: Option<String>,
     hidden_from_forms: bool,
+    invoice_template_managed: bool,
 }
 
 struct Link {
@@ -764,7 +765,8 @@ async fn load_column_mappings(
     let rows = sqlx::query(
         r#"
         SELECT ordinal, physical_name, display_name, field_type, rounding, currency,
-               generated_from_physical_column, generated_role, hidden_from_forms
+               generated_from_physical_column, generated_role, hidden_from_forms,
+               invoice_template_managed
         FROM table_definition_columns
         WHERE table_definition_id = $1
         ORDER BY ordinal
@@ -789,6 +791,7 @@ async fn load_column_mappings(
                 generated_from_physical_column: row.get("generated_from_physical_column"),
                 generated_role: row.get("generated_role"),
                 hidden_from_forms: row.get("hidden_from_forms"),
+                invoice_template_managed: row.get("invoice_template_managed"),
             })
         })
         .collect()
@@ -804,9 +807,10 @@ async fn copy_column_mappings(
             r#"
             INSERT INTO table_definition_columns (
                 table_definition_id, ordinal, physical_name, display_name, canonical_display_name, field_type,
-                rounding, currency, generated_from_physical_column, generated_role, hidden_from_forms
+                rounding, currency, generated_from_physical_column, generated_role,
+                hidden_from_forms, invoice_template_managed
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
             "#,
         )
         .bind(target_table_id)
@@ -820,6 +824,7 @@ async fn copy_column_mappings(
         .bind(&column.generated_from_physical_column)
         .bind(&column.generated_role)
         .bind(column.hidden_from_forms)
+        .bind(column.invoice_template_managed)
         .execute(&mut **tx)
         .await
         .map_err(|e| crate::error::internal(format!("Failed to copy column mapping: {}", e)))?;

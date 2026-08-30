@@ -2,7 +2,7 @@
 mod test_support;
 
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, PostTableDefinitionRequest,
+    AddTableColumnsRequest, ColumnDefinition, PostTableDefinitionRequest,
 };
 use serde_json::json;
 use server::document_data::{
@@ -11,7 +11,9 @@ use server::document_data::{
     list_enabled_typst_templates, list_typst_templates, register_typst_template_version,
     save_snapshot_version,
 };
-use server::table_definition::{create_invoice_template_table, post_table_definition};
+use server::table_definition::{
+    add_table_columns, create_invoice_template_table, post_table_definition,
+};
 
 use crate::test_support::{setup_isolated_db, test_profile_name, unique_profile_name};
 
@@ -189,6 +191,23 @@ async fn enabling_a_global_template_installs_tables_and_generation_uses_its_vers
     )
     .await
     .unwrap();
+    add_table_columns(
+        &pool,
+        AddTableColumnsRequest {
+            profile_name: profile_name.clone(),
+            table_name: "sales_invoice".to_string(),
+            columns: vec![ColumnDefinition {
+                name: "manual_note".to_string(),
+                field_type: "text".to_string(),
+                required: false,
+                ..Default::default()
+            }],
+            indexes: Vec::new(),
+            generated_aliases: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
     let xaa_latest = register_typst_template_version(
         &pool,
         TypstTemplateVersionInput {
@@ -211,8 +230,9 @@ async fn enabling_a_global_template_installs_tables_and_generation_uses_its_vers
     assert_eq!(visible.len(), 1);
     assert_eq!(visible[0].template_name, "xaa");
     assert_eq!(visible[0].id, xaa_latest.id);
-    let existing_columns = sqlx::query_scalar::<_, String>(
-        r#"SELECT column_mapping.display_name
+    let existing_columns = sqlx::query_as::<_, (String, bool, bool)>(
+        r#"SELECT column_mapping.display_name, column_mapping.hidden_from_forms,
+                  column_mapping.invoice_template_managed
            FROM table_definition_columns column_mapping
            JOIN table_definitions definition
              ON definition.id = column_mapping.table_definition_id
@@ -224,7 +244,15 @@ async fn enabling_a_global_template_installs_tables_and_generation_uses_its_vers
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(existing_columns, ["pieces", "number", "discount"]);
+    assert_eq!(
+        existing_columns,
+        [
+            ("pieces".to_string(), true, true),
+            ("manual_note".to_string(), false, false),
+            ("number".to_string(), false, true),
+            ("discount".to_string(), false, true),
+        ]
+    );
 
     let new_profile_name = unique_profile_name();
     post_table_definition(
@@ -262,8 +290,9 @@ async fn enabling_a_global_template_installs_tables_and_generation_uses_its_vers
     )
     .await
     .unwrap();
-    let new_columns = sqlx::query_scalar::<_, String>(
-        r#"SELECT column_mapping.display_name
+    let new_columns = sqlx::query_as::<_, (String, bool, bool)>(
+        r#"SELECT column_mapping.display_name, column_mapping.hidden_from_forms,
+                  column_mapping.invoice_template_managed
            FROM table_definition_columns column_mapping
            JOIN table_definitions definition
              ON definition.id = column_mapping.table_definition_id
@@ -275,7 +304,13 @@ async fn enabling_a_global_template_installs_tables_and_generation_uses_its_vers
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(new_columns, ["number", "discount"]);
+    assert_eq!(
+        new_columns,
+        [
+            ("number".to_string(), false, true),
+            ("discount".to_string(), false, true),
+        ]
+    );
 
     let (schema_id, source_table_definition_id) =
         sqlx::query_as::<_, (i64, i64)>(
