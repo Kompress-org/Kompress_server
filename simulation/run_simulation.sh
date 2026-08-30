@@ -10,6 +10,7 @@ PROFILE="${ERP_PROFILE:-slovakia_demo}"
 if grpcurl -plaintext \
   -H "authorization: $ADMIN_BEARER" \
   -d "{\"profile_name\":\"$PROFILE\"}" "$ERP_AUTH_SERVER" komp_ac.table_definition.TableDefinition/GetProfileDetails \
+  2>/dev/null \
   | jq -e \
       '[.tables[]?.name] as $tables |
        (["accounts", "accounting", "transactions"] | all(.[]; . as $table | $tables | index($table) != null))' \

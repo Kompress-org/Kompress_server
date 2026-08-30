@@ -286,15 +286,6 @@ async fn register_typst_template_version_in_tx(
     .fetch_one(&mut **tx)
     .await?;
     let version_id: i64 = row.get("id");
-    crate::table_definition::operations::create_invoice_template_table::rollout_template_version(
-        tx,
-        template.0,
-        version_id,
-        &template.2,
-        &input.source_code,
-    )
-    .await
-    .map_err(|error| anyhow::anyhow!(error.message().to_string()))?;
     get_typst_template_version_in_tx(tx, version_id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("Inserted Typst template version was not found"))

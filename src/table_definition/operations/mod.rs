@@ -18,7 +18,9 @@ pub mod set_column_form_visibility;
 pub use add_table_columns::add_table_columns;
 pub use copy_profile::copy_profile;
 pub use create_custom_exchange_rates_table::create_custom_exchange_rates_table;
-pub use create_invoice_template_table::create_invoice_template_table;
+pub use create_invoice_template_table::{
+    apply_invoice_template_table, create_invoice_template_table,
+};
 pub use delete_table::delete_table;
 pub use get_column_alias_rename_history::get_column_alias_rename_history;
 pub use get_profile_details::get_profile_details;

@@ -1,27 +1,38 @@
 use crate::accounting::CUSTOM_EXCHANGE_RATES_TABLE_NAME;
 use common::alias::{canonical_alias, canonical_table_name};
 use common::proto::komp_ac::table_definition::{
-    AddTableColumnsRequest, ColumnDefinition, CreateInvoiceTemplateTableRequest,
-    CreateInvoiceTemplateTableResponse, GeneratedInvoiceTemplateTable, MoneyRounding,
-    PostTableDefinitionRequest,
+    ApplyInvoiceTemplateTableRequest, CreateInvoiceTemplateTableRequest,
+    CreateInvoiceTemplateTableResponse, GeneratedInvoiceTemplateTable,
+    InvoiceTemplateAccountingRole, InvoiceTemplateFieldBinding,
+    InvoiceTemplateTableDefinition, PostTableDefinitionRequest,
 };
-use regex::Regex;
 use sqlx::PgPool;
 use std::collections::{HashMap, HashSet};
 use tonic::Status;
 
 use super::post_table_definition::{execute_table_definition, prepare_table_definition};
-use super::add_table_columns::{execute_add_columns, prepare_add_columns};
-
-const CONTRACT_NAME: &str = "komp_ac_fields";
 
 pub async fn create_invoice_template_table(
+    _db_pool: &PgPool,
+    _request: CreateInvoiceTemplateTableRequest,
+) -> Result<CreateInvoiceTemplateTableResponse, Status> {
+    Err(Status::failed_precondition(
+        "Use ApplyInvoiceTemplateTable with administrator-approved typed tables and field bindings",
+    ))
+}
+
+pub async fn apply_invoice_template_table(
     db_pool: &PgPool,
-    request: CreateInvoiceTemplateTableRequest,
+    request: ApplyInvoiceTemplateTableRequest,
 ) -> Result<CreateInvoiceTemplateTableResponse, Status> {
     let selected_template_name = request.template_name.trim();
     if selected_template_name.is_empty() {
         return Err(Status::invalid_argument("Template name is required"));
+    }
+    if request.template_version_id <= 0 {
+        return Err(Status::invalid_argument(
+            "A positive Typst template version ID is required",
+        ));
     }
     let mut tx = db_pool
         .begin()
@@ -32,49 +43,44 @@ pub async fn create_invoice_template_table(
         .execute(&mut *tx)
         .await
         .map_err(|error| crate::error::internal(format!("Failed to lock Typst template: {error}")))?;
-    let template = load_global_template(&mut tx, selected_template_name).await?;
+    let template = load_global_template(
+        &mut tx,
+        selected_template_name,
+        request.template_version_id,
+    )
+    .await?;
     if canonical_table_name(&template.input_table_name) == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
         return Err(Status::failed_precondition(
             "custom_exchange_rates must be created with CreateCustomExchangeRatesTable",
         ));
     }
-    let profile_name = request.profile_name.clone();
+    let profile_name = request.profile_name.trim().to_string();
     let root_table_name = template.input_table_name.clone();
-    let catalog = load_profile_catalog_in_tx(&mut tx, &request.profile_name).await?;
-    let table_requests = table_requests_from_template(
-        InvoiceTemplateDefinition {
-            profile_name: request.profile_name,
-            table_name: template.input_table_name.clone(),
-            typst_source: template.source_code.clone(),
-            row_display_columns: request.row_display_columns,
-        },
-        &catalog,
+    let contract = parse_contract(&template.source_code)?;
+    let approved = validate_admin_bundle(
+        &profile_name,
+        &template.input_table_name,
+        &contract,
+        request.tables,
+        request.field_bindings,
     )?;
-    let prepared = table_requests
+    let mut prepared = approved
+        .tables
         .into_iter()
         .map(|table| {
-            let GeneratedTableRequest {
-                table_name,
-                collection_path,
-                parent_table_name,
-                request,
-            } = table;
-            if canonical_table_name(&table_name) == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
-                return Err(Status::failed_precondition(
-                    "custom_exchange_rates must be created with CreateCustomExchangeRatesTable",
-                ));
-            }
-            let template_columns = request
-                .columns
-                .iter()
-                .map(|column| column.name.clone())
-                .collect::<Vec<_>>();
-            let definition = prepare_table_definition(request)?;
-            Ok((table_name, collection_path, parent_table_name, template_columns, definition))
+            let definition = prepare_table_definition(table.definition)?;
+            Ok((table.collection_path, table.parent_collection_path, table.table_name, definition))
         })
         .collect::<Result<Vec<_>, Status>>()?;
+    prepared.sort_by_key(|(scope, _, _, _)| scope_depth(scope));
+
     let mut tables = Vec::with_capacity(prepared.len());
-    for (table_name, collection_path, parent_table_name, template_columns, definition) in prepared {
+    let mut table_names_by_scope = HashMap::new();
+    for (collection_path, parent_collection_path, table_name, definition) in prepared {
+        let parent_table_name = collection_path
+            .as_ref()
+            .and_then(|_| table_names_by_scope.get(&parent_collection_path))
+            .cloned();
         let result = match execute_table_definition(&mut tx, definition).await {
             Ok(result) => result,
             Err(error) => {
@@ -82,8 +88,7 @@ pub async fn create_invoice_template_table(
                 return Err(error);
             }
         };
-        mark_invoice_template_columns(&mut tx, &profile_name, &table_name, &template_columns)
-            .await?;
+        table_names_by_scope.insert(collection_path.clone(), table_name.clone());
         tables.push(GeneratedInvoiceTemplateTable {
             table_name,
             collection_path: collection_path.unwrap_or_default(),
@@ -126,6 +131,21 @@ pub async fn create_invoice_template_table(
     .map_err(|error| {
         crate::error::internal(format!("Failed to resolve enabled template root table: {error}"))
     })?;
+    let schema_id = sqlx::query_scalar::<_, i64>("SELECT id FROM schemas WHERE name = $1")
+        .bind(&profile_name)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to resolve profile: {error}")))?;
+
+    persist_approved_bindings(
+        &mut tx,
+        schema_id,
+        template.version_id,
+        &profile_name,
+        &table_names_by_scope,
+        &approved.bindings,
+    )
+    .await?;
     let enabled_table = qualified(
         &profile_name,
         crate::document_data::ENABLED_INVOICE_TEMPLATES_TABLE_NAME,
@@ -153,7 +173,394 @@ pub async fn create_invoice_template_table(
     Ok(CreateInvoiceTemplateTableResponse {
         success: true,
         tables,
+        template_version_id: template.version_id,
     })
+}
+
+#[derive(Debug)]
+struct ApprovedBundle {
+    tables: Vec<ApprovedTable>,
+    bindings: Vec<ApprovedBinding>,
+}
+
+#[derive(Debug)]
+struct ApprovedTable {
+    collection_path: Option<String>,
+    parent_collection_path: Option<String>,
+    table_name: String,
+    definition: PostTableDefinitionRequest,
+}
+
+#[derive(Debug)]
+struct ApprovedBinding {
+    field_path: String,
+    collection_path: Option<String>,
+    column_name: Option<String>,
+    accounting_role: Option<&'static str>,
+    ordinal: i32,
+}
+
+fn validate_admin_bundle(
+    profile_name: &str,
+    input_table_name: &str,
+    contract: &[String],
+    tables: Vec<InvoiceTemplateTableDefinition>,
+    bindings: Vec<InvoiceTemplateFieldBinding>,
+) -> Result<ApprovedBundle, Status> {
+    if profile_name.is_empty() {
+        return Err(Status::invalid_argument("Profile name is required"));
+    }
+    let scopes = group_fields_by_scope(contract.to_vec())?;
+    let expected_scopes = scopes
+        .iter()
+        .map(|scope| scope.collection_path.clone())
+        .collect::<HashSet<_>>();
+    let parent_by_scope = scopes
+        .into_iter()
+        .map(|scope| (scope.collection_path, scope.parent_collection_path))
+        .collect::<HashMap<_, _>>();
+    let mut approved_tables = Vec::with_capacity(tables.len());
+    let mut definitions_by_scope = HashMap::new();
+    for table in tables {
+        let collection_path = normalize_collection_path(&table.collection_path)?;
+        if !expected_scopes.contains(&collection_path) {
+            return Err(Status::invalid_argument(format!(
+                "Table scope '{}' is not declared by komp_ac_fields",
+                table.collection_path
+            )));
+        }
+        let definition = table.definition.ok_or_else(|| {
+            Status::invalid_argument(format!(
+                "Table scope '{}' has no table definition",
+                table.collection_path
+            ))
+        })?;
+        if definition.profile_name != profile_name {
+            return Err(Status::invalid_argument(format!(
+                "Table '{}' belongs to profile '{}', not '{}'",
+                definition.table_name, definition.profile_name, profile_name
+            )));
+        }
+        if definition.global {
+            return Err(Status::invalid_argument(
+                "Invoice template tables cannot be global",
+            ));
+        }
+        if collection_path.is_none()
+            && canonical_table_name(&definition.table_name)
+                != canonical_table_name(input_table_name)
+        {
+            return Err(Status::invalid_argument(format!(
+                "The root table must be named '{input_table_name}'"
+            )));
+        }
+        if canonical_table_name(&definition.table_name) == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
+            return Err(Status::failed_precondition(
+                "custom_exchange_rates must be created with CreateCustomExchangeRatesTable",
+            ));
+        }
+        if definitions_by_scope
+            .insert(collection_path.clone(), definition.clone())
+            .is_some()
+        {
+            return Err(Status::invalid_argument(format!(
+                "Table scope '{}' was submitted more than once",
+                table.collection_path
+            )));
+        }
+        approved_tables.push(ApprovedTable {
+            parent_collection_path: parent_by_scope
+                .get(&collection_path)
+                .cloned()
+                .flatten(),
+            table_name: definition.table_name.clone(),
+            collection_path,
+            definition,
+        });
+    }
+    if definitions_by_scope.keys().cloned().collect::<HashSet<_>>() != expected_scopes {
+        return Err(Status::invalid_argument(
+            "Exactly one table definition is required for the root and every [] scope",
+        ));
+    }
+    let mut table_names = HashSet::new();
+    for table in &approved_tables {
+        if !table_names.insert(canonical_table_name(&table.table_name)) {
+            return Err(Status::invalid_argument(format!(
+                "Table '{}' is used by more than one template scope",
+                table.table_name
+            )));
+        }
+        if table.collection_path.is_some() {
+            let parent = definitions_by_scope
+                .get(&table.parent_collection_path)
+                .ok_or_else(|| {
+                    Status::invalid_argument(format!(
+                        "Parent scope '{}' is missing",
+                        table.parent_collection_path.as_deref().unwrap_or("root")
+                    ))
+                })?;
+            let expected_link = format!("link({})", parent.table_name);
+            if !table.definition.columns.iter().any(|column| {
+                column.field_type.eq_ignore_ascii_case(&expected_link) && column.required
+            }) {
+                return Err(Status::invalid_argument(format!(
+                    "Table '{}' must contain a required link to parent table '{}'",
+                    table.table_name, parent.table_name
+                )));
+            }
+        }
+    }
+
+    let contract_set = contract.iter().cloned().collect::<HashSet<_>>();
+    let mut submitted_paths = HashSet::new();
+    let mut approved_bindings = Vec::with_capacity(bindings.len());
+    for (ordinal, binding) in bindings.into_iter().enumerate() {
+        if !contract_set.contains(&binding.field_path) {
+            return Err(Status::invalid_argument(format!(
+                "Field binding '{}' is not declared by komp_ac_fields",
+                binding.field_path
+            )));
+        }
+        if !submitted_paths.insert(binding.field_path.clone()) {
+            return Err(Status::invalid_argument(format!(
+                "Field '{}' was bound more than once",
+                binding.field_path
+            )));
+        }
+        let collection_path = normalize_collection_path(&binding.collection_path)?;
+        let expected_scope = collection_paths(&binding.field_path)?.last().cloned();
+        if collection_path != expected_scope {
+            return Err(Status::invalid_argument(format!(
+                "Field '{}' belongs to scope '{}', not '{}'",
+                binding.field_path,
+                expected_scope.as_deref().unwrap_or("root"),
+                binding.collection_path
+            )));
+        }
+        let definition = definitions_by_scope.get(&collection_path).expect("validated scope");
+        let role = InvoiceTemplateAccountingRole::try_from(binding.accounting_role)
+            .map_err(|_| Status::invalid_argument("Unknown accounting role"))?;
+        let accounting_role = accounting_role_name(role);
+        let column_name = binding.column_name.trim();
+        match accounting_role {
+            Some(_) => {
+                if !column_name.is_empty() {
+                    return Err(Status::invalid_argument(format!(
+                        "Accounting binding '{}' cannot also name a regular column",
+                        binding.field_path
+                    )));
+                }
+                if !definition
+                    .columns
+                    .iter()
+                    .any(|column| column.field_type.eq_ignore_ascii_case("accounting"))
+                {
+                    return Err(Status::invalid_argument(format!(
+                        "Table '{}' does not define an ACCOUNTING column",
+                        definition.table_name
+                    )));
+                }
+            }
+            None => {
+                if column_name.is_empty() {
+                    return Err(Status::invalid_argument(format!(
+                        "Field '{}' must name a column or accounting role",
+                        binding.field_path
+                    )));
+                }
+                if !definition.columns.iter().any(|column| {
+                    !column.field_type.eq_ignore_ascii_case("accounting")
+                        && canonical_alias(&column.name) == canonical_alias(column_name)
+                }) {
+                    return Err(Status::invalid_argument(format!(
+                        "Column '{}' is not declared by table '{}'",
+                        column_name, definition.table_name
+                    )));
+                }
+            }
+        }
+        approved_bindings.push(ApprovedBinding {
+            field_path: binding.field_path,
+            collection_path,
+            column_name: accounting_role.is_none().then(|| column_name.to_string()),
+            accounting_role,
+            ordinal: i32::try_from(ordinal)
+                .map_err(|_| Status::invalid_argument("Too many field bindings"))?,
+        });
+    }
+    if submitted_paths != contract_set {
+        let mut missing = contract_set
+            .difference(&submitted_paths)
+            .cloned()
+            .collect::<Vec<_>>();
+        missing.sort();
+        return Err(Status::invalid_argument(format!(
+            "Every komp_ac_fields path must be bound; missing: {}",
+            missing.join(", ")
+        )));
+    }
+    Ok(ApprovedBundle {
+        tables: approved_tables,
+        bindings: approved_bindings,
+    })
+}
+
+fn normalize_collection_path(path: &str) -> Result<Option<String>, Status> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Ok(None);
+    }
+    if !path.ends_with("[]") || collection_paths(path)?.last().map(String::as_str) != Some(path) {
+        return Err(Status::invalid_argument(format!(
+            "Collection scope '{path}' must be a valid path ending in []"
+        )));
+    }
+    Ok(Some(path.to_string()))
+}
+
+fn scope_depth(scope: &Option<String>) -> usize {
+    scope.as_deref().map_or(0, |scope| scope.matches("[]").count())
+}
+
+fn accounting_role_name(role: InvoiceTemplateAccountingRole) -> Option<&'static str> {
+    match role {
+        InvoiceTemplateAccountingRole::Unspecified => None,
+        InvoiceTemplateAccountingRole::InvoiceTemplateAccountingName => Some("name"),
+        InvoiceTemplateAccountingRole::InvoiceTemplateAccountingTaxPointDate => {
+            Some("tax_point_date")
+        }
+        InvoiceTemplateAccountingRole::InvoiceTemplateAccountingAccount => Some("account"),
+        InvoiceTemplateAccountingRole::InvoiceTemplateAccountingDebit => Some("debit"),
+        InvoiceTemplateAccountingRole::InvoiceTemplateAccountingCredit => Some("credit"),
+    }
+}
+
+async fn persist_approved_bindings(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    schema_id: i64,
+    template_version_id: i64,
+    profile_name: &str,
+    table_names_by_scope: &HashMap<Option<String>, String>,
+    bindings: &[ApprovedBinding],
+) -> Result<(), Status> {
+    for binding in bindings {
+        let table_name = table_names_by_scope
+            .get(&binding.collection_path)
+            .ok_or_else(|| crate::error::internal("Validated template table scope is missing"))?;
+        let table_definition_id = sqlx::query_scalar::<_, i64>(
+            r#"SELECT definition.id
+               FROM table_definitions definition
+               JOIN schemas profile ON profile.id = definition.schema_id
+               WHERE profile.name = $1
+                 AND definition.canonical_table_name = lower($2)
+                 AND definition.deleted = FALSE"#,
+        )
+        .bind(profile_name)
+        .bind(canonical_table_name(table_name))
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!(
+                "Failed to resolve template table '{table_name}': {error}"
+            ))
+        })?;
+        let (column_definition_id, accounting_role) = if let Some(role) = binding.accounting_role {
+            let accounting = sqlx::query_as::<_, (String, String, String, String, String)>(
+                r#"SELECT name_physical_column, tax_point_date_physical_column,
+                          account_physical_column, debit_physical_column, credit_physical_column
+                   FROM table_accounting_definitions
+                   WHERE table_definition_id = $1"#,
+            )
+            .bind(table_definition_id)
+            .fetch_optional(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!(
+                    "Failed to resolve ACCOUNTING columns for '{table_name}': {error}"
+                ))
+            })?
+            .ok_or_else(|| {
+                crate::error::internal(format!(
+                    "Validated ACCOUNTING definition for '{table_name}' was not created"
+                ))
+            })?;
+            let physical_name = match role {
+                "name" => accounting.0,
+                "tax_point_date" => accounting.1,
+                "account" => accounting.2,
+                "debit" => accounting.3,
+                "credit" => accounting.4,
+                _ => return Err(crate::error::internal("Unknown validated accounting role")),
+            };
+            let column_id = sqlx::query_scalar::<_, i64>(
+                r#"SELECT id FROM table_definition_columns
+                   WHERE table_definition_id = $1 AND physical_name = $2"#,
+            )
+            .bind(table_definition_id)
+            .bind(physical_name)
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!(
+                    "Failed to resolve ACCOUNTING role '{role}' for '{table_name}': {error}"
+                ))
+            })?;
+            (column_id, Some(role))
+        } else {
+            let column_name = binding
+                .column_name
+                .as_deref()
+                .ok_or_else(|| crate::error::internal("Validated column binding is missing"))?;
+            let column_id = sqlx::query_scalar::<_, i64>(
+                r#"SELECT id FROM table_definition_columns
+                   WHERE table_definition_id = $1 AND canonical_display_name = $2"#,
+            )
+            .bind(table_definition_id)
+            .bind(canonical_alias(column_name))
+            .fetch_one(&mut **tx)
+            .await
+            .map_err(|error| {
+                crate::error::internal(format!(
+                    "Failed to resolve column '{column_name}' for '{table_name}': {error}"
+                ))
+            })?;
+            (column_id, None)
+        };
+        sqlx::query(
+            r#"UPDATE table_definition_columns
+               SET invoice_template_managed = TRUE
+               WHERE id = $1"#,
+        )
+        .bind(column_definition_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!("Failed to mark template column: {error}"))
+        })?;
+        sqlx::query(
+            r#"INSERT INTO invoice_template_field_bindings
+                   (schema_id, template_version_id, field_path, ordinal,
+                    table_definition_id, column_definition_id, accounting_role)
+               VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
+        )
+        .bind(schema_id)
+        .bind(template_version_id)
+        .bind(&binding.field_path)
+        .bind(binding.ordinal)
+        .bind(table_definition_id)
+        .bind(column_definition_id)
+        .bind(accounting_role)
+        .execute(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!(
+                "Failed to persist binding for '{}': {error}",
+                binding.field_path
+            ))
+        })?;
+    }
+    Ok(())
 }
 
 struct GlobalTemplateVersion {
@@ -167,21 +574,19 @@ struct GlobalTemplateVersion {
 async fn load_global_template(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     template_name: &str,
+    template_version_id: i64,
 ) -> Result<GlobalTemplateVersion, Status> {
     sqlx::query_as::<_, (i64, i64, String, String, String)>(
         r#"SELECT template.id, version_row.id, template.template_name,
                   template.input_table_name, version_row.source_code
            FROM typst_templates template
-           JOIN LATERAL (
-               SELECT id, source_code
-               FROM typst_template_versions
-               WHERE template_id = template.id
-               ORDER BY version DESC
-               LIMIT 1
-           ) version_row ON TRUE
-           WHERE template.canonical_template_name = lower(btrim($1))"#,
+           JOIN typst_template_versions version_row
+             ON version_row.template_id = template.id
+           WHERE template.canonical_template_name = lower(btrim($1))
+             AND version_row.id = $2"#,
     )
     .bind(template_name)
+    .bind(template_version_id)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load Typst template: {error}")))?
@@ -192,124 +597,15 @@ async fn load_global_template(
         input_table_name: row.3,
         source_code: row.4,
     })
-    .ok_or_else(|| Status::not_found(format!("Typst template '{template_name}' was not found")))
+    .ok_or_else(|| {
+        Status::not_found(format!(
+            "Typst template '{template_name}' version {template_version_id} was not found"
+        ))
+    })
 }
 
 fn qualified(schema: &str, table: &str) -> String {
     format!("{}.{}", quote_identifier(schema), quote_identifier(table))
-}
-
-async fn mark_invoice_template_columns(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    profile_name: &str,
-    table_name: &str,
-    column_names: &[String],
-) -> Result<(), Status> {
-    if column_names.is_empty() {
-        return Ok(());
-    }
-    let canonical_names = column_names
-        .iter()
-        .map(|name| canonical_alias(name))
-        .collect::<Vec<_>>();
-    let updated = sqlx::query(
-        r#"UPDATE table_definition_columns column_mapping
-           SET invoice_template_managed = TRUE
-           FROM table_definitions definition
-           JOIN schemas profile ON profile.id = definition.schema_id
-           WHERE column_mapping.table_definition_id = definition.id
-             AND profile.name = $1
-             AND definition.canonical_table_name = lower($2)
-             AND column_mapping.canonical_display_name = ANY($3)"#,
-    )
-    .bind(profile_name)
-    .bind(table_name)
-    .bind(&canonical_names)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to mark invoice-template columns: {error}"))
-    })?
-    .rows_affected();
-    if updated as usize != canonical_names.len() {
-        return Err(crate::error::internal(format!(
-            "Invoice template generated {} columns for '{}.{}' but marked {updated}",
-            canonical_names.len(), profile_name, table_name
-        )));
-    }
-    Ok(())
-}
-
-async fn reconcile_invoice_template_columns(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    profile_name: &str,
-    table_name: &str,
-    desired_columns: &[String],
-) -> Result<(), Status> {
-    let canonical_names = desired_columns
-        .iter()
-        .map(|name| canonical_alias(name))
-        .collect::<Vec<_>>();
-    let changed = sqlx::query(
-        r#"UPDATE table_definition_columns column_mapping
-           SET hidden_from_forms = NOT (column_mapping.canonical_display_name = ANY($3))
-           FROM table_definitions definition
-           JOIN schemas profile ON profile.id = definition.schema_id
-           WHERE column_mapping.table_definition_id = definition.id
-             AND profile.name = $1
-             AND definition.canonical_table_name = lower($2)
-             AND column_mapping.invoice_template_managed = TRUE
-             AND column_mapping.hidden_from_forms IS DISTINCT FROM
-                 NOT (column_mapping.canonical_display_name = ANY($3))"#,
-    )
-    .bind(profile_name)
-    .bind(table_name)
-    .bind(&canonical_names)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to reconcile invoice-template columns: {error}"))
-    })?
-    .rows_affected();
-    if changed > 0 {
-        sqlx::query("UPDATE table_definitions SET columns = columns WHERE id = (\
-            SELECT definition.id FROM table_definitions definition \
-            JOIN schemas profile ON profile.id = definition.schema_id \
-            WHERE profile.name = $1 AND definition.canonical_table_name = lower($2))")
-            .bind(profile_name)
-            .bind(table_name)
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!("Failed to revise invoice-template table: {error}"))
-            })?;
-    }
-    Ok(())
-}
-
-async fn load_invoice_template_family_tables(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    profile_name: &str,
-    root_table_name: &str,
-) -> Result<Vec<String>, Status> {
-    sqlx::query_scalar::<_, String>(
-        r#"SELECT member.table_name
-           FROM table_definitions root
-           JOIN schemas profile ON profile.id = root.schema_id
-           JOIN table_definitions member
-             ON member.id = root.id OR member.root_table_definition_id = root.id
-           WHERE profile.name = $1
-             AND root.canonical_table_name = lower($2)
-             AND root.deleted = FALSE
-             AND member.deleted = FALSE"#,
-    )
-    .bind(profile_name)
-    .bind(root_table_name)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to load invoice-template table family: {error}"))
-    })
 }
 
 fn quote_identifier(identifier: &str) -> String {
@@ -352,72 +648,10 @@ async fn link_children_to_root(
 }
 
 #[derive(Debug)]
-struct GeneratedTableRequest {
-    table_name: String,
-    collection_path: Option<String>,
-    parent_table_name: Option<String>,
-    request: PostTableDefinitionRequest,
-}
-
-#[derive(Debug)]
-struct InvoiceTemplateDefinition {
-    profile_name: String,
-    table_name: String,
-    typst_source: String,
-    row_display_columns: Vec<String>,
-}
-
-#[derive(Debug)]
 struct TableScope {
     collection_path: Option<String>,
     parent_collection_path: Option<String>,
     fields: Vec<String>,
-}
-
-type ProfileCatalog = HashMap<String, HashSet<String>>;
-
-fn table_requests_from_template(
-    request: InvoiceTemplateDefinition,
-    catalog: &ProfileCatalog,
-) -> Result<Vec<GeneratedTableRequest>, Status> {
-    let fields = parse_contract(&request.typst_source)?;
-    let scopes = group_fields_by_scope(fields)?;
-    let mut table_names = HashMap::new();
-    table_names.insert(None, request.table_name.clone());
-    for scope in scopes.iter().skip(1) {
-        let collection_path = scope.collection_path.as_ref().expect("child scope");
-        table_names.insert(
-            scope.collection_path.clone(),
-            child_table_name(&request.table_name, collection_path),
-        );
-    }
-    let mut result = Vec::with_capacity(scopes.len());
-    for scope in scopes {
-        let table_name = table_names
-            .get(&scope.collection_path)
-            .expect("scope table name")
-            .clone();
-        let parent_table_name = scope.collection_path.as_ref().map(|_| {
-            table_names
-                .get(&scope.parent_collection_path)
-                .expect("parent scope table name")
-                .clone()
-        });
-        let table_request = table_request_for_scope(
-            &request,
-            &table_name,
-            parent_table_name.as_deref(),
-            scope.fields,
-            catalog,
-        )?;
-        result.push(GeneratedTableRequest {
-            table_name,
-            collection_path: scope.collection_path,
-            parent_table_name,
-            request: table_request,
-        });
-    }
-    Ok(result)
 }
 
 fn group_fields_by_scope(fields: Vec<String>) -> Result<Vec<TableScope>, Status> {
@@ -467,804 +701,176 @@ fn group_fields_by_scope(fields: Vec<String>) -> Result<Vec<TableScope>, Status>
 }
 
 fn collection_paths(path: &str) -> Result<Vec<String>, Status> {
-    let segments = path.split('.').collect::<Vec<_>>();
-    if segments.iter().any(|segment| segment.is_empty()) {
-        return Err(Status::invalid_argument(format!(
-            "Invoice template field path '{path}' contains an empty segment"
-        )));
-    }
-    let mut prefix = Vec::new();
-    let mut collections = Vec::new();
-    for segment in segments {
-        prefix.push(segment);
-        if segment.ends_with("[]") {
-            if segment == "[]" || segment.trim_end_matches("[]").contains(['[', ']']) {
-                return Err(Status::invalid_argument(format!(
-                    "Invoice template field path '{path}' has an invalid collection segment"
-                )));
-            }
-            collections.push(prefix.join("."));
-        } else if segment.contains(['[', ']']) {
-            return Err(Status::invalid_argument(format!(
-                "Invoice template field path '{path}' has invalid array syntax"
-            )));
-        }
-    }
-    Ok(collections)
-}
-
-fn child_table_name(root_table_name: &str, collection_path: &str) -> String {
-    let suffix = collection_path
-        .split('.')
-        .map(|segment| segment.trim_end_matches("[]"))
-        .collect::<Vec<_>>()
-        .join("_");
-    format!("{root_table_name}_{suffix}")
-}
-
-fn table_request_for_scope(
-    request: &InvoiceTemplateDefinition,
-    table_name: &str,
-    parent_table_name: Option<&str>,
-    fields: Vec<String>,
-    catalog: &ProfileCatalog,
-) -> Result<PostTableDefinitionRequest, Status> {
-    // A link is a column, so the generated table names each one after the table
-    // it points at -- the only name a template gives us to work with.
-    let mut columns = Vec::new();
-    let mut column_names = HashSet::new();
-    let mut linked_tables = HashSet::new();
-    let link_column = |linked_table: &str, required: bool| ColumnDefinition {
-        name: linked_table.to_string(),
-        field_type: format!("link({linked_table})"),
-        rounding: MoneyRounding::None.into(),
-        quantity_ledger: false,
-        boolean_ledger: 0,
-        currency: String::new(),
-        required,
-    };
-    if let Some(parent_table_name) = parent_table_name {
-        linked_tables.insert(parent_table_name.to_string());
-        column_names.insert(parent_table_name.to_string());
-        columns.push(link_column(parent_table_name, true));
-    }
-    for path in fields {
-        let column = default_column_name(&path).to_string();
-        let reference_table = reference_table_for_path(&path, catalog);
-        if let Some(reference_table) = reference_table {
-            if linked_tables.insert(reference_table.clone()) {
-                if !column_names.insert(reference_table.clone()) {
-                    return Err(Status::invalid_argument(format!(
-                        "Invoice field column '{reference_table}' collides with the link to that table"
-                    )));
-                }
-                columns.push(link_column(&reference_table, false));
-            }
-            continue;
-        }
-
-        if !column_names.insert(column.clone()) {
-            return Err(Status::invalid_argument(format!(
-                "More than one invoice field generates local column '{column}'"
-            )));
-        }
-        columns.push(ColumnDefinition {
-            name: column.clone(),
-            field_type: "text".to_string(),
-            rounding: MoneyRounding::None.into(),
-            quantity_ledger: false,
-            boolean_ledger: 0,
-            currency: String::new(),
-            required: false,
-        });
-    }
-
-    Ok(PostTableDefinitionRequest {
-        table_name: table_name.to_string(),
-        columns,
-        indexes: Vec::new(),
-        profile_name: request.profile_name.clone(),
-        accounting_currency: String::new(),
-        rate_source_id: String::new(),
-        foreign_currencies: Vec::new(),
-        global: false,
-        row_display_columns: if parent_table_name.is_some() {
-            Vec::new()
-        } else {
-            request.row_display_columns.clone()
-        },
-        // A template declares plain columns, so nothing here is generated and
-        // there is nothing to rename.
-        generated_aliases: Vec::new(),
-    })
+    common::typst_contract::collection_paths(path)
+        .map_err(|error| Status::invalid_argument(error.to_string()))
 }
 
 pub(crate) fn parse_contract(source: &str) -> Result<Vec<String>, Status> {
-    let fields = parse_path_declaration(source)?;
-    if fields.is_empty() {
-        return Err(Status::invalid_argument(format!(
-            "'{CONTRACT_NAME}' must declare at least one field"
-        )));
-    }
-    let mut unique_fields = HashSet::new();
-    for path in &fields {
-        if !unique_fields.insert(path.clone()) {
-            return Err(Status::invalid_argument(format!(
-                "Duplicate invoice template field path '{path}'"
-            )));
-        }
-    }
-
-    Ok(fields)
-}
-
-/// Applies a newly published template version to every profile that enabled the
-/// template. Missing columns are appended through the same operation as the
-/// admin API; removed template-owned fields remain stored but are hidden from
-/// forms, reintroduced fields become visible again, and new collection scopes
-/// create their required child tables.
-pub(crate) async fn rollout_template_version(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    template_id: i64,
-    version_id: i64,
-    input_table_name: &str,
-    typst_source: &str,
-) -> Result<(), Status> {
-    let profiles = sqlx::query_scalar::<_, String>(
-        r#"SELECT profile.name
-           FROM table_definitions definition
-           JOIN schemas profile ON profile.id = definition.schema_id
-           WHERE definition.table_kind = 'system'
-             AND definition.table_name = 'enabled_invoice_templates'
-             AND definition.deleted = FALSE
-           ORDER BY profile.id"#,
-    )
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| {
-        crate::error::internal(format!("Failed to find template-enabled profiles: {error}"))
-    })?;
-
-    for profile_name in profiles {
-        let enabled_table = qualified(
-            &profile_name,
-            crate::document_data::ENABLED_INVOICE_TEMPLATES_TABLE_NAME,
-        );
-        let enabled_sql = format!(
-            "SELECT EXISTS (SELECT 1 FROM {enabled_table} WHERE template_id = $1)"
-        );
-        let enabled = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(enabled_sql))
-            .bind(template_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to inspect template enablement for profile '{profile_name}': {error}"
-                ))
-            })?;
-        if !enabled {
-            continue;
-        }
-
-        let catalog = load_profile_catalog_in_tx(tx, &profile_name).await?;
-        let requests = table_requests_from_template(
-            InvoiceTemplateDefinition {
-                profile_name: profile_name.clone(),
-                table_name: input_table_name.to_string(),
-                typst_source: typst_source.to_string(),
-                row_display_columns: Vec::new(),
-            },
-            &catalog,
-        )?;
-        let mut child_table_names = Vec::new();
-        let mut generated_table_names = HashSet::new();
-        for generated in requests {
-            let table_name = generated.table_name;
-            generated_table_names.insert(canonical_table_name(&table_name));
-            if generated.collection_path.is_some() {
-                child_table_names.push(table_name.clone());
-            }
-            let desired_columns = generated
-                .request
-                .columns
-                .iter()
-                .map(|column| column.name.clone())
-                .collect::<Vec<_>>();
-            let existing_columns = load_table_columns_in_tx(tx, &profile_name, &table_name)
-                .await?;
-            match existing_columns {
-                Some(existing_columns) => {
-                    let existing = existing_columns
-                        .iter()
-                        .map(|column| common::alias::canonical_alias(&column.name))
-                        .collect::<HashSet<_>>();
-                    let missing = generated
-                        .request
-                        .columns
-                        .into_iter()
-                        .filter(|column| {
-                            !existing.contains(&common::alias::canonical_alias(&column.name))
-                        })
-                        .collect::<Vec<_>>();
-                    if !missing.is_empty() {
-                        let missing_names = missing
-                            .iter()
-                            .map(|column| column.name.clone())
-                            .collect::<Vec<_>>();
-                        let prepared = prepare_add_columns(AddTableColumnsRequest {
-                            profile_name: profile_name.clone(),
-                            table_name: table_name.clone(),
-                            columns: missing,
-                            indexes: Vec::new(),
-                            generated_aliases: Vec::new(),
-                        })?;
-                        execute_add_columns(tx, prepared).await?;
-                        mark_invoice_template_columns(
-                            tx,
-                            &profile_name,
-                            &table_name,
-                            &missing_names,
-                        )
-                        .await?;
-                    }
-                }
-                None => {
-                    let prepared = prepare_table_definition(generated.request)?;
-                    execute_table_definition(tx, prepared).await?;
-                    mark_invoice_template_columns(
-                        tx,
-                        &profile_name,
-                        &table_name,
-                        &desired_columns,
-                    )
-                    .await?;
-                }
-            }
-            reconcile_invoice_template_columns(
-                tx,
-                &profile_name,
-                &table_name,
-                &desired_columns,
-            )
-            .await?;
-        }
-        if !child_table_names.is_empty() {
-            link_children_to_root(tx, &profile_name, input_table_name, &child_table_names).await?;
-        }
-        for family_table in
-            load_invoice_template_family_tables(tx, &profile_name, input_table_name).await?
-        {
-            if !generated_table_names.contains(&canonical_table_name(&family_table)) {
-                reconcile_invoice_template_columns(tx, &profile_name, &family_table, &[]).await?;
-            }
-        }
-        let update_sql = format!(
-            "UPDATE {enabled_table} SET applied_template_version_id = $2 WHERE template_id = $1"
-        );
-        let updated = sqlx::query(sqlx::AssertSqlSafe(update_sql))
-            .bind(template_id)
-            .bind(version_id)
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| {
-                crate::error::internal(format!(
-                    "Failed to advance template version for profile '{profile_name}': {error}"
-                ))
-            })?
-            .rows_affected();
-        if updated != 1 {
-            return Err(crate::error::internal(format!(
-                "Template version rollout did not update profile '{profile_name}'"
-            )));
-        }
-    }
-    Ok(())
-}
-
-async fn load_table_columns_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    profile_name: &str,
-    table_name: &str,
-) -> Result<Option<Vec<ColumnDefinition>>, Status> {
-    let columns = sqlx::query_scalar::<_, serde_json::Value>(
-        r#"SELECT definition.columns
-           FROM table_definitions definition
-           JOIN schemas profile ON profile.id = definition.schema_id
-           WHERE profile.name = $1
-             AND definition.canonical_table_name = lower($2)
-             AND definition.deleted = FALSE"#,
-    )
-    .bind(profile_name)
-    .bind(table_name)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to load table columns: {error}")))?;
-    columns
-        .map(|columns| {
-            serde_json::from_value(columns).map_err(|error| {
-                crate::error::internal(format!("Failed to parse table columns: {error}"))
-            })
-        })
-        .transpose()
-}
-
-async fn load_profile_catalog_in_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    profile_name: &str,
-) -> Result<ProfileCatalog, Status> {
-    use sqlx::Row;
-
-    let rows = sqlx::query(
-        r#"SELECT definition.table_name, definition.columns
-           FROM table_definitions definition
-           JOIN schemas profile ON profile.id = definition.schema_id
-           WHERE profile.name = $1 AND definition.deleted = FALSE"#,
-    )
-    .bind(profile_name)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| crate::error::internal(format!("Failed to load profile catalog: {error}")))?;
-    let mut catalog = ProfileCatalog::new();
-    for row in rows {
-        let table_name: String = row
-            .try_get("table_name")
-            .map_err(|error| crate::error::internal(format!("Failed to read table name: {error}")))?;
-        let columns: serde_json::Value = row
-            .try_get("columns")
-            .map_err(|error| crate::error::internal(format!("Failed to read columns: {error}")))?;
-        let columns = serde_json::from_value::<Vec<ColumnDefinition>>(columns)
-            .map_err(|error| crate::error::internal(format!("Failed to parse columns: {error}")))?;
-        let mut column_names = columns
-            .into_iter()
-            .map(|column| column.name)
-            .collect::<HashSet<_>>();
-        column_names.insert("id".to_string());
-        catalog.insert(
-            table_name,
-            column_names,
-        );
-    }
-    Ok(catalog)
-}
-
-fn parse_path_declaration(source: &str) -> Result<Vec<String>, Status> {
-    let declaration = Regex::new(r"#let\s+komp_ac_fields\s*=")
-        .map_err(|error| crate::error::internal(format!("Failed to build contract parser: {error}")))?;
-    let matches = declaration.find_iter(source).collect::<Vec<_>>();
-    let matched = match matches.as_slice() {
-        [matched] => *matched,
-        [] => {
-            return Err(Status::invalid_argument(format!(
-                "Typst template has no '#let {CONTRACT_NAME} = (...)' declaration"
-            )));
-        }
-        _ => {
-            return Err(Status::invalid_argument(format!(
-                "Typst template has more than one '{CONTRACT_NAME}' declaration"
-            )));
-        }
-    };
-    let mut parser = ContractParser::new(&source[matched.end()..]);
-    parser.parse_string_list()
-}
-
-fn default_column_name(path: &str) -> &str {
-    path.rsplit('.')
-        .next()
-        .unwrap_or(path)
-        .trim_end_matches("[]")
-}
-
-fn reference_table_for_path(path: &str, catalog: &ProfileCatalog) -> Option<String> {
-    let mut segments = path.split('.').collect::<Vec<_>>();
-    let column = segments.pop()?;
-    let table = segments.pop()?.trim_end_matches("[]");
-    catalog
-        .get(table)
-        .is_some_and(|columns| columns.contains(column))
-        .then(|| table.to_string())
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Token {
-    Text(String),
-    Ident(String),
-    LParen,
-    RParen,
-    Colon,
-    Comma,
-}
-
-struct ContractParser<'a> {
-    lexer: ContractLexer<'a>,
-    lookahead: Option<Token>,
-}
-
-impl<'a> ContractParser<'a> {
-    fn new(input: &'a str) -> Self {
-        Self {
-            lexer: ContractLexer::new(input),
-            lookahead: None,
-        }
-    }
-
-    fn parse_string_list(&mut self) -> Result<Vec<String>, Status> {
-        self.expect(Token::LParen)?;
-        let mut paths = Vec::new();
-        loop {
-            if self.peek()? == Some(&Token::RParen) {
-                self.next()?;
-                return Ok(paths);
-            }
-            let path = match self.next()? {
-                Some(Token::Text(path)) => path,
-                token => {
-                    return Err(contract_syntax_error("expected a quoted field path", token));
-                }
-            };
-            paths.push(path);
-            match self.peek()? {
-                Some(Token::Comma) => {
-                    self.next()?;
-                }
-                Some(Token::RParen) => {}
-                token => {
-                    return Err(contract_syntax_error(
-                        "expected ',' or ')' after a value",
-                        token.cloned(),
-                    ));
-                }
-            }
-        }
-    }
-
-    fn expect(&mut self, expected: Token) -> Result<(), Status> {
-        let actual = self.next()?;
-        if actual.as_ref() == Some(&expected) {
-            Ok(())
-        } else {
-            Err(contract_syntax_error(
-                &format!("expected {expected:?}"),
-                actual,
-            ))
-        }
-    }
-
-    fn peek(&mut self) -> Result<Option<&Token>, Status> {
-        if self.lookahead.is_none() {
-            self.lookahead = self.lexer.next_token()?;
-        }
-        Ok(self.lookahead.as_ref())
-    }
-
-    fn next(&mut self) -> Result<Option<Token>, Status> {
-        if self.lookahead.is_some() {
-            Ok(self.lookahead.take())
-        } else {
-            self.lexer.next_token()
-        }
-    }
-}
-
-struct ContractLexer<'a> {
-    input: &'a str,
-    offset: usize,
-}
-
-impl<'a> ContractLexer<'a> {
-    fn new(input: &'a str) -> Self {
-        Self { input, offset: 0 }
-    }
-
-    fn next_token(&mut self) -> Result<Option<Token>, Status> {
-        self.skip_trivia()?;
-        let Some(character) = self.remaining().chars().next() else {
-            return Ok(None);
-        };
-        let token = match character {
-            '(' => {
-                self.offset += 1;
-                Token::LParen
-            }
-            ')' => {
-                self.offset += 1;
-                Token::RParen
-            }
-            ':' => {
-                self.offset += 1;
-                Token::Colon
-            }
-            ',' => {
-                self.offset += 1;
-                Token::Comma
-            }
-            '"' => Token::Text(self.read_string()?),
-            character if character.is_ascii_alphabetic() || character == '_' => {
-                Token::Ident(self.read_identifier())
-            }
-            _ => {
-                return Err(Status::invalid_argument(format!(
-                    "Invalid token in '{CONTRACT_NAME}' near '{}'",
-                    self.remaining().chars().take(16).collect::<String>()
-                )));
-            }
-        };
-        Ok(Some(token))
-    }
-
-    fn skip_trivia(&mut self) -> Result<(), Status> {
-        loop {
-            let remaining = self.remaining();
-            let whitespace = remaining
-                .char_indices()
-                .take_while(|(_, character)| character.is_whitespace())
-                .map(|(index, character)| index + character.len_utf8())
-                .last()
-                .unwrap_or(0);
-            self.offset += whitespace;
-            if self.remaining().starts_with("//") {
-                self.offset += self
-                    .remaining()
-                    .find('\n')
-                    .unwrap_or(self.remaining().len());
-                continue;
-            }
-            if self.remaining().starts_with("/*") {
-                let Some(end) = self.remaining()[2..].find("*/") else {
-                    return Err(Status::invalid_argument(format!(
-                        "Unterminated comment in '{CONTRACT_NAME}'"
-                    )));
-                };
-                self.offset += end + 4;
-                continue;
-            }
-            return Ok(());
-        }
-    }
-
-    fn read_string(&mut self) -> Result<String, Status> {
-        let start = self.offset;
-        self.offset += 1;
-        let mut escaped = false;
-        while let Some(character) = self.remaining().chars().next() {
-            self.offset += character.len_utf8();
-            if escaped {
-                escaped = false;
-            } else if character == '\\' {
-                escaped = true;
-            } else if character == '"' {
-                let literal = &self.input[start..self.offset];
-                return serde_json::from_str(literal).map_err(|error| {
-                    Status::invalid_argument(format!(
-                        "Invalid string in '{CONTRACT_NAME}': {error}"
-                    ))
-                });
-            }
-        }
-        Err(Status::invalid_argument(format!(
-            "Unterminated string in '{CONTRACT_NAME}'"
-        )))
-    }
-
-    fn read_identifier(&mut self) -> String {
-        let start = self.offset;
-        while let Some(character) = self.remaining().chars().next() {
-            if !character.is_ascii_alphanumeric() && character != '_' && character != '-' {
-                break;
-            }
-            self.offset += character.len_utf8();
-        }
-        self.input[start..self.offset].to_string()
-    }
-
-    fn remaining(&self) -> &'a str {
-        &self.input[self.offset..]
-    }
-}
-
-fn contract_syntax_error(message: &str, token: Option<Token>) -> Status {
-    Status::invalid_argument(format!(
-        "Invalid '{CONTRACT_NAME}' declaration: {message}, found {token:?}"
-    ))
+    common::typst_contract::parse(source)
+        .map(|contract| contract.field_paths)
+        .map_err(|error| Status::invalid_argument(error.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{InvoiceTemplateDefinition, ProfileCatalog, table_requests_from_template};
-    use std::collections::{HashMap, HashSet};
-
-    fn request(typst_source: &str) -> InvoiceTemplateDefinition {
-        InvoiceTemplateDefinition {
-            profile_name: "sales".to_string(),
-            table_name: "retail_invoice".to_string(),
-            typst_source: typst_source.to_string(),
-            row_display_columns: Vec::new(),
+    use super::validate_admin_bundle;
+    use common::proto::komp_ac::table_definition::{
+        ColumnDefinition, GeneratedColumnAlias, InvoiceTemplateAccountingRole,
+        InvoiceTemplateFieldBinding, InvoiceTemplateTableDefinition, MoneyRounding,
+        PostTableDefinitionRequest,
+    };
+    fn column(name: &str, field_type: &str) -> ColumnDefinition {
+        ColumnDefinition {
+            name: name.to_string(),
+            field_type: field_type.to_string(),
+            rounding: MoneyRounding::None.into(),
+            quantity_ledger: false,
+            currency: if field_type.eq_ignore_ascii_case("accounting") {
+                "EUR".to_string()
+            } else {
+                String::new()
+            },
+            required: false,
+            boolean_ledger: 0,
         }
     }
 
-    fn catalog(entries: &[(&str, &[&str])]) -> ProfileCatalog {
-        entries
+    fn table(
+        scope: &str,
+        table_name: &str,
+        columns: Vec<ColumnDefinition>,
+    ) -> InvoiceTemplateTableDefinition {
+        let generated_aliases = columns
             .iter()
-            .map(|(table, columns)| {
-                (
-                    (*table).to_string(),
-                    columns
-                        .iter()
-                        .map(|column| (*column).to_string())
-                        .collect::<HashSet<_>>(),
-                )
+            .any(|column| column.field_type.eq_ignore_ascii_case("accounting"))
+            .then(|| GeneratedColumnAlias {
+                generated_name: "debit".to_string(),
+                alias: "Má dať".to_string(),
             })
-            .collect::<HashMap<_, _>>()
+            .into_iter()
+            .collect();
+        InvoiceTemplateTableDefinition {
+            collection_path: scope.to_string(),
+            definition: Some(PostTableDefinitionRequest {
+                profile_name: "sales".to_string(),
+                table_name: table_name.to_string(),
+                columns,
+                indexes: Vec::new(),
+                accounting_currency: "EUR".to_string(),
+                rate_source_id: "ecb".to_string(),
+                foreign_currencies: Vec::new(),
+                global: false,
+                row_display_columns: Vec::new(),
+                generated_aliases,
+            }),
+        }
+    }
+
+    fn regular(path: &str, scope: &str, column: &str) -> InvoiceTemplateFieldBinding {
+        InvoiceTemplateFieldBinding {
+            field_path: path.to_string(),
+            collection_path: scope.to_string(),
+            column_name: column.to_string(),
+            accounting_role: InvoiceTemplateAccountingRole::Unspecified.into(),
+        }
+    }
+
+    fn accounting(
+        path: &str,
+        role: InvoiceTemplateAccountingRole,
+    ) -> InvoiceTemplateFieldBinding {
+        InvoiceTemplateFieldBinding {
+            field_path: path.to_string(),
+            collection_path: String::new(),
+            column_name: String::new(),
+            accounting_role: role.into(),
+        }
     }
 
     #[test]
-    fn infers_single_and_repeated_references_and_defaults_missing_fields_to_text() {
-        let result = table_requests_from_template(
-            request(
-                r#"#let komp_ac_fields = (
-                    "sidlo.nazov",
-                    "sidlo.mesto",
-                    "people[].name",
-                    "people[].surname",
-                    "people[].requested_quantity",
-                )"#,
-            ),
-            &catalog(&[
-                ("sidlo", &["nazov", "mesto"]),
-                ("people", &["name", "surname"]),
-            ]),
+    fn admin_types_and_shuffled_accounting_roles_are_accepted_without_positional_matching() {
+        let contract = vec![
+            "footer.credit".to_string(),
+            "header.number".to_string(),
+            "posting.account".to_string(),
+            "description".to_string(),
+            "dates.tax_point".to_string(),
+            "summary.debit".to_string(),
+        ];
+        let result = validate_admin_bundle(
+            "sales",
+            "invoice",
+            &contract,
+            vec![table(
+                "",
+                "invoice",
+                vec![column("invoice_number", "bigint"), column("accounting", "accounting")],
+            )],
+            vec![
+                accounting(
+                    "posting.account",
+                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingAccount,
+                ),
+                accounting(
+                    "footer.credit",
+                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingCredit,
+                ),
+                regular("header.number", "", "invoice_number"),
+                accounting(
+                    "summary.debit",
+                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingDebit,
+                ),
+                accounting(
+                    "description",
+                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingName,
+                ),
+                accounting(
+                    "dates.tax_point",
+                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingTaxPointDate,
+                ),
+            ],
         )
-        .expect("valid concise contract");
+        .unwrap();
 
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0].table_name, "retail_invoice");
-        // The only column is the link the reference produced.
-        assert_eq!(result[0].request.columns.len(), 1);
-        assert_eq!(result[0].request.columns[0].name, "sidlo");
-        assert_eq!(result[0].request.columns[0].field_type, "link(sidlo)");
-
-        assert_eq!(result[1].table_name, "retail_invoice_people");
-        assert_eq!(result[1].collection_path.as_deref(), Some("people[]"));
-        // The link to the parent leads, then the reference, then the field that
-        // matched nothing and fell back to text.
-        assert_eq!(result[1].request.columns.len(), 3);
-        assert_eq!(
-            result[1].request.columns[0].field_type,
-            "link(retail_invoice)"
-        );
-        assert_eq!(result[1].request.columns[1].field_type, "link(people)");
-        assert_eq!(result[1].request.columns[2].name, "requested_quantity");
-        assert_eq!(result[1].request.columns[2].field_type, "text");
+        assert_eq!(result.bindings.len(), contract.len());
+        assert_eq!(result.tables[0].definition.columns[0].field_type, "bigint");
+        assert_eq!(result.bindings[0].accounting_role, Some("account"));
+        assert_eq!(result.bindings[1].accounting_role, Some("credit"));
+        assert_eq!(result.bindings[2].column_name.as_deref(), Some("invoice_number"));
     }
 
     #[test]
-    fn creates_local_text_columns_when_no_catalog_field_matches() {
-        let result = table_requests_from_template(
-            request(
-                r#"#let komp_ac_fields = (
-                "invoice.number",
-                "invoice.issued_at",
-            )"#,
-            ),
-            &ProfileCatalog::new(),
+    fn every_typst_path_must_be_bound_exactly_once() {
+        let error = validate_admin_bundle(
+            "sales",
+            "invoice",
+            &["number".to_string(), "issued_at".to_string()],
+            vec![table("", "invoice", vec![column("number", "text")])],
+            vec![regular("number", "", "number")],
         )
-        .expect("valid local fields");
+        .unwrap_err();
 
-        assert_eq!(result[0].request.columns.len(), 2);
-        assert_eq!(result[0].request.columns[0].name, "number");
-        assert_eq!(result[0].request.columns[1].name, "issued_at");
-        assert!(
-            result[0]
-                .request
-                .columns
-                .iter()
-                .all(|column| column.field_type == "text")
-        );
+        assert!(error.message().contains("missing: issued_at"));
     }
 
     #[test]
-    fn creates_one_child_table_for_each_sibling_array() {
-        let result = table_requests_from_template(
-            request(
-                r#"#let komp_ac_fields = (
-                    "number",
-                    "items[].quantity",
-                    "payments[].amount",
-                )"#,
-            ),
-            &ProfileCatalog::new(),
+    fn repeated_scope_requires_its_own_table_and_parent_link() {
+        let error = validate_admin_bundle(
+            "sales",
+            "invoice",
+            &["number".to_string(), "items[].quantity".to_string()],
+            vec![
+                table("", "invoice", vec![column("number", "text")]),
+                table("items[]", "invoice_items", vec![column("quantity", "int")]),
+            ],
+            vec![
+                regular("number", "", "number"),
+                regular("items[].quantity", "items[]", "quantity"),
+            ],
         )
-        .expect("valid contract");
+        .unwrap_err();
 
-        assert_eq!(result.len(), 3);
-        assert_eq!(result[1].table_name, "retail_invoice_items");
-        assert_eq!(result[2].table_name, "retail_invoice_payments");
-        assert_eq!(
-            result[1].parent_table_name.as_deref(),
-            Some("retail_invoice")
-        );
-        assert_eq!(
-            result[2].parent_table_name.as_deref(),
-            Some("retail_invoice")
-        );
+        assert!(error.message().contains("required link to parent table 'invoice'"));
     }
 
-    #[test]
-    fn nested_array_references_its_immediate_parent_table() {
-        let result = table_requests_from_template(
-            request(
-                r#"#let komp_ac_fields = (
-                    "number",
-                    "packages[].label",
-                    "packages[].items[].quantity",
-                )"#,
-            ),
-            &ProfileCatalog::new(),
-        )
-        .expect("valid contract");
-
-        assert_eq!(result.len(), 3);
-        assert_eq!(result[1].table_name, "retail_invoice_packages");
-        assert_eq!(result[2].table_name, "retail_invoice_packages_items");
-        assert_eq!(
-            result[2].parent_table_name.as_deref(),
-            Some("retail_invoice_packages")
-        );
-        assert_eq!(
-            result[2].request.columns[0].field_type,
-            "link(retail_invoice_packages)"
-        );
-    }
-
-    #[test]
-    fn rejects_missing_contract() {
-        let error =
-            table_requests_from_template(request("#let title = [Invoice]"), &ProfileCatalog::new())
-                .expect_err("missing contract");
-        assert!(error.message().contains("has no '#let komp_ac_fields"));
-    }
-
-    #[test]
-    fn bundled_invoice_example_creates_root_and_nested_collection_tables() {
-        let result = table_requests_from_template(
-            request(include_str!("../../../examples/invoice_table_bundle.typ")),
-            &catalog(&[("customer", &["name"]), ("products", &["name"])]),
-        )
-        .expect("valid bundled invoice contract");
-
-        assert_eq!(result.len(), 3);
-        assert_eq!(result[0].table_name, "retail_invoice");
-        assert!(
-            result[0]
-                .request
-                .columns
-                .iter()
-                .any(|column| column.field_type == "link(customer)")
-        );
-
-        assert_eq!(result[1].table_name, "retail_invoice_products");
-        assert_eq!(result[1].collection_path.as_deref(), Some("products[]"));
-        assert_eq!(
-            result[1].parent_table_name.as_deref(),
-            Some("retail_invoice")
-        );
-        assert_eq!(
-            result[1].request.columns[0].field_type,
-            "link(retail_invoice)"
-        );
-        assert_eq!(result[1].request.columns[1].field_type, "link(products)");
-        assert_eq!(result[2].table_name, "retail_invoice_products_allocations");
-        assert_eq!(
-            result[2].collection_path.as_deref(),
-            Some("products[].allocations[]")
-        );
-        assert_eq!(
-            result[2].parent_table_name.as_deref(),
-            Some("retail_invoice_products")
-        );
-        assert_eq!(
-            result[2].request.columns[0].field_type,
-            "link(retail_invoice_products)"
-        );
-    }
 }

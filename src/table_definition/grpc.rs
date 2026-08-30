@@ -1,8 +1,9 @@
 // src/table_definition/grpc.rs
 use crate::auth::rbac;
 use crate::table_definition::operations::{
-    add_table_columns, copy_profile, create_custom_exchange_rates_table,
-    create_invoice_template_table, delete_table, get_column_alias_rename_history,
+    add_table_columns, apply_invoice_template_table, copy_profile,
+    create_custom_exchange_rates_table, create_invoice_template_table, delete_table,
+    get_column_alias_rename_history,
     get_profile_details, get_profile_tree, get_table_catalog, list_column_types,
     post_table_definition, put_table_definition, set_column_form_visibility,
     set_column_presentation,
@@ -10,7 +11,8 @@ use crate::table_definition::operations::{
 use common::proto::komp_ac::{
     common::Empty,
     table_definition::{
-        AddTableColumnsRequest, CopyProfileRequest, CopyProfileResponse,
+        AddTableColumnsRequest, ApplyInvoiceTemplateTableRequest, CopyProfileRequest,
+        CopyProfileResponse,
         CreateCustomExchangeRatesTableRequest, CreateCustomExchangeRatesTableResponse,
         CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse, DeleteTableRequest,
         DeleteTableResponse, GetColumnAliasRenameHistoryRequest,
@@ -82,6 +84,15 @@ impl TableDefinition for TableDefinitionService {
     ) -> Result<Response<CreateInvoiceTemplateTableResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = create_invoice_template_table(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn apply_invoice_template_table(
+        &self,
+        request: Request<ApplyInvoiceTemplateTableRequest>,
+    ) -> Result<Response<CreateInvoiceTemplateTableResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let response = apply_invoice_template_table(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

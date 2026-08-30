@@ -2,18 +2,18 @@
 mod test_support;
 
 use common::proto::komp_ac::table_definition::{
-    AddTableColumnsRequest, ColumnDefinition, PostTableDefinitionRequest,
+    ApplyInvoiceTemplateTableRequest, ColumnDefinition, GeneratedColumnAlias,
+    InvoiceTemplateAccountingRole, InvoiceTemplateFieldBinding,
+    InvoiceTemplateTableDefinition, PostTableDefinitionRequest,
 };
 use serde_json::json;
+use sqlx::postgres::PgPoolOptions;
 use server::document_data::{
     DocumentDataChangeKind, DocumentDataRunInput, DocumentDataSnapshotInput,
-    GeneratedDocumentInput, TypstTemplateVersionInput, create_run, generate_document,
-    list_enabled_typst_templates, list_latest_document_archive_snapshots, list_typst_templates,
+    TypstTemplateVersionInput, create_run, list_enabled_typst_templates,
     register_typst_template_version, save_snapshot_version,
 };
-use server::table_definition::{
-    add_table_columns, create_invoice_template_table, post_table_definition,
-};
+use server::table_definition::{apply_invoice_template_table, post_table_definition};
 
 use crate::test_support::{setup_isolated_db, test_profile_name, unique_profile_name};
 
@@ -125,274 +125,223 @@ async fn generated_document_pins_immutable_data_source_and_compiler_versions() {
 }
 
 #[tokio::test]
-async fn enabling_a_global_template_installs_tables_and_generation_uses_its_version() {
-    let pool = setup_isolated_db().await;
+async fn admin_applies_typed_template_tables_and_order_independent_accounting_bindings() {
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    server::app::install_exchange_rate_sources().expect("Exchange-rate sources must install");
+    dotenvy::from_filename(".env_test").ok();
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL must be set");
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&database_url)
+        .await
+        .expect("Failed to connect to the test database");
+    sqlx::migrate!()
+        .run(&pool)
+        .await
+        .expect("Migrations failed in the test database");
     let profile_name = unique_profile_name();
+    let template_name = format!("xaa_{}", uuid::Uuid::new_v4().simple());
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
             profile_name: profile_name.clone(),
-            table_name: "customers".to_string(),
+            table_name: "chart_of_accounts".to_string(),
             columns: vec![ColumnDefinition {
-                name: "name".to_string(),
-                field_type: "TEXT".to_string(),
-                required: true,
-                rounding: 0,
-                quantity_ledger: false,
-                boolean_ledger: 0,
-                currency: String::new(),
-            }],
-            indexes: Vec::new(),
-            global: false,
-            accounting_currency: "EUR".to_string(),
-            rate_source_id: "ecb".to_string(),
-            foreign_currencies: Vec::new(),
-            row_display_columns: vec!["name".to_string()],
-            generated_aliases: Vec::new(),
-        },
-    )
-    .await
-    .unwrap();
-    let xaa = register_typst_template_version(
-        &pool,
-        TypstTemplateVersionInput {
-            template_name: "xaa".to_string(),
-            input_table_name: "sales_invoice".to_string(),
-            source_code: r#"#let komp_ac_fields = ("invoice.pieces",)"#.to_string(),
-            typst_compiler_version: "typst 0.13.1".to_string(),
-            created_by: None,
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(xaa.version, 1);
-    register_typst_template_version(
-        &pool,
-        TypstTemplateVersionInput {
-            template_name: "xbb".to_string(),
-            input_table_name: "credit_note".to_string(),
-            source_code: r#"#let komp_ac_fields = ("credit_note.number",)"#.to_string(),
-            typst_compiler_version: "typst 0.13.1".to_string(),
-            created_by: None,
-        },
-    )
-    .await
-    .unwrap();
-    let global_search = list_typst_templates(&pool, "xaa", 20).await.unwrap();
-    assert_eq!(global_search.len(), 1);
-    assert_eq!(global_search[0].template_name, "xaa");
-    create_invoice_template_table(
-        &pool,
-        common::proto::komp_ac::table_definition::CreateInvoiceTemplateTableRequest {
-            profile_name: profile_name.clone(),
-            template_name: "xaa".to_string(),
-            row_display_columns: vec!["pieces".to_string()],
-        },
-    )
-    .await
-    .unwrap();
-    add_table_columns(
-        &pool,
-        AddTableColumnsRequest {
-            profile_name: profile_name.clone(),
-            table_name: "sales_invoice".to_string(),
-            columns: vec![ColumnDefinition {
-                name: "manual_note".to_string(),
-                field_type: "text".to_string(),
-                required: false,
+                name: "account".to_string(),
+                field_type: "account".to_string(),
                 ..Default::default()
             }],
-            indexes: Vec::new(),
-            generated_aliases: Vec::new(),
+            accounting_currency: "EUR".to_string(),
+            rate_source_id: "ecb".to_string(),
+            row_display_columns: vec!["account".to_string()],
+            ..Default::default()
         },
     )
     .await
     .unwrap();
-    let xaa_latest = register_typst_template_version(
+    let template = register_typst_template_version(
         &pool,
         TypstTemplateVersionInput {
-            template_name: "xaa".to_string(),
+            template_name: template_name.clone(),
             input_table_name: "sales_invoice".to_string(),
             source_code: r#"#let komp_ac_fields = (
-                "invoice.number",
-                "invoice.discount",
+                "footer.credit",
+                "header.number",
+                "items[].quantity",
+                "posting.account",
+                "description",
+                "dates.tax_point",
+                "summary.debit",
             )"#
-                .to_string(),
+            .to_string(),
             typst_compiler_version: "typst 0.13.1".to_string(),
             created_by: None,
         },
     )
     .await
     .unwrap();
+    let response = apply_invoice_template_table(
+        &pool,
+        ApplyInvoiceTemplateTableRequest {
+            profile_name: profile_name.clone(),
+            template_name: template_name.clone(),
+            template_version_id: template.id,
+            tables: vec![
+                InvoiceTemplateTableDefinition {
+                    collection_path: String::new(),
+                    definition: Some(PostTableDefinitionRequest {
+                        profile_name: profile_name.clone(),
+                        table_name: "sales_invoice".to_string(),
+                        columns: vec![
+                            ColumnDefinition {
+                                name: "invoice_number".to_string(),
+                                field_type: "text".to_string(),
+                                required: true,
+                                ..Default::default()
+                            },
+                            ColumnDefinition {
+                                name: "accounting".to_string(),
+                                field_type: "accounting".to_string(),
+                                currency: "EUR".to_string(),
+                                ..Default::default()
+                            },
+                        ],
+                        accounting_currency: "EUR".to_string(),
+                        rate_source_id: "ecb".to_string(),
+                        row_display_columns: vec!["invoice_number".to_string()],
+                        generated_aliases: vec![
+                            GeneratedColumnAlias {
+                                generated_name: "debit".to_string(),
+                                alias: "debit_total".to_string(),
+                            },
+                            GeneratedColumnAlias {
+                                generated_name: "credit".to_string(),
+                                alias: "credit_total".to_string(),
+                            },
+                        ],
+                        ..Default::default()
+                    }),
+                },
+                InvoiceTemplateTableDefinition {
+                    collection_path: "items[]".to_string(),
+                    definition: Some(PostTableDefinitionRequest {
+                        profile_name: profile_name.clone(),
+                        table_name: "sales_invoice_items".to_string(),
+                        columns: vec![
+                            ColumnDefinition {
+                                name: "sales_invoice".to_string(),
+                                field_type: "link(sales_invoice)".to_string(),
+                                required: true,
+                                ..Default::default()
+                            },
+                            ColumnDefinition {
+                                name: "quantity".to_string(),
+                                field_type: "int".to_string(),
+                                ..Default::default()
+                            },
+                        ],
+                        accounting_currency: "EUR".to_string(),
+                        rate_source_id: "ecb".to_string(),
+                        ..Default::default()
+                    }),
+                },
+            ],
+            field_bindings: vec![
+                accounting_binding(
+                    "posting.account",
+                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingAccount,
+                ),
+                accounting_binding(
+                    "footer.credit",
+                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingCredit,
+                ),
+                regular_binding("items[].quantity", "items[]", "quantity"),
+                regular_binding("header.number", "", "invoice_number"),
+                accounting_binding(
+                    "summary.debit",
+                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingDebit,
+                ),
+                accounting_binding(
+                    "description",
+                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingName,
+                ),
+                accounting_binding(
+                    "dates.tax_point",
+                    InvoiceTemplateAccountingRole::InvoiceTemplateAccountingTaxPointDate,
+                ),
+            ],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(response.template_version_id, template.id);
+    assert_eq!(response.tables.len(), 2);
+
     let visible = list_enabled_typst_templates(&pool, &profile_name)
         .await
         .unwrap();
     assert_eq!(visible.len(), 1);
-    assert_eq!(visible[0].template_name, "xaa");
-    assert_eq!(visible[0].id, xaa_latest.id);
-    let existing_columns = sqlx::query_as::<_, (String, bool, bool)>(
-        r#"SELECT column_mapping.display_name, column_mapping.hidden_from_forms,
-                  column_mapping.invoice_template_managed
-           FROM table_definition_columns column_mapping
-           JOIN table_definitions definition
-             ON definition.id = column_mapping.table_definition_id
-           JOIN schemas profile ON profile.id = definition.schema_id
-           WHERE profile.name = $1 AND definition.table_name = 'sales_invoice'
-           ORDER BY column_mapping.ordinal"#,
+    assert_eq!(visible[0].template_name, template_name);
+    assert_eq!(visible[0].id, template.id);
+
+    let bindings = sqlx::query_as::<_, (String, String, String, Option<String>)>(
+        r#"SELECT binding.field_path, definition.table_name,
+                  column_mapping.display_name, binding.accounting_role
+           FROM invoice_template_field_bindings binding
+           JOIN table_definitions definition ON definition.id = binding.table_definition_id
+           JOIN table_definition_columns column_mapping
+             ON column_mapping.id = binding.column_definition_id
+           JOIN schemas profile ON profile.id = binding.schema_id
+           WHERE profile.name = $1 AND binding.template_version_id = $2
+           ORDER BY binding.ordinal"#,
     )
     .bind(&profile_name)
+    .bind(template.id)
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        existing_columns,
-        [
-            ("pieces".to_string(), true, true),
-            ("manual_note".to_string(), false, false),
-            ("number".to_string(), false, true),
-            ("discount".to_string(), false, true),
-        ]
-    );
+    assert_eq!(bindings.len(), 7);
+    assert_eq!(bindings[0], ("posting.account".into(), "sales_invoice".into(), "account".into(), Some("account".into())));
+    assert_eq!(bindings[1], ("footer.credit".into(), "sales_invoice".into(), "credit_total".into(), Some("credit".into())));
+    assert_eq!(bindings[2], ("items[].quantity".into(), "sales_invoice_items".into(), "quantity".into(), None));
+    assert_eq!(bindings[4], ("summary.debit".into(), "sales_invoice".into(), "debit_total".into(), Some("debit".into())));
 
-    let new_profile_name = unique_profile_name();
-    post_table_definition(
-        &pool,
-        PostTableDefinitionRequest {
-            profile_name: new_profile_name.clone(),
-            table_name: "customers".to_string(),
-            columns: vec![ColumnDefinition {
-                name: "name".to_string(),
-                field_type: "TEXT".to_string(),
-                required: true,
-                rounding: 0,
-                quantity_ledger: false,
-                boolean_ledger: 0,
-                currency: String::new(),
-            }],
-            indexes: Vec::new(),
-            global: false,
-            accounting_currency: "EUR".to_string(),
-            rate_source_id: "ecb".to_string(),
-            foreign_currencies: Vec::new(),
-            row_display_columns: vec!["name".to_string()],
-            generated_aliases: Vec::new(),
-        },
+    let types = sqlx::query_as::<_, (String, String)>(
+        r#"SELECT binding.field_path, column_mapping.field_type
+           FROM invoice_template_field_bindings binding
+           JOIN table_definition_columns column_mapping
+             ON column_mapping.id = binding.column_definition_id
+           WHERE binding.template_version_id = $1
+           ORDER BY binding.field_path"#,
     )
-    .await
-    .unwrap();
-    create_invoice_template_table(
-        &pool,
-        common::proto::komp_ac::table_definition::CreateInvoiceTemplateTableRequest {
-            profile_name: new_profile_name.clone(),
-            template_name: "xaa".to_string(),
-            row_display_columns: vec!["number".to_string()],
-        },
-    )
-    .await
-    .unwrap();
-    let new_columns = sqlx::query_as::<_, (String, bool, bool)>(
-        r#"SELECT column_mapping.display_name, column_mapping.hidden_from_forms,
-                  column_mapping.invoice_template_managed
-           FROM table_definition_columns column_mapping
-           JOIN table_definitions definition
-             ON definition.id = column_mapping.table_definition_id
-           JOIN schemas profile ON profile.id = definition.schema_id
-           WHERE profile.name = $1 AND definition.table_name = 'sales_invoice'
-           ORDER BY column_mapping.ordinal"#,
-    )
-    .bind(&new_profile_name)
+    .bind(template.id)
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        new_columns,
-        [
-            ("number".to_string(), false, true),
-            ("discount".to_string(), false, true),
-        ]
-    );
+    assert!(types.contains(&("items[].quantity".to_string(), "int".to_string())));
+    assert!(types.contains(&("dates.tax_point".to_string(), "date".to_string())));
+    assert!(types.contains(&("summary.debit".to_string(), "money".to_string())));
+}
 
-    let (schema_id, source_table_definition_id) =
-        sqlx::query_as::<_, (i64, i64)>(
-            r#"SELECT profile.id, definition.id
-               FROM schemas profile
-               JOIN table_definitions definition ON definition.schema_id = profile.id
-               WHERE profile.name = $1 AND definition.table_name = 'sales_invoice'"#,
-        )
-        .bind(&profile_name)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    let insert_source = format!(
-        r#"INSERT INTO "{profile_name}"."sales_invoice" ("1") VALUES ('INV-001') RETURNING id"#
-    );
-    let source_record_id = sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(insert_source))
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+fn regular_binding(path: &str, scope: &str, column: &str) -> InvoiceTemplateFieldBinding {
+    InvoiceTemplateFieldBinding {
+        field_path: path.to_string(),
+        collection_path: scope.to_string(),
+        column_name: column.to_string(),
+        accounting_role: InvoiceTemplateAccountingRole::Unspecified.into(),
+    }
+}
 
-    let generation = GeneratedDocumentInput {
-        schema_id,
-        profile_name: profile_name.clone(),
-        source_table_definition_id,
-        source_table_name: "sales_invoice".to_string(),
-        source_record_id,
-        source_records: json!([{
-            "profile_name": profile_name.clone(),
-            "table_name": "sales_invoice",
-            "table_def_id": source_table_definition_id,
-            "record_id": source_record_id
-        }]),
-        template_name: "xaa".to_string(),
-        expected_template_version_id: xaa_latest.id,
-        data: json!({"number": "INV-001"}),
-        created_by: None,
-    };
-    let mut stale_generation = generation.clone();
-    stale_generation.expected_template_version_id = xaa.id;
-    let stale_error = generate_document(&pool, stale_generation).await.unwrap_err();
-    assert!(stale_error.to_string().contains("enabled invoice template changed"));
-
-    let generated = generate_document(&pool, generation).await.unwrap();
-
-    assert_eq!(generated.template_version.id, xaa_latest.id);
-    let scoped_archive = list_latest_document_archive_snapshots(
-        &pool,
-        None,
-        None,
-        Some(profile_name.clone()),
-        Some("sales_invoice".to_string()),
-        10,
-    )
-    .await
-    .unwrap();
-    assert_eq!(scoped_archive.len(), 1);
-    assert_eq!(scoped_archive[0].document_run_id, generated.snapshot.document_run_id);
-    let unrelated_archive = list_latest_document_archive_snapshots(
-        &pool,
-        None,
-        None,
-        Some(profile_name.clone()),
-        Some("customers".to_string()),
-        10,
-    )
-    .await
-    .unwrap();
-    assert!(unrelated_archive.is_empty());
-    let local_enablement = format!(
-        r#"SELECT template_name, applied_template_version_id, input_table_name, root_table_definition_id
-           FROM "{profile_name}"."enabled_invoice_templates""#
-    );
-    let enabled = sqlx::query_as::<_, (String, i64, String, i64)>(sqlx::AssertSqlSafe(
-        local_enablement,
-    ))
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(enabled.0, "xaa");
-    assert_eq!(enabled.1, xaa_latest.id);
-    assert_eq!(enabled.2, "sales_invoice");
-    assert_eq!(enabled.3, source_table_definition_id);
+fn accounting_binding(
+    path: &str,
+    role: InvoiceTemplateAccountingRole,
+) -> InvoiceTemplateFieldBinding {
+    InvoiceTemplateFieldBinding {
+        field_path: path.to_string(),
+        collection_path: String::new(),
+        column_name: String::new(),
+        accounting_role: role.into(),
+    }
 }
 
 fn template_input(source_code: &str, compiler: &str) -> TypstTemplateVersionInput {
