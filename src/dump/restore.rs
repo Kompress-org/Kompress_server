@@ -1,6 +1,7 @@
 use super::{config::DumpConfig, process};
 use crate::db::DatabaseConfig;
 use sqlx::PgPool;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -9,6 +10,9 @@ pub struct DumpArchive {
     pub file_name: String,
     pub size_bytes: u64,
     pub modified_at_unix_seconds: i64,
+    pub readable: bool,
+    pub permissions: String,
+    pub owner: String,
 }
 
 pub async fn list_archives(config: &DumpConfig) -> Result<Vec<DumpArchive>, String> {
@@ -54,6 +58,9 @@ pub async fn list_archives(config: &DumpConfig) -> Result<Vec<DumpArchive>, Stri
             file_name,
             size_bytes: metadata.len(),
             modified_at_unix_seconds,
+            readable: tokio::fs::File::open(entry.path()).await.is_ok(),
+            permissions: format!("{:04o}", metadata.permissions().mode() & 0o7777),
+            owner: format!("uid {} / gid {}", metadata.uid(), metadata.gid()),
         });
     }
     archives.sort_by(|left, right| {

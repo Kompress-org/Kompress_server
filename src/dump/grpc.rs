@@ -14,7 +14,8 @@ use common::proto::komp_ac::{
 };
 use std::{
     collections::HashMap,
-    path::Path,
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -62,6 +63,27 @@ enum OperationJob {
     PgDump { database: DatabaseConfig },
 }
 
+#[derive(Debug)]
+struct DumpDirectoryDiagnostics {
+    path: String,
+    exists: bool,
+    readable: bool,
+    writable: bool,
+    permissions: String,
+    owner: String,
+}
+
+#[derive(Debug)]
+struct DatabaseStorageDiagnostics {
+    data_directory: String,
+    user: String,
+    owner: String,
+    user_owns_database: bool,
+    user_can_connect: bool,
+    user_can_create_database: bool,
+    default_tablespace: String,
+}
+
 impl BackupServiceImpl {
     pub fn new(
         db_pool: PgPool,
@@ -101,6 +123,104 @@ impl PgBackRestConfig {
             format!("--config={}", self.config_path),
             format!("--stanza={}", self.stanza),
         ]
+    }
+}
+
+async fn inspect_dump_directory(configured_path: &Path) -> DumpDirectoryDiagnostics {
+    let absolute_path = if configured_path.is_absolute() {
+        configured_path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|directory| directory.join(configured_path))
+            .unwrap_or_else(|_| PathBuf::from(configured_path))
+    };
+    let path = tokio::fs::canonicalize(&absolute_path)
+        .await
+        .unwrap_or(absolute_path);
+    let metadata = match tokio::fs::metadata(&path).await {
+        Ok(metadata) if metadata.is_dir() => metadata,
+        _ => {
+            return DumpDirectoryDiagnostics {
+                path: path.display().to_string(),
+                exists: false,
+                readable: false,
+                writable: false,
+                permissions: String::new(),
+                owner: String::new(),
+            };
+        }
+    };
+    let readable = tokio::fs::read_dir(&path).await.is_ok();
+    let probe_path = path.join(format!(".komp-ac-write-check-{}", Uuid::new_v4()));
+    let writable = match tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&probe_path)
+        .await
+    {
+        Ok(file) => {
+            drop(file);
+            tokio::fs::remove_file(&probe_path).await.is_ok()
+        }
+        Err(_) => false,
+    };
+
+    DumpDirectoryDiagnostics {
+        path: path.display().to_string(),
+        exists: true,
+        readable,
+        writable,
+        permissions: format!("{:04o}", metadata.permissions().mode() & 0o7777),
+        owner: format!("uid {} / gid {}", metadata.uid(), metadata.gid()),
+    }
+}
+
+async fn inspect_database_storage(
+    pool: &PgPool,
+    config: &DatabaseConfig,
+) -> DatabaseStorageDiagnostics {
+    let data_directory = sqlx::query_scalar::<_, String>(
+        "SELECT current_setting('data_directory')",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap_or_else(|error| format!("Unavailable: {error}"));
+    let access = sqlx::query_as::<_, (String, String, bool, bool, bool, String)>(
+        r#"SELECT session_user::text,
+                  pg_get_userbyid(database.datdba)::text,
+                  database.datdba = role.oid,
+                  has_database_privilege(session_user, database.datname, 'CONNECT'),
+                  role.rolcreatedb OR role.rolsuper,
+                  tablespace.spcname::text
+           FROM pg_database database
+           JOIN pg_roles role ON role.rolname = session_user
+           JOIN pg_tablespace tablespace ON tablespace.oid = database.dattablespace
+           WHERE database.datname = current_database()"#,
+    )
+    .fetch_optional(pool)
+    .await;
+    let (user, owner, user_owns_database, user_can_connect, user_can_create_database, default_tablespace) =
+        match access {
+            Ok(Some(access)) => access,
+            _ => (
+                config.username.clone(),
+                String::new(),
+                false,
+                false,
+                false,
+                String::new(),
+            ),
+        };
+
+    DatabaseStorageDiagnostics {
+        data_directory,
+        user,
+        owner,
+        user_owns_database,
+        user_can_connect,
+        user_can_create_database,
+        default_tablespace,
     }
 }
 
@@ -228,6 +348,8 @@ impl BackupService for BackupServiceImpl {
             Ok(output) => (output.success, output.combined_output),
             Err(error) => (false, error.message().to_string()),
         };
+        let dump_directory = inspect_dump_directory(&self.state.dump_config.dump_dir).await;
+        let database_storage = inspect_database_storage(&self.db_pool, &self.state.database).await;
         Ok(Response::new(BackupInfoResponse {
             success,
             output,
@@ -237,6 +359,19 @@ impl BackupService for BackupServiceImpl {
             search_healthy: self.search_ready.load(Ordering::Acquire),
             ecb_healthy,
             ecb_status,
+            dump_directory: dump_directory.path,
+            dump_directory_exists: dump_directory.exists,
+            dump_directory_readable: dump_directory.readable,
+            dump_directory_writable: dump_directory.writable,
+            dump_directory_permissions: dump_directory.permissions,
+            dump_directory_owner: dump_directory.owner,
+            postgres_data_directory: database_storage.data_directory,
+            database_user: database_storage.user,
+            database_owner: database_storage.owner,
+            database_user_owns_database: database_storage.user_owns_database,
+            database_user_can_connect: database_storage.user_can_connect,
+            database_user_can_create_database: database_storage.user_can_create_database,
+            database_default_tablespace: database_storage.default_tablespace,
         }))
     }
 
@@ -316,6 +451,9 @@ impl BackupService for BackupServiceImpl {
                 file_name: archive.file_name,
                 size_bytes: i64::try_from(archive.size_bytes).unwrap_or(i64::MAX),
                 modified_at_unix_seconds: archive.modified_at_unix_seconds,
+                readable: archive.readable,
+                permissions: archive.permissions,
+                owner: archive.owner,
             })
             .collect();
         Ok(Response::new(ListDatabaseDumpsResponse { dumps }))
