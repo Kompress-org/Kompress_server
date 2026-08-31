@@ -1,4 +1,4 @@
-//! Rust-level construction of frozen accounting-period balance snapshots.
+//! Shared accounting-period balance calculation and frozen snapshot persistence.
 
 use jiff::civil::Date;
 use jiff_sqlx::ToSqlx;
@@ -20,13 +20,12 @@ struct SnapshotAmounts {
     credit: IsoMoney,
 }
 
-struct SnapshotRow {
-    account_segments: Vec<String>,
-    currency: String,
-    opening: IsoMoney,
-    debit: IsoMoney,
-    credit: IsoMoney,
-    closing: IsoMoney,
+pub(crate) struct CalculatedAccountBalance {
+    pub(crate) account_segments: Vec<String>,
+    pub(crate) opening: IsoMoney,
+    pub(crate) debit: IsoMoney,
+    pub(crate) credit: IsoMoney,
+    pub(crate) closing: IsoMoney,
 }
 
 struct DenominationSnapshotAmounts {
@@ -35,13 +34,18 @@ struct DenominationSnapshotAmounts {
     credit: Decimal,
 }
 
-struct DenominationSnapshotRow {
+struct CalculatedDenominationBalance {
     account_segments: Vec<String>,
     denomination_currency: String,
     opening: Decimal,
     debit: Decimal,
     credit: Decimal,
     closing: Decimal,
+}
+
+pub(crate) struct CalculatedPeriodBalances {
+    pub(crate) balances: Vec<CalculatedAccountBalance>,
+    denomination_balances: Vec<CalculatedDenominationBalance>,
 }
 
 pub(super) async fn create_period_balance_snapshot(
@@ -54,6 +58,35 @@ pub(super) async fn create_period_balance_snapshot(
     previous_period_id: Option<i64>,
     currency: &str,
 ) -> Result<(), Status> {
+    let calculated = calculate_period_balances(
+        tx,
+        relations,
+        period_id,
+        schema_id,
+        period_start,
+        period_end,
+        previous_period_id,
+        currency,
+    )
+    .await?;
+    insert_snapshot_rows(tx, period_id, &calculated.balances).await?;
+    insert_denomination_snapshot_rows(tx, period_id, &calculated.denomination_balances).await
+}
+
+/// Calculates the same balances used by period closing without persisting them.
+/// Only closed journals are accounting facts. During period closing this is
+/// equivalent to all journals because the lifecycle rejects an open journal
+/// dated through the period end before invoking this function.
+pub(crate) async fn calculate_period_balances(
+    tx: &mut Transaction<'_, Postgres>,
+    relations: &AccountingRelations,
+    period_id: i64,
+    schema_id: i64,
+    period_start: Date,
+    period_end: Date,
+    previous_period_id: Option<i64>,
+    currency: &str,
+) -> Result<CalculatedPeriodBalances, Status> {
     let accounts = crate::accounting::accounts::tracking::resolve_account_tracking_relation(
         &mut **tx,
         relations.profile_name(),
@@ -118,7 +151,7 @@ pub(super) async fn create_period_balance_snapshot(
 
     match previous_period_id {
         Some(previous_period_id) => {
-            let openings = super::balance_carry_forward::closing_opening_balances(
+            let openings = super::balance_carry_forward::period_opening_balances(
                 tx,
                 period_id,
                 schema_id,
@@ -131,7 +164,7 @@ pub(super) async fn create_period_balance_snapshot(
                 add_opening_at_path(&mut balances, &account_segments, opening)?;
             }
             for (account_segments, denomination_currency, opening) in
-                super::balance_carry_forward::closing_opening_denomination_balances(
+                super::balance_carry_forward::period_opening_denomination_balances(
                     tx,
                     period_id,
                     schema_id,
@@ -190,14 +223,22 @@ pub(super) async fn create_period_balance_snapshot(
 
     let mut rows = Vec::with_capacity(balances.len());
     for ((account_segments, currency), amounts) in balances {
+        if [&amounts.opening, &amounts.debit, &amounts.credit]
+            .iter()
+            .any(|amount| amount.currency().iso_alpha_code != currency.as_str())
+        {
+            return Err(crate::error::internal(format!(
+                "Calculated account {:?} mixes book currencies",
+                account_segments
+            )));
+        }
         let closing = subtract_money(
             add_money(amounts.opening, amounts.debit).map_err(money_calculation_error)?,
             amounts.credit,
         )
         .map_err(money_calculation_error)?;
-        rows.push(SnapshotRow {
+        rows.push(CalculatedAccountBalance {
             account_segments,
-            currency,
             opening: amounts.opening,
             debit: amounts.debit,
             credit: amounts.credit,
@@ -211,7 +252,7 @@ pub(super) async fn create_period_balance_snapshot(
             .checked_add(amounts.debit)
             .and_then(|value| value.checked_sub(amounts.credit))
             .ok_or_else(|| crate::error::internal("Denomination closing balance overflow"))?;
-        denomination_rows.push(DenominationSnapshotRow {
+        denomination_rows.push(CalculatedDenominationBalance {
             account_segments,
             denomination_currency,
             opening: amounts.opening,
@@ -220,8 +261,10 @@ pub(super) async fn create_period_balance_snapshot(
             closing,
         });
     }
-    insert_snapshot_rows(tx, period_id, &rows).await?;
-    insert_denomination_snapshot_rows(tx, period_id, &denomination_rows).await
+    Ok(CalculatedPeriodBalances {
+        balances: rows,
+        denomination_balances: denomination_rows,
+    })
 }
 
 /// Which journal entries an activity aggregation covers.
@@ -264,6 +307,7 @@ async fn load_activity(
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_entry_id
            WHERE journal.accounting_date {predicate}
+             AND journal.closed_at IS NOT NULL
              AND line.deleted = FALSE
            GROUP BY line.account_id"#,
         relations.journal_lines(),
@@ -316,6 +360,7 @@ async fn load_denomination_activity(
            FROM {} line
            JOIN {} journal ON journal.id = line.journal_entry_id
            WHERE journal.accounting_date {predicate}
+             AND journal.closed_at IS NOT NULL
              AND line.deleted = FALSE
            GROUP BY line.account_id,
                     COALESCE(line.original_currency, journal.currency)"#,
@@ -471,7 +516,7 @@ fn ensure_same_currency(left: &IsoMoney, right: &IsoMoney) -> Result<(), Status>
 async fn insert_snapshot_rows(
     tx: &mut Transaction<'_, Postgres>,
     period_id: i64,
-    rows: &[SnapshotRow],
+    rows: &[CalculatedAccountBalance],
 ) -> Result<(), Status> {
     for chunk in rows.chunks(1_000) {
         let mut query = QueryBuilder::<Postgres>::new(
@@ -484,7 +529,7 @@ async fn insert_snapshot_rows(
             values
                 .push_bind(period_id)
                 .push_bind(&row.account_segments)
-                .push_bind(&row.currency)
+                .push_bind(row.opening.currency().iso_alpha_code)
                 .push_bind(*row.opening.amount())
                 .push_bind(*row.debit.amount())
                 .push_bind(*row.credit.amount())
@@ -500,7 +545,7 @@ async fn insert_snapshot_rows(
 async fn insert_denomination_snapshot_rows(
     tx: &mut Transaction<'_, Postgres>,
     period_id: i64,
-    rows: &[DenominationSnapshotRow],
+    rows: &[CalculatedDenominationBalance],
 ) -> Result<(), Status> {
     for chunk in rows.chunks(1_000) {
         let mut query = QueryBuilder::<Postgres>::new(

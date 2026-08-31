@@ -9,9 +9,7 @@ use rust_decimal::Decimal;
 use sqlx::PgPool;
 use tonic::Status;
 
-use super::period_snapshot::{
-    ClosedPeriodSnapshot, load_closed_period_snapshot, require_closed_period,
-};
+use super::period_snapshot::{PeriodSnapshot, load_period_snapshot};
 use crate::accounting::AccountPath;
 
 #[derive(Default)]
@@ -28,14 +26,13 @@ pub async fn get_trial_balance(
     db_pool: &PgPool,
     request: GetTrialBalanceRequest,
 ) -> Result<GetTrialBalanceResponse, Status> {
-    let snapshot = load_closed_period_snapshot(db_pool, request.period_id).await?;
+    let snapshot = load_period_snapshot(db_pool, request.period_id).await?;
     build_trial_balance(snapshot)
 }
 
 fn build_trial_balance(
-    mut snapshot: ClosedPeriodSnapshot,
+    mut snapshot: PeriodSnapshot,
 ) -> Result<GetTrialBalanceResponse, Status> {
-    require_closed_period(&snapshot.period)?;
     snapshot.balances.sort_by(|left, right| {
         left.account_segments
             .cmp(&right.account_segments)
@@ -68,7 +65,7 @@ fn build_trial_balance(
             .ok_or_else(|| crate::error::internal("Trial balance amount overflow"))?;
         if expected_closing != balance.closing_balance {
             return Err(crate::error::internal(format!(
-                "Frozen trial balance row '{}' has an inconsistent closing balance",
+                "Trial balance row '{}' has an inconsistent closing balance",
                 path.as_external()
             )));
         }
@@ -138,7 +135,7 @@ fn decimal_text(amount: Decimal) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::period_snapshot::FrozenAccountBalance;
+    use super::super::period_snapshot::AccountBalance;
     use common::proto::komp_ac::accounting::{
         AccountingPeriod, AccountingPeriodStatus, AccountingPeriodType,
     };
@@ -163,8 +160,8 @@ mod tests {
         period_debit: i64,
         period_credit: i64,
         closing_balance: i64,
-    ) -> FrozenAccountBalance {
-        FrozenAccountBalance {
+    ) -> AccountBalance {
+        AccountBalance {
             account_segments: account_segments
                 .iter()
                 .map(|segment| (*segment).to_string())
@@ -179,9 +176,9 @@ mod tests {
 
     fn snapshot(
         status: AccountingPeriodStatus,
-        balances: Vec<FrozenAccountBalance>,
-    ) -> ClosedPeriodSnapshot {
-        ClosedPeriodSnapshot {
+        balances: Vec<AccountBalance>,
+    ) -> PeriodSnapshot {
+        PeriodSnapshot {
             period: period(status),
             currency: "EUR".to_string(),
             balances,
@@ -218,11 +215,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_open_periods() {
-        let error = build_trial_balance(snapshot(AccountingPeriodStatus::Open, Vec::new()))
-            .unwrap_err();
+    fn presents_open_periods_as_live_trial_balances() {
+        let report = build_trial_balance(snapshot(
+            AccountingPeriodStatus::Open,
+            vec![balance(&["100"], 0, 10, 0, 10)],
+        ))
+        .unwrap();
 
-        assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+        assert_eq!(report.period.unwrap().status, AccountingPeriodStatus::Open as i32);
+        assert_eq!(report.rows[0].closing_debit, "10");
     }
 
     #[test]

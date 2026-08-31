@@ -84,17 +84,6 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     .expect("journal in open period must post");
     assert_eq!(journal.accounting_date, "2027-01-15");
 
-    close_journal(
-        &pool,
-        CloseJournalRequest {
-            profile_name: profile_name.clone(),
-            journal_id: journal.id,
-        },
-        accountant_id,
-    )
-    .await
-    .expect("balanced journal must close");
-
     let period = configure_accounting_period(
         &pool,
         ConfigureAccountingPeriodRequest {
@@ -108,6 +97,57 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     .await
     .expect("period must configure");
     assert_eq!(period.status, AccountingPeriodStatus::Open as i32);
+
+    let draft_trial_balance = get_trial_balance(
+        &pool,
+        GetTrialBalanceRequest {
+            period_id: period.id,
+        },
+    )
+    .await
+    .expect("open period trial balance must ignore open journals");
+    assert!(draft_trial_balance.rows.is_empty());
+
+    close_journal(
+        &pool,
+        CloseJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: journal.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("balanced journal must close");
+
+    let provisional_trial_balance = get_trial_balance(
+        &pool,
+        GetTrialBalanceRequest {
+            period_id: period.id,
+        },
+    )
+    .await
+    .expect("open period trial balance must calculate live");
+    assert_eq!(
+        provisional_trial_balance.period.as_ref().unwrap().status,
+        AccountingPeriodStatus::Open as i32,
+    );
+    assert_eq!(provisional_trial_balance.rows.len(), 2);
+    assert_eq!(
+        provisional_trial_balance.totals.as_ref().unwrap().period_debit,
+        "1000",
+    );
+    assert_eq!(
+        provisional_trial_balance.totals.as_ref().unwrap().period_credit,
+        "1000",
+    );
+    let provisional_snapshot_rows = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*)::BIGINT FROM accounting_period_balances WHERE period_id = $1",
+    )
+    .bind(period.id)
+    .fetch_one(&pool)
+    .await
+    .expect("provisional balance storage must be inspectable");
+    assert_eq!(provisional_snapshot_rows, 0);
 
     let closed = close_accounting_period(
         &pool,

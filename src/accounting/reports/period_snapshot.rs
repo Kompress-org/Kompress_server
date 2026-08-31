@@ -1,14 +1,16 @@
-//! Consistent access to the frozen balances shared by financial reports.
+//! Consistent access to live and frozen balances shared by financial reports.
 
 use common::proto::komp_ac::accounting::{AccountingPeriod, AccountingPeriodStatus};
 use rust_decimal::Decimal;
 use sqlx::PgPool;
 use tonic::Status;
 
-use crate::accounting::periods::lifecycle::load_period;
+use crate::accounting::periods::lifecycle::{load_period, parse_accounting_date};
+use crate::accounting::periods::{CalculatedAccountBalance, calculate_period_balances};
+use crate::accounting::relations::resolve_accounting_relations_in_transaction;
 
 #[derive(sqlx::FromRow)]
-pub(super) struct FrozenAccountBalance {
+pub(super) struct AccountBalance {
     pub(super) account_segments: Vec<String>,
     pub(super) currency: String,
     pub(super) opening_balance: Decimal,
@@ -17,16 +19,31 @@ pub(super) struct FrozenAccountBalance {
     pub(super) closing_balance: Decimal,
 }
 
-pub(super) struct ClosedPeriodSnapshot {
-    pub(super) period: AccountingPeriod,
-    pub(super) currency: String,
-    pub(super) balances: Vec<FrozenAccountBalance>,
+impl From<CalculatedAccountBalance> for AccountBalance {
+    fn from(balance: CalculatedAccountBalance) -> Self {
+        Self {
+            account_segments: balance.account_segments,
+            currency: balance.opening.currency().iso_alpha_code.to_string(),
+            opening_balance: *balance.opening.amount(),
+            period_debit: *balance.debit.amount(),
+            period_credit: *balance.credit.amount(),
+            closing_balance: *balance.closing.amount(),
+        }
+    }
 }
 
-pub(super) async fn load_closed_period_snapshot(
+pub(super) struct PeriodSnapshot {
+    pub(super) period: AccountingPeriod,
+    pub(super) currency: String,
+    pub(super) balances: Vec<AccountBalance>,
+}
+
+/// Closed periods read their immutable snapshot. Open periods calculate a
+/// repeatable-read preview from closed journals without persisting it.
+pub(super) async fn load_period_snapshot(
     db_pool: &PgPool,
     period_id: i64,
-) -> Result<ClosedPeriodSnapshot, Status> {
+) -> Result<PeriodSnapshot, Status> {
     if period_id <= 0 {
         return Err(Status::invalid_argument("period_id must be positive"));
     }
@@ -42,7 +59,9 @@ pub(super) async fn load_closed_period_snapshot(
         })?;
 
     let period = load_period(&mut *tx, period_id).await?;
-    require_closed_period(&period)?;
+    let status = AccountingPeriodStatus::try_from(period.status).map_err(|_| {
+        crate::error::internal(format!("Accounting period {period_id} has an invalid status"))
+    })?;
     let currency = sqlx::query_scalar::<_, Option<String>>(
         r#"SELECT schema_meta.accounting_currency
            FROM accounting_periods period
@@ -60,7 +79,53 @@ pub(super) async fn load_closed_period_snapshot(
             "Accounting period {period_id} belongs to a profile without an accounting currency"
         ))
     })?;
-    let balances = sqlx::query_as::<_, FrozenAccountBalance>(
+
+    let balances = match status {
+        AccountingPeriodStatus::Closed => load_frozen_balances(&mut tx, period_id).await?,
+        AccountingPeriodStatus::Open => {
+            let relations = resolve_accounting_relations_in_transaction(
+                &mut tx,
+                &period.profile_name,
+            )
+            .await?;
+            let period_start = parse_accounting_date(&period.period_start, "period_start")?;
+            let period_end = parse_accounting_date(&period.period_end, "period_end")?;
+            let calculated = calculate_period_balances(
+                &mut tx,
+                &relations,
+                period.id,
+                relations.schema_id(),
+                period_start,
+                period_end,
+                (period.previous_period_id > 0).then_some(period.previous_period_id),
+                &currency,
+            )
+            .await?;
+            calculated.balances.into_iter().map(Into::into).collect()
+        }
+        AccountingPeriodStatus::Unspecified => {
+            return Err(crate::error::internal(format!(
+                "Accounting period {period_id} has an invalid status"
+            )));
+        }
+    };
+
+    tx.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to finish accounting report read: {error}"))
+    })?;
+
+    Ok(PeriodSnapshot {
+        period,
+        currency,
+        balances,
+    })
+}
+
+async fn load_frozen_balances(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    period_id: i64,
+) -> Result<Vec<AccountBalance>, Status> {
+    sqlx::query_as::<_, AccountBalance>(
         r#"SELECT account_segments, currency, opening_balance,
                   period_debit, period_credit, closing_balance
            FROM accounting_period_balances
@@ -68,32 +133,9 @@ pub(super) async fn load_closed_period_snapshot(
            ORDER BY account_segments, currency"#,
     )
     .bind(period_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await
     .map_err(|error| {
         crate::error::internal(format!("Failed to load frozen account balances: {error}"))
-    })?;
-    tx.commit().await.map_err(|error| {
-        crate::error::internal(format!("Failed to finish accounting report read: {error}"))
-    })?;
-
-    Ok(ClosedPeriodSnapshot {
-        period,
-        currency,
-        balances,
     })
-}
-
-pub(super) fn require_closed_period(period: &AccountingPeriod) -> Result<(), Status> {
-    match AccountingPeriodStatus::try_from(period.status) {
-        Ok(AccountingPeriodStatus::Closed) => Ok(()),
-        Ok(AccountingPeriodStatus::Open) => Err(Status::failed_precondition(format!(
-            "Accounting period {} must be closed before a financial report can be generated",
-            period.id
-        ))),
-        Ok(AccountingPeriodStatus::Unspecified) | Err(_) => Err(crate::error::internal(format!(
-            "Accounting period {} has an invalid status",
-            period.id
-        ))),
-    }
 }

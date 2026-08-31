@@ -1971,10 +1971,10 @@ async fn load_account_denomination_currencies(
     })
 }
 
-/// Produces the complete opening-balance rows that a closing period snapshot
-/// must receive from its predecessor. Explicit transfers are rejected while
-/// any nonzero predecessor balance remains uncovered.
-pub(super) async fn closing_opening_balances(
+/// Produces the complete opening-balance rows a period calculation receives
+/// from its predecessor. Explicit transfers are rejected while any nonzero
+/// predecessor balance remains uncovered.
+pub(super) async fn period_opening_balances(
     tx: &mut Transaction<'_, Postgres>,
     target_period_id: i64,
     target_schema_id: i64,
@@ -2026,7 +2026,7 @@ pub(super) async fn closing_opening_balances(
     let uncovered = uncovered_direct_balances(&aggregates_by_currency, &mapped_sources)?;
     if let Some((segments, currency, balance)) = uncovered.first() {
         return Err(Status::failed_precondition(format!(
-            "Period {target_period_id} cannot close because predecessor period \
+            "Period {target_period_id} cannot calculate complete opening balances because predecessor period \
              {previous_period_id} has {} unmapped nonzero balance(s); first uncovered balance is \
              {:?} {} {}. List opening-balance accounts and map or close out every uncovered balance",
             uncovered.len(),
@@ -2091,9 +2091,9 @@ pub(super) async fn closing_opening_balances(
         .collect())
 }
 
-/// Produces exact-account foreign-currency opening quantities for a closing
-/// snapshot. Values are copied unchanged; carry-forward never converts them.
-pub(super) async fn closing_opening_denomination_balances(
+/// Produces exact-account foreign-currency opening quantities for a period
+/// calculation. Values are copied unchanged; carry-forward never converts them.
+pub(super) async fn period_opening_denomination_balances(
     tx: &mut Transaction<'_, Postgres>,
     target_period_id: i64,
     target_schema_id: i64,

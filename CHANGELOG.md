@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Changed
+
+- **Provisional trial balance for open periods** —
+  `Accounting.GetTrialBalance` now calculates a repeatable-read live view from
+  closed journals while a period is open. Closing persists the same shared
+  calculation, while closed-period reports continue reading the immutable
+  frozen snapshot.
+
 ## [v0.8.46] — 2026-08-16
 
 ### Added
