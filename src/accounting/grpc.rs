@@ -5,7 +5,8 @@ use common::proto::komp_ac::accounting::{
     CorrectJournalRequest,
     EnsureAccountRequest, GetAccountingPeriodRequest, GetAccountingStatusRequest,
     GenerateAccountingTransferRequest, GenerateAccountingTransferResponse, GetJournalRequest,
-    GetProfileApprovalRequest, Journal, ListAccountingPeriodsRequest,
+    GetProfileApprovalRequest, GetTrialBalanceRequest, GetTrialBalanceResponse, Journal,
+    ListAccountingPeriodsRequest,
     ListAccountingPeriodsResponse, ListOpeningBalanceAccountsRequest,
     ListOpeningBalanceAccountsResponse, ListPeriodBalancesRequest, ListPeriodBalancesResponse,
     ListUnbalancedJournalsRequest, ListUnbalancedJournalsResponse, MapOpeningBalanceAccountRequest,
@@ -23,8 +24,9 @@ use crate::accounting::{
     correct_journal,
     ensure_account, generate_accounting_transfer, get_accounting_period, get_accounting_status,
     get_journal,
-    get_profile_approval, list_accounting_periods, list_opening_balance_accounts,
-    list_period_balances, list_unbalanced_journals, map_opening_balance_account,
+    get_profile_approval, get_trial_balance, list_accounting_periods,
+    list_opening_balance_accounts, list_period_balances, list_unbalanced_journals,
+    map_opening_balance_account,
     post_journal_for_actor, reopen_accounting_period, reopen_journal, search_journals,
     soft_delete_journal_line,
     unmap_opening_balance_account,
@@ -366,6 +368,21 @@ impl Accounting for AccountingServiceImpl {
         )
         .await?;
         let response = list_period_balances(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn get_trial_balance(
+        &self,
+        request: Request<GetTrialBalanceRequest>,
+    ) -> Result<Response<GetTrialBalanceResponse>, Status> {
+        authorize_period(
+            &self.db_pool,
+            &request,
+            request.get_ref().period_id,
+            rbac::action::READ,
+        )
+        .await?;
+        let response = get_trial_balance(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

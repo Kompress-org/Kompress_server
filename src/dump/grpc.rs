@@ -185,7 +185,7 @@ async fn inspect_database_storage(
     )
     .fetch_one(pool)
     .await
-    .unwrap_or_else(|error| format!("Unavailable: {error}"));
+    .unwrap_or_default();
     let access = sqlx::query_as::<_, (String, String, bool, bool, bool, String)>(
         r#"SELECT session_user::text,
                   pg_get_userbyid(database.datdba)::text,

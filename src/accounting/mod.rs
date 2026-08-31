@@ -3,6 +3,7 @@ mod definition;
 pub mod grpc;
 pub mod periods;
 pub mod posting;
+pub mod reports;
 mod provisioning;
 mod relations;
 
@@ -31,6 +32,7 @@ pub use posting::{
     post_journal_for_actor, reopen_journal, repost_after_update, search_journals,
     soft_delete_journal_line, soft_delete_source_lines,
 };
+pub use reports::trial_balance::get_trial_balance;
 pub(crate) use posting::journal_id_for_source;
 pub use provisioning::provision_journal_system_table;
 pub use relations::{

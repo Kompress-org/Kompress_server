@@ -831,7 +831,10 @@ async fn lock_schema_periods_exclusive(
     Ok(())
 }
 
-async fn load_period(db_pool: &PgPool, period_id: i64) -> Result<AccountingPeriod, Status> {
+pub(crate) async fn load_period<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    period_id: i64,
+) -> Result<AccountingPeriod, Status> {
     let row = sqlx::query(
         r#"SELECT period.id,
                   schema_meta.name AS profile_name,
@@ -847,7 +850,7 @@ async fn load_period(db_pool: &PgPool, period_id: i64) -> Result<AccountingPerio
            WHERE period.id = $1"#,
     )
     .bind(period_id)
-    .fetch_optional(db_pool)
+    .fetch_optional(executor)
     .await
     .map_err(|error| crate::error::internal(format!("Failed to load accounting period: {error}")))?
     .ok_or_else(|| Status::not_found(format!("Period {period_id} was not found")))?;

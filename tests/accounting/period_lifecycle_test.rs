@@ -2,12 +2,14 @@ use crate::common::{ensure_account, provision_accounting, setup_isolated_db, tes
 use common::proto::komp_ac::accounting::{
     AccountingPeriodStatus, AccountingPeriodType, ApproveProfileRequest,
     CloseAccountingPeriodRequest, CloseJournalRequest, ConfigureAccountingPeriodRequest,
-    EnsureAccountRequest, JournalLineInput, JournalSide, ListPeriodBalancesRequest,
-    PostJournalRequest, ReopenAccountingPeriodRequest, ReopenJournalRequest,
+    EnsureAccountRequest, GetTrialBalanceRequest, JournalLineInput, JournalSide,
+    ListPeriodBalancesRequest, PostJournalRequest, ReopenAccountingPeriodRequest,
+    ReopenJournalRequest,
 };
 use server::accounting::{
     approve_profile, close_accounting_period, close_journal, configure_accounting_period,
-    list_period_balances, post_journal, reopen_accounting_period, reopen_journal,
+    get_trial_balance, list_period_balances, post_journal, reopen_accounting_period,
+    reopen_journal,
 };
 use sqlx::PgPool;
 use std::time::Duration;
@@ -137,6 +139,38 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
     assert_eq!(cash.period_debit, "1000");
     assert_eq!(cash.period_credit, "0");
     assert_eq!(cash.closing_balance, "1000");
+
+    let trial_balance = get_trial_balance(
+        &pool,
+        GetTrialBalanceRequest {
+            period_id: period.id,
+        },
+    )
+    .await
+    .expect("closed period trial balance must load");
+    assert_eq!(trial_balance.period.as_ref().unwrap().id, period.id);
+    assert_eq!(trial_balance.currency, "EUR");
+    assert_eq!(trial_balance.rows.len(), 2);
+    let cash = trial_balance
+        .rows
+        .iter()
+        .find(|row| row.account == "221")
+        .expect("cash trial balance row must exist");
+    assert_eq!(cash.opening_debit, "0");
+    assert_eq!(cash.period_debit, "1000");
+    assert_eq!(cash.closing_debit, "1000");
+    let receivable = trial_balance
+        .rows
+        .iter()
+        .find(|row| row.account == "311")
+        .expect("receivable trial balance row must exist");
+    assert_eq!(receivable.period_credit, "1000");
+    assert_eq!(receivable.closing_credit, "1000");
+    let totals = trial_balance.totals.unwrap();
+    assert_eq!(totals.period_debit, "1000");
+    assert_eq!(totals.period_credit, "1000");
+    assert_eq!(totals.closing_debit, "1000");
+    assert_eq!(totals.closing_credit, "1000");
 
     let rejected = post_journal(
         &pool,
