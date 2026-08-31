@@ -120,7 +120,12 @@ pub async fn run_server(
     let auth_service = AuthServiceImpl {
         db_pool: db_pool.clone(),
     };
-    let backup_service = BackupServiceImpl::new(db_pool.clone(), db_config, postgres_binary_dir);
+    let backup_service = BackupServiceImpl::new(
+        db_pool.clone(),
+        db_config,
+        postgres_binary_dir,
+        search_ready.clone(),
+    );
     let document_data_service = DocumentDataServiceImpl {
         db_pool: db_pool.clone(),
     };

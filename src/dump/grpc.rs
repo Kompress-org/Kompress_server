@@ -12,7 +12,10 @@ use common::proto::komp_ac::{
 use std::{
     collections::HashMap,
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::Mutex;
@@ -24,6 +27,7 @@ use sqlx::PgPool;
 pub struct BackupServiceImpl {
     state: Arc<BackupState>,
     db_pool: PgPool,
+    search_ready: Arc<AtomicBool>,
 }
 
 #[derive(Debug)]
@@ -58,9 +62,11 @@ impl BackupServiceImpl {
         db_pool: PgPool,
         database: &DatabaseConfig,
         postgres_binary_dir: Option<&Path>,
+        search_ready: Arc<AtomicBool>,
     ) -> Self {
         Self {
             db_pool,
+            search_ready,
             state: Arc::new(BackupState {
                 operations: Mutex::new(HashMap::new()),
                 running_operation: Mutex::new(None),
@@ -191,10 +197,38 @@ impl BackupService for BackupServiceImpl {
         let mut args = self.state.config.base_args();
         args.push("info".to_string());
 
-        let output = run_pgbackrest(&self.state.config.binary, args).await?;
+        let output = run_pgbackrest(&self.state.config.binary, args).await;
+        let database_healthy = sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(&self.db_pool)
+            .await
+            .is_ok();
+        let ecb = crate::exchange_rates::ecb::ecb_pipeline_status(&self.db_pool, 1).await;
+        let (ecb_healthy, ecb_status) = match ecb {
+            Ok(status) => (
+                status.healthy,
+                format!(
+                    "verified through {}; {} publication day(s) behind",
+                    status
+                        .verified_through_date
+                        .map_or_else(|| "never".to_string(), |date| date.to_string()),
+                    status.days_behind,
+                ),
+            ),
+            Err(error) => (false, error.to_string()),
+        };
+        let (success, output) = match output {
+            Ok(output) => (output.success, output.combined_output),
+            Err(error) => (false, error.message().to_string()),
+        };
         Ok(Response::new(BackupInfoResponse {
-            success: output.success,
-            output: output.combined_output,
+            success,
+            output,
+            server_version: env!("CARGO_PKG_VERSION").to_string(),
+            database_name: self.state.database.database_name.clone(),
+            database_healthy,
+            search_healthy: self.search_ready.load(Ordering::Acquire),
+            ecb_healthy,
+            ecb_status,
         }))
     }
 
