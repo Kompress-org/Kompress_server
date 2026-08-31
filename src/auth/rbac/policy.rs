@@ -231,14 +231,6 @@ pub async fn init_rbac(pool: &PgPool) -> Result<(), AuthError> {
     Ok(())
 }
 
-pub async fn init_or_reload(pool: &PgPool) -> Result<(), AuthError> {
-    if ENFORCER.get().is_some() {
-        reload(pool).await
-    } else {
-        init_rbac(pool).await
-    }
-}
-
 /// Rebuilds the enforcer from the database. Call after any role or grant write.
 pub async fn reload(pool: &PgPool) -> Result<(), AuthError> {
     let policy = build(pool).await?;

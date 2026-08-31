@@ -4,23 +4,23 @@ use crate::dump::{self, DumpConfig};
 use crate::dump::process::{self, ProcessOutput};
 use common::proto::komp_ac::{
     backup::{
-        ActivateDatabaseResponse, BackupInfoResponse, BackupOperationResponse, BackupType,
-        CreateDatabaseRequest, DatabaseInfo, DatabaseRequest, GetOperationStatusRequest,
-        ListDatabasesResponse, OperationKind, OperationStatus, StartBackupRequest,
+        BackupInfoResponse, BackupOperationResponse, BackupType, CreateDatabaseRequest,
+        DatabaseInfo, DatabaseRequest, GetOperationStatusRequest, ListDatabasesResponse,
+        OperationKind, OperationStatus, StartBackupRequest,
         backup_service_server::BackupService,
     },
     common::Empty,
 };
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{Mutex, mpsc::UnboundedSender};
+use tokio::sync::Mutex;
 use tonic::{Request, Response, Status};
 use uuid::Uuid;
 use sqlx::PgPool;
@@ -31,7 +31,6 @@ pub struct BackupServiceImpl {
     db_pool: PgPool,
     search_ready: Arc<AtomicBool>,
     database_mode: DatabaseMode,
-    switch_database: UnboundedSender<String>,
 }
 
 #[derive(Debug)]
@@ -44,7 +43,6 @@ struct BackupState {
     /// the database the server is actually running on, so it reuses this rather
     /// than reading the environment a second time.
     database: DatabaseConfig,
-    active_database_file: PathBuf,
 }
 
 #[derive(Clone, Debug)]
@@ -67,23 +65,19 @@ impl BackupServiceImpl {
         db_pool: PgPool,
         database: &DatabaseConfig,
         postgres_binary_dir: Option<&Path>,
-        active_database_file: &Path,
         search_ready: Arc<AtomicBool>,
         database_mode: DatabaseMode,
-        switch_database: UnboundedSender<String>,
     ) -> Self {
         Self {
             db_pool,
             search_ready,
             database_mode,
-            switch_database,
             state: Arc::new(BackupState {
                 operations: Mutex::new(HashMap::new()),
                 running_operation: Mutex::new(None),
                 config: PgBackRestConfig::from_env(),
                 dump_config: DumpConfig::from_env(postgres_binary_dir),
                 database: database.clone(),
-                active_database_file: active_database_file.to_path_buf(),
             }),
         }
     }
@@ -295,60 +289,15 @@ impl BackupService for BackupServiceImpl {
         authorize_backup(&self.db_pool, &request).await?;
         let name = request.into_inner().database_name;
         Ok(Response::new(
-            crate::database_admin::run_migrations(&self.state.database, &name).await?,
+            crate::database_admin::run_migrations(
+                &self.db_pool,
+                &self.state.database,
+                &name,
+            )
+            .await?,
         ))
     }
 
-    async fn activate_database(
-        &self,
-        request: Request<DatabaseRequest>,
-    ) -> Result<Response<ActivateDatabaseResponse>, Status> {
-        authorize_backup(&self.db_pool, &request).await?;
-        if self.state.running_operation.lock().await.is_some() {
-            return Err(Status::failed_precondition(
-                "Wait for the running backup or dump operation before switching databases",
-            ));
-        }
-        let requested_name = request.into_inner().database_name;
-        let info = crate::database_admin::validate_activation(
-            &self.state.database,
-            &requested_name,
-        )
-        .await?;
-        let name = info.database_name.clone();
-        crate::db::persist_active_database(&self.state.active_database_file, &name).map_err(
-            |error| {
-                crate::error::internal(format!(
-                    "Failed to save active database selection: {error}"
-                ))
-            },
-        )?;
-        if info.active {
-            return Ok(Response::new(ActivateDatabaseResponse {
-                database_name: name,
-                switching: false,
-                message: "Database is already active and saved for future restarts".to_string(),
-            }));
-        }
-        if self.switch_database.send(name.clone()).is_err() {
-            let rollback = crate::db::persist_active_database(
-                &self.state.active_database_file,
-                &self.state.database.database_name,
-            );
-            let message = match rollback {
-                Ok(()) => "Server database switch coordinator is unavailable".to_string(),
-                Err(error) => format!(
-                    "Server database switch coordinator is unavailable and the saved selection could not be restored: {error}"
-                ),
-            };
-            return Err(Status::unavailable(message));
-        }
-        Ok(Response::new(ActivateDatabaseResponse {
-            database_name: name,
-            switching: true,
-            message: "Database saved; the server is switching connections".to_string(),
-        }))
-    }
 }
 
 impl BackupServiceImpl {

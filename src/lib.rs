@@ -28,4 +28,4 @@ pub mod table_structure;
 pub mod table_validation;
 pub mod tables_data;
 
-pub use app::{ServerExit, run_server};
+pub use app::run_server;

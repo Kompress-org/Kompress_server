@@ -20,7 +20,13 @@ pub async fn list_databases(
     mode: DatabaseMode,
 ) -> Result<ListDatabasesResponse, Status> {
     let names = sqlx::query_scalar::<_, String>(
-        "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname",
+        r#"SELECT datname
+           FROM pg_database
+           WHERE datallowconn
+             AND NOT datistemplate
+             AND datname NOT IN ('postgres', 'template0', 'template1')
+             AND datdba = (SELECT oid FROM pg_roles WHERE rolname = session_user)
+           ORDER BY datname"#,
     )
     .fetch_all(current_pool)
     .await
@@ -62,7 +68,7 @@ pub async fn create_database(
     .map_err(crate::error::internal)?;
     if exists {
         return Err(Status::already_exists(format!(
-            "Database '{name}' already exists; it was not changed"
+            "Database name '{name}' is unavailable; no database was changed"
         )));
     }
 
@@ -74,17 +80,20 @@ pub async fn create_database(
         .await
         .map_err(|error| crate::error::internal(format!("Failed to create database '{name}': {error}")))?;
 
+    ensure_owned_by_current_user(current_pool, name).await?;
     inspect_named_database(config, name, false).await
 }
 
 pub async fn run_migrations(
+    current_pool: &PgPool,
     config: &DatabaseConfig,
     name: &str,
 ) -> Result<DatabaseInfo, Status> {
     let name = validate_database_name(name)?;
+    ensure_owned_by_current_user(current_pool, name).await?;
     if name == config.database_name {
         return Err(Status::failed_precondition(format!(
-            "Database '{name}' is active; switch away from it before running migrations"
+            "Database '{name}' is active; its migrations are managed when the server starts"
         )));
     }
     let candidate_config = config.for_database(name.to_string());
@@ -117,25 +126,6 @@ pub async fn run_migrations(
     result
 }
 
-pub async fn validate_activation(
-    config: &DatabaseConfig,
-    name: &str,
-) -> Result<DatabaseInfo, Status> {
-    let name = validate_database_name(name)?;
-    let info = inspect_named_database(config, name, name == config.database_name).await?;
-    if !info.application_database {
-        return Err(Status::failed_precondition(format!(
-            "Database '{name}' has not been initialized as a Komp database"
-        )));
-    }
-    if info.migration_dirty || info.pending_migrations != 0 {
-        return Err(Status::failed_precondition(format!(
-            "Database '{name}' must have a clean, current SQLx migration state before activation"
-        )));
-    }
-    Ok(info)
-}
-
 async fn inspect_named_database(
     config: &DatabaseConfig,
     name: &str,
@@ -147,6 +137,27 @@ async fn inspect_named_database(
     let result = inspect_database(&pool, name.to_string(), active).await;
     pool.close().await;
     result
+}
+
+async fn ensure_owned_by_current_user(pool: &PgPool, name: &str) -> Result<(), Status> {
+    let owned = sqlx::query_scalar::<_, bool>(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM pg_database
+               WHERE datname = $1
+                 AND datdba = (SELECT oid FROM pg_roles WHERE rolname = session_user)
+           )"#,
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .map_err(crate::error::internal)?;
+    if !owned {
+        return Err(Status::not_found(format!(
+            "Database '{name}' is not owned by the configured PostgreSQL user"
+        )));
+    }
+    Ok(())
 }
 
 async fn inspect_database(pool: &PgPool, name: String, active: bool) -> Result<DatabaseInfo, Status> {
