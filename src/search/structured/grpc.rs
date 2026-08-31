@@ -29,14 +29,23 @@ impl Search2 for Search2Service {
         &self,
         request: Request<Search2Request>,
     ) -> Result<Response<Search2Response>, Status> {
-        rbac::authorize_table(
-            &self.db_pool,
-            &request,
-            &request.get_ref().profile_name,
-            &request.get_ref().table_name,
-            rbac::action::READ,
-        )
-        .await?;
+        if common::alias::canonical_table_name(&request.get_ref().table_name) == "ledger_accounts" {
+            rbac::authorize_account_catalog_search(
+                &self.db_pool,
+                &request,
+                &request.get_ref().profile_name,
+            )
+            .await?;
+        } else {
+            rbac::authorize_table(
+                &self.db_pool,
+                &request,
+                &request.get_ref().profile_name,
+                &request.get_ref().table_name,
+                rbac::action::READ,
+            )
+            .await?;
+        }
         let req = request.into_inner();
 
         let (sql, bind_values, count_sql, column_mappings, row_display_columns) =
@@ -168,10 +177,30 @@ async fn build_search_query(
     if let Some(text_query) = &request.text_query {
         if !text_query.trim().is_empty() {
             bind_values.push(format!("%{}%", text_query.to_lowercase()));
-            conditions.push(format!(
-                "EXISTS (SELECT 1 FROM jsonb_each_text({row_json}) as kv(key, value) WHERE LOWER(value) LIKE ${})",
-                bind_values.len()
-            ));
+            if common::alias::canonical_table_name(&request.table_name) == "ledger_accounts" {
+                conditions.push(format!(
+                    r#"t.id IN (
+                        WITH RECURSIVE account_paths AS (
+                            SELECT id, parent_account_id, segment::TEXT AS account
+                            FROM {qualified_table}
+                            WHERE parent_account_id IS NULL AND deleted = FALSE
+                            UNION ALL
+                            SELECT child.id, child.parent_account_id,
+                                   parent.account || '/' || child.segment
+                            FROM {qualified_table} child
+                            JOIN account_paths parent ON child.parent_account_id = parent.id
+                            WHERE child.deleted = FALSE
+                        )
+                        SELECT id FROM account_paths WHERE LOWER(account) LIKE ${}
+                    )"#,
+                    bind_values.len()
+                ));
+            } else {
+                conditions.push(format!(
+                    "EXISTS (SELECT 1 FROM jsonb_each_text({row_json}) as kv(key, value) WHERE LOWER(value) LIKE ${})",
+                    bind_values.len()
+                ));
+            }
         }
     }
 

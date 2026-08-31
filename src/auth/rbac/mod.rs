@@ -52,10 +52,10 @@ pub mod roles;
 
 pub use grants::validate_grant_rules;
 pub use guard::{
-    authorize, authorize_area, authorize_exchange_rates, authorize_journal, authorize_table,
-    authorize_table_for_role, authorize_table_for_role_any, claims, may_read_any_in_profile,
-    may_read_table, may_read_table_definition, may_see_table_definition, resolve_table_object,
-    role_of,
+    authorize, authorize_account_catalog_search, authorize_area, authorize_exchange_rates,
+    authorize_journal, authorize_table, authorize_table_for_role, authorize_table_for_role_any,
+    claims, may_read_any_in_profile, may_read_table, may_read_table_definition,
+    may_see_table_definition, resolve_table_object, role_of,
 };
 pub use objects::{
     ALL_DATA, ALL_EXCHANGE_RATES, ALL_JOURNALS, DATA_ACTIONS, EXCHANGE_RATE_ACTIONS, MANAGE, STRUCTURAL_ACTIONS,
