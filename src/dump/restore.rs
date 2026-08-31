@@ -1,7 +1,99 @@
 use super::{config::DumpConfig, process};
 use crate::db::DatabaseConfig;
 use sqlx::PgPool;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+#[derive(Clone, Debug)]
+pub struct DumpArchive {
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub modified_at_unix_seconds: i64,
+}
+
+pub async fn list_archives(config: &DumpConfig) -> Result<Vec<DumpArchive>, String> {
+    let mut entries = match tokio::fs::read_dir(&config.dump_dir).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(format!(
+                "failed to read dump directory {}: {error}",
+                config.dump_dir.display()
+            ));
+        }
+    };
+    let mut archives = Vec::new();
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .map_err(|error| format!("failed to read dump directory entry: {error}"))?
+    {
+        let file_type = entry
+            .file_type()
+            .await
+            .map_err(|error| format!("failed to inspect dump directory entry: {error}"))?;
+        if !file_type.is_file() {
+            continue;
+        }
+        let Some(file_name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !file_name.ends_with(".dump") {
+            continue;
+        }
+        let metadata = entry
+            .metadata()
+            .await
+            .map_err(|error| format!("failed to inspect dump '{file_name}': {error}"))?;
+        let modified_at_unix_seconds = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |duration| duration.as_secs() as i64);
+        archives.push(DumpArchive {
+            file_name,
+            size_bytes: metadata.len(),
+            modified_at_unix_seconds,
+        });
+    }
+    archives.sort_by(|left, right| {
+        right
+            .modified_at_unix_seconds
+            .cmp(&left.modified_at_unix_seconds)
+            .then_with(|| left.file_name.cmp(&right.file_name))
+    });
+    Ok(archives)
+}
+
+pub async fn resolve_archive(config: &DumpConfig, file_name: &str) -> Result<PathBuf, String> {
+    let path = Path::new(file_name);
+    if !file_name.ends_with(".dump")
+        || path.components().count() != 1
+        || !matches!(path.components().next(), Some(Component::Normal(_)))
+    {
+        return Err("dump_file_name must name a .dump file in PG_DUMP_DIR".to_string());
+    }
+    let dump_dir = tokio::fs::canonicalize(&config.dump_dir).await.map_err(|error| {
+        format!(
+            "failed to resolve dump directory {}: {error}",
+            config.dump_dir.display()
+        )
+    })?;
+    let candidate = config.dump_dir.join(file_name);
+    let file_type = tokio::fs::symlink_metadata(&candidate)
+        .await
+        .map_err(|error| format!("failed to find dump '{file_name}': {error}"))?;
+    if !file_type.file_type().is_file() {
+        return Err(format!("dump '{file_name}' is not a regular file"));
+    }
+    let archive = tokio::fs::canonicalize(&candidate)
+        .await
+        .map_err(|error| format!("failed to resolve dump '{file_name}': {error}"))?;
+    if archive.parent() != Some(dump_dir.as_path()) {
+        return Err(format!("dump '{file_name}' is outside PG_DUMP_DIR"));
+    }
+    Ok(archive)
+}
 
 /// Restores one custom-format archive into an empty application database.
 ///

@@ -126,7 +126,35 @@ pub async fn run_migrations(
     result
 }
 
-async fn inspect_named_database(
+pub async fn validate_restore_target(
+    current_pool: &PgPool,
+    config: &DatabaseConfig,
+    name: &str,
+) -> Result<DatabaseConfig, Status> {
+    let name = validate_database_name(name)?;
+    ensure_owned_by_current_user(current_pool, name).await?;
+    if name == config.database_name {
+        return Err(Status::failed_precondition(format!(
+            "Database '{name}' is active; restore into a different empty database"
+        )));
+    }
+
+    let candidate = config.for_database(name.to_string());
+    let pool = db::create_pool(&candidate)
+        .await
+        .map_err(|error| Status::failed_precondition(format!("Cannot connect to database '{name}': {error}")))?;
+    let inspected = inspect_database(&pool, name.to_string(), false).await;
+    pool.close().await;
+    let info = inspected?;
+    if !info.empty {
+        return Err(Status::failed_precondition(format!(
+            "Database '{name}' is not empty; restore was refused"
+        )));
+    }
+    Ok(candidate)
+}
+
+pub(crate) async fn inspect_named_database(
     config: &DatabaseConfig,
     name: &str,
     active: bool,
@@ -139,7 +167,7 @@ async fn inspect_named_database(
     result
 }
 
-async fn ensure_owned_by_current_user(pool: &PgPool, name: &str) -> Result<(), Status> {
+pub(crate) async fn ensure_owned_by_current_user(pool: &PgPool, name: &str) -> Result<(), Status> {
     let owned = sqlx::query_scalar::<_, bool>(
         r#"SELECT EXISTS (
                SELECT 1
@@ -216,6 +244,7 @@ async fn inspect_database(pool: &PgPool, name: String, active: bool) -> Result<D
         .fetch_one(pool)
         .await
         .map_err(crate::error::internal)?;
+    let has_objects = database_has_objects(pool).await?;
     let unmanaged_objects = !application_database
         && applied_migrations == 0
         && database_has_application_objects(pool).await?;
@@ -230,6 +259,8 @@ async fn inspect_database(pool: &PgPool, name: String, active: bool) -> Result<D
         "Required Komp tables are missing"
     } else if migration_history_dirty {
         "Migration history is inconsistent"
+    } else if !has_objects {
+        "Empty database"
     } else if pending_migrations > 0 {
         "SQLx migrations are pending"
     } else if application_database {
@@ -248,7 +279,24 @@ async fn inspect_database(pool: &PgPool, name: String, active: bool) -> Result<D
         migration_dirty,
         application_database,
         status: status.to_string(),
+        empty: !has_objects,
     })
+}
+
+async fn database_has_objects(pool: &PgPool) -> Result<bool, Status> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM pg_catalog.pg_class object
+               JOIN pg_catalog.pg_namespace namespace ON namespace.oid = object.relnamespace
+               WHERE namespace.nspname NOT IN ('pg_catalog', 'information_schema')
+                 AND namespace.nspname NOT LIKE 'pg_toast%'
+                 AND object.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+           )"#,
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(crate::error::internal)
 }
 
 async fn database_has_application_objects(pool: &PgPool) -> Result<bool, Status> {
@@ -279,5 +327,6 @@ fn unavailable_database(name: String, active: bool, status: &str) -> DatabaseInf
         migration_dirty: false,
         application_database: false,
         status: status.to_string(),
+        empty: false,
     }
 }

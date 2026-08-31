@@ -5,8 +5,9 @@ use crate::dump::process::{self, ProcessOutput};
 use common::proto::komp_ac::{
     backup::{
         BackupInfoResponse, BackupOperationResponse, BackupType, CreateDatabaseRequest,
-        DatabaseInfo, DatabaseRequest, GetOperationStatusRequest, ListDatabasesResponse,
-        OperationKind, OperationStatus, StartBackupRequest,
+        DatabaseDumpInfo, DatabaseInfo, DatabaseRequest, GetOperationStatusRequest,
+        ListDatabaseDumpsResponse, ListDatabasesResponse, OperationKind, OperationStatus,
+        RestoreDatabaseRequest, StartBackupRequest,
         backup_service_server::BackupService,
     },
     common::Empty,
@@ -37,6 +38,7 @@ pub struct BackupServiceImpl {
 struct BackupState {
     operations: Mutex<HashMap<String, BackupOperationResponse>>,
     running_operation: Mutex<Option<String>>,
+    database_admin_operation: Mutex<()>,
     config: PgBackRestConfig,
     dump_config: DumpConfig,
     /// The credentials this server's pool was built from. A dump has to target
@@ -75,6 +77,7 @@ impl BackupServiceImpl {
             state: Arc::new(BackupState {
                 operations: Mutex::new(HashMap::new()),
                 running_operation: Mutex::new(None),
+                database_admin_operation: Mutex::new(()),
                 config: PgBackRestConfig::from_env(),
                 dump_config: DumpConfig::from_env(postgres_binary_dir),
                 database: database.clone(),
@@ -275,6 +278,7 @@ impl BackupService for BackupServiceImpl {
         request: Request<CreateDatabaseRequest>,
     ) -> Result<Response<DatabaseInfo>, Status> {
         authorize_backup(&self.db_pool, &request).await?;
+        let _database_admin_operation = self.state.database_admin_operation.lock().await;
         let name = request.into_inner().database_name;
         Ok(Response::new(
             crate::database_admin::create_database(&self.db_pool, &self.state.database, &name)
@@ -287,6 +291,7 @@ impl BackupService for BackupServiceImpl {
         request: Request<DatabaseRequest>,
     ) -> Result<Response<DatabaseInfo>, Status> {
         authorize_backup(&self.db_pool, &request).await?;
+        let _database_admin_operation = self.state.database_admin_operation.lock().await;
         let name = request.into_inner().database_name;
         Ok(Response::new(
             crate::database_admin::run_migrations(
@@ -298,9 +303,86 @@ impl BackupService for BackupServiceImpl {
         ))
     }
 
+    async fn list_database_dumps(
+        &self,
+        request: Request<Empty>,
+    ) -> Result<Response<ListDatabaseDumpsResponse>, Status> {
+        authorize_backup(&self.db_pool, &request).await?;
+        let dumps = dump::list_archives(&self.state.dump_config)
+            .await
+            .map_err(crate::error::internal)?
+            .into_iter()
+            .map(|archive| DatabaseDumpInfo {
+                file_name: archive.file_name,
+                size_bytes: i64::try_from(archive.size_bytes).unwrap_or(i64::MAX),
+                modified_at_unix_seconds: archive.modified_at_unix_seconds,
+            })
+            .collect();
+        Ok(Response::new(ListDatabaseDumpsResponse { dumps }))
+    }
+
+    async fn restore_database(
+        &self,
+        request: Request<RestoreDatabaseRequest>,
+    ) -> Result<Response<DatabaseInfo>, Status> {
+        authorize_backup(&self.db_pool, &request).await?;
+        let _database_admin_operation = self.state.database_admin_operation.lock().await;
+        let payload = request.into_inner();
+        let database_name = crate::database_admin::validate_database_name(&payload.database_name)?
+            .to_string();
+
+        let reservation = format!("restore-{}", Uuid::new_v4());
+        {
+            let mut running = self.state.running_operation.lock().await;
+            if running.is_some() {
+                return Err(Status::failed_precondition(
+                    "another backup, dump, or restore operation is already running",
+                ));
+            }
+            *running = Some(reservation.clone());
+        }
+
+        let result = self.restore_from_server_dump(&database_name, &payload.dump_file_name).await;
+        let mut running = self.state.running_operation.lock().await;
+        if running.as_deref() == Some(reservation.as_str()) {
+            *running = None;
+        }
+        result.map(Response::new)
+    }
+
 }
 
 impl BackupServiceImpl {
+    async fn restore_from_server_dump(
+        &self,
+        database_name: &str,
+        dump_file_name: &str,
+    ) -> Result<DatabaseInfo, Status> {
+        let archive = dump::resolve_archive(&self.state.dump_config, dump_file_name)
+            .await
+            .map_err(Status::failed_precondition)?;
+        let target = crate::database_admin::validate_restore_target(
+            &self.db_pool,
+            &self.state.database,
+            database_name,
+        )
+        .await?;
+        let pool = crate::db::create_pool(&target)
+            .await
+            .map_err(|error| Status::failed_precondition(format!("Cannot connect to database '{database_name}': {error}")))?;
+        let restored = dump::restore(&self.state.dump_config, &target, &pool, &archive).await;
+        pool.close().await;
+        restored.map_err(Status::failed_precondition)?;
+
+        crate::database_admin::ensure_owned_by_current_user(&self.db_pool, database_name).await?;
+        crate::database_admin::inspect_named_database(
+            &self.state.database,
+            database_name,
+            false,
+        )
+        .await
+    }
+
     fn pgbackrest_job(&self, args: Vec<String>) -> OperationJob {
         OperationJob::PgBackRest {
             binary: self.state.config.binary.clone(),

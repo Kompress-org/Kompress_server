@@ -14,5 +14,5 @@ mod restore;
 mod runner;
 
 pub use config::DumpConfig;
-pub use restore::restore;
+pub use restore::{DumpArchive, list_archives, resolve_archive, restore};
 pub use runner::{DumpReport, run};
