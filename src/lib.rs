@@ -13,6 +13,7 @@ pub(crate) mod boolean_ledger;
 pub mod catalog;
 pub mod column_types;
 pub mod db;
+pub mod database_admin;
 pub mod document_data;
 pub mod dump;
 pub mod exchange_rates;
@@ -27,4 +28,4 @@ pub mod table_structure;
 pub mod table_validation;
 pub mod tables_data;
 
-pub use app::run_server;
+pub use app::{ServerExit, run_server};

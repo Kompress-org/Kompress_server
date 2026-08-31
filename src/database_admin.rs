@@ -1,0 +1,272 @@
+use crate::db::{self, DatabaseConfig, DatabaseMode, MIGRATOR};
+use common::proto::komp_ac::backup::{DatabaseInfo, ListDatabasesResponse};
+use sqlx::{PgPool, Row};
+use std::collections::{HashMap, HashSet};
+use tonic::Status;
+
+pub fn validate_database_name(name: &str) -> Result<&str, Status> {
+    let name = name.trim();
+    if !db::is_valid_managed_database_name(name) {
+        return Err(Status::invalid_argument(
+            "Database name must start with a lowercase letter, contain only lowercase letters, numbers, and underscores, and cannot be a PostgreSQL maintenance database",
+        ));
+    }
+    Ok(name)
+}
+
+pub async fn list_databases(
+    current_pool: &PgPool,
+    config: &DatabaseConfig,
+    mode: DatabaseMode,
+) -> Result<ListDatabasesResponse, Status> {
+    let names = sqlx::query_scalar::<_, String>(
+        "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate ORDER BY datname",
+    )
+    .fetch_all(current_pool)
+    .await
+    .map_err(crate::error::internal)?;
+
+    let mut databases = Vec::with_capacity(names.len());
+    for name in names {
+        let active = name == config.database_name;
+        let candidate_config = config.for_database(name.clone());
+        let info = match db::create_pool(&candidate_config).await {
+            Ok(pool) => {
+                let inspected = inspect_database(&pool, name, active).await;
+                pool.close().await;
+                inspected.unwrap_or_else(|error| unavailable_database(candidate_config.database_name, active, error.message()))
+            }
+            Err(error) => unavailable_database(name, active, &error.to_string()),
+        };
+        databases.push(info);
+    }
+
+    Ok(ListDatabasesResponse {
+        mode: mode.as_str().to_string(),
+        databases,
+    })
+}
+
+pub async fn create_database(
+    current_pool: &PgPool,
+    config: &DatabaseConfig,
+    name: &str,
+) -> Result<DatabaseInfo, Status> {
+    let name = validate_database_name(name)?;
+    let exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)",
+    )
+    .bind(name)
+    .fetch_one(current_pool)
+    .await
+    .map_err(crate::error::internal)?;
+    if exists {
+        return Err(Status::already_exists(format!(
+            "Database '{name}' already exists; it was not changed"
+        )));
+    }
+
+    let statement = format!("CREATE DATABASE \"{name}\"");
+    // The identifier is restricted by validate_database_name before it reaches
+    // this statement; PostgreSQL does not allow CREATE DATABASE bind parameters.
+    sqlx::query(sqlx::AssertSqlSafe(statement))
+        .execute(current_pool)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to create database '{name}': {error}")))?;
+
+    inspect_named_database(config, name, false).await
+}
+
+pub async fn run_migrations(
+    config: &DatabaseConfig,
+    name: &str,
+) -> Result<DatabaseInfo, Status> {
+    let name = validate_database_name(name)?;
+    if name == config.database_name {
+        return Err(Status::failed_precondition(format!(
+            "Database '{name}' is active; switch away from it before running migrations"
+        )));
+    }
+    let candidate_config = config.for_database(name.to_string());
+    let pool = db::create_pool(&candidate_config)
+        .await
+        .map_err(|error| Status::failed_precondition(format!("Cannot connect to database '{name}': {error}")))?;
+    let before = inspect_database(&pool, name.to_string(), name == config.database_name).await?;
+    if !before.application_database
+        && before.applied_migrations == 0
+        && database_has_application_objects(&pool).await?
+    {
+        pool.close().await;
+        return Err(Status::failed_precondition(format!(
+            "Database '{name}' contains objects but is not a Komp database; refusing to run migrations"
+        )));
+    }
+    if before.migration_dirty {
+        pool.close().await;
+        return Err(Status::failed_precondition(format!(
+            "Database '{name}' has an inconsistent SQLx migration history"
+        )));
+    }
+
+    MIGRATOR
+        .run(&pool)
+        .await
+        .map_err(|error| crate::error::internal(format!("SQLx migrations failed for '{name}': {error}")))?;
+    let result = inspect_database(&pool, name.to_string(), name == config.database_name).await;
+    pool.close().await;
+    result
+}
+
+pub async fn validate_activation(
+    config: &DatabaseConfig,
+    name: &str,
+) -> Result<DatabaseInfo, Status> {
+    let name = validate_database_name(name)?;
+    let info = inspect_named_database(config, name, name == config.database_name).await?;
+    if !info.application_database {
+        return Err(Status::failed_precondition(format!(
+            "Database '{name}' has not been initialized as a Komp database"
+        )));
+    }
+    if info.migration_dirty || info.pending_migrations != 0 {
+        return Err(Status::failed_precondition(format!(
+            "Database '{name}' must have a clean, current SQLx migration state before activation"
+        )));
+    }
+    Ok(info)
+}
+
+async fn inspect_named_database(
+    config: &DatabaseConfig,
+    name: &str,
+    active: bool,
+) -> Result<DatabaseInfo, Status> {
+    let pool = db::create_pool(&config.for_database(name.to_string()))
+        .await
+        .map_err(|error| Status::failed_precondition(format!("Cannot connect to database '{name}': {error}")))?;
+    let result = inspect_database(&pool, name.to_string(), active).await;
+    pool.close().await;
+    result
+}
+
+async fn inspect_database(pool: &PgPool, name: String, active: bool) -> Result<DatabaseInfo, Status> {
+    let size_bytes = sqlx::query_scalar::<_, i64>("SELECT pg_database_size(current_database())::BIGINT")
+        .fetch_one(pool)
+        .await
+        .map_err(crate::error::internal)?;
+    let migration_table = sqlx::query_scalar::<_, bool>(
+        "SELECT to_regclass('public._sqlx_migrations') IS NOT NULL",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(crate::error::internal)?;
+    let known: HashMap<i64, &[u8]> = MIGRATOR
+        .iter()
+        .map(|migration| (migration.version, migration.checksum.as_ref()))
+        .collect();
+    let (applied_migrations, pending_migrations, migration_history_dirty) = if migration_table {
+        let rows = sqlx::query(
+            "SELECT version, success, checksum FROM _sqlx_migrations ORDER BY version",
+        )
+        .fetch_all(pool)
+        .await
+        .map_err(crate::error::internal)?;
+        let applied: HashSet<i64> = rows
+            .iter()
+            .filter(|row| row.get::<bool, _>("success"))
+            .map(|row| row.get::<i64, _>("version"))
+            .collect();
+        let dirty = rows.iter().any(|row| {
+            let version = row.get::<i64, _>("version");
+            let checksum = row.get::<Vec<u8>, _>("checksum");
+            !row.get::<bool, _>("success")
+                || known
+                    .get(&version)
+                    .map_or(true, |known_checksum| *known_checksum != checksum.as_slice())
+        });
+        (
+            i32::try_from(applied.len()).unwrap_or(i32::MAX),
+            i32::try_from(
+                known
+                    .keys()
+                    .filter(|version| !applied.contains(version))
+                    .count(),
+            )
+            .unwrap_or(i32::MAX),
+            dirty,
+        )
+    } else {
+        (0, i32::try_from(known.len()).unwrap_or(i32::MAX), false)
+    };
+    let application_database = migration_table
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT to_regclass('public.users') IS NOT NULL AND to_regclass('public.table_definitions') IS NOT NULL",
+        )
+        .fetch_one(pool)
+        .await
+        .map_err(crate::error::internal)?;
+    let unmanaged_objects = !application_database
+        && applied_migrations == 0
+        && database_has_application_objects(pool).await?;
+    let incomplete_application_schema = !application_database
+        && applied_migrations > 0
+        && pending_migrations == 0;
+    let migration_dirty =
+        migration_history_dirty || unmanaged_objects || incomplete_application_schema;
+    let status = if unmanaged_objects {
+        "Contains unmanaged objects; migrations are disabled"
+    } else if incomplete_application_schema {
+        "Required Komp tables are missing"
+    } else if migration_history_dirty {
+        "Migration history is inconsistent"
+    } else if pending_migrations > 0 {
+        "SQLx migrations are pending"
+    } else if application_database {
+        "Ready"
+    } else {
+        "Empty database"
+    };
+
+    Ok(DatabaseInfo {
+        database_name: name,
+        active,
+        connectable: true,
+        size_bytes,
+        applied_migrations,
+        pending_migrations,
+        migration_dirty,
+        application_database,
+        status: status.to_string(),
+    })
+}
+
+async fn database_has_application_objects(pool: &PgPool) -> Result<bool, Status> {
+    sqlx::query_scalar(
+        r#"SELECT EXISTS (
+               SELECT 1
+               FROM pg_catalog.pg_class object
+               JOIN pg_catalog.pg_namespace namespace ON namespace.oid = object.relnamespace
+               WHERE namespace.nspname NOT IN ('pg_catalog', 'information_schema')
+                 AND namespace.nspname NOT LIKE 'pg_toast%'
+                 AND object.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+                 AND NOT (namespace.nspname = 'public' AND object.relname = '_sqlx_migrations')
+           )"#,
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(crate::error::internal)
+}
+
+fn unavailable_database(name: String, active: bool, status: &str) -> DatabaseInfo {
+    DatabaseInfo {
+        database_name: name,
+        active,
+        connectable: false,
+        size_bytes: 0,
+        applied_migrations: 0,
+        pending_migrations: 0,
+        migration_dirty: false,
+        application_database: false,
+        status: status.to_string(),
+    }
+}

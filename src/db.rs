@@ -1,15 +1,16 @@
 pub use sqlx::postgres::PgPool;
 use sqlx::postgres::PgPoolOptions;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
-use tracing::info;
+use tracing::{info, warn};
 
 #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
 use postgresql_embedded::{PostgreSQL, SettingsBuilder, Status};
-#[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
-use std::path::Path;
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
+
+const RESERVED_DATABASES: [&str; 3] = ["postgres", "template0", "template1"];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DatabaseMode {
@@ -44,6 +45,13 @@ impl DatabaseMode {
                     Ok(Self::External)
                 }
             }
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Embedded => "embedded",
+            Self::External => "external",
         }
     }
 }
@@ -102,26 +110,173 @@ impl DatabaseConfig {
             self.username, self.password, self.host, self.port, self.database_name
         )
     }
+
+    pub fn for_database(&self, database_name: String) -> Self {
+        let mut config = self.clone();
+        config.database_name = database_name;
+        config
+    }
+}
+
+pub fn is_valid_managed_database_name(name: &str) -> bool {
+    if name.is_empty() || name.len() > 63 || RESERVED_DATABASES.contains(&name) {
+        return false;
+    }
+    let mut characters = name.chars();
+    characters
+        .next()
+        .is_some_and(|character| character.is_ascii_lowercase())
+        && characters.all(|character| {
+            character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+        })
+}
+
+pub fn persist_active_database(path: &Path, database_name: &str) -> Result<(), std::io::Error> {
+    if !is_valid_managed_database_name(database_name) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid managed database name",
+        ));
+    }
+    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty());
+    if let Some(parent) = parent {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(database_name.as_bytes())?;
+    file.write_all(b"\n")?;
+    file.sync_all()
+}
+
+fn active_database_file(mode: DatabaseMode) -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("KOMP_AC_ACTIVE_DATABASE_FILE") {
+        return Ok(path.into());
+    }
+    if mode == DatabaseMode::Embedded {
+        #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
+        {
+            return Ok(embedded_root()?.join("active_database"));
+        }
+        #[cfg(not(any(feature = "embedded-postgres", feature = "portable-postgres")))]
+        {
+            return Err("this binary was built without embedded PostgreSQL".to_string());
+        }
+    }
+    if let Some(path) = std::env::var_os("KOMP_AC_SERVER_STATE_DIR") {
+        return Ok(PathBuf::from(path).join("active_database"));
+    }
+    if let Some(path) = std::env::var_os("XDG_STATE_HOME") {
+        return Ok(PathBuf::from(path).join("komp_ac/server/active_database"));
+    }
+    if let Some(path) = std::env::var_os("HOME") {
+        return Ok(PathBuf::from(path).join(".local/state/komp_ac/server/active_database"));
+    }
+    std::env::current_dir()
+        .map(|path| path.join(".komp_ac/server/active_database"))
+        .map_err(|error| format!("failed to locate server state directory: {error}"))
+}
+
+fn read_active_database(path: &Path) -> Result<Option<String>, String> {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(format!(
+                "failed to read {}: {error}",
+                path.display()
+            ));
+        }
+    };
+    let database_name = contents.trim();
+    if !is_valid_managed_database_name(database_name) {
+        return Err(format!(
+            "{} contains an invalid database name",
+            path.display()
+        ));
+    }
+    Ok(Some(database_name.to_string()))
+}
+
+async fn connect_selected_or_configured(
+    configured: DatabaseConfig,
+    active_database_file: &Path,
+) -> Result<(DatabaseConfig, PgPool), Box<dyn std::error::Error>> {
+    let mut repair_selection = false;
+    match read_active_database(active_database_file) {
+        Ok(Some(selected)) if selected != configured.database_name => {
+            let candidate = configured.for_database(selected.clone());
+            match create_pool(&candidate).await {
+                Ok(pool) => return Ok((candidate, pool)),
+                Err(error) => {
+                    repair_selection = true;
+                    warn!(
+                        database = selected,
+                        %error,
+                        "saved database is unavailable; using configured database"
+                    );
+                }
+            }
+        }
+        Ok(_) => {}
+        Err(error) => {
+            repair_selection = true;
+            warn!(%error, "saved database selection is invalid; using configured database");
+        }
+    }
+    let pool = create_pool(&configured).await?;
+    if repair_selection && is_valid_managed_database_name(&configured.database_name) {
+        if let Err(error) = persist_active_database(active_database_file, &configured.database_name)
+        {
+            warn!(%error, "failed to repair saved database selection");
+        }
+    }
+    Ok((configured, pool))
 }
 
 pub struct DatabaseRuntime {
     pub pool: PgPool,
     pub config: DatabaseConfig,
     pub postgres_binary_dir: Option<PathBuf>,
+    pub active_database_file: PathBuf,
     #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
     _embedded: Option<PostgreSQL>,
 }
 
 impl DatabaseRuntime {
     pub async fn start(mode: DatabaseMode) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::start_with_selection(mode, false).await
+    }
+
+    pub async fn start_server(mode: DatabaseMode) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::start_with_selection(mode, true).await
+    }
+
+    async fn start_with_selection(
+        mode: DatabaseMode,
+        use_saved_selection: bool,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         match mode {
             DatabaseMode::External => {
-                let config = DatabaseConfig::from_env()?;
-                let pool = create_pool(&config).await?;
+                let configured = DatabaseConfig::from_env()?;
+                let active_database_file = active_database_file(DatabaseMode::External)?;
+                let (config, pool) = if use_saved_selection {
+                    connect_selected_or_configured(configured, &active_database_file).await?
+                } else {
+                    let pool = create_pool(&configured).await?;
+                    (configured, pool)
+                };
                 Ok(Self {
                     pool,
                     config,
                     postgres_binary_dir: None,
+                    active_database_file,
                     #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
                     _embedded: None,
                 })
@@ -129,7 +284,7 @@ impl DatabaseRuntime {
             DatabaseMode::Embedded => {
                 #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
                 {
-                    Self::start_embedded().await
+                    Self::start_embedded(use_saved_selection).await
                 }
                 #[cfg(not(any(feature = "embedded-postgres", feature = "portable-postgres")))]
                 {
@@ -139,9 +294,22 @@ impl DatabaseRuntime {
         }
     }
 
+    pub async fn switch_database(&mut self, database_name: String) -> Result<(), sqlx::Error> {
+        let config = self.config.for_database(database_name);
+        let pool = create_pool(&config).await?;
+        check_connection(&pool).await?;
+        self.pool.close().await;
+        self.pool = pool;
+        self.config = config;
+        Ok(())
+    }
+
     #[cfg(any(feature = "embedded-postgres", feature = "portable-postgres"))]
-    async fn start_embedded() -> Result<Self, Box<dyn std::error::Error>> {
+    async fn start_embedded(
+        use_saved_selection: bool,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let (settings, database_name, max_connections) = embedded_settings()?;
+        let active_database_file = active_database_file(DatabaseMode::Embedded)?;
         let mut postgresql = PostgreSQL::new(settings);
         #[cfg(feature = "portable-postgres")]
         install_portable_postgres(&postgresql.settings().installation_dir)?;
@@ -153,12 +321,18 @@ impl DatabaseRuntime {
         if already_running {
             let settings = postgresql.settings().clone();
             std::mem::forget(postgresql);
-            let config = config_from_embedded(&settings, database_name, max_connections);
-            let pool = create_pool(&config).await?;
+            let configured = config_from_embedded(&settings, database_name, max_connections);
+            let (config, pool) = if use_saved_selection {
+                connect_selected_or_configured(configured, &active_database_file).await?
+            } else {
+                let pool = create_pool(&configured).await?;
+                (configured, pool)
+            };
             return Ok(Self {
                 pool,
                 config,
                 postgres_binary_dir: Some(settings.binary_dir()),
+                active_database_file,
                 _embedded: None,
             });
         }
@@ -170,12 +344,18 @@ impl DatabaseRuntime {
         }
 
         let settings = postgresql.settings().clone();
-        let config = config_from_embedded(&settings, database_name, max_connections);
-        let pool = create_pool(&config).await?;
+        let configured = config_from_embedded(&settings, database_name, max_connections);
+        let (config, pool) = if use_saved_selection {
+            connect_selected_or_configured(configured, &active_database_file).await?
+        } else {
+            let pool = create_pool(&configured).await?;
+            (configured, pool)
+        };
         Ok(Self {
             pool,
             config,
             postgres_binary_dir: Some(settings.binary_dir()),
+            active_database_file,
             _embedded: Some(postgresql),
         })
     }
@@ -297,7 +477,6 @@ fn embedded_password(path: &Path) -> Result<String, Box<dyn std::error::Error>> 
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    use std::io::Write;
     options.open(path)?.write_all(password.as_bytes())?;
     Ok(password)
 }

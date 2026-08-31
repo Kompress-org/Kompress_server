@@ -15,6 +15,9 @@ pub(super) struct Keys {
 }
 
 pub fn init_jwt() -> Result<(), AuthError> {
+    if KEYS.get().is_some() {
+        return Ok(());
+    }
     let secret = std::env::var("JWT_SECRET")
         .map_err(|_| AuthError::ConfigError("JWT_SECRET must be set".to_string()))?;
 

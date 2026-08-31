@@ -34,22 +34,37 @@ pub async fn grant_permission(
 
     validate_grant(pool, &actor, &target, &payload.object, &payload.action).await?;
 
-    let inserted = sqlx::query(
-        r#"
-        INSERT INTO role_permissions (role, object, action)
-        VALUES ($1, $2, $3)
-        ON CONFLICT (role, object, action) DO NOTHING
-        "#,
+    // The permission mutation and session revocation are one PostgreSQL
+    // statement, so users can never retain a session after a committed change.
+    // Descendant roles are included because they inherit the target's grants.
+    let inserted = sqlx::query_scalar::<_, bool>(
+        r#"WITH RECURSIVE inserted AS (
+               INSERT INTO role_permissions (role, object, action)
+               VALUES ($1, $2, $3)
+               ON CONFLICT (role, object, action) DO NOTHING
+               RETURNING role
+           ), affected_roles(name) AS (
+               SELECT $1 WHERE EXISTS (SELECT 1 FROM inserted)
+               UNION ALL
+               SELECT child.name
+               FROM roles child
+               JOIN affected_roles parent ON child.parent = parent.name
+           ), revoked_sessions AS (
+               UPDATE users
+               SET token_epoch = token_epoch + 1
+               WHERE role IN (SELECT name FROM affected_roles)
+               RETURNING id
+           )
+           SELECT EXISTS (SELECT 1 FROM inserted)"#,
     )
     .bind(&target)
     .bind(&payload.object)
     .bind(&payload.action)
-    .execute(pool)
+    .fetch_one(pool)
     .await
-    .map_err(database_error)?
-    .rows_affected();
+    .map_err(database_error)?;
 
-    if inserted > 0 {
+    if inserted {
         audit::succeeded(
             pool,
             AuthEvent::PermissionGranted,
@@ -84,18 +99,34 @@ pub async fn revoke_permission(
         )));
     }
 
-    let removed = sqlx::query(
-        "DELETE FROM role_permissions WHERE role = $1 AND object = $2 AND action = $3",
+    // Keep revocation atomic with removal for the same reason as granting.
+    let removed = sqlx::query_scalar::<_, bool>(
+        r#"WITH RECURSIVE removed AS (
+               DELETE FROM role_permissions
+               WHERE role = $1 AND object = $2 AND action = $3
+               RETURNING role
+           ), affected_roles(name) AS (
+               SELECT $1 WHERE EXISTS (SELECT 1 FROM removed)
+               UNION ALL
+               SELECT child.name
+               FROM roles child
+               JOIN affected_roles parent ON child.parent = parent.name
+           ), revoked_sessions AS (
+               UPDATE users
+               SET token_epoch = token_epoch + 1
+               WHERE role IN (SELECT name FROM affected_roles)
+               RETURNING id
+           )
+           SELECT EXISTS (SELECT 1 FROM removed)"#,
     )
     .bind(&target)
     .bind(&payload.object)
     .bind(&payload.action)
-    .execute(pool)
+    .fetch_one(pool)
     .await
-    .map_err(database_error)?
-    .rows_affected();
+    .map_err(database_error)?;
 
-    if removed == 0 {
+    if !removed {
         return Err(Status::not_found(format!(
             "Role '{}' holds no '{}' grant on '{}'",
             target, payload.action, payload.object

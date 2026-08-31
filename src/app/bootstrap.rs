@@ -7,7 +7,7 @@ use crate::analytics::{
 };
 use crate::auth::grpc::AuthServiceImpl;
 use crate::auth::middleware::AuthLayer;
-use crate::db::DatabaseConfig;
+use crate::db::{DatabaseConfig, DatabaseMode};
 use crate::document_data::grpc::DocumentDataServiceImpl;
 use crate::dump::grpc::BackupServiceImpl;
 use crate::exchange_rates::ecb::grpc::EcbServiceImpl;
@@ -38,18 +38,26 @@ use common::proto::komp_ac::{
     table_validation::table_validation_service_server::TableValidationServiceServer,
     tables_data::tables_data_server::TablesDataServer,
 };
-use std::path::Path;
-use tokio::sync::mpsc;
+use std::{path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}}};
+use tokio::sync::{Mutex, mpsc};
 use tokio::time::{Duration, sleep};
 
 const TABLES_DATA_MAX_DECODING_MESSAGE_SIZE: usize = 128 * 1024 * 1024;
 const SEARCH_INITIALIZATION_RETRY_DELAY: Duration = Duration::from_secs(5);
+static WEB_STARTED: AtomicBool = AtomicBool::new(false);
+
+pub enum ServerExit {
+    Shutdown,
+    SwitchDatabase(String),
+}
 
 pub async fn run_server(
     db_pool: sqlx::PgPool,
     db_config: &DatabaseConfig,
     postgres_binary_dir: Option<&Path>,
-) -> Result<(), Box<dyn std::error::Error>> {
+    active_database_file: &Path,
+    database_mode: DatabaseMode,
+) -> Result<ServerExit, Box<dyn std::error::Error>> {
     super::install_exchange_rate_sources()?;
 
     // Initialize JWT for authentication
@@ -57,7 +65,7 @@ pub async fn run_server(
 
     // Build the authorization policy from the Rust base plus the stored data
     // grants (see auth::rbac for the two-plane model).
-    crate::auth::rbac::init_rbac(&db_pool).await?;
+    crate::auth::rbac::init_or_reload(&db_pool).await?;
 
     let listen_address =
         std::env::var("GRPC_LISTEN_ADDRESS").unwrap_or_else(|_| "[::1]:50051".to_string());
@@ -70,7 +78,7 @@ pub async fn run_server(
     let search_ready_for_init = search_ready.clone();
     let initialization_pool = db_pool.clone();
     let indexer_pool = db_pool.clone();
-    tokio::spawn(async move {
+    let search_task = tokio::spawn(async move {
         loop {
             if let Err(error) = initialize_search_indexes(&initialization_pool).await {
                 tracing::error!(
@@ -97,7 +105,9 @@ pub async fn run_server(
             break;
         }
     });
-    let _post_idempotency_cleanup = spawn_post_idempotency_cleanup(db_pool.clone());
+    let post_idempotency_cleanup = spawn_post_idempotency_cleanup(db_pool.clone());
+    let (switch_database, mut switch_requests) = mpsc::unbounded_channel();
+    let requested_database = Arc::new(Mutex::new(None));
 
     let reflection_service = ReflectionBuilder::configure()
         .register_encoded_file_descriptor_set(FILE_DESCRIPTOR_SET)
@@ -124,7 +134,10 @@ pub async fn run_server(
         db_pool.clone(),
         db_config,
         postgres_binary_dir,
+        active_database_file,
         search_ready.clone(),
+        database_mode,
+        switch_database,
     );
     let document_data_service = DocumentDataServiceImpl {
         db_pool: db_pool.clone(),
@@ -151,13 +164,16 @@ pub async fn run_server(
     // token and rejects one whose session has been revoked, so authentication is
     // a property of being routed to rather than something each handler repeats.
     let auth_layer = AuthLayer::new(db_pool.clone());
-    let _web = web::spawn();
-    let _ecb_importer = if std::env::var_os("DISABLE_ECB_IMPORTER").is_some() {
+    if WEB_STARTED.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+        let _web = web::spawn();
+    }
+    let ecb_importer = if std::env::var_os("DISABLE_ECB_IMPORTER").is_some() {
         None
     } else {
         Some(spawn_ecb_importer(db_pool.clone())?)
     };
 
+    let requested_database_for_shutdown = requested_database.clone();
     Server::builder()
         .add_service(
             auth_layer.wrap(TableStructureServiceServer::new(TableStructureHandler {
@@ -186,10 +202,26 @@ pub async fn run_server(
         .add_service(auth_layer.wrap(Search2Server::new(search2_service)))
         .add_service(auth_layer.wrap(AnalyticsServiceServer::new(analytics_service)))
         .add_service(reflection_service)
-        .serve_with_shutdown(addr, shutdown_signal())
+        .serve_with_shutdown(addr, async move {
+            tokio::select! {
+                _ = shutdown_signal() => {}
+                request = switch_requests.recv() => {
+                    *requested_database_for_shutdown.lock().await = request;
+                }
+            }
+        })
         .await?;
 
-    Ok(())
+    search_task.abort();
+    post_idempotency_cleanup.abort();
+    if let Some(task) = ecb_importer {
+        task.abort();
+    }
+
+    Ok(match requested_database.lock().await.take() {
+        Some(database) => ServerExit::SwitchDatabase(database),
+        None => ServerExit::Shutdown,
+    })
 }
 
 async fn shutdown_signal() {

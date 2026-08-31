@@ -10,7 +10,7 @@ use tracing_subscriber::EnvFilter;
 use server::db::{self, DatabaseMode, DatabaseRuntime};
 use server::dump::{self, DumpConfig};
 use server::exchange_rates::ecb::{EcbImporter, ecb_history_start, latest_verifiable_date};
-use server::run_server;
+use server::{ServerExit, run_server};
 
 mod cli;
 
@@ -29,14 +29,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     match command {
         cli::Command::Server => {
-            let database = DatabaseRuntime::start(mode).await?;
+            let mut database = DatabaseRuntime::start_server(mode).await?;
             db::migrate(&database.pool).await?;
-            run_server(
-                database.pool.clone(),
-                &database.config,
-                database.postgres_binary_dir.as_deref(),
-            )
-            .await?;
+            loop {
+                match run_server(
+                    database.pool.clone(),
+                    &database.config,
+                    database.postgres_binary_dir.as_deref(),
+                    &database.active_database_file,
+                    mode,
+                )
+                .await?
+                {
+                    ServerExit::Shutdown => break,
+                    ServerExit::SwitchDatabase(database_name) => {
+                        match database.switch_database(database_name.clone()).await {
+                            Ok(()) => info!(database = database_name, "switched active database"),
+                            Err(error) => {
+                                if let Err(save_error) = db::persist_active_database(
+                                    &database.active_database_file,
+                                    &database.config.database_name,
+                                ) {
+                                    tracing::error!(%save_error, "failed to restore saved database selection");
+                                }
+                                tracing::error!(database = database_name, %error, "database switch failed; restarting with the previous database");
+                            }
+                        }
+                    }
+                }
+            }
         }
         cli::Command::Migrate => {
             let database = DatabaseRuntime::start(mode).await?;

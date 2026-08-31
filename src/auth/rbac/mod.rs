@@ -62,7 +62,7 @@ pub use objects::{
     WRITE_ACTIONS, action, area, exchange_rate_object, is_exchange_rate_object, is_grantable_object, journal_object,
     object_profile, object_table, profile_object, table_object,
 };
-pub use policy::{effective_permissions, enforce, init_rbac, reload};
+pub use policy::{effective_permissions, enforce, init_or_reload, init_rbac, reload};
 pub use roles::{
     ADMIN, BUILT_IN_ROLES, GUEST, RoleKind, STRUCTURAL_ROLES, SUPERADMIN, is_structural, kind_of,
     outranks, rank,

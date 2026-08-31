@@ -87,7 +87,7 @@ pub async fn assign_user_role(
 
     let updated = sqlx::query_as::<_, StoredUser>(
         r#"
-        UPDATE users SET role = $2 WHERE id = $1
+        UPDATE users SET role = $2, token_epoch = token_epoch + 1 WHERE id = $1
         RETURNING id, username, email, role
         "#,
     )

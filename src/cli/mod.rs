@@ -45,8 +45,9 @@ fn clap_command() -> ClapCommand {
     ClapCommand::new("server")
         .about("Komp Accounting gRPC server and database administration")
         .after_help(
-            "The database is selected at process startup. In embedded mode it defaults to \
-             komp_ac; select another database with RUST_DB_NAME.\n\n\
+            "The long-running server uses the database selected in Server Operations, with \
+             RUST_DB_NAME as its safe startup fallback. One-shot commands always use \
+             RUST_DB_NAME. In embedded mode it defaults to komp_ac.\n\n\
              Restore example:\n  \
              RUST_DB_NAME=restored server restore /path/to/file.dump\n  \
              RUST_DB_NAME=restored server server",
