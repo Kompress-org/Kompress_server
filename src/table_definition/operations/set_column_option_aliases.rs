@@ -120,13 +120,19 @@ pub(crate) async fn set_column_option_aliases_for_actor(
     let mut aliases = Vec::with_capacity(request.aliases.len());
     for requested in request.aliases {
         let requested_value = requested.value.trim();
-        let value = vocabulary.values.iter().find(|value| {
+        let value_from_alias = old_overrides.iter().find(|(_, alias)| {
+            canonical_alias(alias) == canonical_alias(requested_value)
+        }).map(|(value, _)| value.clone());
+        let value = value_from_alias.or_else(|| vocabulary.values.iter().find(|value| {
+            if old_overrides.contains_key(*value) {
+                return false;
+            }
             if vocabulary.case_insensitive {
                 value.eq_ignore_ascii_case(requested_value)
             } else {
                 value.as_str() == requested_value
             }
-        }).cloned().ok_or_else(|| {
+        }).cloned()).ok_or_else(|| {
             Status::invalid_argument(format!(
                 "Unknown option value '{}' for the selected column",
                 requested.value
@@ -228,7 +234,10 @@ pub(crate) async fn set_column_option_aliases_for_actor(
         success: true,
         message: format!("Updated option aliases for {profile_name}.{table_name}"),
         column_id: request.column_id,
-        aliases: effective_aliases,
+        aliases: crate::catalog::option_aliases::public_aliases(
+            &vocabulary.values,
+            &overrides,
+        ),
         row_version,
     })
 }

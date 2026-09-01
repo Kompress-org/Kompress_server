@@ -54,11 +54,87 @@ impl AuthorizedSearchService {
     }
 }
 
+async fn expose_option_aliases(
+    db_pool: &PgPool,
+    profile_name: &str,
+    response: &mut SearchResponse,
+) -> Result<(), Status> {
+    let mut aliases_by_table = HashMap::new();
+    for hit in &mut response.hits {
+        if !aliases_by_table.contains_key(&hit.table_name) {
+            let resolved = crate::catalog::table_resolution::resolve_visible_table(
+                db_pool,
+                profile_name,
+                &hit.table_name,
+            )
+            .await?;
+            let aliases = crate::catalog::option_aliases::load_output_aliases(
+                db_pool,
+                resolved.table_definition_id,
+            )
+            .await?;
+            aliases_by_table.insert(hit.table_name.clone(), aliases);
+        }
+        let Some(aliases) = aliases_by_table.get(&hit.table_name) else {
+            continue;
+        };
+        let mut content = serde_json::from_str::<serde_json::Value>(&hit.content_json)
+            .map_err(|error| crate::error::internal(format!("Invalid indexed row data: {error}")))?;
+        let Some(object) = content.as_object_mut() else {
+            return Err(crate::error::internal("Indexed row data is not an object"));
+        };
+        crate::catalog::option_aliases::expose_json_output_aliases(object, aliases);
+        for (index, column) in hit.row_display_columns.iter().enumerate() {
+            let public_value = match object.get(column) {
+                Some(serde_json::Value::String(value)) => Some(value.clone()),
+                Some(serde_json::Value::Number(value)) => Some(value.to_string()),
+                Some(serde_json::Value::Bool(value)) => Some(value.to_string()),
+                _ => None,
+            };
+            if let Some(public_value) = public_value
+                && let Some(value) = hit.row_display_values.get_mut(index)
+            {
+                *value = public_value;
+            }
+        }
+        hit.content_json = content.to_string();
+    }
+    Ok(())
+}
+
+async fn resolve_option_alias_constraints(
+    db_pool: &PgPool,
+    request: &mut SearchRequest,
+) -> Result<(), Status> {
+    let Some(table_name) = request.table_name.as_deref() else {
+        return Ok(());
+    };
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        db_pool,
+        &request.profile_name,
+        table_name,
+    )
+    .await?;
+    let aliases = crate::catalog::option_aliases::load_output_aliases(
+        db_pool,
+        resolved.table_definition_id,
+    )
+    .await?;
+    for constraint in &mut request.must {
+        constraint.query = crate::catalog::option_aliases::resolve_public_output_alias(
+            &constraint.column,
+            &constraint.query,
+            &aliases,
+        )?;
+    }
+    Ok(())
+}
+
 #[tonic::async_trait]
 impl Searcher for AuthorizedSearchService {
     async fn search(
         &self,
-        request: Request<SearchRequest>,
+        mut request: Request<SearchRequest>,
     ) -> Result<Response<SearchResponse>, Status> {
         let role = rbac::role_of(&self.db_pool, &request).await?;
         let profile_name = request.get_ref().profile_name.clone();
@@ -75,10 +151,13 @@ impl Searcher for AuthorizedSearchService {
                 rbac::action::READ,
             )
             .await?;
+            resolve_option_alias_constraints(&self.db_pool, request.get_mut()).await?;
             if !request.get_ref().free_query.is_empty() || !request.get_ref().must.is_empty() {
                 self.require_ready()?;
             }
-            return self.inner.search(request).await;
+            let mut response = self.inner.search(request).await?;
+            expose_option_aliases(&self.db_pool, &profile_name, response.get_mut()).await?;
+            return Ok(response);
         }
 
         self.require_ready()?;
@@ -105,13 +184,14 @@ impl Searcher for AuthorizedSearchService {
             }
         }
         response.get_mut().hits = visible;
+        expose_option_aliases(&self.db_pool, &profile_name, response.get_mut()).await?;
 
         Ok(response)
     }
 
     async fn count(
         &self,
-        request: Request<SearchRequest>,
+        mut request: Request<SearchRequest>,
     ) -> Result<Response<SearchCountResponse>, Status> {
         let profile_name = request.get_ref().profile_name.clone();
         let table_name = request.get_ref().table_name.clone().ok_or_else(|| {
@@ -125,6 +205,7 @@ impl Searcher for AuthorizedSearchService {
             rbac::action::READ,
         )
         .await?;
+        resolve_option_alias_constraints(&self.db_pool, request.get_mut()).await?;
         self.require_ready()?;
         self.inner.count(request).await
     }

@@ -279,6 +279,7 @@ struct TableReadPlan {
     row_display_columns: Vec<String>,
     link_columns: Vec<LinkColumnPlan>,
     account_binding: Option<AccountBinding>,
+    option_aliases: crate::catalog::option_aliases::OutputAliases,
 }
 
 struct LoadedRowPayload {
@@ -366,6 +367,11 @@ async fn load_table_read_plan(
     // The binding is table metadata, not row data. Resolving it with the rest of
     // the plan keeps account-path exposure from adding a metadata query per row.
     let account_binding = load_account_binding(db_pool, resolved.table_definition_id).await?;
+    let option_aliases = crate::catalog::option_aliases::load_output_aliases(
+        db_pool,
+        resolved.table_definition_id,
+    )
+    .await?;
 
     Ok(TableReadPlan {
         resolved,
@@ -376,6 +382,7 @@ async fn load_table_read_plan(
         row_display_columns,
         link_columns,
         account_binding,
+        option_aliases,
     })
 }
 
@@ -505,6 +512,10 @@ async fn load_link_rows_batch(
             &mut saved_data,
         )
         .await?;
+        crate::catalog::option_aliases::expose_output_aliases(
+            &mut saved_data,
+            &plan.option_aliases,
+        );
         let row_display_columns = public_row_display_columns(plan);
         let saved_display_values = display_values(&saved_data, &row_display_columns);
         let saved = GetTableDataResponse {
@@ -535,6 +546,10 @@ async fn load_link_rows_batch(
                 &mut current_data,
             )
             .await?;
+            crate::catalog::option_aliases::expose_output_aliases(
+                &mut current_data,
+                &plan.option_aliases,
+            );
             Some(GetTableDataResponse {
                 row_display_values: display_values(&current_data, &row_display_columns),
                 data: current_data,
@@ -831,6 +846,7 @@ async fn load_table_data_payload_with_plan(
         &mut data,
     )
     .await?;
+    crate::catalog::option_aliases::expose_output_aliases(&mut data, &plan.option_aliases);
     let row_display_columns = public_row_display_columns(plan);
     let row_display_values = display_values(&data, &row_display_columns);
 

@@ -10,6 +10,7 @@ pub struct AnalyticsColumnMetadata {
     pub field_type: String,
     pub rounding: String,
     pub currency: Option<String>,
+    pub(crate) option_aliases: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +40,7 @@ struct TableRow {
 
 #[derive(sqlx::FromRow)]
 struct ColumnRow {
+    id: i64,
     table_definition_id: i64,
     physical_name: String,
     display_name: String,
@@ -95,7 +97,7 @@ pub async fn load_profile_catalog(
     } else {
         sqlx::query_as::<_, ColumnRow>(
             r#"
-            SELECT table_definition_id, physical_name, display_name, field_type, rounding, currency
+            SELECT id, table_definition_id, physical_name, display_name, field_type, rounding, currency
             FROM table_definition_columns
             WHERE table_definition_id = ANY($1)
             ORDER BY table_definition_id, ordinal
@@ -107,6 +109,21 @@ pub async fn load_profile_catalog(
         .map_err(|error| {
             AnalyticsError::Internal(format!("Column catalog lookup failed: {}", error))
         })?
+    };
+
+    let option_alias_rows = if table_ids.is_empty() {
+        Vec::new()
+    } else {
+        sqlx::query_as::<_, (i64, String, String)>(
+            r#"SELECT alias.column_id, alias.canonical_value, alias.display_alias
+               FROM column_option_value_aliases alias
+               JOIN table_definition_columns column_definition ON column_definition.id = alias.column_id
+               WHERE column_definition.table_definition_id = ANY($1)"#,
+        )
+        .bind(&table_ids)
+        .fetch_all(db_pool)
+        .await
+        .map_err(|error| AnalyticsError::Internal(format!("Option alias catalog lookup failed: {}", error)))?
     };
 
     let link_rows = if table_ids.is_empty() {
@@ -132,6 +149,13 @@ pub async fn load_profile_catalog(
     };
 
     let mut columns_by_table = HashMap::<i64, Vec<AnalyticsColumnMetadata>>::new();
+    let mut option_aliases_by_column = HashMap::<i64, HashMap<String, String>>::new();
+    for (column_id, value, alias) in option_alias_rows {
+        option_aliases_by_column
+            .entry(column_id)
+            .or_default()
+            .insert(value, alias);
+    }
     for row in column_rows {
         columns_by_table
             .entry(row.table_definition_id)
@@ -142,6 +166,7 @@ pub async fn load_profile_catalog(
                 field_type: row.field_type,
                 rounding: row.rounding,
                 currency: row.currency,
+                option_aliases: option_aliases_by_column.remove(&row.id).unwrap_or_default(),
             });
     }
 

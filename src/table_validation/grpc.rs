@@ -75,6 +75,11 @@ impl TableValidationService for TableValidationSvc {
         let rules = repo::get_validations(&self.db, table_def_id)
             .await
             .map_err(|e| crate::error::internal(format!("Failed to fetch rules: {}", e)))?;
+        let option_aliases = crate::catalog::option_aliases::load_output_aliases(
+            &self.db,
+            table_def_id,
+        )
+        .await?;
 
         let mut fields_out = Vec::new();
         for r in rules {
@@ -87,6 +92,10 @@ impl TableValidationService for TableValidationSvc {
                 Ok(mut fv) => {
                     fv.data_key = alias;
                     fv.locked = r.locked;
+                    crate::catalog::option_aliases::expose_validation_aliases(
+                        &mut fv,
+                        &option_aliases,
+                    );
                     if !has_meaningful_validation(&fv) {
                         continue;
                     }
@@ -118,7 +127,17 @@ impl TableValidationService for TableValidationSvc {
         crate::catalog::system_table::reject_system_table_by_id(&self.db, table_def_id).await?;
         let stored_data_key = resolve_data_key(&self.db, table_def_id, &req.data_key).await?;
 
-        if let Some(validation) = req.validation {
+        if let Some(mut validation) = req.validation {
+            validation.data_key = req.data_key.clone();
+            let option_aliases = crate::catalog::option_aliases::load_output_aliases(
+                &self.db,
+                table_def_id,
+            )
+            .await?;
+            crate::catalog::option_aliases::resolve_validation_alias_inputs(
+                &mut validation,
+                &option_aliases,
+            )?;
             if repo::is_field_validation_locked(&self.db, table_def_id, &stored_data_key)
                 .await
                 .map_err(|e| crate::error::internal(format!("DB error: {e}")))?
@@ -245,8 +264,17 @@ impl TableValidationService for TableValidationSvc {
         validate_field_keys_exist(&self.db, table_def_id, keys).await?;
 
         let mut normalized_fields = Vec::with_capacity(req.fields.len());
-        for field in req.fields {
+        let option_aliases = crate::catalog::option_aliases::load_output_aliases(
+            &self.db,
+            table_def_id,
+        )
+        .await?;
+        for mut field in req.fields {
             let data_key = field.data_key.clone();
+            crate::catalog::option_aliases::resolve_validation_alias_inputs(
+                &mut field,
+                &option_aliases,
+            )?;
             let stored_data_key = resolve_data_key(&self.db, table_def_id, &data_key).await?;
             let mut normalized = validate_and_normalize_field_validation(
                 &self.db,
@@ -509,13 +537,23 @@ impl TableValidationService for TableValidationSvc {
         .await
         .map_err(|e| crate::error::internal(format!("DB error: {e}")))?;
 
+        let option_aliases = crate::catalog::option_aliases::load_output_aliases(
+            &self.db,
+            table_def_id,
+        )
+        .await?;
+        let mut public_validation = validation;
+        crate::catalog::option_aliases::expose_validation_aliases(
+            &mut public_validation,
+            &option_aliases,
+        );
         Ok(Response::new(ApplyValidationSetResponse {
             success: true,
             message: format!(
                 "Validation set '{}' applied to {}.{} column {}",
                 set_name, req.profile_name, req.table_name, req.data_key
             ),
-            validation: Some(validation),
+            validation: Some(public_validation),
         }))
     }
 

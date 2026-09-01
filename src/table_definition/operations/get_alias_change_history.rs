@@ -21,6 +21,7 @@ struct AliasChangeHistoryRow {
     option_value: Option<String>,
     old_alias: Option<String>,
     new_alias: Option<String>,
+    current_alias: Option<String>,
     changed_by_user_id: Option<Uuid>,
     changed_by_user_name: Option<String>,
     changed_at: jiff_sqlx::Timestamp,
@@ -61,17 +62,21 @@ pub async fn get_alias_change_history(
     };
 
     let rows = sqlx::query_as::<_, AliasChangeHistoryRow>(
-        r#"SELECT id, change_set_id, alias_kind, profile_name,
-                  table_definition_id, table_name, column_id, column_name,
-                  option_value, old_alias, new_alias, changed_by_user_id,
-                  changed_by_user_name, changed_at
-           FROM alias_change_history
-           WHERE profile_name = $1
-             AND ($2::BIGINT IS NULL OR table_definition_id = $2)
-             AND ($3::BIGINT IS NULL OR column_id = $3)
-             AND ($4::TEXT IS NULL OR alias_kind = $4)
-             AND ($5::TEXT IS NULL OR option_value = $5)
-           ORDER BY changed_at DESC, id DESC
+        r#"SELECT history.id, history.change_set_id, history.alias_kind, history.profile_name,
+                  history.table_definition_id, history.table_name, history.column_id, history.column_name,
+                  history.option_value, history.old_alias, history.new_alias,
+                  current_option.display_alias AS current_alias, history.changed_by_user_id,
+                  history.changed_by_user_name, history.changed_at
+           FROM alias_change_history history
+           LEFT JOIN column_option_value_aliases current_option
+             ON current_option.column_id = history.column_id
+            AND current_option.canonical_value = history.option_value
+           WHERE history.profile_name = $1
+             AND ($2::BIGINT IS NULL OR history.table_definition_id = $2)
+             AND ($3::BIGINT IS NULL OR history.column_id = $3)
+             AND ($4::TEXT IS NULL OR history.alias_kind = $4)
+             AND ($5::TEXT IS NULL OR history.option_value = $5)
+           ORDER BY history.changed_at DESC, history.id DESC
            LIMIT $6"#,
     )
     .bind(&profile_name)
@@ -84,25 +89,35 @@ pub async fn get_alias_change_history(
     .await
     .map_err(|error| crate::error::internal(format!("Failed to fetch alias history: {error}")))?;
 
-    let entries = rows.into_iter().map(|row| AliasChangeHistoryEntry {
-        id: row.id,
-        change_set_id: row.change_set_id.to_string(),
-        alias_kind: match row.alias_kind.as_str() {
-            "column" => AliasChangeKind::Column as i32,
-            "option" => AliasChangeKind::Option as i32,
-            _ => AliasChangeKind::Unspecified as i32,
-        },
-        profile_name: row.profile_name,
-        table_definition_id: row.table_definition_id,
-        table_name: row.table_name,
-        column_id: row.column_id,
-        column_name: row.column_name,
-        option_value: row.option_value,
-        old_alias: row.old_alias,
-        new_alias: row.new_alias,
-        changed_by_user_id: row.changed_by_user_id.map(|id| id.to_string()),
-        changed_by_user_name: row.changed_by_user_name,
-        changed_at: row.changed_at.to_jiff().to_string(),
+    let entries = rows.into_iter().map(|mut row| {
+        if row.current_alias.is_some() {
+            if row.old_alias == row.option_value {
+                row.old_alias = None;
+            }
+            if row.new_alias == row.option_value {
+                row.new_alias = None;
+            }
+        }
+        AliasChangeHistoryEntry {
+            id: row.id,
+            change_set_id: row.change_set_id.to_string(),
+            alias_kind: match row.alias_kind.as_str() {
+                "column" => AliasChangeKind::Column as i32,
+                "option" => AliasChangeKind::Option as i32,
+                _ => AliasChangeKind::Unspecified as i32,
+            },
+            profile_name: row.profile_name,
+            table_definition_id: row.table_definition_id,
+            table_name: row.table_name,
+            column_id: row.column_id,
+            column_name: row.column_name,
+            option_value: row.current_alias.or(row.option_value),
+            old_alias: row.old_alias,
+            new_alias: row.new_alias,
+            changed_by_user_id: row.changed_by_user_id.map(|id| id.to_string()),
+            changed_by_user_name: row.changed_by_user_name,
+            changed_at: row.changed_at.to_jiff().to_string(),
+        }
     }).collect();
 
     Ok(GetAliasChangeHistoryResponse {

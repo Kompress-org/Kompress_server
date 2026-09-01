@@ -389,6 +389,7 @@ mod tests {
     };
     use crate::analytics::error::AnalyticsError;
     use datafusion::arrow::array::{ArrayRef, Int64Array, StringArray};
+    use std::collections::HashMap;
     use std::sync::Arc;
     use tonic::Code;
 
@@ -404,6 +405,7 @@ mod tests {
                 field_type: "link(address_book)".to_string(),
                 rounding: "none".to_string(),
                 currency: None,
+                option_aliases: HashMap::new(),
             }],
             links: vec![AnalyticsLinkMetadata {
                 linked_table: "address_book".to_string(),

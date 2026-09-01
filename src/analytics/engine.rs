@@ -8,7 +8,7 @@ use datafusion::catalog::{CatalogProvider, SchemaProvider};
 use datafusion::execution::memory_pool::FairSpillPool;
 use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
 use datafusion::physical_plan::SendableRecordBatchStream;
-use datafusion::prelude::{SessionConfig, SessionContext, col, lit};
+use datafusion::prelude::{SessionConfig, SessionContext, col, lit, when};
 use datafusion::sql::TableReference;
 use datafusion::sql::parser::{DFParser, Statement};
 use datafusion::sql::sqlparser::ast::{Query, Select, Statement as SqlStatement, Visit, Visitor};
@@ -285,7 +285,17 @@ fn alias_view(
             )));
         }
         ensure_unique_public_name(&mut public_names, &table.table_name, &column.display_name)?;
-        expressions.push(col(&column.physical_name).alias(&column.display_name));
+        let stored = col(&column.physical_name);
+        let public = if let Some((value, alias)) = column.option_aliases.iter().next() {
+            let mut cases = when(stored.clone().eq(lit(value.clone())), lit(alias.clone()));
+            for (value, alias) in column.option_aliases.iter().skip(1) {
+                cases = cases.when(stored.clone().eq(lit(value.clone())), lit(alias.clone()));
+            }
+            cases.otherwise(stored).map_err(map_catalog_error)?
+        } else {
+            stored
+        };
+        expressions.push(public.alias(&column.display_name));
     }
     if provider_names.contains("created_at") {
         ensure_unique_public_name(&mut public_names, &table.table_name, "created_at")?;
@@ -419,10 +429,11 @@ mod tests {
     use crate::analytics::catalog::{
         AnalyticsColumnMetadata, AnalyticsLinkMetadata, AnalyticsTableMetadata,
     };
-    use datafusion::arrow::array::{ArrayRef, BooleanArray, Int64Array};
+    use datafusion::arrow::array::{ArrayRef, BooleanArray, Int64Array, StringArray};
     use datafusion::arrow::datatypes::{DataType, Field, Schema};
     use datafusion::arrow::record_batch::RecordBatch;
     use datafusion::datasource::MemTable;
+    use std::collections::HashMap;
     use datafusion::prelude::SessionContext;
     use std::sync::Arc;
 
@@ -485,6 +496,7 @@ mod tests {
                 field_type: "Integer".to_string(),
                 rounding: "none".to_string(),
                 currency: None,
+                option_aliases: HashMap::new(),
             }],
             links: vec![AnalyticsLinkMetadata {
                 linked_table: "customers".to_string(),
@@ -511,5 +523,57 @@ mod tests {
             .value(0);
         assert_eq!(total, 10);
         assert!(context.sql("SELECT \"1\" FROM invoices").await.is_err());
+    }
+
+    #[tokio::test]
+    async fn view_exposes_only_public_option_aliases() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, false),
+            Field::new("deleted", DataType::Boolean, false),
+            Field::new("1", DataType::Utf8, false),
+        ]));
+        let columns = vec![
+            Arc::new(Int64Array::from(vec![1, 2])) as ArrayRef,
+            Arc::new(BooleanArray::from(vec![false, false])) as ArrayRef,
+            Arc::new(StringArray::from(vec!["draft", "posted"])) as ArrayRef,
+        ];
+        let batch = RecordBatch::try_new(Arc::clone(&schema), columns).unwrap();
+        let provider = Arc::new(MemTable::try_new(schema, vec![vec![batch]]).unwrap());
+        let table = AnalyticsTableMetadata {
+            id: 1,
+            table_name: "orders".to_string(),
+            physical_schema: "sales".to_string(),
+            columns: vec![AnalyticsColumnMetadata {
+                physical_name: "1".to_string(),
+                display_name: "status".to_string(),
+                field_type: "Text".to_string(),
+                rounding: "none".to_string(),
+                currency: None,
+                option_aliases: HashMap::from([(
+                    "draft".to_string(),
+                    "Rozpracované".to_string(),
+                )]),
+            }],
+            links: Vec::new(),
+        };
+        let context = SessionContext::new();
+        let view = alias_view(&context, provider, &table).unwrap();
+        context.register_table("orders", view).unwrap();
+
+        let result = context
+            .sql("SELECT status FROM orders ORDER BY id")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        let statuses = result[0]
+            .column(0)
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+
+        assert_eq!(statuses.value(0), "Rozpracované");
+        assert_eq!(statuses.value(1), "posted");
     }
 }

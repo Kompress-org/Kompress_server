@@ -388,7 +388,7 @@ pub async fn get_profile_details(
                             option_value_aliases: option_values_by_column
                                 .remove(&column_id)
                                 .map(|values| {
-                                    crate::catalog::option_aliases::effective_aliases(
+                                    crate::catalog::option_aliases::public_aliases(
                                         &values,
                                         &option_alias_overrides_by_column
                                             .remove(&column_id)

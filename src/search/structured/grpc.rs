@@ -160,13 +160,34 @@ async fn build_search_query(
                 .map_err(|error| error.to_string())
         })
         .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
+    let option_aliases = crate::catalog::option_aliases::load_output_aliases(
+        db_pool,
+        table_definition_id,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
 
     let mut conditions = vec!["deleted = FALSE".to_string()];
     let mut bind_values = Vec::new();
 
     for filter in &request.column_filters {
+        let mut filter = filter.clone();
+        filter.value = crate::catalog::option_aliases::resolve_public_output_alias(
+            &filter.column_name,
+            &filter.value,
+            &option_aliases,
+        )
+        .map_err(|error| error.message().to_string())?;
+        if let Some(value) = filter.value2.as_mut() {
+            *value = crate::catalog::option_aliases::resolve_public_output_alias(
+                &filter.column_name,
+                value,
+                &option_aliases,
+            )
+            .map_err(|error| error.message().to_string())?;
+        }
         let condition = build_filter_condition(
-            filter,
+            &filter,
             &display_to_physical,
             &column_sql_types,
             &mut bind_values,
@@ -388,6 +409,17 @@ async fn execute_query(
         &physical_to_display_map(column_mappings),
     )
     .await?;
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        pool,
+        profile_name,
+        table_name,
+    )
+    .await?;
+    let option_aliases = crate::catalog::option_aliases::load_output_aliases(
+        pool,
+        resolved.table_definition_id,
+    )
+    .await?;
     let row_display_columns = account_projection.row_display_columns(row_display_columns);
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
 
@@ -443,6 +475,12 @@ async fn execute_query(
                 crate::error::internal(format!("Search id read failed: {}", error))
             })?;
             account_projection.apply(id, &mut remapped_json)?;
+            if let Some(object) = remapped_json.as_object_mut() {
+                crate::catalog::option_aliases::expose_json_output_aliases(
+                    object,
+                    &option_aliases,
+                );
+            }
             // One value per display column, positionally aligned with them, so a
             // column that is NULL for this row stays visible as an empty slot.
             let row_display_values = row_display_columns
