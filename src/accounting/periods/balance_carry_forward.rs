@@ -51,6 +51,7 @@ enum OpeningCarry {
     None,
     SamePath,
     Mapped(Vec<(Vec<String>, Vec<String>)>),
+    Materialized(TransferOpenings),
 }
 
 type ClosedBalanceRow = (Vec<String>, String, Decimal);
@@ -929,6 +930,14 @@ async fn account_aggregate_balances(
     tx: &mut Transaction<'_, Postgres>,
     period: PeriodContext,
 ) -> Result<BTreeMap<Vec<String>, Decimal>, Status> {
+    account_aggregate_balances_with_completeness(tx, period, false).await
+}
+
+async fn account_aggregate_balances_with_completeness(
+    tx: &mut Transaction<'_, Postgres>,
+    period: PeriodContext,
+    require_complete: bool,
+) -> Result<BTreeMap<Vec<String>, Decimal>, Status> {
     let mut cursor = period;
     let mut open_periods = Vec::new();
     let mut visited = BTreeSet::new();
@@ -951,13 +960,26 @@ async fn account_aggregate_balances(
             break;
         };
         let previous = load_period_context(tx, previous_period_id).await?;
+        if previous.currency != cursor.currency {
+            return Err(Status::failed_precondition(format!(
+                "Source profile currency {} does not match target profile currency {}",
+                previous.currency, cursor.currency
+            )));
+        }
+        let known_target_paths = known_account_paths(tx, &cursor).await?;
+        if let Some(transfer) =
+            load_materialized_transfer_openings(tx, &cursor, &previous, &known_target_paths).await?
+        {
+            open_periods.push((cursor, OpeningCarry::Materialized(transfer)));
+            break;
+        }
         let by_mapping =
             uses_explicit_mappings(tx, cursor.id, cursor.schema_id, previous.schema_id).await?;
         if by_mapping {
             let mappings = load_account_mappings(tx, cursor.id).await?;
             let has_mappings = !mappings.is_empty();
             open_periods.push((cursor, OpeningCarry::Mapped(mappings)));
-            if !has_mappings {
+            if !has_mappings && !require_complete {
                 break;
             }
         } else {
@@ -972,6 +994,7 @@ async fn account_aggregate_balances(
             &period,
             carry,
             &aggregate_balances,
+            require_complete,
         )
         .await?;
     }
@@ -983,6 +1006,14 @@ async fn account_aggregate_balances(
 async fn account_denomination_balances(
     tx: &mut Transaction<'_, Postgres>,
     period: PeriodContext,
+) -> Result<BTreeMap<DenominationBalanceKey, Decimal>, Status> {
+    account_denomination_balances_with_completeness(tx, period, false).await
+}
+
+async fn account_denomination_balances_with_completeness(
+    tx: &mut Transaction<'_, Postgres>,
+    period: PeriodContext,
+    require_complete: bool,
 ) -> Result<BTreeMap<DenominationBalanceKey, Decimal>, Status> {
     let mut cursor = period;
     let mut open_periods = Vec::new();
@@ -1010,11 +1041,18 @@ async fn account_denomination_balances(
             break;
         };
         let previous = load_period_context(tx, previous_period_id).await?;
+        let known_target_paths = known_account_paths(tx, &cursor).await?;
+        if let Some(transfer) =
+            load_materialized_transfer_openings(tx, &cursor, &previous, &known_target_paths).await?
+        {
+            open_periods.push((cursor, OpeningCarry::Materialized(transfer)));
+            break;
+        }
         if uses_explicit_mappings(tx, cursor.id, cursor.schema_id, previous.schema_id).await? {
             let mappings = load_account_mappings(tx, cursor.id).await?;
             let has_mappings = !mappings.is_empty();
             open_periods.push((cursor, OpeningCarry::Mapped(mappings)));
-            if !has_mappings {
+            if !has_mappings && !require_complete {
                 break;
             }
         } else {
@@ -1024,8 +1062,14 @@ async fn account_denomination_balances(
     }
 
     for (period, carry) in open_periods.into_iter().rev() {
-        balances = calculate_open_period_denomination_balances(tx, &period, carry, &balances)
-            .await?;
+        balances = calculate_open_period_denomination_balances(
+            tx,
+            &period,
+            carry,
+            &balances,
+            require_complete,
+        )
+        .await?;
     }
     Ok(balances)
 }
@@ -1035,6 +1079,7 @@ async fn calculate_open_period_denomination_balances(
     period: &PeriodContext,
     carry: OpeningCarry,
     previous_balances: &BTreeMap<DenominationBalanceKey, Decimal>,
+    require_complete: bool,
 ) -> Result<BTreeMap<DenominationBalanceKey, Decimal>, Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
     let accounts = crate::accounting::accounts::tracking::resolve_account_tracking_relation(
@@ -1062,6 +1107,7 @@ async fn calculate_open_period_denomination_balances(
         })
         .collect::<Result<BTreeMap<_, _>, Status>>()?;
     let mut balances = BTreeMap::new();
+    let root_period = matches!(&carry, OpeningCarry::None);
 
     match carry {
         OpeningCarry::None => {}
@@ -1076,6 +1122,26 @@ async fn calculate_open_period_denomination_balances(
             }
         }
         OpeningCarry::Mapped(mappings) => {
+            if require_complete {
+                let mapped_sources = mappings
+                    .iter()
+                    .map(|(source, _)| source.clone())
+                    .collect::<Vec<_>>();
+                let uncovered = uncovered_denomination_balances(
+                    previous_balances,
+                    &mapped_sources,
+                );
+                if let Some(((segments, currency), balance)) = uncovered.first() {
+                    return Err(Status::failed_precondition(format!(
+                        "Period {} cannot calculate complete provisional opening balances because its predecessor has {} unmapped nonzero denomination balance(s); first uncovered balance is {:?} {} {}",
+                        period.id,
+                        uncovered.len(),
+                        segments,
+                        balance.normalize(),
+                        currency,
+                    )));
+                }
+            }
             for ((source_segments, currency), balance) in previous_balances {
                 let Some(target_segments) = translated_target_path(source_segments, &mappings)
                 else {
@@ -1090,6 +1156,20 @@ async fn calculate_open_period_denomination_balances(
                     &mut balances,
                     &(target_segments, currency.clone()),
                     *balance,
+                )?;
+            }
+        }
+        OpeningCarry::Materialized(transfer) => {
+            for (segments, currency, balance) in transfer.denomination {
+                ensure_target_denomination(
+                    &segments,
+                    &currency,
+                    &paths_to_currencies,
+                )?;
+                add_denomination_balance(
+                    &mut balances,
+                    &(segments, currency),
+                    balance,
                 )?;
             }
         }
@@ -1136,6 +1216,49 @@ async fn calculate_open_period_denomination_balances(
             &(segments.clone(), currency),
             balance,
         )?;
+    }
+    if root_period {
+        let rows = sqlx::query_as::<_, (i64, String, Decimal)>(sqlx::AssertSqlSafe(format!(
+            r#"SELECT line.account_id,
+                      COALESCE(line.original_currency, journal.currency),
+                      COALESCE(SUM(CASE line.side
+                          WHEN 'debit' THEN COALESCE(line.original_amount, line.amount)
+                          WHEN 'credit' THEN -COALESCE(line.original_amount, line.amount)
+                      END), 0)
+               FROM {} line
+               JOIN {} journal ON journal.id = line.journal_entry_id
+               WHERE journal.accounting_date < $1
+                 AND journal.closed_at IS NOT NULL
+                 AND line.deleted = FALSE
+               GROUP BY line.account_id,
+                        COALESCE(line.original_currency, journal.currency)"#,
+            relations.journal_lines(),
+            relations.general_ledger(),
+        )))
+        .bind(period.start.to_sqlx())
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!(
+                "Failed to aggregate source opening denomination activity: {error}"
+            ))
+        })?;
+        for (account_id, currency, balance) in rows {
+            if currency == period.currency {
+                continue;
+            }
+            let segments = account_paths.get(&account_id).ok_or_else(|| {
+                crate::error::internal(format!(
+                    "Account {account_id} from opening denomination activity is missing from the account hierarchy"
+                ))
+            })?;
+            ensure_target_denomination(segments, &currency, &paths_to_currencies)?;
+            add_denomination_balance(
+                &mut balances,
+                &(segments.clone(), currency),
+                balance,
+            )?;
+        }
     }
     Ok(balances)
 }
@@ -1217,6 +1340,29 @@ async fn load_closed_balance_rows(
     Ok(rows)
 }
 
+async fn load_effective_balance_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    period: &PeriodContext,
+) -> Result<Vec<ClosedBalanceRow>, Status> {
+    match period.status.as_str() {
+        "closed" => load_closed_balance_rows(tx, period).await,
+        "open" => Ok(account_aggregate_balances_with_completeness(
+            tx,
+            period.clone(),
+            true,
+        )
+        .await?
+        .into_iter()
+        .filter(|(_, balance)| !balance.is_zero())
+        .map(|(segments, balance)| (segments, period.currency.clone(), balance))
+        .collect()),
+        status => Err(crate::error::internal(format!(
+            "Accounting period {} has invalid status '{status}'",
+            period.id
+        ))),
+    }
+}
+
 async fn load_closed_denomination_balance_rows(
     tx: &mut Transaction<'_, Postgres>,
     period: &PeriodContext,
@@ -1241,6 +1387,44 @@ async fn load_closed_denomination_balance_rows(
             "Failed to load source denomination balances: {error}"
         ))
     })
+}
+
+async fn load_effective_denomination_balance_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    period: &PeriodContext,
+) -> Result<Vec<ClosedDenominationBalanceRow>, Status> {
+    match period.status.as_str() {
+        "closed" => load_closed_denomination_balance_rows(tx, period).await,
+        "open" => Ok(account_denomination_balances_with_completeness(
+            tx,
+            period.clone(),
+            true,
+        )
+        .await?
+        .into_iter()
+        .filter(|(_, balance)| !balance.is_zero())
+        .map(|((segments, currency), balance)| (segments, currency, balance))
+        .collect()),
+        status => Err(crate::error::internal(format!(
+            "Accounting period {} has invalid status '{status}'",
+            period.id
+        ))),
+    }
+}
+
+async fn known_account_paths(
+    tx: &mut Transaction<'_, Postgres>,
+    period: &PeriodContext,
+) -> Result<BTreeSet<Vec<String>>, Status> {
+    let accounts = crate::accounting::accounts::tracking::resolve_account_tracking_relation(
+        &mut **tx,
+        &period.profile_name,
+    )
+    .await?;
+    Ok(crate::accounting::accounts::tracking::load_account_paths(&mut **tx, &accounts)
+        .await?
+        .into_values()
+        .collect())
 }
 
 fn ensure_closed_balance_currency(
@@ -1280,6 +1464,7 @@ async fn calculate_open_period_balances(
     period: &PeriodContext,
     carry: OpeningCarry,
     previous_aggregates: &BTreeMap<Vec<String>, Decimal>,
+    require_complete: bool,
 ) -> Result<BTreeMap<Vec<String>, Decimal>, Status> {
     let relations = resolve_accounting_relations_for_schema_id(tx, period.schema_id).await?;
     let accounts = crate::accounting::accounts::tracking::resolve_account_tracking_relation(
@@ -1293,6 +1478,7 @@ async fn calculate_open_period_balances(
         .cloned()
         .map(|segments| (segments, Decimal::ZERO))
         .collect::<BTreeMap<_, _>>();
+    let root_period = matches!(&carry, OpeningCarry::None);
 
     let rows = sqlx::query_as::<_, (i64, Decimal)>(sqlx::AssertSqlSafe(format!(
         r#"SELECT line.account_id,
@@ -1322,6 +1508,37 @@ async fn calculate_open_period_balances(
         })?;
         add_decimal_balance(&mut direct_balances, segments, balance)?;
     }
+    if root_period {
+        let rows = sqlx::query_as::<_, (i64, Decimal)>(sqlx::AssertSqlSafe(format!(
+            r#"SELECT line.account_id,
+                      COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'debit'), 0)
+                      - COALESCE(SUM(line.amount) FILTER (WHERE line.side = 'credit'), 0)
+               FROM {} line
+               JOIN {} journal ON journal.id = line.journal_entry_id
+               WHERE journal.accounting_date < $1
+                 AND journal.closed_at IS NOT NULL
+                 AND line.deleted = FALSE
+               GROUP BY line.account_id"#,
+            relations.journal_lines(),
+            relations.general_ledger(),
+        )))
+        .bind(period.start.to_sqlx())
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|error| {
+            crate::error::internal(format!(
+                "Failed to aggregate source opening activity: {error}"
+            ))
+        })?;
+        for (account_id, balance) in rows {
+            let segments = account_paths.get(&account_id).ok_or_else(|| {
+                crate::error::internal(format!(
+                    "Account {account_id} from opening activity is missing from the account hierarchy"
+                ))
+            })?;
+            add_decimal_balance(&mut direct_balances, segments, balance)?;
+        }
+    }
 
     match carry {
         OpeningCarry::None => {}
@@ -1331,12 +1548,49 @@ async fn calculate_open_period_balances(
             }
         }
         OpeningCarry::Mapped(mappings) => {
-            for (source_segments, opening) in direct_account_balances(previous_aggregates)? {
+            let previous_direct_balances = direct_account_balances(previous_aggregates)?;
+            if require_complete {
+                let uncovered = previous_direct_balances
+                    .iter()
+                    .filter(|(segments, balance)| {
+                        !balance.is_zero()
+                            && translated_target_path(segments, &mappings).is_none()
+                    })
+                    .collect::<Vec<_>>();
+                if let Some((segments, balance)) = uncovered.first() {
+                    return Err(Status::failed_precondition(format!(
+                        "Period {} cannot calculate complete provisional opening balances because its predecessor has {} unmapped nonzero balance(s); first uncovered balance is {:?} {} {}",
+                        period.id,
+                        uncovered.len(),
+                        segments,
+                        balance.normalize(),
+                        period.currency,
+                    )));
+                }
+            }
+            for (source_segments, opening) in previous_direct_balances {
                 let Some(target_segments) = translated_target_path(&source_segments, &mappings)
                 else {
                     continue;
                 };
                 add_decimal_balance(&mut direct_balances, &target_segments, opening)?;
+            }
+        }
+        OpeningCarry::Materialized(transfer) => {
+            let aggregates = transfer.book
+                .into_iter()
+                .map(|(segments, currency, balance)| {
+                    if currency != period.currency {
+                        return Err(Status::failed_precondition(format!(
+                            "Accounting transfer opening for period {} uses {}, but the period uses {}",
+                            period.id, currency, period.currency
+                        )));
+                    }
+                    Ok((segments, balance))
+                })
+                .collect::<Result<BTreeMap<_, _>, Status>>()?;
+            for (segments, opening) in direct_account_balances(&aggregates)? {
+                add_decimal_balance(&mut direct_balances, &segments, opening)?;
             }
         }
     }
@@ -2006,7 +2260,7 @@ pub(super) async fn period_opening_balances(
         previous.schema_id,
     )
     .await?;
-    let previous_rows = load_closed_balance_rows(tx, &previous).await?;
+    let previous_rows = load_effective_balance_rows(tx, &previous).await?;
     if !by_mapping {
         return Ok(previous_rows);
     }
@@ -2112,7 +2366,7 @@ pub(super) async fn period_opening_denomination_balances(
     {
         return Ok(transfer.denomination);
     }
-    let previous_rows = load_closed_denomination_balance_rows(tx, &previous).await?;
+    let previous_rows = load_effective_denomination_balance_rows(tx, &previous).await?;
     let by_mapping = uses_explicit_mappings(
         tx,
         target_period_id,
@@ -2141,7 +2395,7 @@ pub(super) async fn period_opening_denomination_balances(
     let uncovered = uncovered_denomination_balances(&previous_balances, &mapped_sources);
     if let Some(((segments, currency), balance)) = uncovered.first() {
         return Err(Status::failed_precondition(format!(
-            "Period {target_period_id} cannot close because predecessor period \
+            "Period {target_period_id} cannot calculate complete opening balances because predecessor period \
              {previous_period_id} has {} unmapped nonzero denomination balance(s); first \
              uncovered balance is {:?} {} {}",
             uncovered.len(),

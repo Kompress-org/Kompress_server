@@ -247,6 +247,144 @@ async fn closed_period_freezes_balances_and_blocks_dated_postings() {
 
 #[tokio::test]
 #[serial_test::serial]
+async fn open_successor_uses_provisional_predecessor_closing_as_its_opening() {
+    let (pool, profile_name) = setup_accounting_db().await;
+    let accountant_id = sqlx::query_scalar::<_, Uuid>(
+        r#"INSERT INTO users (username, role, timezone, phone_country)
+           VALUES ($1, 'accountant', 'Europe/Bratislava', 'SK')
+           RETURNING id"#,
+    )
+    .bind(format!("open-chain-accountant-{}", Uuid::new_v4()))
+    .fetch_one(&pool)
+    .await
+    .expect("accountant must be created");
+
+    let january = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-01-01".to_string(),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+            previous_period_id: None,
+        },
+    )
+    .await
+    .expect("January must configure");
+    let february = configure_accounting_period(
+        &pool,
+        ConfigureAccountingPeriodRequest {
+            profile_name: profile_name.clone(),
+            period_start: "2027-02-01".to_string(),
+            period_type: AccountingPeriodType::Month.into(),
+            period_end: String::new(),
+            previous_period_id: Some(january.id),
+        },
+    )
+    .await
+    .expect("February must configure while January is open");
+
+    let journal = post_journal(
+        &pool,
+        PostJournalRequest {
+            profile_name: profile_name.clone(),
+            journal_id: None,
+            currency: "EUR".to_string(),
+            description: "January activity for a live successor".to_string(),
+            lines: balanced_lines(),
+            journal_name: "OPEN_CHAIN_JAN".to_string(),
+            accounting_date: "2027-01-15".to_string(),
+        },
+    )
+    .await
+    .expect("January journal must post");
+    close_journal(
+        &pool,
+        CloseJournalRequest {
+            profile_name,
+            journal_id: journal.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("January journal must close");
+
+    let provisional = get_trial_balance(
+        &pool,
+        GetTrialBalanceRequest {
+            period_id: february.id,
+        },
+    )
+    .await
+    .expect("an open successor must use its predecessor's provisional closing");
+    let provisional_cash = provisional.rows.iter()
+        .find(|row| row.account == "221")
+        .expect("cash opening must be carried provisionally");
+    assert_eq!(provisional_cash.opening_debit, "1000");
+    assert_eq!(provisional_cash.period_debit, "0");
+    let provisional_receivable = provisional.rows.iter()
+        .find(|row| row.account == "311")
+        .expect("receivable opening must be carried provisionally");
+    assert_eq!(provisional_receivable.opening_credit, "1000");
+    assert_eq!(provisional_receivable.period_credit, "0");
+
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: january.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("January must close");
+    let final_predecessor = get_trial_balance(
+        &pool,
+        GetTrialBalanceRequest {
+            period_id: february.id,
+        },
+    )
+    .await
+    .expect("the successor must switch to its predecessor's frozen closing");
+    let final_cash = final_predecessor.rows.iter()
+        .find(|row| row.account == "221")
+        .expect("cash frozen opening must remain present");
+    let final_receivable = final_predecessor.rows.iter()
+        .find(|row| row.account == "311")
+        .expect("receivable frozen opening must remain present");
+    assert_eq!(final_cash.opening_debit, provisional_cash.opening_debit);
+    assert_eq!(final_receivable.opening_credit, provisional_receivable.opening_credit);
+
+    close_accounting_period(
+        &pool,
+        CloseAccountingPeriodRequest {
+            period_id: february.id,
+        },
+        accountant_id,
+    )
+    .await
+    .expect("February must close only after January is frozen");
+    let frozen_february = list_period_balances(
+        &pool,
+        ListPeriodBalancesRequest {
+            period_id: february.id,
+        },
+    )
+    .await
+    .expect("February's final snapshot must load");
+    let frozen_cash = frozen_february.balances.iter()
+        .find(|balance| balance.account == "221")
+        .expect("February's frozen cash opening must exist");
+    let frozen_receivable = frozen_february.balances.iter()
+        .find(|balance| balance.account == "311")
+        .expect("February's frozen receivable opening must exist");
+    assert_eq!(frozen_cash.opening_balance, "1000");
+    assert_eq!(frozen_receivable.opening_balance, "-1000");
+
+    pool.close().await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
 async fn period_balances_roll_analytic_activity_up_to_the_synthetic_account() {
     let (pool, profile_name) = setup_accounting_db().await;
     let accountant_id = sqlx::query_scalar::<_, Uuid>(
