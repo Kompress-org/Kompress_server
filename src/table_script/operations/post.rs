@@ -19,7 +19,7 @@ use crate::table_script::validation::{
     validate_math_operations_column_types, validate_money_expression,
     validate_no_target_column_self_reference, validate_ledger_effect_targets,
     validate_related_aggregates, validate_script_basic_syntax,
-    validate_script_column_references, validate_target_column,
+    validate_script_column_references, validate_target_column, SYSTEM_COLUMNS,
 };
 
 /// Handles the creation of a new table script with dependency validation.
@@ -59,6 +59,12 @@ pub async fn post_table_script(
     let stored_columns = serde_json::from_value::<Vec<ColumnDefinition>>(table_def.columns.clone())
         .map_err(|error| crate::error::internal(format!("Invalid column metadata: {}", error)))?;
     let requested_target = canonical_alias(&request.target_column);
+    if SYSTEM_COLUMNS.contains(&requested_target.as_str()) {
+        return Err(Status::invalid_argument(format!(
+            "Cannot override system column: {}",
+            requested_target
+        )));
+    }
     request.target_column = stored_columns
         .iter()
         .find(|column| canonical_alias(&column.name) == requested_target)

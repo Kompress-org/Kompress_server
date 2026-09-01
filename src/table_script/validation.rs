@@ -12,7 +12,7 @@ use crate::script_support::link_resolution::LinkResolver;
 use crate::table_script::dependencies::{Dependency, DependencyType};
 use crate::table_definition::models::{has_boolean_ledger, is_ledger_backed};
 
-const SYSTEM_COLUMNS: &[&str] = &["id", "deleted", "created_at", "row_revision"];
+pub(crate) const SYSTEM_COLUMNS: &[&str] = &["id", "deleted", "created_at", "row_revision"];
 
 // Define prohibited data types for Steel script targets (boolean is explicitly allowed)
 const PROHIBITED_TARGET_TYPES: &[&str] = &[
