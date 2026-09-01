@@ -4,7 +4,6 @@ pub mod copy_profile;
 pub mod create_custom_exchange_rates_table;
 pub mod create_invoice_template_table;
 pub mod delete_table;
-pub mod get_column_alias_rename_history;
 pub mod get_alias_change_history;
 pub mod get_profile_details;
 pub mod get_profile_tree;
@@ -24,7 +23,6 @@ pub use create_invoice_template_table::{
     apply_invoice_template_table, create_invoice_template_table,
 };
 pub use delete_table::delete_table;
-pub use get_column_alias_rename_history::get_column_alias_rename_history;
 pub use get_alias_change_history::get_alias_change_history;
 pub use get_profile_details::get_profile_details;
 pub use get_profile_tree::get_profile_tree;

@@ -1,10 +1,10 @@
 use crate::common::{SingleColumnAliasChange, set_single_column_alias, setup_isolated_db};
 use common::proto::komp_ac::table_definition::{
-    ColumnDefinition, DeleteTableRequest, GetColumnAliasRenameHistoryRequest,
+    AliasChangeKind, ColumnDefinition, DeleteTableRequest, GetAliasChangeHistoryRequest,
     PostTableDefinitionRequest,
 };
 use server::table_definition::delete_table;
-use server::table_definition::get_column_alias_rename_history;
+use server::table_definition::get_alias_change_history;
 use server::table_definition::post_table_definition;
 use sqlx::PgPool;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -96,7 +96,7 @@ async fn rename_alias(
 
 #[tokio::test]
 #[parallel(db)]
-async fn get_column_alias_rename_history_returns_entries_and_supports_table_filter() {
+async fn get_alias_change_history_returns_column_entries_and_supports_table_filter() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("history_list");
     let orders_table_id = create_table(&pool, &profile_name, "orders").await;
@@ -113,11 +113,15 @@ async fn get_column_alias_rename_history_returns_entries_and_supports_table_filt
     )
     .await;
 
-    let response = get_column_alias_rename_history(
+    let response = get_alias_change_history(
         &pool,
-        GetColumnAliasRenameHistoryRequest {
+        GetAliasChangeHistoryRequest {
             profile_name: profile_name.clone(),
             table_definition_id: None,
+            column_id: None,
+            alias_kind: AliasChangeKind::Column as i32,
+            option_value: None,
+            limit: 0,
         },
     )
     .await
@@ -126,21 +130,25 @@ async fn get_column_alias_rename_history_returns_entries_and_supports_table_filt
     assert_eq!(response.profile_name, profile_name);
     assert_eq!(response.entries.len(), 3);
     assert_eq!(response.entries[0].table_definition_id, orders_table_id);
-    assert_eq!(response.entries[0].old_column_name, "total_amount");
-    assert_eq!(response.entries[0].new_column_name, "gross_amount");
+    assert_eq!(response.entries[0].old_alias.as_deref(), Some("total_amount"));
+    assert_eq!(response.entries[0].new_alias.as_deref(), Some("gross_amount"));
     assert_eq!(response.entries[1].table_definition_id, invoices_table_id);
-    assert_eq!(response.entries[1].old_column_name, "amount");
-    assert_eq!(response.entries[1].new_column_name, "net_amount");
+    assert_eq!(response.entries[1].old_alias.as_deref(), Some("amount"));
+    assert_eq!(response.entries[1].new_alias.as_deref(), Some("net_amount"));
     assert_eq!(response.entries[2].table_definition_id, orders_table_id);
-    assert_eq!(response.entries[2].old_column_name, "amount");
-    assert_eq!(response.entries[2].new_column_name, "total_amount");
-    assert!(!response.entries[0].created_at.is_empty());
+    assert_eq!(response.entries[2].old_alias.as_deref(), Some("amount"));
+    assert_eq!(response.entries[2].new_alias.as_deref(), Some("total_amount"));
+    assert!(!response.entries[0].changed_at.is_empty());
 
-    let filtered = get_column_alias_rename_history(
+    let filtered = get_alias_change_history(
         &pool,
-        GetColumnAliasRenameHistoryRequest {
+        GetAliasChangeHistoryRequest {
             profile_name: response.profile_name,
             table_definition_id: Some(orders_table_id),
+            column_id: None,
+            alias_kind: AliasChangeKind::Column as i32,
+            option_value: None,
+            limit: 0,
         },
     )
     .await
@@ -157,7 +165,7 @@ async fn get_column_alias_rename_history_returns_entries_and_supports_table_filt
 
 #[tokio::test]
 #[parallel(db)]
-async fn get_column_alias_rename_history_returns_rows_after_table_and_profile_are_deleted() {
+async fn get_alias_change_history_returns_rows_after_table_and_profile_are_deleted() {
     let pool = setup_isolated_db().await;
     let profile_name = unique_profile_name("history_deleted");
     let table_id = create_table(&pool, &profile_name, "orders").await;
@@ -175,11 +183,15 @@ async fn get_column_alias_rename_history_returns_rows_after_table_and_profile_ar
     .await
     .expect("table delete should succeed");
 
-    let response = get_column_alias_rename_history(
+    let response = get_alias_change_history(
         &pool,
-        GetColumnAliasRenameHistoryRequest {
+        GetAliasChangeHistoryRequest {
             profile_name,
             table_definition_id: Some(table_id),
+            column_id: None,
+            alias_kind: AliasChangeKind::Column as i32,
+            option_value: None,
+            limit: 0,
         },
     )
     .await
@@ -187,8 +199,8 @@ async fn get_column_alias_rename_history_returns_rows_after_table_and_profile_ar
 
     assert_eq!(response.entries.len(), 1);
     assert_eq!(response.entries[0].table_definition_id, table_id);
-    assert_eq!(response.entries[0].old_column_name, "amount");
-    assert_eq!(response.entries[0].new_column_name, "total_amount");
+    assert_eq!(response.entries[0].old_alias.as_deref(), Some("amount"));
+    assert_eq!(response.entries[0].new_alias.as_deref(), Some("total_amount"));
 }
 
 #[tokio::test]
@@ -220,14 +232,18 @@ async fn deleting_the_final_table_without_superadmin_authority_keeps_the_profile
 
 #[tokio::test]
 #[parallel(db)]
-async fn get_column_alias_rename_history_rejects_invalid_inputs() {
+async fn get_alias_change_history_rejects_invalid_inputs() {
     let pool = setup_isolated_db().await;
 
-    let blank_err = get_column_alias_rename_history(
+    let blank_err = get_alias_change_history(
         &pool,
-        GetColumnAliasRenameHistoryRequest {
+        GetAliasChangeHistoryRequest {
             profile_name: "   ".to_string(),
             table_definition_id: None,
+            column_id: None,
+            alias_kind: AliasChangeKind::Unspecified as i32,
+            option_value: None,
+            limit: 0,
         },
     )
     .await
@@ -239,11 +255,15 @@ async fn get_column_alias_rename_history_rejects_invalid_inputs() {
         "profile_name cannot have leading or trailing whitespace"
     );
 
-    let negative_err = get_column_alias_rename_history(
+    let negative_err = get_alias_change_history(
         &pool,
-        GetColumnAliasRenameHistoryRequest {
+        GetAliasChangeHistoryRequest {
             profile_name: "valid_profile".to_string(),
             table_definition_id: Some(-1),
+            column_id: None,
+            alias_kind: AliasChangeKind::Unspecified as i32,
+            option_value: None,
+            limit: 0,
         },
     )
     .await

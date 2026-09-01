@@ -3,7 +3,7 @@ use crate::auth::rbac;
 use crate::table_definition::operations::{
     add_table_columns, apply_invoice_template_table, copy_profile,
     create_custom_exchange_rates_table, create_invoice_template_table, delete_table,
-    get_alias_change_history, get_column_alias_rename_history,
+    get_alias_change_history,
     get_profile_details, get_profile_tree, get_table_catalog, list_column_types,
     post_table_definition, put_table_definition, set_column_form_visibility,
     set_column_option_aliases_for_actor, set_column_presentation_for_actor,
@@ -15,8 +15,7 @@ use common::proto::komp_ac::{
         CopyProfileResponse,
         CreateCustomExchangeRatesTableRequest, CreateCustomExchangeRatesTableResponse,
         CreateInvoiceTemplateTableRequest, CreateInvoiceTemplateTableResponse, DeleteTableRequest,
-        DeleteTableResponse, GetColumnAliasRenameHistoryRequest,
-        GetColumnAliasRenameHistoryResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
+        DeleteTableResponse, GetProfileDetailsRequest, GetProfileDetailsResponse,
         GetAliasChangeHistoryRequest, GetAliasChangeHistoryResponse, GetTableCatalogRequest,
         GetTableCatalogResponse, ListColumnTypesResponse,
         PostTableDefinitionRequest, ProfileTreeResponse, PutTableDefinitionRequest,
@@ -135,19 +134,6 @@ impl TableDefinition for TableDefinitionService {
     ) -> Result<Response<CopyProfileResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::PROFILE).await?;
         let response = copy_profile(&self.db_pool, request.into_inner()).await?;
-        Ok(Response::new(response))
-    }
-
-    async fn get_column_alias_rename_history(
-        &self,
-        request: Request<GetColumnAliasRenameHistoryRequest>,
-    ) -> Result<Response<GetColumnAliasRenameHistoryResponse>, Status> {
-        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
-        let response = get_column_alias_rename_history::get_column_alias_rename_history(
-            &self.db_pool,
-            request.into_inner(),
-        )
-        .await?;
         Ok(Response::new(response))
     }
 

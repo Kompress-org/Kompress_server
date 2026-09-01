@@ -425,8 +425,8 @@ async fn set_single_column_alias_records_history_and_keeps_it_after_table_delete
 
     let history_rows = sqlx::query(
         r#"
-        SELECT profile_name, table_definition_id, table_name, old_column_name, new_column_name
-        FROM column_alias_rename_history
+        SELECT profile_name, table_definition_id, table_name, old_alias, new_alias
+        FROM alias_change_history
         WHERE table_definition_id = $1
         ORDER BY id
         "#,
@@ -454,13 +454,13 @@ async fn set_single_column_alias_records_history_and_keeps_it_after_table_delete
         "orders"
     );
     assert_eq!(
-        row.try_get::<String, _>("old_column_name")
-            .expect("old_column_name should exist"),
+        row.try_get::<String, _>("old_alias")
+            .expect("old_alias should exist"),
         "amount"
     );
     assert_eq!(
-        row.try_get::<String, _>("new_column_name")
-            .expect("new_column_name should exist"),
+        row.try_get::<String, _>("new_alias")
+            .expect("new_alias should exist"),
         "total_amount"
     );
 
@@ -476,7 +476,7 @@ async fn set_single_column_alias_records_history_and_keeps_it_after_table_delete
     .expect("table delete should succeed");
 
     let remaining_history = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM column_alias_rename_history WHERE table_definition_id = $1",
+        "SELECT COUNT(*) FROM alias_change_history WHERE table_definition_id = $1",
     )
     .bind(table_id)
     .fetch_one(&pool)
@@ -529,7 +529,7 @@ async fn set_single_column_alias_does_not_record_history_when_transaction_fails(
     assert_eq!(err.code(), Code::AlreadyExists);
 
     let history_count = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM column_alias_rename_history WHERE table_definition_id = $1",
+        "SELECT COUNT(*) FROM alias_change_history WHERE table_definition_id = $1",
     )
     .bind(table_id)
     .fetch_one(&pool)
