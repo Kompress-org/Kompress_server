@@ -38,7 +38,7 @@ async fn search2_accepts_aliases_and_rejects_real_column_names() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -154,7 +154,7 @@ async fn search2_casts_public_link_filters_to_the_physical_bigint_type() {
         post_table_definition(
             &pool,
             PostTableDefinitionRequest {
-                rate_source_id: String::new(),
+                rate_source_id: "ecb".into(),
                 foreign_currencies: Vec::new(),
                 generated_aliases: Vec::new(),
                 global: false,
@@ -219,7 +219,7 @@ async fn registered_search_api_orders_by_alias_and_rejects_a_real_column_name() 
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -317,7 +317,7 @@ async fn legacy_search_omits_row_and_link_version_columns() {
         post_table_definition(
             &pool,
             PostTableDefinitionRequest {
-                rate_source_id: String::new(),
+                rate_source_id: "ecb".into(),
                 foreign_currencies: Vec::new(),
                 generated_aliases: Vec::new(),
                 global: false,
@@ -372,6 +372,7 @@ async fn structured_search_filters_text_numeric_date_and_boolean_without_broad_m
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".to_string(),
             profile_name: profile_name.clone(),
@@ -511,6 +512,7 @@ async fn structured_search_never_resolves_an_identically_named_table_in_another_
         post_table_definition(
             &pool,
             PostTableDefinitionRequest {
+                rate_source_id: "ecb".into(),
                 global: false,
                 accounting_currency: "EUR".to_string(),
                 profile_name: profile_name.clone(),
@@ -580,6 +582,7 @@ async fn duplicate_outbox_delivery_and_indexer_restart_leave_one_search_document
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".to_string(),
             profile_name: profile_name.clone(),

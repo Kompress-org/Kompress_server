@@ -155,7 +155,7 @@ async fn accounting_companions_report_provenance_without_losing_renameability() 
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -226,6 +226,7 @@ async fn managed_accounting_table_names_are_reserved() {
         let error = post_table_definition(
             &pool,
             PostTableDefinitionRequest {
+                rate_source_id: "ecb".into(),
                 global: false,
                 accounting_currency: "EUR".into(),
                 profile_name: profile_name.clone(),
@@ -342,7 +343,7 @@ async fn get_profile_details_describes_generated_phone_columns() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -408,7 +409,7 @@ async fn get_profile_details_describes_generated_iban_columns() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,

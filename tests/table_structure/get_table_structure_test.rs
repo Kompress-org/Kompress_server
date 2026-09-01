@@ -32,7 +32,7 @@ async fn create_table(
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -63,6 +63,7 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             profile_name: profile_name.clone(),
             table_name: "customers".to_string(),
             accounting_currency: "EUR".to_string(),
@@ -185,7 +186,7 @@ async fn accounting_account_link_keeps_its_behavior_after_alias_rename() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,

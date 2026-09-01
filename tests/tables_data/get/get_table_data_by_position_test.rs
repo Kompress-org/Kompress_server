@@ -32,7 +32,7 @@ async fn setup_test_environment(pool: &PgPool) -> (String, String, i64) {
 
     // Use the table definition handler to create the table properly
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,

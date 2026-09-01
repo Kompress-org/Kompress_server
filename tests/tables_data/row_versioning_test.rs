@@ -49,6 +49,7 @@ async fn tantivy_keeps_archives_replaces_current_data_and_survives_alias_renames
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             profile_name: profile.clone(),
             table_name: table_name.clone(),
             columns: vec![column("name", "text")],
@@ -270,6 +271,7 @@ async fn tantivy_paginates_after_rejecting_stale_revisions() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             profile_name: profile.clone(),
             table_name: table_name.clone(),
             columns: vec![column("name", "text")],
@@ -353,6 +355,7 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             profile_name: profile.clone(),
             table_name: addresses.clone(),
             columns: vec![column("name", "text")],
@@ -365,6 +368,7 @@ async fn tantivy_constraints_cover_accounting_and_link_columns() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             profile_name: profile.clone(),
             table_name: entries.clone(),
             columns: vec![
@@ -488,6 +492,7 @@ async fn account_links_resolve_by_internal_id_after_exposing_the_account_path() 
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             profile_name: profile.clone(),
             table_name: table_name.clone(),
             columns: vec![ColumnDefinition {
@@ -637,6 +642,11 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
         post_table_definition(
             &pool,
             PostTableDefinitionRequest {
+                rate_source_id: if profile == &second_profile {
+                    "ecb".to_string()
+                } else {
+                    String::new()
+                },
                 profile_name: profile.clone(),
                 table_name: local_table.to_string(),
                 columns: vec![column("company", &format!("link({global_table})"))],
@@ -719,6 +729,7 @@ async fn archive_keeps_existing_reference_versions_and_advances_new_references()
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".to_string(),
             profile_name: late_profile.clone(),
             table_name: local_table.to_string(),
             columns: vec![column("company", &format!("link({global_table})"))],
@@ -929,6 +940,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             profile_name: profile.clone(),
             table_name: companies.clone(),
             columns: vec![
@@ -946,6 +958,7 @@ async fn profile_table_links_are_versioned_and_require_archiving_too() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             profile_name: profile.clone(),
             table_name: documents.clone(),
             columns: vec![
@@ -1281,6 +1294,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             profile_name: profile.clone(),
             table_name: companies.clone(),
             columns: vec![
@@ -1301,6 +1315,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             profile_name: profile.clone(),
             table_name: products.clone(),
             columns: vec![column("sku", "text")],
@@ -1314,6 +1329,7 @@ async fn batched_links_preserve_typed_values_across_targets_and_position_reads()
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             profile_name: profile.clone(),
             table_name: documents.clone(),
             columns: vec![

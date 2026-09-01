@@ -99,6 +99,7 @@ async fn linked_tables(
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".to_string(),
             global: false,
             profile_name: profile_name.clone(),
             table_name: PARENT_TABLE.to_string(),
@@ -114,6 +115,7 @@ async fn linked_tables(
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             profile_name: profile_name.clone(),
             table_name: CHILD_TABLE.to_string(),

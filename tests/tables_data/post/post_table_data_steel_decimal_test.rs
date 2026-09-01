@@ -71,7 +71,7 @@ async fn discover_steel_decimal_output(
 async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) -> i64 {
     // Create table definition
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -462,7 +462,7 @@ async fn test_scientific_notation_support(pool: PgPool) {
 async fn test_advanced_math_functions(pool: PgPool) {
     // Create a table with advanced math requirements
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -578,7 +578,7 @@ async fn test_advanced_math_functions(pool: PgPool) {
 async fn test_financial_calculations(pool: PgPool) {
     // Create financial calculation table
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,

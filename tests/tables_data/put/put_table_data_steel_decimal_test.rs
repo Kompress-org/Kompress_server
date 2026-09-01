@@ -20,7 +20,7 @@ use server::tables_data::put_table_data;
 async fn setup_test_schema(pool: &PgPool, profile_name: &str, table_name: &str) -> i64 {
     // Create table definition
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -460,7 +460,7 @@ async fn test_put_division_with_precision(pool: PgPool) {
 #[sqlx::test]
 async fn test_put_advanced_math_functions(pool: PgPool) {
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -598,7 +598,7 @@ async fn test_put_advanced_math_functions(pool: PgPool) {
 #[sqlx::test]
 async fn test_put_financial_calculations(pool: PgPool) {
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -965,7 +965,7 @@ async fn test_decimal_precision_behavior(pool: PgPool) {
 
     // Create table with high precision decimal
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -1112,7 +1112,7 @@ async fn setup_test_schema_via_handler(
     println!("📋 Creating table schema: {}.{}", profile_name, table_name);
 
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,

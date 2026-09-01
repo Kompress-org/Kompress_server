@@ -304,7 +304,7 @@ async fn accounting_transfer_connectors_remain_non_renameable() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -350,7 +350,7 @@ async fn accounting_account_link_alias_is_renameable() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -870,7 +870,7 @@ async fn a_link_is_aliased_and_renamed_like_any_other_column() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -1073,7 +1073,7 @@ async fn a_column_alias_may_end_in_id() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -1118,7 +1118,7 @@ async fn a_link_is_returned_once_and_never_by_its_ordinal() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -1210,7 +1210,7 @@ async fn a_table_name_may_end_in_id() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -1320,7 +1320,7 @@ async fn renaming_a_link_alias_leaves_the_scripts_that_travel_it_alone() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,

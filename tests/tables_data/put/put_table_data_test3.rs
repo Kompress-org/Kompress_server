@@ -57,7 +57,7 @@ async fn create_advanced_data_type_table(
     profile_name: &str
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -91,7 +91,7 @@ async fn create_foreign_key_test_tables(
 ) -> Result<(), tonic::Status> {
     // Create category table first (no dependencies)
     let category_def = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -109,7 +109,7 @@ async fn create_foreign_key_test_tables(
 
     // Create product table with required link to category
     let product_def = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -136,7 +136,7 @@ async fn create_foreign_key_test_tables(
 
     // Create order table with required link to product and optional link to category
     let order_def = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -181,7 +181,7 @@ async fn create_integer_robustness_tables(
 ) -> Result<(), tonic::Status> {
     // Table with both INTEGER and BIGINT columns
     let mixed_def = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -202,7 +202,7 @@ async fn create_integer_robustness_tables(
 
     // Table with only BIGINT columns
     let bigint_def = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -221,7 +221,7 @@ async fn create_integer_robustness_tables(
 
     // Table with only INTEGER columns
     let integer_def = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -247,7 +247,7 @@ async fn create_financial_update_table(
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,

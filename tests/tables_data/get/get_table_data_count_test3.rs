@@ -11,7 +11,7 @@ async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
 
     // Create parent table first
     let parent_request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -32,7 +32,7 @@ async fn test_table_with_foreign_keys(#[future] pool: PgPool) {
 
     // Create child table with link to parent
     let child_request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -129,7 +129,7 @@ async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
     // Create three parent tables
     for table_name in ["users", "categories", "tags"] {
         let request = PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -150,7 +150,7 @@ async fn test_multiple_foreign_keys(#[future] pool: PgPool) {
 
     // Create child table with links to all three parents
     let child_request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -260,7 +260,7 @@ async fn test_table_with_nullable_foreign_key(#[future] pool: PgPool) {
 
     // Create parent table
     let parent_request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -280,7 +280,7 @@ async fn test_table_with_nullable_foreign_key(#[future] pool: PgPool) {
 
     // Create a child table with a link column.
     let child_request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -362,7 +362,7 @@ async fn test_performance_stress_large_dataset(#[future] pool: PgPool) {
 
     // Create table
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -445,7 +445,7 @@ async fn test_maximum_identifier_lengths(#[future] pool: PgPool) {
     let max_table_name = "b".repeat(MAX_TABLE_NAME_LENGTH);
 
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -503,7 +503,7 @@ async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
 
     // Create first table (no dependencies)
     let request_a = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -524,7 +524,7 @@ async fn test_complex_schema_hierarchy(#[future] pool: PgPool) {
     // Create subsequent tables with dependencies
     for i in 1..tables.len() {
         let request = PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -611,7 +611,7 @@ async fn test_concurrent_insert_and_count(#[future] pool: PgPool) {
 
     // Create table
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -719,7 +719,7 @@ async fn test_edge_case_all_records_deleted(#[future] pool: PgPool) {
 
     // Create table
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -783,7 +783,7 @@ async fn test_cross_schema_isolation(#[future] pool: PgPool) {
     // Create identical tables in two different schemas
     for profile_name in [&profile1, &profile2] {
         let request = PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,

@@ -13,7 +13,6 @@ use sqlx::{Connection, Executor, PgConnection, PgPool, Row, postgres::PgPoolOpti
 use tonic::Code;
 // Add these two new use statements for the isolation logic
 use dotenvy;
-use rand::Rng;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use std::env;
@@ -94,7 +93,7 @@ async fn closed_pool(#[future] pool: PgPool) -> PgPool {
 async fn pool_with_preexisting_table(#[future] pool: PgPool) -> PgPool {
     let pool = pool.await;
     let create_customers_req = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -243,7 +242,7 @@ async fn test_create_table_success(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -325,7 +324,7 @@ async fn test_create_table_with_link(#[future] pool_with_preexisting_table: PgPo
     // Arrange
     let pool = pool_with_preexisting_table.await;
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -378,6 +377,7 @@ async fn test_fail_on_duplicate_table_name(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -410,6 +410,7 @@ async fn test_fail_on_duplicate_table_name(#[future] pool: PgPool) {
 async fn test_fail_on_invalid_table_name(#[future] pool: PgPool) {
     let pool = pool.await;
     let mut request = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -433,6 +434,7 @@ async fn test_fail_on_invalid_column_type(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -465,6 +467,7 @@ async fn test_fail_on_index_for_nonexistent_column(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -499,6 +502,7 @@ async fn test_fail_on_link_to_nonexistent_table(#[future] pool: PgPool) {
     // Arrange
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -534,6 +538,7 @@ async fn test_database_error_on_closed_pool(#[future] closed_pool: PgPool) {
     // Arrange
     let pool = closed_pool.await;
     let request = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: unique_profile_name(),
@@ -559,6 +564,7 @@ async fn test_fail_on_invalid_column_names(#[future] pool: PgPool) {
     let bad_names = vec!["1col", "_col", "col name", "col-name", ""];
     for name in bad_names {
         let request = PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
@@ -587,6 +593,7 @@ async fn test_fail_on_invalid_column_names(#[future] pool: PgPool) {
 async fn test_fail_on_system_column_name(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -615,7 +622,7 @@ async fn test_fail_on_system_column_name(#[future] pool: PgPool) {
 async fn accounting_table_rejects_user_account_column(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -660,6 +667,7 @@ async fn test_invalid_characters_are_rejected(#[future] pool: PgPool) {
     // RENAMED: was test_name_sanitization
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -695,6 +703,7 @@ async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
     // RENAMED: was test_sanitization_of_unicode_and_special_chars
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -729,6 +738,7 @@ async fn test_unicode_characters_are_rejected(#[future] pool: PgPool) {
 async fn test_sql_injection_attempts_are_rejected(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -780,6 +790,7 @@ async fn concurrent_local_and_global_creation_cannot_claim_the_same_name(
         ..Default::default()
     };
     let local = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         profile_name: profile_name.clone(),
         table_name: table_name.clone(),
         columns: vec![column.clone()],
@@ -825,6 +836,7 @@ async fn accounting_system_tables_are_provisioned_only_by_an_account_catalog(
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             profile_name: profile_name.clone(),
             table_name: "ordinary_rows".into(),
             accounting_currency: "EUR".into(),

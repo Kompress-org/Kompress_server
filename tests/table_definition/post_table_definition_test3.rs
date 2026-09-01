@@ -35,7 +35,7 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
     let orders_table = format!("orders_collision_{}", unique_id);
 
     let customers_request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -55,7 +55,7 @@ async fn test_fail_on_column_name_collision_with_fk(#[future] pool: PgPool) {
 
     let fk_column_name = customers_table.to_string();
     let request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -104,6 +104,7 @@ async fn test_fail_on_duplicate_column_names_in_request(#[future] pool: PgPool) 
     let pool = pool.await;
     let table_name = "duplicate_cols";
     let request = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -139,6 +140,7 @@ async fn test_fail_on_duplicate_indexes_in_request(#[future] pool: PgPool) {
     let pool = pool.await;
     let table_name = "duplicate_indexes";
     let request = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -171,6 +173,7 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
     let table_name = "my_invoices";
 
     let create_req = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -190,6 +193,7 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
     )));
 
     let link_req_success = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -221,6 +225,7 @@ async fn test_link_to_sanitized_table_name(#[future] pool: PgPool) {
 async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -250,6 +255,7 @@ async fn test_fail_on_true_self_referential_link(#[future] pool: PgPool) {
 async fn test_behavior_on_empty_profile_name(#[future] pool: PgPool) {
     let pool = pool.await;
     let request = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: "".into(),
@@ -283,6 +289,7 @@ async fn test_race_condition_on_table_creation(#[future] pool: PgPool) {
         .as_nanos();
 
     let request1 = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: format!("concurrent_profile_{}", unique_id),

@@ -108,6 +108,7 @@ async fn invoice_and_lines(pool: &PgPool) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: PROFILE.to_string(),
@@ -122,6 +123,7 @@ async fn invoice_and_lines(pool: &PgPool) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: PROFILE.to_string(),

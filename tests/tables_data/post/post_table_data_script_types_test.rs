@@ -18,7 +18,7 @@ async fn create_text_script_table(pool: &PgPool) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,
@@ -80,7 +80,7 @@ async fn create_money_script_table(pool: &PgPool) {
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: Vec::new(),
             global: false,

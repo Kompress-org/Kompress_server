@@ -6,7 +6,6 @@ use common::proto::komp_ac::table_definition::{
 use common::proto::komp_ac::tables_data::{PostTableDataRequest, PostTableDataResponse};
 use prost_types::Value;
 use prost_types::value::Kind;
-use rand::Rng;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use rstest::{fixture, rstest};
@@ -50,7 +49,7 @@ async fn create_adresar_table(
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,

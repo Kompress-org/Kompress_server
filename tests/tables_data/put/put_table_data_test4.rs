@@ -42,7 +42,7 @@ async fn create_comprehensive_integer_tables(
 
     // Table with both INTEGER and BIGINT columns for comprehensive testing
     let mixed_def = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -65,7 +65,7 @@ async fn create_comprehensive_integer_tables(
 
     // Table with only BIGINT columns for edge case testing
     let bigint_def = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -85,7 +85,7 @@ async fn create_comprehensive_integer_tables(
 
     // Table with only INTEGER columns for boundary testing
     let integer_def = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -122,7 +122,7 @@ async fn create_advanced_decimal_table(
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -151,7 +151,7 @@ async fn create_performance_stress_table(
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,

@@ -17,6 +17,7 @@ async fn copying_an_accounting_table_copies_its_system_infrastructure() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             profile_name: source_profile.clone(),
             table_name: table_name.to_string(),

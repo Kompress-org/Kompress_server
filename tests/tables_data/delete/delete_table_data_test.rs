@@ -2,7 +2,6 @@
 
 use futures::future::join_all;
 use prost_types::{Value, value::Kind};
-use rand::Rng;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use rstest::{fixture, rstest};
@@ -122,7 +121,7 @@ async fn existing_table(
 
     // Use post_table_definition instead of manual table creation
     let table_def_request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -226,7 +225,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
     let product_table = format!("products_adv_del_{}", unique_id);
 
     let category_def = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -247,7 +246,7 @@ async fn advanced_delete_context() -> AdvancedDeleteContext {
     post_table_definition(&pool, category_def).await.unwrap();
 
     let product_def = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,

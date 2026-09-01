@@ -53,6 +53,7 @@ async fn setup_quantity_tables(pool: &PgPool, indexer_tx: &mpsc::Sender<IndexCom
     post_table_definition(
         pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: PROFILE.to_string(),

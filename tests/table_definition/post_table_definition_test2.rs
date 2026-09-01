@@ -22,6 +22,7 @@ async fn test_field_type_mapping_various_casing(#[future] pool: PgPool) {
     for (i, &(input, expected_sql, expected_db)) in cases.iter().enumerate() {
         let tbl = format!("ftm_{}", i);
         let req = PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
@@ -70,6 +71,7 @@ async fn test_fail_on_invalid_index_names(#[future] pool: PgPool) {
 
     for (idx, expected_error) in test_cases {
         let req = PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
@@ -104,6 +106,7 @@ async fn test_fail_on_invalid_index_names(#[future] pool: PgPool) {
 async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
     let pool = pool.await;
     let valid = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -115,6 +118,7 @@ async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
 
     for name in ["_tbl", "tbl_", "-tbl", "tbl-"] {
         let req = PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
@@ -137,6 +141,7 @@ async fn test_fail_on_more_invalid_table_names(#[future] pool: PgPool) {
 async fn test_name_sanitization(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -169,6 +174,7 @@ async fn test_create_minimal_table(#[future] pool: PgPool) {
     let pool = pool.await;
     let profile_name = unique_profile_name();
     let req = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: profile_name.clone().into(),
@@ -212,6 +218,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
 
     // Create customers table
     let customers_req = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -229,6 +236,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
 
     // Create suppliers table
     let suppliers_req = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -246,6 +254,7 @@ async fn test_nullable_and_multiple_links(#[future] pool: PgPool) {
 
     // Create orders table that links to both
     let orders_req = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -315,7 +324,7 @@ async fn test_multiple_links_to_the_same_table(#[future] pool: PgPool) {
 
     // Create the prerequisite table
     let prereq_req = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -332,7 +341,7 @@ async fn test_multiple_links_to_the_same_table(#[future] pool: PgPool) {
 
     // Now, test the duplicate link scenario
     let req = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -374,6 +383,7 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
@@ -387,6 +397,7 @@ async fn test_self_referential_link(#[future] pool: PgPool) {
     let resp = post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
@@ -428,6 +439,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_a.clone(),
@@ -447,6 +459,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_b.clone(),
@@ -465,6 +478,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_b,
@@ -484,6 +498,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
     let err = post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: profile_a,
@@ -518,6 +533,7 @@ async fn test_cross_profile_uniqueness_and_link_isolation(#[future] pool: PgPool
 async fn test_sql_injection_sanitization(#[future] pool: PgPool) {
     let pool = pool.await;
     let req = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -550,6 +566,7 @@ async fn test_reserved_column_shadowing(#[future] pool: PgPool) {
     let pool = pool.await;
     for col in &["id", "deleted", "created_at"] {
         let req = PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: test_profile_name(&pool).await,
@@ -574,6 +591,7 @@ async fn test_long_identifier_length(#[future] pool: PgPool) {
     let pool = pool.await;
     let long = "a".repeat(64);
     let req = PostTableDefinitionRequest {
+        rate_source_id: "ecb".into(),
         global: false,
         accounting_currency: "EUR".into(),
         profile_name: test_profile_name(&pool).await,
@@ -611,7 +629,7 @@ async fn test_table_name_leaves_room_for_its_index_names(#[future] pool: PgPool)
         currency: String::new(),
     };
     let definition = |table_name: String| PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -659,6 +677,7 @@ async fn test_repeated_profile_insertion(#[future] pool: PgPool) {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: prof.clone().into(),
@@ -672,6 +691,7 @@ async fn test_repeated_profile_insertion(#[future] pool: PgPool) {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
+            rate_source_id: "ecb".into(),
             global: false,
             accounting_currency: "EUR".into(),
             profile_name: prof.clone().into(),

@@ -14,7 +14,6 @@ use server::tables_data::post_table_data;
 // The put_table_data handler is the function we are testing.
 use crate::common::{SingleColumnAliasChange, set_single_column_alias, resolve_db_column_name, resolve_db_column_names, setup_test_db};
 use futures;
-use rand::Rng;
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use rust_decimal_macros::dec;
@@ -61,7 +60,7 @@ async fn create_adresar_table(
     profile_name: &str,
 ) -> Result<(), tonic::Status> {
     let table_def_request = PostTableDefinitionRequest {
-        rate_source_id: String::new(),
+        rate_source_id: "ecb".into(),
         foreign_currencies: Vec::new(),
         generated_aliases: Vec::new(),
         global: false,
@@ -674,7 +673,7 @@ async fn renamed_phone_parent_and_companions_remain_connected_on_put() {
     post_table_definition(
         &pool,
         PostTableDefinitionRequest {
-            rate_source_id: String::new(),
+            rate_source_id: "ecb".into(),
             foreign_currencies: Vec::new(),
             generated_aliases: vec![
                 GeneratedColumnAlias {
