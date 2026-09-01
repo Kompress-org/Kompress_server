@@ -3,10 +3,16 @@
 use rand::RngExt;
 use rand::distr::Alphanumeric;
 use server::auth::{jwt::Claims, middleware::AuthenticatedUser, rbac};
-use sqlx::migrate::{Migration, Migrator};
-use sqlx::{Connection, Executor, PgConnection, PgPool, Row, SqlSafeStr, postgres::PgPoolOptions};
+use sqlx::{
+    Connection, Executor, PgConnection, PgPool, Row,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
 use std::collections::HashMap;
 use std::env;
+use std::future::Future;
+use std::pin::Pin;
+use std::str::FromStr;
+use std::sync::OnceLock;
 use tonic::Request;
 use uuid::Uuid;
 
@@ -122,45 +128,64 @@ async fn get_root_connection() -> PgConnection {
         .expect("Failed to create root connection to test database")
 }
 
+type DatabaseCleanup = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+fn database_cleanup_sender() -> &'static tokio::sync::mpsc::UnboundedSender<DatabaseCleanup> {
+    static SENDER: OnceLock<tokio::sync::mpsc::UnboundedSender<DatabaseCleanup>> = OnceLock::new();
+
+    SENDER.get_or_init(|| {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<DatabaseCleanup>();
+        std::thread::Builder::new()
+            .name("test-database-cleanup".into())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("Failed to create test database cleanup runtime");
+                runtime.block_on(async move {
+                    while let Some(cleanup) = receiver.recv().await {
+                        tokio::spawn(cleanup);
+                    }
+                });
+            })
+            .expect("Failed to start test database cleanup thread");
+        sender
+    })
+}
+
+fn register_database_cleanup(pool: &PgPool, database_name: String) {
+    let close_event = pool.close_event();
+    database_cleanup_sender()
+        .send(Box::pin(async move {
+            close_event.await;
+            let mut root_conn = get_root_connection().await;
+            root_conn
+                .execute(sqlx::AssertSqlSafe(format!(
+                    "DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)",
+                    database_name
+                )))
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("Failed to drop isolated test database {database_name}: {error}")
+                });
+        }))
+        .unwrap_or_else(|_| panic!("Failed to register isolated test database cleanup"));
+}
+
 /// The primary test setup function.
-/// Creates a new, unique schema and returns a connection pool that is scoped to that schema.
+/// Creates a new, unique database and returns a connection pool scoped to that database.
 /// This is the key to test isolation.
 pub async fn setup_isolated_db() -> PgPool {
     setup_isolated_db_with_max_connections(5).await
-}
-
-fn isolated_test_migrator() -> Migrator {
-    let migrations = sqlx::migrate!()
-        .iter()
-        .map(|migration| {
-            let sql = migration
-                .sql
-                .as_str()
-                .replace(
-                    "CREATE FUNCTION public.",
-                    "CREATE OR REPLACE FUNCTION public.",
-                );
-
-            Migration::new(
-                migration.version,
-                migration.description.clone(),
-                migration.migration_type,
-                sqlx::AssertSqlSafe(sql).into_sql_str(),
-                migration.no_tx,
-            )
-        })
-        .collect();
-
-    Migrator::with_migrations(migrations)
 }
 
 pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> PgPool {
     server::app::install_exchange_rate_sources().expect("Exchange-rate sources must install");
     let mut root_conn = get_root_connection().await;
 
-    // Make schema names more unique - include timestamp + random
-    let schema_name = format!(
-        "test_{}_{}",
+    let database_name = format!(
+        "komp_ac_test_{}_{}_{}",
+        std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -175,33 +200,46 @@ pub async fn setup_isolated_db_with_max_connections(max_connections: u32) -> PgP
 
     root_conn
         .execute(sqlx::AssertSqlSafe(format!(
-            "CREATE SCHEMA \"{}\"",
-            schema_name
+            "CREATE DATABASE \"{}\"",
+            database_name
         )))
         .await
-        .unwrap_or_else(|_| panic!("Failed to create schema: {}", schema_name));
+        .unwrap_or_else(|error| {
+            panic!("Failed to create isolated test database {database_name}: {error}")
+        });
 
-    let pool = PgPoolOptions::new()
+    let connect_options = PgConnectOptions::from_str(&get_database_url())
+        .expect("TEST_DATABASE_URL must be a valid PostgreSQL URL")
+        .database(&database_name);
+
+    let pool_result = PgPoolOptions::new()
         .max_connections(max_connections)
-        .after_connect(move |conn, _meta| {
-            let schema_name = schema_name.clone();
-            Box::pin(async move {
-                conn.execute(sqlx::AssertSqlSafe(format!(
-                    "SET search_path TO \"{}\", \"public\"",
-                    schema_name
+        .connect_with(connect_options)
+        .await;
+    let pool = match pool_result {
+        Ok(pool) => pool,
+        Err(error) => {
+            root_conn
+                .execute(sqlx::AssertSqlSafe(format!(
+                    "DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)",
+                    database_name
                 )))
-                .await?;
-                Ok(())
-            })
-        })
-        .connect(&get_database_url())
-        .await
-        .expect("Failed to create isolated pool");
+                .await
+                .unwrap_or_else(|drop_error| {
+                    panic!(
+                        "Failed to connect to isolated test database {database_name}: {error}; \
+                         cleanup also failed: {drop_error}"
+                    )
+                });
+            panic!("Failed to connect to isolated test database {database_name}: {error}");
+        }
+    };
+    register_database_cleanup(&pool, database_name);
 
-    isolated_test_migrator()
+    sqlx::migrate!()
         .run(&pool)
         .await
-        .expect("Migrations failed in isolated schema");
+        .expect("Migrations failed in isolated database");
 
     create_test_profile(&pool).await;
 
