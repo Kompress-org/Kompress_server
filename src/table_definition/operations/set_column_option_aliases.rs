@@ -1,5 +1,3 @@
-use crate::column_types::account_group::ACCOUNT_BALANCE_SIDES;
-use crate::table_definition::models::ACCOUNT_BALANCE_SIDE_FIELD_TYPE;
 use common::alias::canonical_alias;
 use common::proto::komp_ac::table_definition::{
     OptionValueAlias, SetColumnOptionAliasesRequest, SetColumnOptionAliasesResponse,
@@ -47,9 +45,14 @@ pub async fn set_column_option_aliases(
     }
 
     let column = sqlx::query(
-        r#"SELECT field_type
-           FROM table_definition_columns
-           WHERE id = $1 AND table_definition_id = $2"#,
+        r#"SELECT column_definition.field_type, column_definition.physical_name,
+                  validation.config
+           FROM table_definition_columns column_definition
+           LEFT JOIN table_validation_rules validation
+             ON validation.table_def_id = column_definition.table_definition_id
+            AND validation.data_key = column_definition.physical_name
+           WHERE column_definition.id = $1
+             AND column_definition.table_definition_id = $2"#,
     )
     .bind(request.column_id)
     .bind(resolved.table_definition_id)
@@ -60,13 +63,24 @@ pub async fn set_column_option_aliases(
     let field_type: String = column
         .try_get("field_type")
         .map_err(|error| crate::error::internal(format!("Invalid column metadata: {error}")))?;
-    if field_type != ACCOUNT_BALANCE_SIDE_FIELD_TYPE {
-        return Err(Status::failed_precondition(
-            "Option aliases are currently supported only for account_balance_side columns",
-        ));
-    }
+    let physical_name: String = column
+        .try_get("physical_name")
+        .map_err(|error| crate::error::internal(format!("Invalid column metadata: {error}")))?;
+    let config: Option<serde_json::Value> = column
+        .try_get("config")
+        .map_err(|error| crate::error::internal(format!("Invalid column validation: {error}")))?;
+    let vocabulary = crate::catalog::option_aliases::option_vocabulary(
+        &field_type,
+        &physical_name,
+        config,
+    )?
+    .ok_or_else(|| {
+        Status::failed_precondition(
+            "Option aliases are supported only for columns with allowed values",
+        )
+    })?;
 
-    let canonical_values = ACCOUNT_BALANCE_SIDES
+    let canonical_values = vocabulary.values
         .iter()
         .map(|value| canonical_alias(value))
         .collect::<HashSet<_>>();
@@ -74,13 +88,19 @@ pub async fn set_column_option_aliases(
     let mut seen_aliases = HashSet::new();
     let mut aliases = Vec::with_capacity(request.aliases.len());
     for requested in request.aliases {
-        let value = requested.value.trim().to_ascii_lowercase();
-        if !ACCOUNT_BALANCE_SIDES.contains(&value.as_str()) {
-            return Err(Status::invalid_argument(format!(
-                "Unknown account balance side '{}'; expected debit, credit, or either",
+        let requested_value = requested.value.trim();
+        let value = vocabulary.values.iter().find(|value| {
+            if vocabulary.case_insensitive {
+                value.eq_ignore_ascii_case(requested_value)
+            } else {
+                value.as_str() == requested_value
+            }
+        }).cloned().ok_or_else(|| {
+            Status::invalid_argument(format!(
+                "Unknown option value '{}' for the selected column",
                 requested.value
-            )));
-        }
+            ))
+        })?;
         if !seen_values.insert(value.clone()) {
             return Err(Status::invalid_argument(format!(
                 "Option value '{value}' appears more than once"
@@ -90,6 +110,9 @@ pub async fn set_column_option_aliases(
             &requested.alias,
             "Option alias",
         )?;
+        if alias == value {
+            continue;
+        }
         let canonical = canonical_alias(&alias);
         if canonical_values.contains(&canonical) {
             return Err(Status::invalid_argument(format!(
@@ -136,6 +159,14 @@ pub async fn set_column_option_aliases(
     tx.commit().await.map_err(|error| {
         crate::error::internal(format!("Failed to commit option aliases: {error}"))
     })?;
+
+    let overrides = aliases.iter()
+        .map(|alias| (alias.value.clone(), alias.alias.clone()))
+        .collect();
+    let aliases = crate::catalog::option_aliases::effective_aliases(
+        &vocabulary.values,
+        &overrides,
+    );
 
     Ok(SetColumnOptionAliasesResponse {
         success: true,

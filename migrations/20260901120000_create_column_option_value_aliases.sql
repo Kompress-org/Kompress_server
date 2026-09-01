@@ -1,6 +1,7 @@
 -- User-selected labels for stable machine option values. The table is generic:
--- account_balance_side is its first consumer, but future fixed-option column
--- types can use the same storage and input-resolution path.
+-- Rows contain only overrides; every allowed option implicitly has an identity
+-- alias. Any column with allowed-values validation can use this storage and
+-- input-resolution path.
 CREATE TABLE column_option_value_aliases (
     column_id BIGINT NOT NULL
         REFERENCES table_definition_columns(id) ON DELETE CASCADE,
