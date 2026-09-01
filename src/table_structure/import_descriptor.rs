@@ -209,7 +209,7 @@ fn accepted_value_kinds(
         ]);
     } else if logical_type.eq_ignore_ascii_case("account") {
         kinds.push(ImportValueKind::String as i32);
-    } else if storage_type.eq_ignore_ascii_case("BOOLEAN") {
+    } else if logical_type.eq_ignore_ascii_case("boolean") {
         kinds.push(ImportValueKind::Boolean as i32);
     } else if storage_type.eq_ignore_ascii_case("BIGINT") {
         kinds.extend([

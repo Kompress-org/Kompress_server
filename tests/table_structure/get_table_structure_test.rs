@@ -92,6 +92,11 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
                     ..Default::default()
                 },
                 ColumnDefinition {
+                    name: "confirmed".to_string(),
+                    field_type: "boolean".to_string(),
+                    ..Default::default()
+                },
+                ColumnDefinition {
                     name: "customer".to_string(),
                     field_type: "link(customers)".to_string(),
                     ..Default::default()
@@ -153,6 +158,20 @@ async fn import_descriptor_is_the_complete_public_write_contract() {
     assert!(!number.may_omit);
     assert!(!number.accepts_null);
     assert_eq!(number.accepted_value_kinds, vec![ImportValueKind::String as i32]);
+
+    let confirmed = field("confirmed");
+    assert_eq!(confirmed.logical_type, "boolean");
+    assert_eq!(confirmed.storage_type, "BOOL");
+    assert!(confirmed.writable);
+    assert!(confirmed.may_omit);
+    assert!(confirmed.accepts_null);
+    assert_eq!(
+        confirmed.accepted_value_kinds,
+        vec![
+            ImportValueKind::Null as i32,
+            ImportValueKind::Boolean as i32,
+        ]
+    );
 
     let customer = field("customer");
     assert!(customer.writable);
