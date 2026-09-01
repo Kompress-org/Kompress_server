@@ -700,7 +700,8 @@ pub fn map_field_type(field_type: &str) -> Result<String, Status> {
 mod tests {
     use super::{
         ACCOUNT_API_COLUMN, ACCOUNTING_CREDIT_COLUMN, ACCOUNTING_DEBIT_COLUMN,
-        ACCOUNTING_TRANSFER_COLUMNS, ExpandedColumn, GeneratedAliases,
+        ACCOUNTING_TRANSFER_COLUMNS, ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
+        ACCOUNT_GROUP_FIELD_TYPE, ExpandedColumn, GeneratedAliases,
         TRANSFER_SOURCE_PERIOD_COLUMN, column_semantics, companion_role, expand_generated_columns,
         map_field_type, validate_ledger_configuration,
     };

@@ -128,6 +128,7 @@ async fn update_field_validation_persists_and_get_returns_canonical_config() {
                 required: true,
                 locked: false,
             }),
+            update_mask: None,
         }),
     )
     .await
@@ -173,6 +174,117 @@ async fn update_field_validation_persists_and_get_returns_canonical_config() {
 
 #[tokio::test]
 #[parallel(db)]
+async fn field_mask_preserves_unselected_options_and_can_remove_them_explicitly() {
+    let ctx = setup_validation_table().await;
+    let svc = TableValidationSvc {
+        db: ctx.pool.clone(),
+    };
+    let validation = FieldValidation {
+        data_key: String::new(),
+        limits: None,
+        pattern: None,
+        allowed_values: Some(AllowedValues {
+            values: vec!["draft".into(), "posted".into()],
+            allow_empty: true,
+            case_insensitive: false,
+        }),
+        external_validation_enabled: false,
+        mask: None,
+        required: false,
+        locked: false,
+    };
+    TableValidationService::update_field_validation(
+        &svc,
+        superadmin_request(UpdateFieldValidationRequest {
+            profile_name: ctx.profile_name.clone(),
+            table_name: ctx.table_name.clone(),
+            data_key: "status".into(),
+            validation: Some(validation),
+            update_mask: None,
+        }),
+    )
+    .await
+    .expect("initial full validation update should succeed");
+
+    let mut required_patch = FieldValidation {
+        data_key: String::new(),
+        limits: None,
+        pattern: None,
+        allowed_values: None,
+        external_validation_enabled: false,
+        mask: None,
+        required: true,
+        locked: false,
+    };
+    TableValidationService::update_field_validation(
+        &svc,
+        superadmin_request(UpdateFieldValidationRequest {
+            profile_name: ctx.profile_name.clone(),
+            table_name: ctx.table_name.clone(),
+            data_key: "status".into(),
+            validation: Some(required_patch.clone()),
+            update_mask: Some(prost_types::FieldMask {
+                paths: vec!["required".into()],
+            }),
+        }),
+    )
+    .await
+    .expect("required patch should succeed");
+
+    let response = TableValidationService::get_table_validation(
+        &svc,
+        superadmin_request(GetTableValidationRequest {
+            profile_name: ctx.profile_name.clone(),
+            table_name: ctx.table_name.clone(),
+        }),
+    )
+    .await
+    .expect("patched validation should be readable")
+    .into_inner();
+    let status = response.fields.iter()
+        .find(|field| field.data_key == "status")
+        .expect("status validation should exist");
+    assert!(status.required);
+    assert_eq!(
+        status.allowed_values.as_ref().unwrap().values,
+        ["draft", "posted"]
+    );
+
+    required_patch.required = false;
+    TableValidationService::update_field_validation(
+        &svc,
+        superadmin_request(UpdateFieldValidationRequest {
+            profile_name: ctx.profile_name.clone(),
+            table_name: ctx.table_name.clone(),
+            data_key: "status".into(),
+            validation: Some(required_patch),
+            update_mask: Some(prost_types::FieldMask {
+                paths: vec!["allowed_values".into()],
+            }),
+        }),
+    )
+    .await
+    .expect("explicit allowed-values removal should succeed");
+
+    let response = TableValidationService::get_table_validation(
+        &svc,
+        superadmin_request(GetTableValidationRequest {
+            profile_name: ctx.profile_name,
+            table_name: ctx.table_name,
+        }),
+    )
+    .await
+    .expect("validation should remain readable")
+    .into_inner();
+    let status = response.fields.iter()
+        .find(|field| field.data_key == "status")
+        .expect("required validation should remain");
+    assert!(status.required);
+    assert!(status.allowed_values.is_none());
+}
+
+#[tokio::test]
+#[parallel(db)]
 async fn replace_table_validation_removes_omitted_fields() {
     let ctx = setup_validation_table().await;
     let svc = TableValidationSvc {
@@ -201,6 +313,7 @@ async fn replace_table_validation_removes_omitted_fields() {
                     required: false,
                     locked: false,
                 }),
+                update_mask: None,
             }),
         )
         .await
@@ -293,6 +406,7 @@ async fn update_field_validation_rejects_unknown_column() {
                 required: false,
                 locked: false,
             }),
+            update_mask: None,
         }),
     )
     .await

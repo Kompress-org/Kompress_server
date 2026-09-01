@@ -1,7 +1,8 @@
 // src/table_validation/grpc.rs
 use crate::table_validation::config::{
-    deserialize_field_validation, has_meaningful_validation, merge_reusable_validations,
-    serialize_field_validation, validate_and_normalize_field_validation,
+    apply_field_validation_patch, deserialize_field_validation, empty_field_validation,
+    has_meaningful_validation, merge_reusable_validations, serialize_field_validation,
+    validate_and_normalize_field_validation,
     validate_and_normalize_reusable_validation, validate_field_keys_exist,
 };
 use crate::table_validation::repo;
@@ -19,7 +20,7 @@ use common::proto::komp_ac::table_validation::{
     table_validation_service_server::TableValidationService,
 };
 use crate::auth::rbac;
-use sqlx::PgPool;
+use sqlx::{PgPool, Row};
 use std::collections::{HashMap, HashSet};
 use tonic::{Request, Response, Status};
 
@@ -127,6 +128,34 @@ impl TableValidationService for TableValidationSvc {
                     req.data_key
                 )));
             }
+
+            let validation = if let Some(update_mask) = req.update_mask {
+                let current_config = sqlx::query(
+                    r#"SELECT validation.config
+                       FROM table_validation_rules validation
+                       WHERE validation.table_def_id = $1
+                         AND validation.data_key = $2"#,
+                )
+                .bind(table_def_id)
+                .bind(&stored_data_key)
+                .fetch_optional(&self.db)
+                .await
+                .map_err(|e| crate::error::internal(format!("DB error: {e}")))?
+                .map(|row| row.try_get::<serde_json::Value, _>("config"))
+                .transpose()
+                .map_err(|e| crate::error::internal(format!("Invalid stored validation: {e}")))?;
+                let current = match current_config {
+                    Some(config) => deserialize_field_validation(
+                        stored_data_key.clone(),
+                        config,
+                    )
+                    .map_err(|e| crate::error::internal(format!("Invalid stored validation: {e}")))?,
+                    None => empty_field_validation(stored_data_key.clone()),
+                };
+                apply_field_validation_patch(current, validation, &update_mask.paths)?
+            } else {
+                validation
+            };
 
             let validation = validate_and_normalize_field_validation(
                 &self.db,

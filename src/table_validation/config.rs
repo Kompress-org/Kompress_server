@@ -44,6 +44,48 @@ pub fn empty_field_validation(data_key: String) -> FieldValidation {
     }
 }
 
+/// Applies the top-level paths selected by an UpdateFieldValidation field mask.
+/// An absent message value clears that property. Scalar values are copied from
+/// the patch. Paths not selected remain unchanged.
+pub fn apply_field_validation_patch(
+    mut current: FieldValidation,
+    patch: FieldValidation,
+    paths: &[String],
+) -> Result<FieldValidation, Status> {
+    let mut seen = HashSet::new();
+    for path in paths {
+        if !seen.insert(path.as_str()) {
+            return Err(Status::invalid_argument(format!(
+                "Field validation update mask contains duplicate path '{path}'"
+            )));
+        }
+        match path.as_str() {
+            "limits" => current.limits = patch.limits.clone(),
+            "pattern" => current.pattern = patch.pattern.clone(),
+            "allowed_values" | "allowedValues" => {
+                current.allowed_values = patch.allowed_values.clone()
+            }
+            "external_validation_enabled" | "externalValidationEnabled" => {
+                current.external_validation_enabled = patch.external_validation_enabled
+            }
+            "mask" => current.mask = patch.mask.clone(),
+            "required" => current.required = patch.required,
+            "locked" => current.locked = patch.locked,
+            "data_key" | "dataKey" => {
+                return Err(Status::invalid_argument(
+                    "Field validation update mask cannot change data_key",
+                ));
+            }
+            _ => {
+                return Err(Status::invalid_argument(format!(
+                    "Unknown field validation update path '{path}'"
+                )));
+            }
+        }
+    }
+    Ok(current)
+}
+
 /// Builds the validation contract intrinsic to a logical column type.
 pub fn default_field_validation(
     data_key: String,
@@ -828,7 +870,7 @@ async fn load_table_column_names(
 
 #[cfg(test)]
 mod tests {
-    use super::default_field_validation;
+    use super::{apply_field_validation_patch, default_field_validation, empty_field_validation};
 
     #[test]
     fn account_balance_side_gets_its_intrinsic_options() {
@@ -843,5 +885,49 @@ mod tests {
         assert!(!allowed.allow_empty);
         assert!(allowed.case_insensitive);
         assert!(validation.required);
+    }
+
+    #[test]
+    fn required_patch_preserves_allowed_values() {
+        let mut current = empty_field_validation("status".to_string());
+        current.allowed_values = Some(common::proto::komp_ac::table_validation::AllowedValues {
+            values: vec!["draft".to_string(), "posted".to_string()],
+            allow_empty: true,
+            case_insensitive: false,
+        });
+        let mut patch = empty_field_validation("ignored".to_string());
+        patch.required = true;
+
+        let updated = apply_field_validation_patch(
+            current,
+            patch,
+            &["required".to_string()],
+        )
+        .unwrap();
+
+        assert!(updated.required);
+        assert_eq!(
+            updated.allowed_values.unwrap().values,
+            ["draft", "posted"]
+        );
+    }
+
+    #[test]
+    fn selected_absent_allowed_values_removes_them() {
+        let mut current = empty_field_validation("status".to_string());
+        current.allowed_values = Some(common::proto::komp_ac::table_validation::AllowedValues {
+            values: vec!["draft".to_string(), "posted".to_string()],
+            allow_empty: true,
+            case_insensitive: false,
+        });
+
+        let updated = apply_field_validation_patch(
+            current,
+            empty_field_validation("ignored".to_string()),
+            &["allowed_values".to_string()],
+        )
+        .unwrap();
+
+        assert!(updated.allowed_values.is_none());
     }
 }

@@ -19,6 +19,18 @@ pub(crate) fn option_vocabulary(
     data_key: &str,
     config: Option<serde_json::Value>,
 ) -> Result<Option<OptionVocabulary>, Status> {
+    if field_type.eq_ignore_ascii_case(
+        crate::table_definition::models::ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
+    ) {
+        return Ok(Some(OptionVocabulary {
+            values: crate::column_types::account_group::ACCOUNT_BALANCE_SIDES
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            case_insensitive: true,
+        }));
+    }
+
     let validation = match config {
         Some(config) => serde_json::from_value::<FieldValidation>(config).map_err(|error| {
             crate::error::internal(format!("Invalid validation for option column: {error}"))
@@ -134,7 +146,7 @@ pub(crate) async fn resolve_option_alias_inputs(
 
 #[cfg(test)]
 mod tests {
-    use super::effective_aliases;
+    use super::{effective_aliases, option_vocabulary};
     use std::collections::HashMap;
 
     #[test]
@@ -159,5 +171,23 @@ mod tests {
 
         assert_eq!(aliases[0].alias, "Má dať");
         assert_eq!(aliases[1].alias, "credit");
+    }
+
+    #[test]
+    fn intrinsic_options_survive_validation_without_allowed_values() {
+        let config = serde_json::to_value(
+            crate::table_validation::config::empty_field_validation("side".to_string()),
+        )
+        .unwrap();
+
+        let vocabulary = option_vocabulary(
+            crate::table_definition::models::ACCOUNT_BALANCE_SIDE_FIELD_TYPE,
+            "side",
+            Some(config),
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(vocabulary.values, ["debit", "credit", "either"]);
     }
 }
