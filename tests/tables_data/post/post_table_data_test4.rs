@@ -39,17 +39,17 @@ async fn create_financial_table(
         profile_name: profile_name.into(),
         table_name: table_name.into(),
         columns: vec![
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "product_name".into(),
+            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "product_name".into(),
                 field_type: "text".into(),
                 currency: String::new(),
             },
             // Standard money column
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "price".into(),
+            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "price".into(),
                 field_type: "numeric".into(),
                 currency: String::new(),
             },
             // Column for things like exchange rates or precise factors
-            TableColumnDefinition { required: false, quantity_ledger: false, rounding: 0, name: "rate".into(),
+            TableColumnDefinition { required: false, quantity_ledger: false, boolean_ledger: 0, rounding: 0, name: "rate".into(),
                 field_type: "numeric".into(),
                 currency: String::new(),
             },

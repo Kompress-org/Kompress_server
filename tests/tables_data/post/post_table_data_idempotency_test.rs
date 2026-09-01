@@ -71,6 +71,7 @@ async fn setup_quantity_tables(pool: &PgPool, indexer_tx: &mpsc::Sender<IndexCom
                     field_type: "int".to_string(),
                     rounding: MoneyRounding::None.into(),
                     quantity_ledger: true,
+                    boolean_ledger: 0,
                     currency: String::new(),
                 },
             ],
