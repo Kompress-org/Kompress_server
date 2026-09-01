@@ -99,7 +99,7 @@ pub fn default_field_validation(
     ) {
         Some(crate::column_types::account_group::ACCOUNT_BALANCE_SIDES.as_slice())
     } else if field_type.eq_ignore_ascii_case(
-        crate::table_definition::models::STATEMENT_CLASS_FIELD_TYPE,
+        crate::table_definition::models::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
     ) {
         Some(crate::column_types::account_group::STATEMENT_CLASSES.as_slice())
     } else {
@@ -901,7 +901,7 @@ mod tests {
     fn statement_class_gets_its_intrinsic_options() {
         let validation = default_field_validation(
             "class".to_string(),
-            crate::table_definition::models::STATEMENT_CLASS_FIELD_TYPE,
+            crate::table_definition::models::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
             false,
         );
         let allowed = validation.allowed_values.unwrap();

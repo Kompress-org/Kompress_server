@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use tonic::Status;
 
 use crate::table_definition::models::{
-    ACCOUNT_BALANCE_SIDE_FIELD_TYPE, ACCOUNT_GROUP_FIELD_TYPE, STATEMENT_CLASS_FIELD_TYPE,
+    ACCOUNT_BALANCE_SIDE_FIELD_TYPE, ACCOUNT_GROUP_FIELD_TYPE,
+    ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +89,7 @@ pub fn validate_account_group_values(
             normalize_group(column_name, data)?;
         } else if field_type.eq_ignore_ascii_case(ACCOUNT_BALANCE_SIDE_FIELD_TYPE) {
             normalize_side(column_name, data)?;
-        } else if field_type.eq_ignore_ascii_case(STATEMENT_CLASS_FIELD_TYPE) {
+        } else if field_type.eq_ignore_ascii_case(ACCOUNT_STATEMENT_CLASS_FIELD_TYPE) {
             normalize_statement_class(column_name, data)?;
         }
     }
@@ -249,7 +250,7 @@ mod tests {
         let mut data = HashMap::from([("class".to_string(), value(" v "))]);
         let types = HashMap::from([(
             "class".to_string(),
-            STATEMENT_CLASS_FIELD_TYPE.to_string(),
+            ACCOUNT_STATEMENT_CLASS_FIELD_TYPE.to_string(),
         )]);
 
         validate_account_group_values(&mut data, &types).unwrap();
@@ -265,7 +266,7 @@ mod tests {
         let mut data = HashMap::from([("class".to_string(), value("X"))]);
         let types = HashMap::from([(
             "class".to_string(),
-            STATEMENT_CLASS_FIELD_TYPE.to_string(),
+            ACCOUNT_STATEMENT_CLASS_FIELD_TYPE.to_string(),
         )]);
 
         let error = validate_account_group_values(&mut data, &types).unwrap_err();
@@ -288,7 +289,7 @@ mod tests {
             ),
             (
                 "class".to_string(),
-                STATEMENT_CLASS_FIELD_TYPE.to_string(),
+                ACCOUNT_STATEMENT_CLASS_FIELD_TYPE.to_string(),
             ),
         ]);
 

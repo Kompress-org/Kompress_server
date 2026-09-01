@@ -159,7 +159,7 @@ pub(crate) fn option_vocabulary(
         }));
     }
     if field_type.eq_ignore_ascii_case(
-        crate::table_definition::models::STATEMENT_CLASS_FIELD_TYPE,
+        crate::table_definition::models::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
     ) {
         return Ok(Some(OptionVocabulary {
             values: crate::column_types::account_group::STATEMENT_CLASSES
@@ -386,7 +386,7 @@ mod tests {
     #[test]
     fn statement_class_has_intrinsic_option_vocabulary() {
         let vocabulary = option_vocabulary(
-            crate::table_definition::models::STATEMENT_CLASS_FIELD_TYPE,
+            crate::table_definition::models::ACCOUNT_STATEMENT_CLASS_FIELD_TYPE,
             "class",
             None,
         )
