@@ -454,6 +454,12 @@ async fn post_table_data_attempt(
     validate_credit_card_values(&mut request.data, &logical_types)?;
     validate_email_address_values(&mut request.data, &logical_types)?;
     validate_gtin_values(&mut request.data, &logical_types)?;
+    crate::catalog::option_aliases::resolve_option_alias_inputs(
+        db_pool,
+        table_def.id,
+        &mut request.data,
+    )
+    .await?;
     validate_account_group_values(&mut request.data, &logical_types)?;
     if table_name == CUSTOM_EXCHANGE_RATES_TABLE_NAME {
         validate_custom_rate_post_input(&request.data)?;

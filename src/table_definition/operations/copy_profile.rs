@@ -276,6 +276,7 @@ async fn execute_copy_profile(
         let target_table_id = mapped_table_id(&table_id_map, table.id)?;
         let columns = load_column_mappings(tx, table.id).await?;
         copy_column_mappings(tx, target_table_id, &columns).await?;
+        copy_column_option_aliases(tx, table.id, target_table_id).await?;
         create_physical_table(
             tx,
             target_profile_name,
@@ -830,6 +831,31 @@ async fn copy_column_mappings(
         .map_err(|e| crate::error::internal(format!("Failed to copy column mapping: {}", e)))?;
     }
 
+    Ok(())
+}
+
+async fn copy_column_option_aliases(
+    tx: &mut Transaction<'_, Postgres>,
+    source_table_id: i64,
+    target_table_id: i64,
+) -> Result<(), Status> {
+    sqlx::query(
+        r#"INSERT INTO column_option_value_aliases
+               (column_id, canonical_value, display_alias, canonical_display_alias)
+           SELECT target_column.id, alias.canonical_value, alias.display_alias,
+                  alias.canonical_display_alias
+           FROM column_option_value_aliases alias
+           JOIN table_definition_columns source_column ON source_column.id = alias.column_id
+           JOIN table_definition_columns target_column
+             ON target_column.table_definition_id = $2
+            AND target_column.physical_name = source_column.physical_name
+           WHERE source_column.table_definition_id = $1"#,
+    )
+    .bind(source_table_id)
+    .bind(target_table_id)
+    .execute(&mut **tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to copy option aliases: {error}")))?;
     Ok(())
 }
 

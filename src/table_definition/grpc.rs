@@ -6,7 +6,7 @@ use crate::table_definition::operations::{
     get_column_alias_rename_history,
     get_profile_details, get_profile_tree, get_table_catalog, list_column_types,
     post_table_definition, put_table_definition, set_column_form_visibility,
-    set_column_presentation,
+    set_column_option_aliases, set_column_presentation,
 };
 use common::proto::komp_ac::{
     common::Empty,
@@ -20,7 +20,8 @@ use common::proto::komp_ac::{
         GetTableCatalogRequest, GetTableCatalogResponse, ListColumnTypesResponse,
         PostTableDefinitionRequest, ProfileTreeResponse, PutTableDefinitionRequest,
         PutTableDefinitionResponse, SetColumnFormVisibilityRequest,
-        SetColumnFormVisibilityResponse, SetColumnPresentationRequest,
+        SetColumnFormVisibilityResponse, SetColumnOptionAliasesRequest,
+        SetColumnOptionAliasesResponse, SetColumnPresentationRequest,
         SetColumnPresentationResponse, TableDefinitionResponse,
         table_definition_server::TableDefinition,
     },
@@ -155,6 +156,15 @@ impl TableDefinition for TableDefinitionService {
     ) -> Result<Response<SetColumnPresentationResponse>, Status> {
         rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
         let response = set_column_presentation(&self.db_pool, request.into_inner()).await?;
+        Ok(Response::new(response))
+    }
+
+    async fn set_column_option_aliases(
+        &self,
+        request: Request<SetColumnOptionAliasesRequest>,
+    ) -> Result<Response<SetColumnOptionAliasesResponse>, Status> {
+        rbac::authorize_area(&self.db_pool, &request, rbac::area::TABLE).await?;
+        let response = set_column_option_aliases(&self.db_pool, request.into_inner()).await?;
         Ok(Response::new(response))
     }
 

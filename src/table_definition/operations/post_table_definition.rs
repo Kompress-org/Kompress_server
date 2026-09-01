@@ -25,7 +25,7 @@ use common::proto::komp_ac::table_definition::{
     PostTableDefinitionRequest, TableDefinitionResponse,
 };
 use common::search::JOURNAL_TABLE_NAME;
-use common::alias::{MAX_ALIAS_BYTES, canonical_alias, canonical_table_name, has_disallowed_alias_characters};
+use common::alias::{canonical_alias, canonical_table_name};
 use common::system_column::{
     ACCOUNT_API_COLUMN, is_system_column, system_column_name_list, system_column_names,
 };
@@ -208,29 +208,8 @@ pub(crate) fn validate_column_identifier(
 
 /// Validates a public display alias while preserving its entered spelling.
 pub(crate) fn validate_column_alias(alias: &str) -> Result<String, Status> {
-    if alias.is_empty() {
-        return Err(Status::invalid_argument("Column alias cannot be empty"));
-    }
-    if alias != alias.trim() {
-        return Err(Status::invalid_argument(
-            "Column alias cannot have leading or trailing whitespace",
-        ));
-    }
-    if alias.len() > MAX_ALIAS_BYTES {
-        return Err(Status::invalid_argument(format!(
-            "Column alias '{}' exceeds the {} UTF-8 byte limit.",
-            alias, MAX_ALIAS_BYTES
-        )));
-    }
-    if has_disallowed_alias_characters(alias)
-        || alias.chars().any(|character| matches!(character, '\u{2028}' | '\u{2029}'))
-    {
-        return Err(Status::invalid_argument(
-            "Column alias cannot contain control characters",
-        ));
-    }
-
-    let canonical = canonical_alias(alias);
+    let alias = crate::catalog::aliasing::validate_visible_alias(alias, "Column alias")?;
+    let canonical = canonical_alias(&alias);
     if canonical.is_empty() {
         return Err(Status::invalid_argument(
             "Column alias must contain a letter, number, punctuation mark, or non-emoji symbol",
@@ -246,7 +225,7 @@ pub(crate) fn validate_column_alias(alias: &str) -> Result<String, Status> {
         )));
     }
 
-    Ok(alias.to_string())
+    Ok(alias)
 }
 
 pub(crate) fn validate_table_identifier(

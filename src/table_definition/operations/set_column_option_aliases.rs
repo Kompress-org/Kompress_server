@@ -1,0 +1,147 @@
+use crate::column_types::account_group::ACCOUNT_BALANCE_SIDES;
+use crate::table_definition::models::ACCOUNT_BALANCE_SIDE_FIELD_TYPE;
+use common::alias::canonical_alias;
+use common::proto::komp_ac::table_definition::{
+    OptionValueAlias, SetColumnOptionAliasesRequest, SetColumnOptionAliasesResponse,
+};
+use sqlx::{PgPool, Row};
+use std::collections::HashSet;
+use tonic::Status;
+
+pub async fn set_column_option_aliases(
+    db_pool: &PgPool,
+    request: SetColumnOptionAliasesRequest,
+) -> Result<SetColumnOptionAliasesResponse, Status> {
+    let profile_name = super::post_table_definition::validate_profile_scope(&request.profile_name)?;
+    let table_name = super::post_table_definition::validate_table_identifier(
+        &request.table_name,
+        "Table name",
+    )?;
+    if request.expected_row_version < 1 {
+        return Err(Status::invalid_argument(
+            "Expected table-definition row version must be positive",
+        ));
+    }
+
+    let mut tx = db_pool.begin().await.map_err(|error| {
+        crate::error::internal(format!("Failed to start transaction: {error}"))
+    })?;
+    let resolved = crate::catalog::table_resolution::resolve_visible_table(
+        &mut *tx,
+        &profile_name,
+        &table_name,
+    )
+    .await?;
+    let row_version = sqlx::query_scalar::<_, i64>(
+        "SELECT row_revision FROM table_definitions WHERE id = $1 FOR UPDATE",
+    )
+    .bind(resolved.table_definition_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Table lookup failed: {error}")))?;
+    if row_version != request.expected_row_version {
+        return Err(Status::failed_precondition(format!(
+            "Table definition changed after it was loaded (loaded version {}, current version {}). Your changes were not applied.",
+            request.expected_row_version, row_version
+        )));
+    }
+
+    let column = sqlx::query(
+        r#"SELECT field_type
+           FROM table_definition_columns
+           WHERE id = $1 AND table_definition_id = $2"#,
+    )
+    .bind(request.column_id)
+    .bind(resolved.table_definition_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Column lookup failed: {error}")))?
+    .ok_or_else(|| Status::invalid_argument("Column does not belong to the selected table"))?;
+    let field_type: String = column
+        .try_get("field_type")
+        .map_err(|error| crate::error::internal(format!("Invalid column metadata: {error}")))?;
+    if field_type != ACCOUNT_BALANCE_SIDE_FIELD_TYPE {
+        return Err(Status::failed_precondition(
+            "Option aliases are currently supported only for account_balance_side columns",
+        ));
+    }
+
+    let canonical_values = ACCOUNT_BALANCE_SIDES
+        .iter()
+        .map(|value| canonical_alias(value))
+        .collect::<HashSet<_>>();
+    let mut seen_values = HashSet::new();
+    let mut seen_aliases = HashSet::new();
+    let mut aliases = Vec::with_capacity(request.aliases.len());
+    for requested in request.aliases {
+        let value = requested.value.trim().to_ascii_lowercase();
+        if !ACCOUNT_BALANCE_SIDES.contains(&value.as_str()) {
+            return Err(Status::invalid_argument(format!(
+                "Unknown account balance side '{}'; expected debit, credit, or either",
+                requested.value
+            )));
+        }
+        if !seen_values.insert(value.clone()) {
+            return Err(Status::invalid_argument(format!(
+                "Option value '{value}' appears more than once"
+            )));
+        }
+        let alias = crate::catalog::aliasing::validate_visible_alias(
+            &requested.alias,
+            "Option alias",
+        )?;
+        let canonical = canonical_alias(&alias);
+        if canonical_values.contains(&canonical) {
+            return Err(Status::invalid_argument(format!(
+                "Option alias '{}' conflicts with a canonical option value",
+                alias
+            )));
+        }
+        if !seen_aliases.insert(canonical) {
+            return Err(Status::already_exists(format!(
+                "Option alias '{}' appears more than once",
+                alias
+            )));
+        }
+        aliases.push(OptionValueAlias { value, alias });
+    }
+
+    sqlx::query("DELETE FROM column_option_value_aliases WHERE column_id = $1")
+        .bind(request.column_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to replace option aliases: {error}")))?;
+    for alias in &aliases {
+        sqlx::query(
+            r#"INSERT INTO column_option_value_aliases
+               (column_id, canonical_value, display_alias, canonical_display_alias)
+               VALUES ($1, $2, $3, $4)"#,
+        )
+        .bind(request.column_id)
+        .bind(&alias.value)
+        .bind(&alias.alias)
+        .bind(canonical_alias(&alias.alias))
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| crate::error::internal(format!("Failed to store option alias: {error}")))?;
+    }
+
+    let row_version = sqlx::query_scalar::<_, i64>(
+        "UPDATE table_definitions SET columns = columns WHERE id = $1 RETURNING row_revision",
+    )
+    .bind(resolved.table_definition_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to update table revision: {error}")))?;
+    tx.commit().await.map_err(|error| {
+        crate::error::internal(format!("Failed to commit option aliases: {error}"))
+    })?;
+
+    Ok(SetColumnOptionAliasesResponse {
+        success: true,
+        message: format!("Updated option aliases for {profile_name}.{table_name}"),
+        column_id: request.column_id,
+        aliases,
+        row_version,
+    })
+}

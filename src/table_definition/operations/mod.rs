@@ -13,6 +13,7 @@ pub mod link_column_projection;
 pub mod post_table_definition;
 pub mod put_table_definition;
 pub mod set_column_presentation;
+pub mod set_column_option_aliases;
 pub mod set_column_form_visibility;
 
 pub use add_table_columns::add_table_columns;
@@ -30,4 +31,5 @@ pub use list_column_types::list_column_types;
 pub use post_table_definition::post_table_definition;
 pub use put_table_definition::put_table_definition;
 pub use set_column_presentation::set_column_presentation;
+pub use set_column_option_aliases::set_column_option_aliases;
 pub use set_column_form_visibility::set_column_form_visibility;

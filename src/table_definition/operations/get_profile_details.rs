@@ -2,7 +2,7 @@
 use crate::script_support::naming::ScriptNaming;
 use common::proto::komp_ac::table_definition::{
     ColumnBehavior, ColumnDefinition, GetProfileDetailsRequest, GetProfileDetailsResponse,
-    ScriptInfo, TableDetail,
+    OptionValueAlias, ScriptInfo, TableDetail,
 };
 use sqlx::{PgPool, Row};
 use std::collections::HashMap;
@@ -236,6 +236,33 @@ pub async fn get_profile_details(
             (column_id, hidden_from_forms),
         );
     }
+    let option_alias_rows = sqlx::query(
+        r#"SELECT alias.column_id, alias.canonical_value, alias.display_alias
+           FROM column_option_value_aliases alias
+           JOIN table_definition_columns column_definition ON column_definition.id = alias.column_id
+           WHERE column_definition.table_definition_id = ANY($1)
+           ORDER BY alias.column_id, alias.canonical_value"#,
+    )
+    .bind(&visible_table_ids)
+    .fetch_all(db_pool)
+    .await
+    .map_err(|error| crate::error::internal(format!("Failed to load option aliases: {error}")))?;
+    let mut option_aliases_by_column = HashMap::<i64, Vec<OptionValueAlias>>::new();
+    for row in option_alias_rows {
+        let column_id: i64 = row
+            .try_get("column_id")
+            .map_err(|error| crate::error::internal(format!("Invalid option alias column: {error}")))?;
+        let value: String = row
+            .try_get("canonical_value")
+            .map_err(|error| crate::error::internal(format!("Invalid option alias value: {error}")))?;
+        let alias: String = row
+            .try_get("display_alias")
+            .map_err(|error| crate::error::internal(format!("Invalid option alias label: {error}")))?;
+        option_aliases_by_column
+            .entry(column_id)
+            .or_default()
+            .push(OptionValueAlias { value, alias });
+    }
     let mut accounting_columns_by_table = HashMap::<i64, Vec<String>>::new();
     for column in accounting_column_rows {
         let table_id: i64 = column.try_get("table_definition_id")
@@ -323,6 +350,9 @@ pub async fn get_profile_details(
                             renameable: semantics.renameable,
                             column_id,
                             hidden_from_forms,
+                            option_value_aliases: option_aliases_by_column
+                                .remove(&column_id)
+                                .unwrap_or_default(),
                         },
                     ))
                 })
